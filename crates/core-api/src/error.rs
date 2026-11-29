@@ -63,6 +63,12 @@ pub enum ApiError {
     Validation(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Typed 409 for an accountant package whose rows carry a reporting class
+    /// the org has not mapped to an account. The hold is the point: posting a
+    /// real period to a guessed 5900 account would be worse than refusing it,
+    /// so the refusal names every unmapped class for the mapping surface.
+    #[error("no account is mapped for {classes:?}")]
+    AccountMappingMissing { classes: Vec<String> },
     /// A body past the malware scanner's stream limit (Wave 62 lane
     /// `p62-attachment-verdicts`). Its own reason because the honest answer is
     /// "too large to scan", not "the scanner is unavailable": the first is the
@@ -474,6 +480,13 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "class_account_taken",
             "that reporting class already has an account in this workspace",
         )),
+        // Migration 0263: a consumption is reversed once. The reversal path
+        // locks the original first; this arm is the second belt, so a racing
+        // pair gets a typed conflict rather than a raw constraint error.
+        "uq_stock_movements_reverses" => Some((
+            "consumption_already_reversed",
+            "that consumption has already been reversed",
+        )),
         "uq_acquisition_costs_reversal" => Some((
             "layer_already_reversed",
             "that layer has already been reversed",
@@ -789,6 +802,15 @@ impl IntoResponse for ApiError {
                 None,
             ),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone(), None),
+            ApiError::AccountMappingMissing { classes } => (
+                StatusCode::CONFLICT,
+                "account_mapping_missing",
+                format!(
+                    "the package holds because no account is mapped for: {}",
+                    classes.join(", ")
+                ),
+                Some(json!({ "classes": classes })),
+            ),
             ApiError::PaymentDeclined {
                 code,
                 provider_reason,
@@ -1156,6 +1178,12 @@ mod tests {
             (ApiError::Forbidden("x".into()), "forbidden"),
             (ApiError::Validation("x".into()), "validation_failed"),
             (ApiError::Conflict("x".into()), "conflict"),
+            (
+                ApiError::AccountMappingMissing {
+                    classes: vec!["cogs".into()],
+                },
+                "account_mapping_missing",
+            ),
             (
                 ApiError::VersionConflict {
                     expected: 2,
