@@ -192,9 +192,7 @@ category defaults are off.
   Follow-up: none if the repo never adopts compiler gating through an ESLint
   config; revisit if it does.
 
-No rule was downgraded, and no blanket disable was added. The two off-by-default
-`eslint-disable` directives that Oxlint reports as unused were already reported
-as unused by ESLint (36 warnings in both runs).
+No rule was downgraded, and no blanket disable was added.
 
 ## Rejected alternatives
 
