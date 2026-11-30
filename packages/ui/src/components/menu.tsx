@@ -51,11 +51,11 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactElement,
   type ReactNode,
-  type Ref,
 } from "react";
 import { cn } from "../lib/cn";
 
@@ -89,7 +89,6 @@ export interface MenuItem {
 }
 
 type TriggerAriaProps = {
-  ref?: Ref<HTMLElement>;
   onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void;
   "aria-haspopup"?: "menu";
@@ -126,16 +125,23 @@ export interface MenuProps {
 const ROW_HEIGHT = "var(--m-density-control-sm)";
 
 function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  // An external store, not an effect: the media query is state that lives
+  // outside React, so it is read through `useSyncExternalStore` and the first
+  // render already knows the answer instead of painting motion and then
+  // correcting itself one frame later.
+  const subscribe = useCallback((onChange: () => void) => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return () => {};
+    }
     const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReduced(query.matches);
-    const onChange = (event: MediaQueryListEvent): void => setReduced(event.matches);
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
   }, []);
-  return reduced;
+  const getSnapshot = (): boolean =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false;
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
 
 export function Menu({
@@ -154,7 +160,10 @@ export function Menu({
   const reducedMotion = usePrefersReducedMotion();
 
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
+  // The trigger node lives in state, not a ref: the compiler rules reject a
+  // closure that touches a ref being handed to `cloneElement`, and the node is
+  // only read to restore focus on close.
+  const [triggerNode, setTriggerNode] = useState<HTMLElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const baseId = useId();
   const panelId = `${baseId}-panel`;
@@ -198,9 +207,9 @@ export function Menu({
     (restoreFocus: boolean) => {
       setOpenState(false);
       setActiveIndex(-1);
-      if (restoreFocus) triggerRef.current?.focus();
+      if (restoreFocus) triggerNode?.focus();
     },
-    [setOpenState],
+    [setOpenState, triggerNode],
   );
 
   const runItem = useCallback(
@@ -215,17 +224,30 @@ export function Menu({
     [close, items],
   );
 
-  // Entry motion: one frame at the resting offset, then settle. Reduced motion
-  // skips the frame entirely; the panel is simply there.
-  useEffect(() => {
+  // Entry motion and the initial active row are decided on the open
+  // transition, during render, not from effects: an effect that sets state
+  // after the panel has painted is a second render, and the panel is visible at
+  // its resting offset for one frame before it moves.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     if (!open) {
       setEntered(false);
-      return;
+      setActiveIndex(-1);
+    } else {
+      setEntered(reducedMotion);
+      // A menu opened by a second affordance (a chip body) starts on its first
+      // enabled row, exactly as if the caret had opened it.
+      if (activeIndex < 0 || items[activeIndex]?.disabled === true) {
+        setActiveIndex(firstEnabled(-1, 1));
+      }
     }
-    if (reducedMotion) {
-      setEntered(true);
-      return;
-    }
+  }
+
+  // Entry motion: one frame at the resting offset, then settle. Reduced motion
+  // skipped the frame above; the panel is simply there.
+  useEffect(() => {
+    if (!open || reducedMotion) return;
     const frame = requestAnimationFrame(() => setEntered(true));
     return () => cancelAnimationFrame(frame);
   }, [open, reducedMotion]);
@@ -234,16 +256,6 @@ export function Menu({
   useEffect(() => {
     if (open) panelRef.current?.focus();
   }, [open]);
-
-  // A menu opened by a second affordance (a chip body) starts on its first
-  // enabled row, exactly as if the caret had opened it.
-  useEffect(() => {
-    if (!open) return;
-    setActiveIndex((current) => {
-      if (current >= 0 && items[current]?.disabled !== true) return current;
-      return firstEnabled(-1, 1);
-    });
-  }, [firstEnabled, items, open]);
 
   // Outside pointerdown closes. Capture phase, because a row's own handler or
   // a stopPropagation in the host surface must not keep a detached menu open.
@@ -274,11 +286,17 @@ export function Menu({
 
   const onTriggerClick = (event: ReactMouseEvent<HTMLElement>): void => {
     event.preventDefault();
+    // The trigger is the caller's element, so its node is taken from the event
+    // rather than threaded in as a `ref` prop: spreading a ref into
+    // `cloneElement` is a value React may read during render, which is what the
+    // compiler rules reject. The node is only needed to restore focus on close.
+    setTriggerNode(event.currentTarget);
     if (open) close(false);
     else openMenu("first");
   };
 
   const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
+    setTriggerNode(event.currentTarget);
     if (event.key === "ArrowDown") {
       event.preventDefault();
       openMenu("first");
@@ -339,9 +357,6 @@ export function Menu({
   };
 
   const ariaProps: TriggerAriaProps = {
-    ref: (node: HTMLElement | null) => {
-      triggerRef.current = node;
-    },
     onClick: onTriggerClick,
     onKeyDown: onTriggerKeyDown,
     "aria-haspopup": "menu",
@@ -354,7 +369,7 @@ export function Menu({
   const child = trigger as ReactElement<TriggerAriaProps>;
   const childOnClick = child.props.onClick;
   const childOnKeyDown = child.props.onKeyDown;
-  const triggerNode = cloneElement(child, {
+  const triggerEl = cloneElement(child, {
     ...ariaProps,
     onClick: (event: ReactMouseEvent<HTMLElement>) => {
       childOnClick?.(event);
@@ -376,7 +391,7 @@ export function Menu({
       style={{ position: "relative", display: "inline-flex" }}
       data-testid="menu-root"
     >
-      {triggerNode}
+      {triggerEl}
       {open ? (
         <div
           ref={panelRef}

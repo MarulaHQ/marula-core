@@ -5,7 +5,7 @@
  * invocation, and position stay in the shell. Motion rides the shared
  * transition class tokens (120ms, background only).
  */
-import { forwardRef, useEffect, useState } from "react";
+import { forwardRef, useState } from "react";
 import { cn } from "../lib/cn";
 
 export interface EditorMenuItem {
@@ -48,22 +48,28 @@ function EditorMenuImpl({
   query?: string;
   children?: React.ReactNode;
 }) {
-  const [activeIndex, setActiveIndex] = useState(0);
   const visible = filtered(items, query ?? "");
-
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
+  // The active row belongs to the query it was picked under. Keying the
+  // navigation state on the query means typing resets the cursor to the first
+  // row in the same render that filters the list, with no effect and no frame
+  // where the cursor points at a row that no longer exists.
+  const [nav, setNav] = useState<{ query: string; index: number }>({
+    query: query ?? "",
+    index: 0,
+  });
+  const activeIndex =
+    nav.query === (query ?? "") ? Math.min(nav.index, visible.length - 1) : 0;
+  const move = (index: number): void => setNav({ query: query ?? "", index });
 
   if (visible.length === 0) return null;
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((i) => (i + 1) % visible.length);
+      move((activeIndex + 1) % visible.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((i) => (i + visible.length - 1) % visible.length);
+      move((activeIndex + visible.length - 1) % visible.length);
     } else if (event.key === "Enter" || event.key === "Tab") {
       event.preventDefault();
       const item = visible[activeIndex];
@@ -87,7 +93,7 @@ function EditorMenuImpl({
             className="m-editor-menu-item"
             data-active={index === activeIndex}
             aria-selected={index === activeIndex}
-            onMouseEnter={() => setActiveIndex(index)}
+            onMouseEnter={() => move(index)}
             onClick={() => onPick(item)}
           >
             {item.icon !== undefined ? item.icon : null}
