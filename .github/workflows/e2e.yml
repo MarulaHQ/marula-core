@@ -97,7 +97,7 @@ jobs:
       # dependencies still run on every invocation, which is why `--with-deps`
       # stays on the uncached branch of the install.
       - name: Cache the Playwright browser
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
