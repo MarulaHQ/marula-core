@@ -243,4 +243,4 @@ bytes = "1"
 # an amendment to the ADR, not a `cargo update`: 48.0.7 is the newest release
 # whose MSRV (1.95) this repository's toolchain satisfies — 49 needs 1.96 and 50
 # needs 1.97, and neither builds here.
-wasmtime = "=48.0.7"
+wasmtime = "=51.0.0"
