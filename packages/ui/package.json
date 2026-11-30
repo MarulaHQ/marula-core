@@ -24,7 +24,7 @@
     "tokens": "node tokens/generate.mjs",
     "tokens:check": "node tokens/generate.mjs --check",
     "build": "tsc -p tsconfig.build.json && cp src/*.css dist/",
-    "lint": "eslint src tests",
+    "lint": "oxlint src tests",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -46,7 +46,6 @@
     "sonner": "^2.0.8"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
@@ -54,14 +53,11 @@
     "@types/node": "^26",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "eslint": "^10.15.0",
-    "eslint-plugin-react-hooks": "^7.1.1",
-    "globals": "^17.14.0",
     "jsdom": "^31.0.1",
+    "oxlint": "1.95.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^5.5.0",
-    "typescript-eslint": "^8.74.0",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
   }

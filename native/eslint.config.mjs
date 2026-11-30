@@ -17,6 +17,14 @@
  * Drop the shim when eslint-plugin-react publishes ESLint 10 support
  * (jsx-eslint/eslint-plugin-react#4022) or when eslint-config-expo moves off
  * that plugin.
+ *
+ * Oxlint decision (ADR 0036, 2026-11-30): @marula-core/native stays on ESLint.
+ * `eslint-config-expo` is an ESLint-bound rule set with no Oxlint host, and
+ * native pins `typescript@^6.0.3`, so typescript-eslint's TS support window
+ * (>=4.8.4 <6.1.0) never meets the TS 7 block that moved web and ui. Proving
+ * parity would mean reproducing Expo's rule set by hand; keeping the working
+ * config is the smaller surface. Revisit when Expo ships an Oxlint-native
+ * config or lifts the TS 6 pin.
  */
 import { fixupConfigRules } from "@eslint/compat";
 import expoConfig from "eslint-config-expo/flat.js";
