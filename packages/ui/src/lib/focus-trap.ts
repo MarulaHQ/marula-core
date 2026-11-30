@@ -26,7 +26,13 @@ export function useFocusTrap(
   // parent re-creates its handler every render, and re-running this
   // effect for it would refocus and re-stash on every keystroke.
   const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  // Synced in an effect, not during render: writing a ref while rendering is
+  // exactly the pattern the React Compiler rules reject. The first effect runs
+  // before the trap effect below, so the keydown closure never reads a stale
+  // callback on the commit that mounts it.
+  useEffect(() => {
+    closeRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!active) return;

@@ -47,24 +47,31 @@ export function ColumnChooser({
 }: ColumnChooserProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  // The list is the table's order. Held locally while the popover is open so
-  // dragging does not refetch the table under the pointer, and committed on
-  // close so an abandoned chooser leaves no trace.
-  const [draft, setDraft] = useState<ChoosableColumn[]>(columns);
-  const dragFrom = useRef<number | null>(null);
+  // The list is the table's order. `null` means "not editing": the panel is
+  // closed, so the list it would show is simply the columns prop. Opening takes
+  // a copy, which is why a refetch behind an open panel cannot move rows under
+  // the pointer; closing drops the copy, which is why an abandoned chooser
+  // leaves no trace. The previous version seeded this in an effect, which
+  // painted the panel for one frame with the last session's list.
+  const [draft, setDraft] = useState<ChoosableColumn[] | null>(null);
+  const rows = draft ?? columns;
+  const [dragging, setDragging] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
 
-  useEffect(() => {
-    if (open) setDraft(columns);
-  }, [open, columns]);
+  const close = useCallback(() => {
+    setOpen(false);
+    setDraft(null);
+    setDragging(null);
+    setDragOver(null);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") close();
     };
     const onPointer = (e: MouseEvent): void => {
-      if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
+      if (root.current && !root.current.contains(e.target as Node)) close();
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onPointer);
@@ -72,34 +79,41 @@ export function ColumnChooser({
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onPointer);
     };
-  }, [open]);
+  }, [close, open]);
 
   const toggle = useCallback(
     (key: string) => {
-      setDraft((rows) =>
-        rows.map((c) => (c.key === key && c.required ? c : { ...c, visible: !c.visible })),
+      setDraft((current) =>
+        (current ?? columns).map((c) =>
+          c.key === key && c.required ? c : { ...c, visible: !c.visible },
+        ),
       );
     },
-    [],
+    [columns],
   );
 
-  const move = useCallback((from: number, to: number) => {
-    setDraft((rows) => {
-      if (from === to || from < 0 || to < 0 || from >= rows.length || to >= rows.length) return rows;
-      const next = rows.slice();
-      const [moved] = next.splice(from, 1);
-      if (moved === undefined) return rows;
-      next.splice(to, 0, moved);
-      return next;
-    });
-  }, []);
+  const move = useCallback(
+    (from: number, to: number) => {
+      setDraft((current) => {
+        const list = current ?? columns;
+        if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length)
+          return list;
+        const next = list.slice();
+        const [moved] = next.splice(from, 1);
+        if (moved === undefined) return list;
+        next.splice(to, 0, moved);
+        return next;
+      });
+    },
+    [columns],
+  );
 
   const visibleCount = columns.filter((c) => c.visible).length;
   // The pack's chooser sub says how many are on AND that the choice is kept
   // (`DESIGN-NOTES-tickets.md` §5: "the choice is saved for the user on every
   // device"). Counted from the draft so it moves with the checkboxes, the way
   // the pack's panel does before Done is pressed.
-  const draftVisible = draft.filter((c) => c.visible).length;
+  const draftVisible = rows.filter((c) => c.visible).length;
 
   return (
     <div className={cn("m-column-chooser", className)} ref={root}>
@@ -108,7 +122,14 @@ export function ColumnChooser({
         className="m-toolbar-button"
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (open) {
+            close();
+            return;
+          }
+          setDraft(columns);
+          setOpen(true);
+        }}
       >
         {triggerLabel}
         <span className="m-toolbar-count" aria-hidden="true">
@@ -120,17 +141,17 @@ export function ColumnChooser({
           <p className="m-panel-title">{label}</p>
           <p className="m-panel-sub">{draftVisible} shown. Saved for you, on every device.</p>
           <ul className="m-column-list">
-            {draft.map((column, index) => (
+            {rows.map((column, index) => (
               <li
                 key={column.key}
                 className={cn(
                   "m-column-row",
                   dragOver === index && "is-drop-target",
-                  dragFrom.current === index && "is-dragging",
+                  dragging === index && "is-dragging",
                 )}
                 draggable
                 onDragStart={(e) => {
-                  dragFrom.current = index;
+                  setDragging(index);
                   e.dataTransfer.effectAllowed = "move";
                 }}
                 onDragOver={(e) => {
@@ -140,12 +161,12 @@ export function ColumnChooser({
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  if (dragFrom.current !== null) move(dragFrom.current, index);
-                  dragFrom.current = null;
+                  if (dragging !== null) move(dragging, index);
+                  setDragging(null);
                   setDragOver(null);
                 }}
                 onDragEnd={() => {
-                  dragFrom.current = null;
+                  setDragging(null);
                   setDragOver(null);
                 }}
               >
@@ -168,10 +189,7 @@ export function ColumnChooser({
             <button
               type="button"
               className="m-toolbar-button"
-              onClick={() => {
-                setDraft(columns);
-                setOpen(false);
-              }}
+              onClick={close}
             >
               Cancel
             </button>
@@ -179,8 +197,8 @@ export function ColumnChooser({
               type="button"
               className="m-btn m-btn-primary m-btn-sm"
               onClick={() => {
-                onChange(draft);
-                setOpen(false);
+                onChange(rows);
+                close();
               }}
             >
               Apply

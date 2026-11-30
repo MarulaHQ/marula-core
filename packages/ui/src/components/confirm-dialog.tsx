@@ -13,7 +13,7 @@
  * Escape and the close control both cancel without calling `onConfirm`; Radix
  * returns focus to the trigger on close.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "./button";
 import { Dialog, DialogActions, DialogContent } from "./dialog";
 
@@ -43,10 +43,15 @@ export function ConfirmDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // A reopened dialog must not carry the previous attempt's refusal.
-  useEffect(() => {
+  // A reopened dialog must not carry the previous attempt's refusal. Adjusted
+  // during the open transition rather than in an effect, so the reset lands in
+  // the same render that shows the dialog — an effect would paint the stale
+  // refusal for one frame first.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     if (open) setError(null);
-  }, [open]);
+  }
 
   const run = async (): Promise<void> => {
     setBusy(true);
