@@ -260,7 +260,7 @@ jobs:
       - name: Restore sqlx-cli
         id: sqlx-cli-cache
         if: env.RUST_RELEVANT == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/bin/sqlx
