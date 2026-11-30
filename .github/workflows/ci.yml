@@ -1053,8 +1053,11 @@ jobs:
           node scripts/check-compose-hardening.mjs --self-test
           node scripts/check-compose-hardening.mjs
       # SHA-pinned, carried from the retired `ga-gates.yml` as it stood.
+      # Upstream stopped tagging releases after v0.36.0 and now ships the
+      # bundled Trivy version as a `main` commit, so this pin follows `main` and
+      # the comment names the Trivy version it carries, not an action tag.
       - name: Trivy config scan (deploy/ — Dockerfile misconfiguration)
-        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec # v0.36.0
+        uses: aquasecurity/trivy-action@38b337fff0a2f984d5be173c99e3f633438167ec # trivy 0.76.2 (main, 2026-11-05)
         with:
           scan-type: config
           scan-ref: deploy/
