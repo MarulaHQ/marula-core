@@ -874,8 +874,8 @@ async function changeStatus(statusId: string): Promise<void> {
       const beforeWorkflow = workflow;
       const targetStatus =
         (input.statusId !== null
-          ? (input.targetStatuses.find((s) => s.id === input.statusId) ?? null)
-          : null) ?? input.autoStatus;
+          ? input.targetStatuses.find((s) => s.id === input.statusId)
+          : undefined) ?? input.autoStatus;
       const result = await mutate({
         describe: `Move ${ticket.number} to another board`,
         entityId: ticket.id,
