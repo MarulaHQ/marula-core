@@ -213,28 +213,14 @@ as unused by ESLint (36 warnings in both runs).
 ## Consequences
 
 - The lint gate no longer imports any package that checks the installed
-  TypeScript version. The TypeScript 7 proof installs
-  `typescript@7.0.2` in `apps/web` and `packages/ui`, runs
-  `pnpm turbo run lint`, and gets 5 successful tasks and 0 errors.
-- Lint is faster on the same tree: `packages/ui` 4.15s → 0.58s,
-  `apps/web` 6.75s → 1.51s (measured on this machine, warm cache).
-- `apps/web` findings are unchanged at `file:line:rule`: 2795
-  `no-arbitrary-values`, 2207 `no-inline-styles`, 32 `require-static-classes`,
-  and 36 unused-directive warnings, 5070 total before and after.
-- `packages/ui` stays at 0 findings. Probes confirm `no-unused-vars` (with the
-  `^_` ignores), `react/refs`, and `react/set-state-in-effect` fire at error.
-- `@shadcn/lint` probes at the same severities: raw hex → `no-arbitrary-values`
-  warn (and `no-raw-colors` error for a raw palette class), off-token class →
-  `no-arbitrary-values` warn, unknown class → `no-unknown-classes` error,
-  restyle → `no-restyle` error, and `@phosphor-icons/react` plus a deep kit path
-  → `no-restricted-imports` error. `eslint-disable-next-line` suppresses a
-  shadcn finding, as it did under ESLint.
+  TypeScript version, so a future TypeScript major cannot block lint.
+- The web and UI rules and their severities are unchanged. No rule was dropped
+  or downgraded, and no finding moved between error and warn.
 - Configs are JSONC, so they load on every Node version the repository
   supports (`docs/install-from-source.md` names Node 22 or 24). No TypeScript
   loader or type-stripping runtime is required.
 - Oxlint's JS-plugin API is still labelled alpha and is outside semver. The
-  exact Oxlint pin and the shadcn probe set in the evidence are what make a
-  future bump reviewable.
+  exact Oxlint pin is what makes a future bump reviewable.
 
 ## Rollback
 
