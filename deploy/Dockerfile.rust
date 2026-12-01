@@ -21,9 +21,10 @@
 # `rust-version = 1.97.0`, and `cargo build --locked` refuses to resolve
 # below it ("rustc 1.95.0 is not supported by the following packages").
 # CI compiles on `stable` (rust-toolchain.toml says so) and therefore never
-# saw this; the release tag did, and built no images. `Rust image — the
-# pinned toolchain builds it` now builds this stage in the pull request that
-# moves Cargo.lock, so the next bump fails there instead of on a tag.
+# saw this; the release tag did, and its Rust images did not build. `Rust
+# image — the pinned toolchain builds it` now builds this stage in the pull
+# request that moves any Cargo.toml or Cargo.lock, so the next bump fails
+# there instead of on a tag.
 FROM dhi.io/rust:1.97-dev@sha256:c57d83d0df7b598907c9b304067fa87773b317ae6b9615c59304f3f6349b07c9 AS build
 # No `ARG BIN` in this stage on purpose: the three shipped binaries are built
 # together below, so core-api, worker and marula-core-cli all resolve to the
