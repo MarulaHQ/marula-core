@@ -64,6 +64,11 @@ function over the file on its own, for a changelog that already drifted:
 node scripts/release-note.mjs tidy     # repair the compare-link block
 ```
 
+Both commands read the tags, so fetch them first (`git fetch origin --tags`). A version the
+file already links but this clone has no tag for is treated as a missing fetch, not as an
+untagged release: the command stops and names it rather than deleting a working link. Pass
+`--allow-missing-tags` only for a deliberate repair of versions that were never tagged.
+
 It then prints what remains, because the API version is the
 crate version and the pinned spec has to be rebuilt:
 

@@ -94,8 +94,8 @@ const USAGE = `Usage
        --section Added|Changed|Fixed|Security|Internal --note "one line" [--note "..."]
   node scripts/release-note.mjs list
   node scripts/release-note.mjs plan
-  node scripts/release-note.mjs apply --date YYYY-MM-DD
-  node scripts/release-note.mjs tidy
+  node scripts/release-note.mjs apply --date YYYY-MM-DD [--allow-missing-tags]
+  node scripts/release-note.mjs tidy [--allow-missing-tags]
   node scripts/release-note.mjs check --base origin/main
   node scripts/release-note.mjs advise --base origin/main
   node scripts/release-note.mjs --self-test`;
@@ -127,6 +127,10 @@ function parseArgs(argv) {
     }
     if (key === "self-test") {
       flags.selfTest = true;
+      continue;
+    }
+    if (key === "allow-missing-tags") {
+      flags.allowMissingTags = true;
       continue;
     }
     const value = rest[i + 1];
@@ -268,10 +272,17 @@ export function assembleChangelog(version, date, list) {
  */
 export function tidyLinkBlock(text, hasTag) {
   const versions = [...text.matchAll(/^## \[(\d+\.\d+\.\d+)\] - /gm)].map((m) => m[1]);
-  const firstLink = text.search(/^\[(?:Unreleased|\d+\.\d+\.\d+)\]: /m);
-  // A file with no block yet gets one appended, rather than a silent no-op.
-  const body = firstLink < 0 ? text : text.slice(0, firstLink);
-  const head = `${body.replace(/\n+$/, "")}\n\n`;
+  // The block is the TRAILING run of link definitions, not the first matching
+  // line in the file: a fragment may carry a reference of its own (`[0.7.1]:
+  // https://…`), and cutting at the first match would delete every release
+  // section below it. A file with no trailing block gets one appended.
+  const sourceLines = text.trimEnd().split("\n");
+  let start = sourceLines.length;
+  while (start > 0 && /^\[(?:Unreleased|\d+\.\d+\.\d+)\]: /.test(sourceLines[start - 1])) {
+    start -= 1;
+  }
+  const body = sourceLines.slice(0, start).join("\n").replace(/\n+$/, "");
+  const head = body === "" ? "" : `${body}\n\n`;
   const tagged = versions.filter((version) => hasTag(version));
   const unlinked = versions.filter((version) => !hasTag(version));
   const lines = [];
@@ -360,6 +371,31 @@ function git(args) {
  * rather than a throw that would abort a release mid-write. */
 function tagExists(version) {
   return git(["tag", "--list", `v${version}`]) !== "";
+}
+
+/**
+ * Versions the committed block already links but this clone has no tag for.
+ *
+ * The check is not "every heading has a tag" — four headings never had one. It
+ * is "this clone is not missing a tag the file already trusts": a shallow or
+ * unfetched checkout would otherwise read as "never released" and the repair
+ * would delete working links, which is silent data loss in a public file.
+ */
+function linkedButUntagged(text) {
+  return [...text.matchAll(/^\[(\d+\.\d+\.\d+)\]: /gm)]
+    .map((match) => match[1])
+    .filter((version) => !tagExists(version));
+}
+
+/** Refuse to rewrite the block when the only reason a link would go is that
+ * this clone has not fetched its tags. */
+function requireTagsForLinkedVersions(text, flags) {
+  const missing = linkedButUntagged(text);
+  if (missing.length === 0 || flags.allowMissingTags === true) return;
+  fail(
+    `CHANGELOG.md links ${missing.map((version) => `v${version}`).join(", ")}, but this clone has no such tag. ` +
+      "Run `git fetch --tags`, or pass --allow-missing-tags when those versions were never tagged.",
+  );
 }
 
 /** Whether `base` can be handed to git as a revision argument rather than an
@@ -493,6 +529,9 @@ function cmdApply(flags) {
   // untouched; without this, a bad manifest would exit after the changelog was
   // already rewritten and before any fragment was consumed, and the next run
   // would read the bumped version and plan a release that never happened.
+  // A clone without this repository's tags would read every release as
+  // unreleased; refuse before any file is written or fragment deleted.
+  requireTagsForLinkedVersions(readFileSync(CHANGELOG, "utf8"), flags);
   // The version being cut has no tag yet — this run is what creates it — so it
   // earns its link here rather than waiting for a second pass.
   const hasTag = (value) =>
@@ -519,8 +558,9 @@ function cmdApply(flags) {
  * the same function over a file that already drifted, so the repair has the
  * same provenance as the thing that should have prevented it.
  */
-function cmdTidy() {
+function cmdTidy(flags) {
   const text = readFileSync(CHANGELOG, "utf8");
+  requireTagsForLinkedVersions(text, flags);
   const { text: next, linked, unlinked } = tidyLinkBlock(text, tagExists);
   console.log(
     `release-note: ${linked.length} tagged version(s) linked` +
@@ -761,6 +801,35 @@ function selfTest() {
     "the oldest tag has nothing to compare against, so it gets no link",
   );
 
+  // A fragment can carry its own reference line. Cutting at the first match
+  // would delete every release section below it — this is a truncation test.
+  const withReference = [
+    "# Changelog",
+    "",
+    "## [Unreleased]",
+    "",
+    "## [0.4.0] - 2026-01-02",
+    "",
+    "- A bullet that footnotes [0.2.0]: https://example.invalid/compat",
+    "",
+    "## [0.3.0] - 2026-01-01",
+    "",
+    "- An older bullet that must survive.",
+    "",
+    "[0.4.0]: https://example.invalid/compare/v0.3.0...v0.4.0",
+    "[0.3.0]: https://example.invalid/compare/v0.2.0...v0.3.0",
+    "",
+  ].join("\n");
+  const kept = tidyLinkBlock(withReference, () => true).text;
+  assert(
+    kept.includes("- An older bullet that must survive."),
+    "a reference line above the block does not truncate the releases under it",
+  );
+  assert(
+    kept.includes("- A bullet that footnotes [0.2.0]: https://example.invalid/compat"),
+    "the fragment's own reference line is left alone",
+  );
+
   console.log(
     "release-note: self-test passed (versions, fragments, paths, advice, changelog links)",
   );
@@ -791,7 +860,7 @@ if (invokedDirectly) {
         cmdApply(flags);
         break;
       case "tidy":
-        cmdTidy();
+        cmdTidy(flags);
         break;
       case "check":
         cmdCheck(flags);

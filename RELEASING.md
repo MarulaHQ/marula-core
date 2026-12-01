@@ -34,9 +34,11 @@ printf 'releases@getmarula.com %s\n' "$(cat ~/.ssh/marula-release-2026.pub)" \
 ssh-keygen -l -f ~/.ssh/marula-release-2026.pub    # the fingerprint to publish
 ```
 
-`release-keys/allowed_signers` ships with no key line, and the signing job in
+`release-keys/allowed_signers` started with no key line, and the signing job in
 `.github/workflows/release-installer.yml` refuses to publish until one is added. That is the
-intended state: a release nobody can verify is not a release.
+intended state: a release nobody can verify is not a release. The file now carries the key
+generated on 2026-10-28, so this section is the record of how it got there, not a step to
+repeat.
 
 The same public line is what a clean clone uses to verify a tag, which is why it is committed
 rather than only published on the release page.
@@ -68,7 +70,9 @@ repository. A signature proves which key signed, not who held it.
 
 1. **Land everything.** `main` green, no open release blockers.
 2. **Changelog.** Move `[Unreleased]` bullets under the new version and date. Bullets
-   say what changed for the user, never which wave or lane did it.
+   say what changed for the user, never which wave or lane did it. Fetch the tags first
+   (`git fetch origin --tags`): `apply` and `tidy` rebuild the compare links from them, and
+   both refuse to rewrite a link the file already carries when this clone has no tag for it.
 3. **Version bump.** `Cargo.toml`, `package.json` and any other manifest that carries
    the version, in one commit: `chore(release): vX.Y.Z`.
 4. **Tag, signed, from the project identity.**
