@@ -13,6 +13,12 @@ Every change lands as a reviewed pull request. Contributions follow
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-01
+
+### Fixed
+
+- Container images build again: the builder moves to Rust 1.97, which the plugin runtime's wasmtime needs. The 0.7.0 tag was pinned to 1.95, so its Rust images did not build, and the installers and download page were never published with them. This release is that one, built.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added
@@ -449,7 +455,8 @@ Stage 2, the daily driver: the open-core PSA an MSP runs on.
 [0.6.2]: https://github.com/MarulaHQ/marula-core/compare/v0.6.1...v0.6.2
 [0.6.3]: https://github.com/MarulaHQ/marula-core/compare/v0.6.2...v0.6.3
 [0.7.0]: https://github.com/MarulaHQ/marula-core/compare/v0.6.3...v0.7.0
-[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.0...HEAD
+[0.7.1]: https://github.com/MarulaHQ/marula-core/compare/v0.7.0...v0.7.1
+[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.1...HEAD
 [0.4.0]: https://github.com/MarulaHQ/marula-core/compare/v0.3.8...v0.4.0
 [0.3.8]: https://github.com/MarulaHQ/marula-core/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/MarulaHQ/marula-core/compare/v0.3.6...v0.3.7
