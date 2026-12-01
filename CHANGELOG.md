@@ -13,6 +13,39 @@ Every change lands as a reviewed pull request. Contributions follow
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-01
+
+### Added
+
+- Stock, client devices, rental gear and tools now share one unit identity and one custody class, so a physical unit can move between them without being entered twice.
+- Bill a ticket's cost lines and expenses onto one invoice, with every line naming the source it came from, and correct an invoice line with a credit that names the line it corrects and, when goods come back, what happened to them.
+- E-waste custody: record the client goods you receive, where they are stored, and how each gram left — recycled, destroyed, resold, returned to the client, or transferred to a partner — with the disposal certificate and the unit's retirement from the client's fleet kept together.
+- Record freight, duty, brokerage, insurance and handling as cost layers on a receipt. Each layer splits across the receipt's lines by value, quantity or weight, locks its own exchange rate at the document's date, and either adds to what the receipt is worth or posts to the ticket under its own reporting class. A charge with no ticket to post against stays a classified layer, and the reporting-class rollup is where it is found. A wrong layer is corrected by a reversal, never by an edit.
+- Purchase orders can buy for stock, your own fleet, the rental pool or a client, and receiving puts each line where it belongs: stock, an asset, or the client's custody. A purchase made for a client adds a recharge at cost, with a percentage markup, at a fixed charge, or none at all, and drop-shipped goods never touch your own stock count.
+- Rent out gear you own and keep track of gear you rent from a supplier. Owned units move into a rental pool and back out again, a lease bills each period through the ordinary invoice run, and a supplier rental records its deposit, its return condition and any damage or loss.
+- Hand your accountant one period: every invoice, credit note, landed-cost layer and rental charge, each mapped to an account and carrying a stable reference back to its Marula record. Class accounts work out of the box and can be pointed at your own chart.
+- Issue a credit note line by line: name the ticket line, expense, rental charge or contract line each correction covers, and say where returned goods went. When lines are added, they must add up to the note before the credit is issued.
+- See how the physical units are held: how many stock serials and device assets sit in each custody class, and the append-only ledger of every move between classes, newest first.
+- Receive a client's e-waste and follow it to a way out: the consignment's lines and weights, the balance still held, a disposition per line with its pathway and certificate, and the intake closed when nothing is left.
+- After receiving goods, record what arrived with them: freight, duty, brokerage, insurance or handling as a cost layer on the receipt, split by value, quantity or weight, with its own date and rate.
+- Return rented gear with a destination: back where it came from, sale stock, the rental pool, refurbishment or e-waste. A lease return can also record a damage charge and its note.
+- Record the gear your organisation rents in: the unit, the cycle and its cost, the deposit and the dates. Return it with its condition, a damage charge or a loss, and see the register of what is still out.
+- The accountant package now carries vendor bills, a stock valuation at period end and e-waste dispositions, each with a stable reference back to its Marula record. The same period is available as a CSV file for an organisation with no accounting connection. If a reporting class in the period has no account, the package holds and names the classes instead of posting to a guessed account; set one in Class accounts and read it again.
+- Consuming a part for a job now puts its cost on the ticket in the same commit as the shelf movement. The line is priced from the item's last unit cost and reaches the invoice run. A consumption can be recorded as not billable instead, which moves the shelf and leaves the job's costs unchanged. A billable consumption can be reversed once, putting the quantity back and taking the charge off the job, until its line is invoiced; after that a credit note is the correction.
+- On the phone, a screen that is still loading shows the shape of what is arriving instead of a spinner that collapses the page, and lists settle into place as they appear.
+
+### Fixed
+
+- Deleting a workspace now removes its stock movement history instead of failing.
+- The landed-cost step keeps its draft bound to the receipt it belongs to: a new receipt starts clean, a retried charge is never recorded twice, and a backdated document date is no longer replaced with today.
+- The vendor-rental, e-waste and custody registers describe what is on screen instead of implying a complete count, and a failed read no longer sits under a "nothing here" message.
+- The workflow canvas shows a focus ring on an edge you reach with the keyboard, so you can see which connection has focus before you act on it.
+- Menus, confirmation dialogs and the column chooser open on their correct first frame: reduced-motion users see no fade, a reopened confirmation carries no previous error, and the chooser lists the current columns.
+
+### Security
+
+- The accountant package's CSV cells now use the same spreadsheet-formula guard as the report exports, so text that begins with `=`, `+`, `-` or `@`, including behind leading whitespace, stays text instead of being evaluated.
+
 ## [0.6.3] - 2026-11-21
 
 ### Fixed
@@ -415,7 +448,8 @@ Stage 2, the daily driver: the open-core PSA an MSP runs on.
 [0.6.1]: https://github.com/MarulaHQ/marula-core/compare/v0.6.0...v0.6.1
 [0.6.2]: https://github.com/MarulaHQ/marula-core/compare/v0.6.1...v0.6.2
 [0.6.3]: https://github.com/MarulaHQ/marula-core/compare/v0.6.2...v0.6.3
-[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.6.3...HEAD
+[0.7.0]: https://github.com/MarulaHQ/marula-core/compare/v0.6.3...v0.7.0
+[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.0...HEAD
 [0.4.0]: https://github.com/MarulaHQ/marula-core/compare/v0.3.8...v0.4.0
 [0.3.8]: https://github.com/MarulaHQ/marula-core/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/MarulaHQ/marula-core/compare/v0.3.6...v0.3.7
