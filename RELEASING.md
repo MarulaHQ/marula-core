@@ -105,3 +105,27 @@ repository. A signature proves which key signed, not who held it.
 
 A rewrite (identity change, file exclusion) changes every commit SHA and invalidates any
 tag created earlier. If a rewrite is planned, tag afterwards.
+
+## What the older tags carry
+
+Published tags are immutable here, so this is the record of what was already
+done and what cannot be undone. Read it before treating an old tag as a
+counter-example.
+
+- **`v0.3.4`–`v0.4.0` are annotated but unsigned.** They predate the signing
+  rule above. From `v0.5.0` onward every tag verifies against
+  `release-keys/allowed_signers`.
+- **`v0.5.0` and `v0.6.0` have no release page.** Their `release-installer` runs
+  failed in the offline-bundle jobs, so no files were attached, and the `attach`
+  job creates the page only when it has files to put on it. `v0.6.0` published
+  three of its four images; `v0.5.0` published none.
+- **`v0.1.0`–`v0.3.1` were never tagged.** Their changelog sections stay for the
+  record and carry no link, because a compare URL naming an untagged version is
+  a 404. `node scripts/release-note.mjs tidy` enforces that rule.
+- **`v0.7.0` is tagged and unpublished.** Its builder image pinned Rust below the
+  floor the dependency graph needs, so the tag produced no artifacts; 0.7.1
+  shipped the same content and is the first release whose image a pull request
+  builds before the tag exists.
+
+The desktop shell has no `desktop-v*` tag yet. `release-desktop.yml` takes one
+when the first desktop release is cut.

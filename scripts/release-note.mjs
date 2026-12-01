@@ -95,6 +95,7 @@ const USAGE = `Usage
   node scripts/release-note.mjs list
   node scripts/release-note.mjs plan
   node scripts/release-note.mjs apply --date YYYY-MM-DD
+  node scripts/release-note.mjs tidy
   node scripts/release-note.mjs check --base origin/main
   node scripts/release-note.mjs advise --base origin/main
   node scripts/release-note.mjs --self-test`;
@@ -252,25 +253,53 @@ export function assembleChangelog(version, date, list) {
   return `${parts.join("\n")}\n`;
 }
 
+/**
+ * The compare-link block at the foot of the changelog, rebuilt from the release
+ * headings above it.
+ *
+ * A compare URL that names an untagged version is a 404 on the public page, and
+ * so is one whose range starts at a version that was never tagged. So a version
+ * gets a link only when it has a tag AND an earlier tagged version exists to
+ * compare against; `[Unreleased]` compares against the newest tag. Versions
+ * this leaves unlinked are returned, so a caller can say which ones and why.
+ *
+ * Pure: the caller supplies `hasTag`, so `apply` can promise a version about to
+ * be tagged without a git read, and the self-test can supply its own.
+ */
+export function tidyLinkBlock(text, hasTag) {
+  const versions = [...text.matchAll(/^## \[(\d+\.\d+\.\d+)\] - /gm)].map((m) => m[1]);
+  const firstLink = text.search(/^\[(?:Unreleased|\d+\.\d+\.\d+)\]: /m);
+  // A file with no block yet gets one appended, rather than a silent no-op.
+  const body = firstLink < 0 ? text : text.slice(0, firstLink);
+  const head = `${body.replace(/\n+$/, "")}\n\n`;
+  const tagged = versions.filter((version) => hasTag(version));
+  const unlinked = versions.filter((version) => !hasTag(version));
+  const lines = [];
+  if (tagged.length > 0) {
+    lines.push(`[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v${tagged[0]}...HEAD`);
+  }
+  // Newest first, each compared with the next tagged release below it. The
+  // oldest has nothing to compare against and gets no link rather than a 404.
+  for (let index = 0; index < tagged.length - 1; index += 1) {
+    lines.push(
+      `[${tagged[index]}]: https://github.com/MarulaHQ/marula-core/compare/v${tagged[index + 1]}...v${tagged[index]}`,
+    );
+  }
+  return { text: `${head}${lines.join("\n")}\n`, linked: tagged, unlinked };
+}
+
 /** The changelog text a release would produce. Pure: no write, so `apply` can
  * prepare every file and only then touch the tree. */
-function prepareChangelog(version, date, release, list) {
+function prepareChangelog(version, date, list, hasTag) {
   const section = assembleChangelog(version, date, list);
   let text = readFileSync(CHANGELOG, "utf8");
   const unreleased = /^## \[Unreleased\][\s\S]*?(?=^## \[)/m.exec(text);
   if (unreleased === null) fail("CHANGELOG.md has no [Unreleased] section to sit under");
   const at = unreleased.index + unreleased[0].length;
   text = `${text.slice(0, at)}${section}${text.slice(at)}`;
-  // The compare links at the bottom are the navigation; keep them current.
-  text = text.replace(
-    /^\[Unreleased\]: .*$/m,
-    `[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v${version}...HEAD`,
-  );
-  if (!text.includes(`[${version}]: `)) {
-    const line = `[${version}]: https://github.com/MarulaHQ/marula-core/compare/v${release}...v${version}\n`;
-    text = text.replace("[Unreleased]: ", `${line}[Unreleased]: `);
-  }
-  return { path: CHANGELOG, content: text };
+  // The compare links at the bottom are the navigation; rebuild them, because a
+  // hand-kept list drifts the moment a release lands between two others.
+  return { path: CHANGELOG, content: tidyLinkBlock(text, hasTag).text };
 }
 
 /**
@@ -324,6 +353,13 @@ function writeAtomically(path, content) {
 
 function git(args) {
   return execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim();
+}
+
+/** Whether `v<version>` exists as a tag in this clone. `git tag --list` exits 0
+ * for a miss and prints nothing, so an untagged version is an empty string
+ * rather than a throw that would abort a release mid-write. */
+function tagExists(version) {
+  return git(["tag", "--list", `v${version}`]) !== "";
 }
 
 /** Whether `base` can be handed to git as a revision argument rather than an
@@ -457,8 +493,12 @@ function cmdApply(flags) {
   // untouched; without this, a bad manifest would exit after the changelog was
   // already rewritten and before any fragment was consumed, and the next run
   // would read the bumped version and plan a release that never happened.
+  // The version being cut has no tag yet — this run is what creates it — so it
+  // earns its link here rather than waiting for a second pass.
+  const hasTag = (value) =>
+    value === result.version || value === result.current || tagExists(value);
   const writes = [
-    prepareChangelog(result.version, date, result.current, list),
+    prepareChangelog(result.version, date, list, hasTag),
     ...prepareVersionFiles(result.version),
   ];
   for (const write of writes) writeAtomically(write.path, write.content);
@@ -468,6 +508,30 @@ function cmdApply(flags) {
   console.log("  1. scripts/regen-openapi-pins.sh   (the API version is the crate version)");
   console.log("  2. node docs/site/scripts/generate-api-reference.mjs");
   console.log("  3. git tag -s v" + result.version + " -m v" + result.version);
+}
+
+/**
+ * Repair the compare-link block in place.
+ *
+ * `CONTRIBUTING.md` says the changelog is not edited by hand in a pull request,
+ * and `apply` is its only writer. A writer that rebuilds the block from the
+ * headings means the drift cannot happen in the first place; this command runs
+ * the same function over a file that already drifted, so the repair has the
+ * same provenance as the thing that should have prevented it.
+ */
+function cmdTidy() {
+  const text = readFileSync(CHANGELOG, "utf8");
+  const { text: next, linked, unlinked } = tidyLinkBlock(text, tagExists);
+  console.log(
+    `release-note: ${linked.length} tagged version(s) linked` +
+      (unlinked.length > 0 ? `; no tag, so no link: ${unlinked.join(", ")}` : ""),
+  );
+  if (next === text) {
+    console.log("release-note: the CHANGELOG link block is already clean");
+    return;
+  }
+  writeAtomically(CHANGELOG, next);
+  console.log("release-note: rewrote the CHANGELOG link block");
 }
 
 function cmdCheck(flags) {
@@ -654,7 +718,52 @@ function selfTest() {
   const composeAdvice = advisePaths(["deploy/docker-compose.yml"]);
   assert(composeAdvice.bump === "patch", "a compose edit alone suggests patch");
 
-  console.log("release-note: self-test passed (versions, fragments, paths, advice)");
+  const tidySource = [
+    "# Changelog",
+    "",
+    "## [Unreleased]",
+    "",
+    "## [0.4.0] - 2026-01-03",
+    "",
+    "## [0.3.0] - 2026-01-02",
+    "",
+    "## [0.2.0] - 2026-01-01",
+    "",
+    "## [0.1.0] - 2025-12-31",
+    "",
+    "[0.2.0]: https://example.invalid/compare/v0.1.0...v0.2.0",
+    "[0.4.0]: https://example.invalid/compare/v0.3.0...v0.4.0",
+    "",
+  ].join("\n");
+  const untagged = (value) => value !== "0.2.0";
+  const tidied = tidyLinkBlock(tidySource, untagged);
+  assert(
+    tidied.unlinked.join(",") === "0.2.0",
+    "an untagged heading is reported, so a caller can say why it has no link",
+  );
+  assert(
+    tidied.text.includes(
+      "[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.4.0...HEAD",
+    ),
+    "Unreleased compares against the newest tagged version",
+  );
+  assert(
+    tidied.text.indexOf("[0.4.0]: ") < tidied.text.indexOf("[0.3.0]: "),
+    "the block runs newest first, matching the headings above it",
+  );
+  assert(!tidied.text.includes("v0.2.0"), "an untagged version's compare link is dropped");
+  assert(
+    tidyLinkBlock(tidied.text, untagged).text === tidied.text,
+    "tidy is idempotent: a second run changes nothing",
+  );
+  assert(
+    !tidyLinkBlock(tidySource, () => true).text.includes("[0.1.0]: "),
+    "the oldest tag has nothing to compare against, so it gets no link",
+  );
+
+  console.log(
+    "release-note: self-test passed (versions, fragments, paths, advice, changelog links)",
+  );
 }
 
 // --- entry ------------------------------------------------------------------
@@ -680,6 +789,9 @@ if (invokedDirectly) {
         break;
       case "apply":
         cmdApply(flags);
+        break;
+      case "tidy":
+        cmdTidy();
         break;
       case "check":
         cmdCheck(flags);
