@@ -14,8 +14,18 @@
 # reference). These are Docker Hardened Images (dhi.io, Apache-2.0, free
 # for everyone as of 2025-12): minimal Debian-13-based, near-zero CVE
 # stand-ins for the official rust images. `-dev` = build stage WITH shell
-# and cargo. 1.95 matches the toolchain the workspace builds with.
-FROM dhi.io/rust:1.95-dev@sha256:f6e61d660495bd925b8e76288b0c5c50c2f70a0d981181eba12c1bca3dff14d3 AS build
+# and cargo.
+#
+# The version is the FLOOR the dependency graph demands, not the local
+# toolchain: wasmtime 51 pulls cranelift 0.138, whose crates declare
+# `rust-version = 1.97.0`, and `cargo build --locked` refuses to resolve
+# below it ("rustc 1.95.0 is not supported by the following packages").
+# CI compiles on `stable` (rust-toolchain.toml says so) and therefore never
+# saw this; the release tag did, and its Rust images did not build. `Rust
+# image — the pinned toolchain builds it` now builds this stage in the pull
+# request that moves any Cargo.toml or Cargo.lock, so the next bump fails
+# there instead of on a tag.
+FROM dhi.io/rust:1.97-dev@sha256:c57d83d0df7b598907c9b304067fa87773b317ae6b9615c59304f3f6349b07c9 AS build
 # No `ARG BIN` in this stage on purpose: the three shipped binaries are built
 # together below, so core-api, worker and marula-core-cli all resolve to the
 # SAME builder layer and `docker compose build` compiles the workspace once
