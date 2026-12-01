@@ -55,7 +55,21 @@ node scripts/release-note.mjs apply --date 2026-11-17
 
 `apply` folds the fragments into `CHANGELOG.md` under one new heading, deletes
 them, and bumps the version in `Cargo.toml` and the eight `package.json` files
-that carry it. It then prints what remains, because the API version is the
+that carry it. It also rebuilds the compare links at the foot of the changelog:
+newest first, `[Unreleased]` comparing against the newest tag, and a version
+left unlinked when it has no tag to compare against. `tidy` runs the same
+function over the file on its own, for a changelog that already drifted:
+
+```sh
+node scripts/release-note.mjs tidy     # repair the compare-link block
+```
+
+Both commands read the tags, so fetch them first (`git fetch origin --tags`). A version the
+file already links but this clone has no tag for is treated as a missing fetch, not as an
+untagged release: the command stops and names it rather than deleting a working link. Pass
+`--allow-missing-tags` only for a deliberate repair of versions that were never tagged.
+
+It then prints what remains, because the API version is the
 crate version and the pinned spec has to be rebuilt:
 
 1. `scripts/regen-openapi-pins.sh`

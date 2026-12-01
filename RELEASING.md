@@ -34,9 +34,11 @@ printf 'releases@getmarula.com %s\n' "$(cat ~/.ssh/marula-release-2026.pub)" \
 ssh-keygen -l -f ~/.ssh/marula-release-2026.pub    # the fingerprint to publish
 ```
 
-`release-keys/allowed_signers` ships with no key line, and the signing job in
+`release-keys/allowed_signers` started with no key line, and the signing job in
 `.github/workflows/release-installer.yml` refuses to publish until one is added. That is the
-intended state: a release nobody can verify is not a release.
+intended state: a release nobody can verify is not a release. The file now carries the key
+generated on 2026-10-28, so this section is the record of how it got there, not a step to
+repeat.
 
 The same public line is what a clean clone uses to verify a tag, which is why it is committed
 rather than only published on the release page.
@@ -68,7 +70,9 @@ repository. A signature proves which key signed, not who held it.
 
 1. **Land everything.** `main` green, no open release blockers.
 2. **Changelog.** Move `[Unreleased]` bullets under the new version and date. Bullets
-   say what changed for the user, never which wave or lane did it.
+   say what changed for the user, never which wave or lane did it. Fetch the tags first
+   (`git fetch origin --tags`): `apply` and `tidy` rebuild the compare links from them, and
+   both refuse to rewrite a link the file already carries when this clone has no tag for it.
 3. **Version bump.** `Cargo.toml`, `package.json` and any other manifest that carries
    the version, in one commit: `chore(release): vX.Y.Z`.
 4. **Tag, signed, from the project identity.**
@@ -105,3 +109,27 @@ repository. A signature proves which key signed, not who held it.
 
 A rewrite (identity change, file exclusion) changes every commit SHA and invalidates any
 tag created earlier. If a rewrite is planned, tag afterwards.
+
+## What the older tags carry
+
+Published tags are immutable here, so this is the record of what was already
+done and what cannot be undone. Read it before treating an old tag as a
+counter-example.
+
+- **`v0.3.4`–`v0.4.0` are annotated but unsigned.** They predate the signing
+  rule above. From `v0.5.0` onward every tag verifies against
+  `release-keys/allowed_signers`.
+- **`v0.5.0` and `v0.6.0` have no release page.** Their `release-installer` runs
+  failed in the offline-bundle jobs, so no files were attached, and the `attach`
+  job creates the page only when it has files to put on it. `v0.6.0` published
+  three of its four images; `v0.5.0` published none.
+- **`v0.1.0`–`v0.3.1` were never tagged.** Their changelog sections stay for the
+  record and carry no link, because a compare URL naming an untagged version is
+  a 404. `node scripts/release-note.mjs tidy` enforces that rule.
+- **`v0.7.0` is tagged and unpublished.** Its builder image pinned Rust below the
+  floor the dependency graph needs, so the tag produced no artifacts; 0.7.1
+  shipped the same content and is the first release whose image a pull request
+  builds before the tag exists.
+
+The desktop shell has no `desktop-v*` tag yet. `release-desktop.yml` takes one
+when the first desktop release is cut.
