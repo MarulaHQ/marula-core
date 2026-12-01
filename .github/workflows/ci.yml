@@ -366,9 +366,12 @@ jobs:
       # sccache on R2, not the Actions cache. The Actions backend shares the
       # 10 GB per-repository budget with rust-cache and would evict the
       # target-dir entry it exists to complement; R2 has no such ceiling and no
-      # egress charge. sccache objects are immutable and never rewritten, so the
-      # bucket's lifecycle rule is the only GC — sccache evicts nothing on a
-      # remote backend.
+      # egress charge. sccache objects are immutable and never rewritten, and
+      # it never marks one superseded, so the bucket's lifecycle rules are the
+      # only GC — sccache evicts nothing on a remote backend. The rules are
+      # prefix-scoped (PR previews 7 days, tag releases 30, test cache 14),
+      # applied and checked by scripts/r2-sccache-lifecycle.sh; docs/ci-cache.md
+      # has the numbers.
       #
       # The wrapper is guarded on a secret rather than set unconditionally: fork
       # pull requests (and Dependabot) never receive repository secrets, and
