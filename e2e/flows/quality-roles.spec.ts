@@ -17,7 +17,8 @@ import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { API_URL, WEB_URL, apiLogin } from "../helpers/api";
-import { TOKENS_KEY, loginContext, seedAuth } from "../helpers/harness";
+import { loginContext, seedAuth } from "../helpers/harness";
+import { suppressAutoTours } from "../helpers/tours";
 import { evidenceDir } from "../helpers/evidence";
 import { SURFACES } from "../quality/surface-inventory";
 import {
@@ -99,14 +100,9 @@ for (const actor of ROLE_ACTORS) {
       const page = await ctx.newPage();
       const tokens = await loginContext(ctx, emailFor(actor));
       await seedAuth(page, tokens, "light", null);
-      // The sweep's own baseline already covers onboarding tours; the role
-      // matrix is not a tour test.
-      await ctx.request
-        .put(`${API_URL}/api/v1/settings/user`, {
-          data: { key: "tours.disabled", value: true },
-          headers: { authorization: `Bearer ${tokens.access_token}` },
-        })
-        .catch(() => {});
+      // The role matrix is not a tour test. Suppress tours per context, not on
+      // the shared account: four workers would race on that row.
+      await suppressAutoTours(page);
 
       const findings: Finding[] = [];
       const outcomes: RouteOutcome[] = [];
