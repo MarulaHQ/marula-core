@@ -10,8 +10,10 @@
 //!
 //! 2. **Matrix coverage.** Every `Module` variant must be exercised by at least
 //!    one matrix row, and every row's path must exist in the pinned OpenAPI
-//!    document. A new endpoint that no row touches still needs a row before the
-//!    suite will let it merge.
+//!    document. This does NOT claim per-endpoint completeness: a new endpoint
+//!    inside an already-covered module passes these checks, and the handler
+//!    ratchet is what catches it. A reverse endpoint-to-matrix ratchet would
+//!    need its own exclusion ledger; that is not this suite.
 //!
 //! This is a heuristic ratchet, not a proof. Its value is that forgetting a
 //! permission check on a new handler turns the build red, which is the failure
@@ -36,6 +38,178 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// If a raw string starts at `i` (`r"…"`, `r#"…"#`, `br#"…"#`), return the
+/// index just past its closing delimiter.
+fn raw_string_end(bytes: &[u8], i: usize) -> Option<usize> {
+    if i > 0 {
+        let prev = bytes[i - 1];
+        if prev.is_ascii_alphanumeric() || prev == b'_' {
+            return None;
+        }
+    }
+    let mut j = i;
+    if bytes.get(j) == Some(&b'b') && bytes.get(j + 1) == Some(&b'r') {
+        j += 2;
+    } else if bytes.get(j) == Some(&b'r') {
+        j += 1;
+    } else {
+        return None;
+    }
+    let mut hashes = 0;
+    while bytes.get(j) == Some(&b'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'"') {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            let mut k = j + 1;
+            let mut seen = 0;
+            while seen < hashes && bytes.get(k) == Some(&b'#') {
+                seen += 1;
+                k += 1;
+            }
+            if seen == hashes {
+                return Some(k);
+            }
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
+/// If a character literal starts at `i` (a `'`), return the index just past
+/// its closing quote. A lifetime (`'a`, `'static`) is not a literal and returns
+/// `None`, so the scan can tell `'"'` from a borrow.
+fn char_literal_end(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes.get(i) != Some(&b'\'') {
+        return None;
+    }
+    let mut j = i + 1;
+    match bytes.get(j)? {
+        b'\\' => {
+            j += 1;
+            match bytes.get(j)? {
+                b'u' if bytes.get(j + 1) == Some(&b'{') => {
+                    j += 2;
+                    while j < bytes.len() && bytes[j] != b'}' {
+                        j += 1;
+                    }
+                    if bytes.get(j) != Some(&b'}') {
+                        return None;
+                    }
+                    j += 1;
+                }
+                b'x' => j += 3,
+                _ => j += 1,
+            }
+        }
+        b'\'' | b'\n' => return None,
+        _ => j += 1,
+    }
+    if bytes.get(j) == Some(&b'\'') {
+        Some(j + 1)
+    } else {
+        None
+    }
+}
+
+/// `src` with comments and string/char literals blanked, so a marker inside
+/// prose or a test string is not mistaken for a call.
+fn code_only(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut line_comment = false;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if line_comment {
+            if c == b'\n' {
+                line_comment = false;
+                out.push(c);
+            } else {
+                out.push(b' ');
+            }
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth += 1;
+                out.extend_from_slice(b"  ");
+                i += 2;
+                continue;
+            }
+            if c == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                block_depth -= 1;
+                out.extend_from_slice(b"  ");
+                i += 2;
+                continue;
+            }
+            out.push(if c == b'\n' { b'\n' } else { b' ' });
+            i += 1;
+            continue;
+        }
+        if let Some(end) = raw_string_end(bytes, i) {
+            for _ in i..end {
+                out.push(b' ');
+            }
+            i = end;
+            continue;
+        }
+        match c {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                line_comment = true;
+                out.extend_from_slice(b"  ");
+                i += 2;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                block_depth = 1;
+                out.extend_from_slice(b"  ");
+                i += 2;
+            }
+            b'\'' => {
+                if let Some(end) = char_literal_end(bytes, i) {
+                    for _ in i..end {
+                        out.push(b' ');
+                    }
+                    i = end;
+                } else {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+            b'"' => {
+                out.push(b' ');
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        out.extend_from_slice(b"  ");
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        out.push(b' ');
+                        i += 1;
+                        break;
+                    }
+                    out.push(b' ');
+                    i += 1;
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Index of the closing brace for the block that starts at `start` (a `{`),
 /// skipping string, char and comment contents so a brace in a message does not
 /// end the function early.
@@ -44,7 +218,7 @@ fn block_end(src: &str, start: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = start;
     let mut line_comment = false;
-    let mut block_comment = false;
+    let mut block_depth = 0usize;
     while i < bytes.len() {
         let c = bytes[i];
         if line_comment {
@@ -54,13 +228,22 @@ fn block_end(src: &str, start: usize) -> Option<usize> {
             i += 1;
             continue;
         }
-        if block_comment {
+        if block_depth > 0 {
+            if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_depth += 1;
+                i += 2;
+                continue;
+            }
             if c == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                block_comment = false;
+                block_depth -= 1;
                 i += 2;
                 continue;
             }
             i += 1;
+            continue;
+        }
+        if let Some(end) = raw_string_end(bytes, i) {
+            i = end;
             continue;
         }
         match c {
@@ -69,7 +252,7 @@ fn block_end(src: &str, start: usize) -> Option<usize> {
                 i += 2;
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                block_comment = true;
+                block_depth = 1;
                 i += 2;
             }
             b'"' => {
@@ -87,19 +270,9 @@ fn block_end(src: &str, start: usize) -> Option<usize> {
                 i += 1;
             }
             b'\'' => {
-                // A char literal, or a lifetime. Only skip when it closes on
-                // the next few bytes; a lifetime is harmless either way.
-                let mut j = i + 1;
-                if j < bytes.len() && bytes[j] == b'\\' {
-                    j += 2;
-                } else {
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b'\'') {
-                    i = j + 1;
-                } else {
-                    i += 1;
-                }
+                // A character literal is a value; a lifetime is not. The helper
+                // tells them apart so `'"'` cannot start a string.
+                i = char_literal_end(bytes, i).unwrap_or(i + 1);
             }
             b'{' => {
                 depth += 1;
@@ -118,32 +291,81 @@ fn block_end(src: &str, start: usize) -> Option<usize> {
     None
 }
 
-/// `(name, body)` for every `async fn` in the file.
-fn async_fns(src: &str) -> Vec<(&str, &str)> {
+/// `(name, body)` for every `async fn` in the file, scanned over the filtered
+/// source so a literal that looks like a declaration cannot hide the handlers
+/// after it. The filter preserves byte positions, so the spans still address
+/// the original text.
+fn async_fns(src: &str) -> Vec<(String, String)> {
+    let code = code_only(src);
     let mut out = Vec::new();
     let mut search = 0;
-    while let Some(found) = src[search..].find("async fn ") {
+    while let Some(found) = code[search..].find("async fn ") {
         let start = search + found + "async fn ".len();
-        let rest = &src[start..];
+        let rest = &code[start..];
         let name_end = rest
             .find(|c: char| !(c.is_alphanumeric() || c == '_'))
             .unwrap_or(rest.len());
-        let name = &rest[..name_end];
-        let Some(brace) = src[start..].find('{') else {
+        let name = rest[..name_end].to_string();
+        let Some(brace) = code[start..].find('{') else {
             break;
         };
         let brace = start + brace;
-        let Some(end) = block_end(src, brace) else {
+        let Some(end) = block_end(&code, brace) else {
             break;
         };
-        out.push((name, &src[brace..=end]));
+        out.push((name, code[brace..=end].to_string()));
         search = end + 1;
     }
     out
 }
 
+/// True when `code` contains `marker` as a complete identifier in a form that
+/// actually reads or checks permissions. A call marker must be followed by
+/// `(`, so a local named `is_admin` is not a check. `permissions` is a field
+/// read and must be preceded by `.`. A marker ending in `_` is a prefix
+/// (`require_` covers `require_ticket_visible` and friends); the identifier it
+/// starts must still be called.
+fn contains_marker(code: &str, marker: &str) -> bool {
+    let bytes = code.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let prefix = marker.ends_with('_');
+    let mut from = 0;
+    while let Some(found) = code[from..].find(marker) {
+        let at = from + found;
+        let end = at + marker.len();
+        let before_ok = at == 0 || !ident(bytes[at - 1]);
+        let mut after = end;
+        if prefix {
+            while after < bytes.len() && ident(bytes[after]) {
+                after += 1;
+            }
+        }
+        while after < bytes.len() && (bytes[after] == b' ' || bytes[after] == b'\n') {
+            after += 1;
+        }
+        let called = bytes.get(after) == Some(&b'(');
+        let after_ident = bytes.get(end).is_some_and(|b| ident(*b));
+        let matches = if marker == "permissions" {
+            // A direct permissions read: `principal.permissions`, but not a
+            // field that merely starts with the word.
+            before_ok && at > 0 && bytes[at - 1] == b'.' && !after_ident
+        } else {
+            before_ok && called
+        };
+        if matches {
+            return true;
+        }
+        from = end;
+        if from >= code.len() {
+            break;
+        }
+    }
+    false
+}
+
 /// The permission calls the scanner recognizes. A handler may use any of them.
 fn has_permission_call(body: &str) -> bool {
+    let code = code_only(body);
     const MARKERS: [&str; 13] = [
         "require_permission",
         "require_manager",
@@ -159,7 +381,7 @@ fn has_permission_call(body: &str) -> bool {
         "is_admin",
         "is_manager",
     ];
-    MARKERS.iter().any(|marker| body.contains(marker))
+    MARKERS.iter().any(|marker| contains_marker(&code, marker))
 }
 
 fn unguarded_handlers() -> BTreeSet<String> {
@@ -175,7 +397,7 @@ fn unguarded_handlers() -> BTreeSet<String> {
             .trim_start_matches('/')
             .to_string();
         for (name, body) in async_fns(&src) {
-            if body.contains("authed::<") && !has_permission_call(body) {
+            if body.contains("authed::<") && !has_permission_call(&body) {
                 found.insert(format!("{relative}:{name}"));
             }
         }
@@ -247,18 +469,14 @@ fn every_module_variant_is_exercised() {
 
 #[test]
 fn every_matrix_path_exists_in_the_pinned_openapi() {
-    let document: serde_json::Value = serde_json::from_str(OPENAPI).expect("openapi fixture parses");
+    let document: serde_json::Value =
+        serde_json::from_str(OPENAPI).expect("openapi fixture parses");
     let paths = document["paths"]
         .as_object()
         .expect("openapi has a paths object");
     let mut missing = Vec::new();
     for row in matrix().rows {
-        let normalized = row
-            .path
-            .split('?')
-            .next()
-            .unwrap_or(&row.path)
-            .to_string();
+        let normalized = row.path.split('?').next().unwrap_or(&row.path).to_string();
         // A placeholder row names a seeded record; the document names the
         // template. Both canonicalize to the same documented path.
         let normalized = normalize_placeholders(&normalized);
@@ -302,4 +520,66 @@ fn normalize_placeholders(path: &str) -> String {
 /// parameter name (`id`), which is what the OpenAPI template uses.
 fn documented_param(_placeholder: &str) -> &'static str {
     "id"
+}
+
+#[test]
+fn a_raw_string_does_not_end_the_function_scan() {
+    let source = r##"
+pub async fn handler() {
+    let note = r#"a } b"#;
+    let _ = authed::<AuthedUser>(&extensions)?;
+}
+"##;
+    let functions = async_fns(source);
+    assert_eq!(functions.len(), 1);
+    assert!(functions[0].1.contains("authed::<"), "{}", functions[0].1);
+}
+
+#[test]
+fn a_comment_does_not_count_as_a_permission_call() {
+    assert!(!has_permission_call("let x = 1; // require_permission\n"));
+    assert!(!has_permission_call("/* require_permission */ let x = 1;"));
+    assert!(has_permission_call(
+        "require_permission(&principal, required)?;"
+    ));
+}
+
+#[test]
+fn an_identifier_that_contains_a_marker_is_not_a_permission_check() {
+    assert!(!has_permission_call("let _is_admin = false;"));
+    assert!(!has_permission_call("let is_admin = false;"));
+    assert!(!has_permission_call("let permissions = Vec::new();"));
+    assert!(!has_permission_call("if settings.permissions_enabled {}"));
+    assert!(!has_permission_call("fn not_require_permission() {}"));
+    assert!(has_permission_call("if principal.is_admin() {"));
+    assert!(has_permission_call("let p = principal.permissions;"));
+    assert!(has_permission_call(
+        "require_permission(&principal, required)?;"
+    ));
+}
+
+#[test]
+fn nested_block_comments_hide_markers_and_braces() {
+    assert!(!has_permission_call(
+        "/* outer /* inner */ require_permission */"
+    ));
+    let source = "async fn handler() {\n    /* outer /* inner */ } */\n    let x = 1;\n}\n";
+    let functions = async_fns(source);
+    assert_eq!(functions.len(), 1);
+    assert!(functions[0].1.contains("let x = 1;"), "{}", functions[0].1);
+}
+
+#[test]
+fn a_char_literal_does_not_hide_the_permission_call() {
+    assert!(has_permission_call(
+        "let quote = '\"'; require_permission(&principal, required)?;"
+    ));
+}
+
+#[test]
+fn a_literal_that_looks_like_a_handler_does_not_hide_the_real_one() {
+    let source = "const EXAMPLE: &str = \"async fn example() {\";\nasync fn handler() {\n    let _ = authed::<AuthedUser>(&extensions)?;\n}\n";
+    let functions = async_fns(source);
+    assert_eq!(functions.len(), 1);
+    assert_eq!(functions[0].0, "handler");
 }

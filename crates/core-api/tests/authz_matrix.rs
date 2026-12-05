@@ -106,7 +106,11 @@ async fn invite(app: &axum::Router, owner: &str, email: &str, role: &str) -> Str
         Some(json!({ "token": token, "password": PASSWORD, "timezone": "UTC" })),
     )
     .await;
-    assert_eq!(accept.status(), 200, "accept invite for {role} must succeed");
+    assert_eq!(
+        accept.status(),
+        200,
+        "accept invite for {role} must succeed"
+    );
     body_json(accept).await["access_token"]
         .as_str()
         .expect("access token")
@@ -236,7 +240,9 @@ fn substitute(value: &Value, vars: &HashMap<&str, String>) -> Value {
             out = out.replace("{uuid}", &Uuid::now_v7().to_string());
             Value::String(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(|item| substitute(item, vars)).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| substitute(item, vars)).collect())
+        }
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(key, item)| (key.clone(), substitute(item, vars)))
@@ -251,7 +257,9 @@ fn collection_len(value: &Value) -> usize {
         return items.len();
     }
     if let Some(map) = value.as_object() {
-        for key in ["items", "rows", "data", "clients", "tickets", "projects", "invoices"] {
+        for key in [
+            "items", "rows", "data", "clients", "tickets", "projects", "invoices",
+        ] {
             if let Some(items) = map.get(key).and_then(Value::as_array) {
                 return items.len();
             }
@@ -261,14 +269,7 @@ fn collection_len(value: &Value) -> usize {
 }
 
 async fn witness_count(app: &axum::Router, witness: &Witness, bearer: Option<&str>) -> usize {
-    let response = send(
-        app,
-        method_of(&witness.method),
-        &witness.path,
-        bearer,
-        None,
-    )
-    .await;
+    let response = send(app, method_of(&witness.method), &witness.path, bearer, None).await;
     assert_eq!(response.status(), 200, "witness read must succeed");
     collection_len(&body_json(response).await)
 }
@@ -290,7 +291,10 @@ async fn authorization_matrix() {
         .to_string();
     let org_a = org_id(&app, &owner_a).await;
     let org_b = org_id(&app, &owner_b).await;
-    assert_ne!(org_a, org_b, "the two registrations must be distinct tenants");
+    assert_ne!(
+        org_a, org_b,
+        "the two registrations must be distinct tenants"
+    );
 
     let tenant_a = seed_tenant(&app, &owner_a, "A").await;
     let tenant_b = seed_tenant(&app, &owner_b, "B").await;
