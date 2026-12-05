@@ -288,8 +288,9 @@ async fn authorization_matrix() {
         .as_str()
         .expect("owner B token")
         .to_string();
-    let _org_a = org_id(&app, &owner_a).await;
-    let _org_b = org_id(&app, &owner_b).await;
+    let org_a = org_id(&app, &owner_a).await;
+    let org_b = org_id(&app, &owner_b).await;
+    assert_ne!(org_a, org_b, "the two registrations must be distinct tenants");
 
     let tenant_a = seed_tenant(&app, &owner_a, "A").await;
     let tenant_b = seed_tenant(&app, &owner_b, "B").await;

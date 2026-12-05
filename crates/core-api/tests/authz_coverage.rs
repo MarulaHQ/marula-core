@@ -144,7 +144,7 @@ fn async_fns(src: &str) -> Vec<(&str, &str)> {
 
 /// The permission calls the scanner recognizes. A handler may use any of them.
 fn has_permission_call(body: &str) -> bool {
-    const MARKERS: [&str; 10] = [
+    const MARKERS: [&str; 13] = [
         "require_permission",
         "require_manager",
         "require_audit_read",
@@ -155,6 +155,9 @@ fn has_permission_call(body: &str) -> bool {
         "require_",
         "has_permission",
         "deny_unless",
+        "is_owner_or_admin",
+        "is_admin",
+        "is_manager",
     ];
     MARKERS.iter().any(|marker| body.contains(marker))
 }
@@ -297,14 +300,6 @@ fn normalize_placeholders(path: &str) -> String {
 
 /// Seeded placeholders (`own_client`, `foreign_ticket`) map to the documented
 /// parameter name (`id`), which is what the OpenAPI template uses.
-fn documented_param(placeholder: &str) -> &'static str {
-    if placeholder.contains("ticket") {
-        "id"
-    } else if placeholder.contains("project") {
-        "id"
-    } else if placeholder.contains("client") {
-        "id"
-    } else {
-        "id"
-    }
+fn documented_param(_placeholder: &str) -> &'static str {
+    "id"
 }

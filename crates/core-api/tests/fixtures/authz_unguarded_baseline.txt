@@ -34,14 +34,9 @@ chat_runner.rs:post_turn
 entitlements.rs:adopt_entitlement
 entitlements.rs:get_entitlement
 events.rs:stream
-export.rs:archive
-export.rs:create
-export.rs:download_link
-export.rs:list
 integrations.rs:index
 labels.rs:get_one
 labels.rs:list
-manifest.rs:get
 notifications.rs:list
 notifications.rs:mark_all_read
 notifications.rs:mark_read
@@ -71,7 +66,6 @@ project_delivery/templates.rs:create_from_template
 projects/templates.rs:instantiate
 purchasing.rs:create_order_link
 search.rs:pins_delete
-self_host.rs:get
 settings.rs:org_profile_get
 settings.rs:org_values_get
 settings.rs:user_email_envelope_get
