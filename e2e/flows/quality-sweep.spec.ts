@@ -17,8 +17,9 @@
 import { test, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { API_URL, WEB_URL } from "../helpers/api";
+import { WEB_URL } from "../helpers/api";
 import { THEME_KEY, loginContext, seedAuth } from "../helpers/harness";
+import { suppressAutoTours } from "../helpers/tours";
 import { analyzePage } from "../helpers/axe";
 import { evidenceDir } from "../helpers/evidence";
 import { SURFACES, type Surface } from "../quality/surface-inventory";
@@ -63,13 +64,10 @@ async function openSurface(
     const tokens = await loginContext(ctx);
     await seedAuth(page, tokens, theme, null);
     // Tours are per-user state on the server; the demo stack arms them on the
-    // first visit. The sweep is not testing tours.
-    await ctx.request
-      .put(`${API_URL}/api/v1/settings/user`, {
-        data: { key: "tours.disabled", value: true },
-        headers: { authorization: `Bearer ${tokens.access_token}` },
-      })
-      .catch(() => {});
+    // first visit. Suppress them per context instead of writing the shared
+    // user's tours.disabled switch: four workers would race on that one row,
+    // and a per-cell restore could re-arm tours under a peer mid-sweep.
+    await suppressAutoTours(page);
   } else {
     await page.addInitScript(
       ([key, value]) => window.localStorage.setItem(key, value),

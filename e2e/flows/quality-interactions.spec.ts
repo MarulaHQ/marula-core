@@ -15,8 +15,9 @@
 import { test, expect } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { API_URL, WEB_URL } from "../helpers/api";
+import { WEB_URL } from "../helpers/api";
 import { loginContext, seedAuth } from "../helpers/harness";
+import { suppressAutoTours } from "../helpers/tours";
 import { evidenceDir } from "../helpers/evidence";
 import { CRITICAL_SURFACES } from "../quality/surface-inventory";
 import { enumerateControls, sweepInteractions } from "../quality/interactions";
@@ -50,12 +51,9 @@ test.describe("@interactions dead-control sweep", () => {
         const page = await ctx.newPage();
         const tokens = await loginContext(ctx);
         await seedAuth(page, tokens, "light", null);
-        await ctx.request
-          .put(`${API_URL}/api/v1/settings/user`, {
-            data: { key: "tours.disabled", value: true },
-            headers: { authorization: `Bearer ${tokens.access_token}` },
-          })
-          .catch(() => {});
+        // Suppress tours in this context only; the shared demo account's
+        // tours.disabled switch is not this sweep's state to change.
+        await suppressAutoTours(page);
 
         await page.goto(surface.path, { waitUntil: "domcontentloaded", timeout: 30_000 });
         await page.locator("main, [role=main]").first().waitFor({ timeout: 8_000 }).catch(() => {});
