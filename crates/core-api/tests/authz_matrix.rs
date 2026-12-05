@@ -326,6 +326,8 @@ async fn authorization_matrix() {
         ("foreign_client", tenant_b.client.to_string()),
         ("foreign_project", tenant_b.project.to_string()),
         ("foreign_ticket", tenant_b.ticket.to_string()),
+        // The report surface is one route with a kind segment.
+        ("kind", "client_margin".to_string()),
     ]);
 
     let matrix: MatrixFile =

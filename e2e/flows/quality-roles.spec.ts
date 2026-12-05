@@ -34,6 +34,19 @@ const DEMO_PASSWORD = "demo-password-123";
 const ROUTES = SURFACES.filter(
   (surface) => !surface.dynamic && surface.auth === "staff" && !ROLE_SWEEP_SKIP.has(surface.path),
 );
+/** The shipped rail is role-blind (rail-model.ts): every actor sees these. */
+const EXPECTED_RAIL = [
+  "/today",
+  "/tickets",
+  "/clients",
+  "/assets",
+  "/stock",
+  "/purchasing",
+  "/automations",
+  "/kb",
+  "/reports",
+  "/settings",
+];
 
 /** Scratch accounts are unique to this run: an interrupted setup cannot leave a
  *  pending invitation that a later run mistakes for a usable account. */
@@ -113,18 +126,26 @@ async function firstInvoiceNumber(accessToken: string): Promise<string | null> {
   return Array.isArray(rows) ? (rows[0]?.number ?? null) : null;
 }
 
-/** Bill everything unbilled in the last 90 days and return the first issued
- *  number, or null when the run produced no invoice. */
+/** Bill one client's unbilled work in the last 90 days and return the first
+ *  issued number, or null when there is nothing billable. Scoping to the first
+ *  candidate's client keeps the run from sweeping the whole org. */
 async function createInvoiceRun(accessToken: string): Promise<string | null> {
+  const headers = { authorization: `Bearer ${accessToken}` };
+  const candidates = await fetch(`${API_URL}/api/v1/invoice-candidates`, { headers });
+  if (!candidates.ok) return null;
+  const rows = (await candidates.json()) as Array<{ client_id?: string }>;
+  const clientId = rows[0]?.client_id;
+  if (clientId === undefined) return null;
   const to = new Date();
   const from = new Date(to.getTime() - 90 * 24 * 60 * 60 * 1000);
   const iso = (date: Date) => date.toISOString().slice(0, 10);
   const response = await fetch(`${API_URL}/api/v1/billing/invoice-runs`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${accessToken}` },
+    headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify({
       from: iso(from),
       to: iso(to),
+      client_id: clientId,
       due_in_days: 30,
       idempotency_key: crypto.randomUUID(),
     }),
@@ -161,35 +182,61 @@ interface RouteOutcome {
   consoleErrors: string[];
 }
 
+/** Readiness: the shell renders before the page's own data, so "main has
+ *  text" is true while a permission refusal or a table is still on the wire.
+ *  Record every fetch and only sample after the last one answers and a quiet
+ *  gap follows. `fetch` resolves at headers, so a stream clears the wait. */
+async function trackNetwork(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    type Net = { last: number; pending: Map<number, number> };
+    const net: Net = { last: Date.now(), pending: new Map() };
+    (window as unknown as { __qualityNet?: Net }).__qualityNet = net;
+    const call = window.fetch;
+    let next = 0;
+    window.fetch = (...args: Parameters<typeof fetch>) => {
+      const id = (next += 1);
+      net.last = Date.now();
+      net.pending.set(id, Date.now());
+      const pending = call(...args);
+      const stamp = () => {
+        net.pending.delete(id);
+        net.last = Date.now();
+      };
+      void pending.then(stamp, stamp);
+      return pending;
+    };
+  });
+}
+
+/** True when the route has no request in flight and 400 ms have passed since
+ *  the last one. Passed as `denialSource`/`invoice` through evaluate args. */
+const READY = ({ denialSource, invoice }: { denialSource: string | null; invoice: boolean }) => {
+  const net = (
+    window as unknown as { __qualityNet?: { last: number; pending: Map<number, number> } }
+  ).__qualityNet;
+  if (net !== undefined) {
+    if (net.pending.size > 0) return false;
+    if (Date.now() - net.last < 400) return false;
+  }
+  const main = document.querySelector("main, [role=main]");
+  const text = main?.textContent ?? "";
+  if (denialSource !== null) {
+    return (
+      main?.querySelector("[data-testid=settings-not-available]") !== null ||
+      new RegExp(denialSource, "i").test(text)
+    );
+  }
+  if (invoice) return /INV-\d+/i.test(text);
+  return text.trim().length >= 40;
+};
+
 for (const actor of ROLE_ACTORS) {
   test(`${actor.id} — ${actor.label}`, async ({ browser }) => {
     test.setTimeout(240_000);
     const ctx = await browser.newContext({ baseURL: WEB_URL, viewport: { width: 1440, height: 900 } });
     try {
       const page = await ctx.newPage();
-      // Readiness: the shell renders before the page's own data, so "main has
-      // text" is true while a permission refusal or a table is still on the
-      // wire. Record the last API activity and only sample after a quiet gap —
-      // a late refusal then cannot be mistaken for the page.
-      await page.addInitScript(() => {
-        type Net = { last: number; pending: Map<number, number> };
-        const net: Net = { last: Date.now(), pending: new Map() };
-        (window as unknown as { __qualityNet?: Net }).__qualityNet = net;
-        const call = window.fetch;
-        let next = 0;
-        window.fetch = (...args: Parameters<typeof fetch>) => {
-          const id = (next += 1);
-          net.last = Date.now();
-          net.pending.set(id, Date.now());
-          const pending = call(...args);
-          const stamp = () => {
-            net.pending.delete(id);
-            net.last = Date.now();
-          };
-          void pending.then(stamp, stamp);
-          return pending;
-        };
-      });
+      await trackNetwork(page);
       const email = emailFor(actor);
       const tokens = await loginContext(ctx, email);
       // ~94 hard loads per actor would rotate the refresh cookie once per
@@ -229,34 +276,27 @@ for (const actor of ROLE_ACTORS) {
         // A refusal arrives after the shell, the invoice table after its
         // fetch, and a cold data route can take seconds behind four workers.
         // The bound is generous because a timeout is reported, not retried.
-        await page
+        const settled = await page
           .waitForFunction(
-            ({ denialSource, invoice }) => {
-              const net = (
-                window as unknown as { __qualityNet?: { last: number; pending: Map<number, number> } }
-              ).__qualityNet;
-              if (net !== undefined) {
-                // `fetch` resolves at response headers, so a stream clears the
-                // map without waiting for its body; a slow request keeps it
-                // here until it answers.
-                if (net.pending.size > 0) return false;
-                if (Date.now() - net.last < 400) return false;
-              }
-              const main = document.querySelector("main, [role=main]");
-              const text = main?.textContent ?? "";
-              if (denialSource !== null) {
-                return (
-                  main?.querySelector("[data-testid=settings-not-available]") !== null ||
-                  new RegExp(denialSource, "i").test(text)
-                );
-              }
-              if (invoice) return /INV-\d+/i.test(text);
-              return text.trim().length >= 40;
-            },
+            READY,
             { denialSource: expectedDenial ? DENIAL_PATTERN.source : null, invoice: ownerBilling },
             { timeout: 15_000, polling: 100 },
           )
-          .catch(() => {});
+          .then(() => true)
+          .catch(() => false);
+        if (!settled) {
+          const pending = await page
+            .evaluate(() => (window as unknown as { __qualityNet?: { pending: Map<number, number> } }).__qualityNet?.pending.size ?? 0)
+            .catch(() => 0);
+          if (pending > 0) {
+            findings.push({
+              check: "role-slow-load",
+              severity: "error",
+              selector: route.path,
+              message: `${actor.id} ${route.path} still had ${pending} request(s) in flight after 15 s`,
+            });
+          }
+        }
 
         page.off("console", onConsole as never);
         page.off("pageerror", onPageError);
@@ -306,6 +346,21 @@ for (const actor of ROLE_ACTORS) {
         }
       }
 
+      const rail = await page
+        .$$eval('a[data-testid^="rail-"]', (links) =>
+          links.map((link) => new URL((link as HTMLAnchorElement).href).pathname).sort(),
+        )
+        .catch(() => [] as string[]);
+      const expectedRail = [...EXPECTED_RAIL].sort();
+      if (rail.join(",") !== expectedRail.join(",")) {
+        findings.push({
+          check: "role-rail-drift",
+          severity: "error",
+          selector: "nav",
+          message: `${actor.id} rail is ${rail.join(", ")}`,
+        });
+      }
+
       // The stack's deterministic seed carries invoices; if it ever stops, one
       // actor says so instead of eight. There is no API that creates an invoice
       // directly (the run is the only door), so the seed is the fixture.
@@ -314,8 +369,11 @@ for (const actor of ROLE_ACTORS) {
       } else if (invoiceNumber !== null) {
         if (actor.id === "owner" && !billingText?.includes(invoiceNumber)) {
           findings.push({ check: "role-fixture-missing", severity: "error", selector: "/billing", message: `owner billing does not show ${invoiceNumber}` });
-        } else if (actor.id === "technician" && billingText?.includes(invoiceNumber)) {
-          findings.push({ check: "role-data-leak", severity: "error", selector: "/billing", message: `technician billing shows ${invoiceNumber}` });
+        } else if (actor.id === "technician") {
+          const leaked = billingText?.match(/INV-\d+/gi) ?? [];
+          if (leaked.length > 0) {
+            findings.push({ check: "role-data-leak", severity: "error", selector: "/billing", message: `technician billing shows ${leaked.join(", ")}` });
+          }
         }
       }
 
@@ -366,6 +424,7 @@ test("portal contact — every static portal route", async ({ browser }) => {
     await pinRefresh(ctx, "/api/v1/portal/refresh", tokens, () => portalLogin(ctx));
 
     const page = await ctx.newPage();
+    await trackNetwork(page);
     const pageErrors: string[] = [];
     page.on("response", (res) => {
       if (res.status() >= 500) pageErrors.push(`${res.status()} ${new URL(res.url()).pathname}`);
@@ -381,13 +440,16 @@ test("portal contact — every static portal route", async ({ browser }) => {
         .goto(route.path, { waitUntil: "domcontentloaded", timeout: 30_000 })
         .catch(() => null);
       await page.locator("main, [role=main]").first().waitFor({ timeout: 6_000 }).catch(() => {});
-      await page
-        .waitForFunction(
-          () => (document.querySelector("main, [role=main]")?.textContent?.trim().length ?? 0) >= 40,
-          undefined,
-          { timeout: 15_000, polling: 250 },
-        )
-        .catch(() => {});
+      const settled = await page
+        .waitForFunction(READY, { denialSource: null, invoice: false }, { timeout: 15_000, polling: 100 })
+        .then(() => true)
+        .catch(() => false);
+      if (!settled) {
+        const pending = await page
+          .evaluate(() => (window as unknown as { __qualityNet?: { pending: Map<number, number> } }).__qualityNet?.pending.size ?? 0)
+          .catch(() => 0);
+        if (pending > 0) failures.push(`${route.path} still had ${pending} request(s) in flight after 15 s`);
+      }
       const landed = new URL(page.url()).pathname;
       const main = page.locator("main, [role=main]").first();
       const hasMain = (await main.count().catch(() => 0)) > 0;

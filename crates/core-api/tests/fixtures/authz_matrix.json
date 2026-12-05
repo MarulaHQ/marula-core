@@ -290,11 +290,19 @@
       "actor": "bookkeeper",
       "method": "POST",
       "path": "/api/v1/billing/invoice-runs",
-      "expect": 422,
+      "expect": 403,
       "modules": [
-        "invoicing"
+        "commercial"
       ],
-      "body": {}
+      "body": {
+        "from": "2026-01-01",
+        "to": "2026-01-31"
+      },
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/billing/invoice-runs"
+      }
     },
     {
       "actor": "technician",
@@ -302,7 +310,7 @@
       "path": "/api/v1/billing/invoice-runs",
       "expect": 403,
       "modules": [
-        "invoicing"
+        "commercial"
       ],
       "expect_no_side_effect": true,
       "witness": {
@@ -496,6 +504,36 @@
       "path": "/api/v1/scorecards",
       "expect": 200,
       "modules": [
+        "reporting"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/reports/{kind}",
+      "expect": 200,
+      "modules": [
+        "invoicing",
+        "reporting"
+      ]
+    },
+    {
+      "actor": "auditor",
+      "method": "GET",
+      "path": "/api/v1/reports/{kind}",
+      "expect": 200,
+      "modules": [
+        "invoicing",
+        "reporting"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/reports/{kind}",
+      "expect": 403,
+      "modules": [
+        "invoicing",
         "reporting"
       ]
     }

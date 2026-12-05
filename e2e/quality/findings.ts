@@ -44,6 +44,8 @@ export type CheckId =
   | "role-unexpected-denial"
   | "role-data-leak"
   | "role-http-error"
+  | "role-slow-load"
+  | "role-rail-drift"
   | "role-fixture-missing";
 
 /** The check families each sweep performs. `judge` takes a caller's list so the

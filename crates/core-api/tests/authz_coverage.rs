@@ -319,6 +319,17 @@ fn async_fns(src: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Helpers that share the `require_` prefix but validate input, not authority.
+const NOT_PERMISSION: [&str; 7] = [
+    "require_currency",
+    "require_draft_status",
+    "require_mailbox",
+    "require_max_len",
+    "require_pos",
+    "require_reason",
+    "require_token",
+];
+
 /// True when `code` contains `marker` as a complete identifier in a form that
 /// actually reads or checks permissions. A call marker must be followed by
 /// `(`, so a local named `is_admin` is not a check. `permissions` is a field
@@ -338,6 +349,13 @@ fn contains_marker(code: &str, marker: &str) -> bool {
         if prefix {
             while after < bytes.len() && ident(bytes[after]) {
                 after += 1;
+            }
+            if NOT_PERMISSION.contains(&&code[at..after]) {
+                from = after;
+                if from >= code.len() {
+                    break;
+                }
+                continue;
             }
         }
         while after < bytes.len() && (bytes[after] == b' ' || bytes[after] == b'\n') {
@@ -518,8 +536,12 @@ fn normalize_placeholders(path: &str) -> String {
 
 /// Seeded placeholders (`own_client`, `foreign_ticket`) map to the documented
 /// parameter name (`id`), which is what the OpenAPI template uses.
-fn documented_param(_placeholder: &str) -> &'static str {
-    "id"
+fn documented_param(placeholder: &str) -> &'static str {
+    if placeholder == "kind" {
+        "kind"
+    } else {
+        "id"
+    }
 }
 
 #[test]
@@ -553,6 +575,11 @@ fn an_identifier_that_contains_a_marker_is_not_a_permission_check() {
     assert!(!has_permission_call("fn not_require_permission() {}"));
     assert!(has_permission_call("if principal.is_admin() {"));
     assert!(has_permission_call("let p = principal.permissions;"));
+    assert!(!has_permission_call(
+        "require_max_len(&name, 40, \"name\")?;"
+    ));
+    assert!(!has_permission_call("require_currency(&req.currency)?;"));
+    assert!(has_permission_call("require_money_write(&principal)?;"));
     assert!(has_permission_call(
         "require_permission(&principal, required)?;"
     ));

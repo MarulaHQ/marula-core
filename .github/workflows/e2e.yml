@@ -134,6 +134,11 @@ jobs:
       # a clear gate, the matrix's own nine logins are well under the limit.
       - name: Account matrix — every shipped role, every static staff route
         run: pnpm e2e:roles
+      # The roles run writes the same JSON report the gate reads; the sweep
+      # below overwrites it, so the verdict has to happen here, before that.
+      - name: Flake-gate verdict — account matrix
+        if: always()
+        run: node e2e/flake-gate.ts
       - name: Breadth sweep — every static surface, six widths, two themes
         run: pnpm e2e:quality
       # A boot that never reached a healthy core-api leaves its reason in the
