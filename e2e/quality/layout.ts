@@ -263,7 +263,13 @@ function collector(opts: { width: number; height: number; interactive: string; s
   for (const el of rendered) {
     const r = el.getBoundingClientRect();
     if (r.width >= 2 && r.height >= 2) continue;
-    if (el.closest("details:not([open])")) continue;
+    // A closed <details> hides its content, but its <summary> stays rendered
+    // and is the control that opens it. Skip only the hidden content.
+    const closed = el.closest("details:not([open])");
+    if (closed) {
+      const summary = closed.querySelector(":scope > summary");
+      if (!summary || !summary.contains(el)) continue;
+    }
     // The sr-only pattern (1×1, clipped) is how a control is hidden from sight
     // while staying available to a screen reader. It is not a collapsed box.
     const cs = styleOf(el);
