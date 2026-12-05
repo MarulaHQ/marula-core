@@ -163,7 +163,6 @@ for (const theme of THEMES) {
           const findings = [
             ...(index === 0 ? navigationFindings : []),
             ...(await collectLayout(page, viewport)),
-            ...runtime.collect(),
           ];
 
           // axe is expensive; desktop and phone are the two shapes that differ
@@ -173,6 +172,10 @@ for (const theme of THEMES) {
             const violations = await analyzePage(page);
             findings.push(...axeFindings(violations));
           }
+
+          // Drain the runtime collector after every awaited check: the axe
+          // pass can raise a page error, and it belongs to this cell.
+          findings.push(...runtime.collect());
 
           const unique = dedupe(findings);
           collected.push({ viewport: key, findings: unique });
