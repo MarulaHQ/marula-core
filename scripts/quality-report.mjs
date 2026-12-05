@@ -201,7 +201,13 @@ for (const outcome of axeRun?.outcomes ?? []) {
   const route = surfaces.find(
     (s) => s.path === outcome.route || s.id === outcome.surface || s.path === `/${outcome.surface}`,
   );
-  if (route) {
+  // A session-restore failure can land the audit on /login. It scanned that
+  // page, not the requested surface, so neither the axe count nor the visit
+  // count may claim the requested route. Evidence written before `landed`
+  // existed cannot be verified, so it keeps the old behaviour.
+  const normalize = (pathname) => (pathname || "/").replace(/\/$/, "") || "/";
+  const landedOk = !outcome.landed || normalize(outcome.landed) === normalize(route?.path);
+  if (route && landedOk) {
     axePaths.add(route.path);
     // The live audit navigated this route, so it is a browser visit even when
     // no visits.json or sweep record exists. Historical baseline entries below

@@ -143,6 +143,10 @@ export function newViolations(surface: string, violations: AxeViolation[], basel
 export interface AuditOutcome {
   surface: string;
   route: string;
+  /** Where the browser actually landed (pathname). A session-restore failure
+   *  can redirect a staff surface to /login; the scan then covered /login, not
+   *  the requested route. */
+  landed: string;
   violations: AxeViolation[];
   newCritical: AxeViolation[];
 }
@@ -158,7 +162,13 @@ export async function runAudit(
     const newCritical = newViolations(surface, violations, baseline).filter(
       (v) => v.impact === "critical",
     );
-    outcomes.push({ surface, route, violations, newCritical });
+    let landed = route;
+    try {
+      landed = new URL(page.url()).pathname;
+    } catch {
+      // A page without a URL keeps the requested route.
+    }
+    outcomes.push({ surface, route, landed, violations, newCritical });
   }
 
   // Evidence for the coverage matrix + Wave 35 re-verification.  It lands in
