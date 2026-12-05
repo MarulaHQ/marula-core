@@ -30,7 +30,16 @@ async fn envelope(err: ApiError) -> (StatusCode, HeaderMap, Value) {
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("envelope body is readable");
-    let body = serde_json::from_slice(&bytes).expect("envelope body is JSON");
+    let body: Value = serde_json::from_slice(&bytes).expect("envelope body is JSON");
+    // The envelope contract (docs/instant-first.md IF3): `code` is the
+    // numeric HTTP status, always. A variant whose extra payload reuses that
+    // key would overwrite it, and every snapshot in this file would bless it.
+    assert_eq!(
+        body["error"]["code"].as_u64(),
+        Some(u64::from(status.as_u16())),
+        "error.code must be the HTTP status, got {} for {status}",
+        body["error"]["code"]
+    );
     (status, headers, body)
 }
 
@@ -95,6 +104,11 @@ async fn payment_declined_keeps_provider_prose_out_of_the_message() {
     })
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+    // `code` is the HTTP status in every envelope. The typed decline rides
+    // `decline_code`, so a client that branches on the status is not fooled
+    // by "card_declined".
+    assert_eq!(body["error"]["code"], 409);
+    assert_eq!(body["error"]["decline_code"], "card_declined");
     insta::assert_json_snapshot!("payment_declined", body);
 }
 

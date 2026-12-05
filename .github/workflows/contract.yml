@@ -219,7 +219,10 @@ jobs:
             design/qa-q4-contract/mutants/
             .kilo/e2e-logs/
           if-no-files-found: ignore
-          retention-days: 30
+          # Monthly runs are 30 or 31 days apart, so a 30-day artifact expires
+          # before the next one exists. 120 days keeps three or four runs
+          # available for comparison, which is what makes the trend a trend.
+          retention-days: 120
       - name: Tear the stack down
         if: always()
         run: |

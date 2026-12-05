@@ -1,7 +1,7 @@
 ---
-bump: none
+bump: patch
 ---
 
-### Internal
+### Fixed
 
-- Property tests for money rounding, scheduling spans and import re-imports, plus an error-envelope snapshot suite and the contract/mutation tooling; no user-facing behaviour changes.
+- A declined payment now keeps the HTTP status in `error.code` and reports the typed decline under `error.decline_code`, so a client that branches on the status no longer sees "card_declined" where it expected 409.

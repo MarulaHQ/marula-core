@@ -4,7 +4,8 @@ expression: body
 ---
 {
   "error": {
-    "code": "card_declined",
+    "code": 409,
+    "decline_code": "card_declined",
     "message": "the payment was declined (card_declined); the provider's reason is kept in the extra field",
     "provider_reason": "Your card was declined (insufficient_funds)",
     "reason": "payment_declined"

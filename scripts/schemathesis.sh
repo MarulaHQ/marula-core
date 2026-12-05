@@ -145,7 +145,12 @@ if ! command -v jq >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
 fi
 
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-OUT=${MARULA_EVIDENCE_DIR:-$ROOT/design/qa-q4-contract}/schemathesis/$STAMP
+EVIDENCE=${MARULA_EVIDENCE_DIR:-$ROOT/design/qa-q4-contract}
+case "$EVIDENCE" in
+  /*) ;;
+  *) EVIDENCE=$ROOT/$EVIDENCE ;;
+esac
+OUT=$EVIDENCE/schemathesis/$STAMP
 mkdir -p "$OUT"
 SUMMARY="$OUT/summary.tsv"
 printf 'stage\ttenant\texit\tmax_time\tseed\n' >"$SUMMARY"
@@ -266,6 +271,14 @@ full=(
 
 run_stage read-only a "$token_a" "${read_only[@]}"
 if [ -n "$token_b" ]; then
+  # Tenant B's token was minted before tenant A's stage, which may spend the
+  # whole 600 s budget. The access token lives 15 minutes, so re-login here
+  # rather than let an expired bearer look like a contract finding.
+  token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+  if [ -z "$token_b" ]; then
+    echo "[schemathesis] error: tenant B re-login failed" >&2
+    exit 1
+  fi
   run_stage read-only b "$token_b" "${read_only[@]}"
 fi
 

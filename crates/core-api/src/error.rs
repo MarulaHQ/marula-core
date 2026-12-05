@@ -79,9 +79,12 @@ pub enum ApiError {
         limit_bytes: u64,
     },
     /// Wave 22 typed 409 for PSP declines (the error-envelope follow-up):
-    /// reason stays `payment_declined`, the TYPED decline code rides the
-    /// extra field, and the provider's raw decline text is preserved
-    /// there too — third-party prose never becomes the primary message.
+    /// reason stays `payment_declined`, and the TYPED decline code rides the
+    /// `decline_code` extra. `code` keeps its documented meaning — the
+    /// numeric HTTP status — so a client branching on the status cannot
+    /// mistake a decline code for one. The provider's raw decline text is
+    /// preserved there too; third-party prose never becomes the primary
+    /// message.
     #[error("payment declined ({code})")]
     PaymentDeclined {
         /// Typed decline component (`payment_declined` codes).
@@ -820,7 +823,7 @@ impl IntoResponse for ApiError {
                 format!(
                     "the payment was declined ({code}); the provider's reason is kept in the extra field"
                 ),
-                Some(json!({ "code": code, "provider_reason": provider_reason })),
+                Some(json!({ "decline_code": code, "provider_reason": provider_reason })),
             ),
             ApiError::StripeWebhookRejected(m) => (
                 StatusCode::FORBIDDEN,

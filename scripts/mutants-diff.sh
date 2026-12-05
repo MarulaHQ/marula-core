@@ -59,7 +59,12 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-OUT=${MARULA_EVIDENCE_DIR:-$ROOT/design/qa-q4-contract}/mutants/$STAMP
+EVIDENCE=${MARULA_EVIDENCE_DIR:-$ROOT/design/qa-q4-contract}
+case "$EVIDENCE" in
+  /*) ;;
+  *) EVIDENCE=$ROOT/$EVIDENCE ;;
+esac
+OUT=$EVIDENCE/mutants/$STAMP
 mkdir -p "$(dirname "$OUT")"
 
 DIFF=$(mktemp "${TMPDIR:-/tmp}/marula-mutants-diff.XXXXXX")
@@ -116,9 +121,12 @@ rc=0
   fi
 ) || rc=$?
 
+# cargo-mutants creates its result lists inside `mutants.out` under the
+# directory named by --output.
+RESULTS=$OUT/mutants.out
 count() {
-  if [ -f "$OUT/$1" ]; then
-    wc -l <"$OUT/$1" | tr -d ' '
+  if [ -f "$RESULTS/$1" ]; then
+    wc -l <"$RESULTS/$1" | tr -d ' '
   else
     echo 0
   fi
@@ -138,18 +146,17 @@ fi
 # baseline) or 5 (diff/tree mismatch) would otherwise append a row of zeros and
 # read as a regression the tests never measured.
 if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; then
-  {
-    printf 'date\tcommit\tbase\tcaught\tmissed\ttimeout\tunviable\tviable\tmutants_pct\n'
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$STAMP" "$(git rev-parse --short HEAD)" "$BASE" \
-      "$caught" "$missed" "$timeout" "$unviable" "$viable" "$pct"
-  } >>"$(dirname "$OUT")/trend.tsv"
+  TREND="$(dirname "$OUT")/trend.tsv"
+  [ -s "$TREND" ] || printf 'date\tcommit\tbase\tcaught\tmissed\ttimeout\tunviable\tviable\tmutants_pct\n' >>"$TREND"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$STAMP" "$(git rev-parse --short HEAD)" "$BASE" \
+    "$caught" "$missed" "$timeout" "$unviable" "$viable" "$pct" >>"$TREND"
 fi
 
 echo "[mutants] caught $caught, missed $missed, timeout $timeout, unviable $unviable ($pct% of viable)"
-if [ -s "$OUT/missed.txt" ]; then
+if [ -s "$RESULTS/missed.txt" ]; then
   echo "[mutants] survivors (a test gap each):"
-  sed 's/^/  /' "$OUT/missed.txt"
+  sed 's/^/  /' "$RESULTS/missed.txt"
 fi
 
 case "$rc" in
@@ -163,7 +170,7 @@ case "$rc" in
     exit 0
     ;;
   *)
-    echo "[mutants] the run did not produce a verdict (exit $rc); see $OUT." >&2
+    echo "[mutants] the run did not produce a verdict (exit $rc); see $RESULTS." >&2
     exit "$rc"
     ;;
 esac
