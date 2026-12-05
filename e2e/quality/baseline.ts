@@ -38,12 +38,11 @@ const NOTE =
 
 export function loadBaseline(): QualityBaseline {
   if (!existsSync(BASELINE_PATH)) return { _meta: { updated: "", note: NOTE }, entries: {} };
-  try {
-    const parsed = JSON.parse(readFileSync(BASELINE_PATH, "utf8")) as QualityBaseline;
-    return { _meta: parsed._meta ?? { updated: "", note: NOTE }, entries: parsed.entries ?? {} };
-  } catch {
-    return { _meta: { updated: "", note: NOTE }, entries: {} };
-  }
+  // An existing file that cannot be read or parsed is an error, not an empty
+  // baseline: update mode would otherwise overwrite every owner and reason
+  // with the defaults. A missing file stays a legitimate first run.
+  const parsed = JSON.parse(readFileSync(BASELINE_PATH, "utf8")) as QualityBaseline;
+  return { _meta: parsed._meta ?? { updated: "", note: NOTE }, entries: parsed.entries ?? {} };
 }
 
 function today(): string {
