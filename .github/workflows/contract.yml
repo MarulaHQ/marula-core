@@ -43,7 +43,10 @@ on:
         type: boolean
         default: false
   pull_request:
-    types: [labeled]
+    # `labeled` keeps the manual overrides. `opened`/`synchronize`/`reopened`
+    # let the cheap scope job below decide whether a changed diff touches money
+    # or policy, which is the automatic half of #220's acceptance.
+    types: [labeled, opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -132,12 +135,54 @@ jobs:
             echo "no e2e/.e2e-stack.env: the stack never recorded a run, nothing to tear down"
           fi
 
+  # Cheap gate in front of the expensive job. It answers one question from the
+  # diff: does this pull request touch the decision layer the mutation pass is
+  # scoped to? A checkout and a `git diff` cost seconds; the mutation job costs
+  # a workspace build, so it should not start for a docs-only diff.
+  mutants-scope:
+    name: Contract — does this diff touch money or policy?
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The tri-dot diff needs the merge base, not just the two tips.
+          fetch-depth: 0
+      - name: Scope the diff
+        id: scope
+        run: |
+          base="origin/${{ github.base_ref }}"
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          changed=$(git diff --name-only "$base...HEAD")
+          echo "base: $base"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" \
+            | grep -Eq '^(crates/core-domain/src/(money|scheduling)\.rs|crates/core-billing/|crates/core-api/src/auth/)'; then
+            echo "run=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "run=false" >>"$GITHUB_OUTPUT"
+          fi
+
   mutants:
     name: Contract — mutation trend on money, policy and scheduling
+    needs: [mutants-scope]
+    # `always()` runs this job when the scope job is skipped (schedule and
+    # dispatch). A pull request starts it only when the diff touches the
+    # decision layer, or when a reviewer adds `run-mutants`. `skip-mutants` is
+    # the explicit exception for a test-only or comment-only edit to one of
+    # those files.
     if: >
-      (github.event_name == 'workflow_dispatch' && inputs.mutants == true) ||
-      (github.event_name == 'schedule' && github.event.schedule == '0 6 1 * *') ||
-      (github.event_name == 'pull_request' && github.event.label.name == 'run-mutants')
+      always() && (
+        (github.event_name == 'workflow_dispatch' && inputs.mutants == true) ||
+        (github.event_name == 'schedule' && github.event.schedule == '0 6 1 * *') ||
+        (github.event_name == 'pull_request' &&
+          !contains(github.event.pull_request.labels.*.name, 'skip-mutants') &&
+          (github.event.label.name == 'run-mutants' ||
+            needs.mutants-scope.outputs.run == 'true'))
+      )
     concurrency:
       group: contract-mutants-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
