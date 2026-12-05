@@ -42,7 +42,7 @@ import { csvFileName, downloadCsv } from "../../../components/assets-stock/csv";
 import { NeutralMark, ReturnedMark } from "../../../components/assets-stock/ledger-marks";
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
-import { rejectionText } from "../../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import { LabelPrintButton } from "../../../components/labels/label-print-button";
 import type { FilterClause } from "@marula-core/ui";
 
@@ -158,7 +158,7 @@ export default function StockLocationsPage(): ReactNode {
       api.api.GET("/api/v1/stock/on-hand", { params: { query: { limit: 1000 } } }),
     ]);
     if (locationsRes.data === undefined) {
-      setLoadError("Could not load stock locations — try reloading.");
+      setLoadError(resultErrorText(locationsRes, "Could not load stock locations — try reloading."));
       return;
     }
     setLocations(locationsRes.data);
@@ -342,8 +342,6 @@ export default function StockLocationsPage(): ReactNode {
     }
   }
 
-  if (loadError !== null) return <EmptyState message={loadError} />;
-
   const list = locations ?? [];
   const parentOptions = list.filter((location) => location.id !== editing?.id);
 
@@ -387,10 +385,13 @@ export default function StockLocationsPage(): ReactNode {
     })
     .map((entry) => ({ ...entry, itemCount: itemCounts.get(entry.location.id) ?? 0 }));
 
-  // Every hook above runs on every render, so the loading guard belongs HERE,
-  // after them — putting it first made the hook count change between the
-  // loading render and the loaded one, which React rejects outright (#310).
-  if (locations === null && loadError === null) return <Spinner />;
+  // Every hook above runs on every render, so both guards belong HERE, after
+  // them — putting either one first made the hook count change between the
+  // loading render and the loaded one, which React rejects outright (310 is
+  // the sibling class; a 403 used to trip this and land on the route error
+  // boundary instead of the page's own empty state).
+  if (loadError !== null) return <EmptyState message={loadError} />;
+  if (locations === null) return <Spinner />;
 
   function cardActions(location: StockLocationView): ReactNode {
     return (

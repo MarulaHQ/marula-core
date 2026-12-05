@@ -1,0 +1,541 @@
+{
+  "rows": [
+    {
+      "actor": "owner",
+      "method": "GET",
+      "path": "/api/v1/org/users",
+      "expect": 200,
+      "modules": [
+        "admin"
+      ]
+    },
+    {
+      "actor": "admin",
+      "method": "GET",
+      "path": "/api/v1/org/users",
+      "expect": 200,
+      "modules": [
+        "admin"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/org/users",
+      "expect": 403,
+      "modules": [
+        "admin"
+      ]
+    },
+    {
+      "actor": "read_only",
+      "method": "GET",
+      "path": "/api/v1/org/users",
+      "expect": 403,
+      "modules": [
+        "admin"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/tickets",
+      "expect": 200,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "dispatcher",
+      "method": "GET",
+      "path": "/api/v1/tickets",
+      "expect": 200,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "senior_tech",
+      "method": "GET",
+      "path": "/api/v1/tickets",
+      "expect": 200,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/tickets",
+      "expect": 403,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "POST",
+      "path": "/api/v1/tickets",
+      "expect": 200,
+      "modules": [
+        "tickets"
+      ],
+      "body": {
+        "board_id": "{own_board}",
+        "title": "Matrix allow ticket",
+        "priority": "p3",
+        "client_id": "{own_client}",
+        "idempotency_key": "{uuid}"
+      }
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "POST",
+      "path": "/api/v1/tickets",
+      "expect": 403,
+      "modules": [
+        "tickets"
+      ],
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/tickets"
+      },
+      "body": {
+        "board_id": "{own_board}",
+        "title": "Matrix denied ticket",
+        "priority": "p3",
+        "client_id": "{own_client}",
+        "idempotency_key": "{uuid}"
+      }
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/clients",
+      "expect": 200,
+      "modules": [
+        "clients"
+      ]
+    },
+    {
+      "actor": "dispatcher",
+      "method": "POST",
+      "path": "/api/v1/clients",
+      "expect": 200,
+      "modules": [
+        "clients"
+      ],
+      "body": {
+        "name": "Matrix allowed client",
+        "idempotency_key": "{uuid}"
+      }
+    },
+    {
+      "actor": "technician",
+      "method": "POST",
+      "path": "/api/v1/clients",
+      "expect": 403,
+      "modules": [
+        "clients"
+      ],
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/clients"
+      },
+      "body": {
+        "name": "Matrix denied client",
+        "idempotency_key": "{uuid}"
+      }
+    },
+    {
+      "actor": "auditor",
+      "method": "POST",
+      "path": "/api/v1/clients",
+      "expect": 403,
+      "modules": [
+        "clients"
+      ],
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/clients"
+      },
+      "body": {
+        "name": "Matrix auditor client",
+        "idempotency_key": "{uuid}"
+      }
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/time-entries",
+      "expect": 200,
+      "modules": [
+        "time"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/time-entries",
+      "expect": 200,
+      "modules": [
+        "time"
+      ]
+    },
+    {
+      "actor": "read_only",
+      "method": "GET",
+      "path": "/api/v1/time-entries",
+      "expect": 200,
+      "modules": [
+        "time"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/dispatch/queue",
+      "expect": 200,
+      "modules": [
+        "scheduling"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/dispatch/queue",
+      "expect": 403,
+      "modules": [
+        "scheduling"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/projects",
+      "expect": 403,
+      "modules": [
+        "projects"
+      ]
+    },
+    {
+      "actor": "dispatcher",
+      "method": "POST",
+      "path": "/api/v1/projects",
+      "expect": 403,
+      "modules": [
+        "projects"
+      ],
+      "body": {
+        "name": "Matrix denied project",
+        "client_id": "{own_client}",
+        "idempotency_key": "{uuid}"
+      },
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/projects"
+      }
+    },
+    {
+      "actor": "technician",
+      "method": "POST",
+      "path": "/api/v1/projects",
+      "expect": 403,
+      "modules": [
+        "projects"
+      ],
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/projects"
+      },
+      "body": {
+        "name": "Matrix denied project",
+        "client_id": "{own_client}",
+        "idempotency_key": "{uuid}"
+      }
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/invoices",
+      "expect": 200,
+      "modules": [
+        "commercial"
+      ]
+    },
+    {
+      "actor": "auditor",
+      "method": "GET",
+      "path": "/api/v1/invoices",
+      "expect": 200,
+      "modules": [
+        "commercial"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/invoices",
+      "expect": 403,
+      "modules": [
+        "commercial"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "POST",
+      "path": "/api/v1/billing/invoice-runs",
+      "expect": 403,
+      "modules": [
+        "commercial"
+      ],
+      "body": {
+        "from": "2026-01-01",
+        "to": "2026-01-31"
+      },
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/billing/invoice-runs"
+      }
+    },
+    {
+      "actor": "technician",
+      "method": "POST",
+      "path": "/api/v1/billing/invoice-runs",
+      "expect": 403,
+      "modules": [
+        "commercial"
+      ],
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/invoices"
+      },
+      "body": {
+        "from": "2026-01-01",
+        "to": "2026-01-31"
+      }
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/kb/articles",
+      "expect": 200,
+      "modules": [
+        "kb"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/kb/articles",
+      "expect": 403,
+      "modules": [
+        "kb"
+      ]
+    },
+    {
+      "actor": "auditor",
+      "method": "GET",
+      "path": "/api/v1/documents",
+      "expect": 200,
+      "modules": [
+        "documents"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/documents",
+      "expect": 403,
+      "modules": [
+        "documents"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/passwords",
+      "expect": 200,
+      "modules": [
+        "passwords"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/passwords",
+      "expect": 403,
+      "modules": [
+        "passwords"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/secrets/records",
+      "expect": 200,
+      "modules": [
+        "secrets"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/secrets/records",
+      "expect": 403,
+      "modules": [
+        "secrets"
+      ]
+    },
+    {
+      "actor": "read_only",
+      "method": "GET",
+      "path": "/api/v1/scorecards",
+      "expect": 403,
+      "modules": [
+        "reporting"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/scorecards",
+      "expect": 403,
+      "modules": [
+        "reporting"
+      ]
+    },
+    {
+      "actor": "auditor",
+      "method": "GET",
+      "path": "/api/v1/plugins/catalog",
+      "expect": 200,
+      "modules": [
+        "plugins"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/plugins/catalog",
+      "expect": 403,
+      "modules": [
+        "plugins"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/clients/{foreign_client}",
+      "expect": 404,
+      "modules": [
+        "clients"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/tickets/{foreign_ticket}",
+      "expect": 404,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "auditor",
+      "method": "GET",
+      "path": "/api/v1/projects/{foreign_project}",
+      "expect": 404,
+      "modules": [
+        "projects"
+      ]
+    },
+    {
+      "actor": "portal_contact",
+      "method": "GET",
+      "path": "/api/v1/portal/tickets",
+      "expect": 200,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "portal_contact",
+      "method": "GET",
+      "path": "/api/v1/tickets",
+      "expect": 401,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "anonymous",
+      "method": "GET",
+      "path": "/api/v1/tickets",
+      "expect": 401,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "owner",
+      "method": "POST",
+      "path": "/api/v1/projects",
+      "expect": 200,
+      "modules": [
+        "projects"
+      ],
+      "body": {
+        "name": "Matrix owner project",
+        "client_id": "{own_client}",
+        "idempotency_key": "{uuid}"
+      }
+    },
+    {
+      "actor": "owner",
+      "method": "GET",
+      "path": "/api/v1/scorecards",
+      "expect": 200,
+      "modules": [
+        "reporting"
+      ]
+    },
+    {
+      "actor": "bookkeeper",
+      "method": "GET",
+      "path": "/api/v1/reports/{kind}",
+      "expect": 200,
+      "modules": [
+        "invoicing",
+        "reporting"
+      ]
+    },
+    {
+      "actor": "auditor",
+      "method": "GET",
+      "path": "/api/v1/reports/{kind}",
+      "expect": 200,
+      "modules": [
+        "invoicing",
+        "reporting"
+      ]
+    },
+    {
+      "actor": "technician",
+      "method": "GET",
+      "path": "/api/v1/reports/{kind}",
+      "expect": 403,
+      "modules": [
+        "invoicing",
+        "reporting"
+      ]
+    }
+  ]
+}

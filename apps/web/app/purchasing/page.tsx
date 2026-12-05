@@ -42,7 +42,7 @@ import { csvFileName, downloadCsv } from "../../components/assets-stock/csv";
 import { DueSoonMark, OverdueMark, ReceiveIcon } from "../../components/assets-stock/ledger-marks";
 import { api, useRequireAuth } from "../../lib/api";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
-import { rejectionText } from "../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../lib/error-copy";
 import { money } from "../../lib/format";
 import { parseQtyToMilli } from "../../lib/stock-format";
 import type { FilterClause } from "@marula-core/ui";
@@ -232,7 +232,7 @@ export default function PurchasingPage(): ReactNode {
       api.api.GET("/api/v1/vendors", { params: { query: { include_inactive: true } } }),
     ]);
     if (ordersRes.data === undefined) {
-      setLoadError("Could not load purchase orders — try reloading.");
+      setLoadError(resultErrorText(ordersRes, "Could not load purchase orders — try reloading."));
       return;
     }
     setOrders(ordersRes.data ?? []);

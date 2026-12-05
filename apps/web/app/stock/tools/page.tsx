@@ -50,7 +50,7 @@ import { CheckoutDialog, type HolderOption } from "../../../components/stock/che
 import { ScanBar, type ScanEvent } from "../../../components/scan/scan-bar";
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
-import { rejectionText } from "../../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import {
   duePhrase,
   formatQtyMilli,
@@ -188,7 +188,7 @@ export default function StockToolsPage(): ReactNode {
       api.api.GET("/api/v1/tool-kits", { params: { query: { limit: 200 } } }),
     ]);
     if (itemsRes.data === undefined) {
-      setLoadError("Could not load tools — try reloading.");
+      setLoadError(resultErrorText(itemsRes, "Could not load tools — try reloading."));
       return;
     }
     setItems(itemsRes.data ?? []);

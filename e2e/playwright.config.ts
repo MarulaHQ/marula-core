@@ -140,7 +140,20 @@ export default defineConfig({
     {
       name: "quality",
       use: { ...devices["Desktop Chrome"] },
-      testMatch: ["flows/quality-*.spec.ts"],
+      testMatch: [
+        "flows/quality-sweep.spec.ts",
+        "flows/quality-collector.spec.ts",
+        "flows/quality-interactions.spec.ts",
+      ],
+      fullyParallel: true,
+    },
+    // The account matrix logs in once per actor and mints users; it runs as
+    // its own invocation so its auth traffic does not sit on top of the
+    // sweep's ~200 logins (the stack rate-limits the auth endpoints).
+    {
+      name: "roles",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: ["flows/quality-roles.spec.ts"],
       fullyParallel: true,
     },
   ],

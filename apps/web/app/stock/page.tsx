@@ -57,7 +57,7 @@ import { MovementDialog, type MovementKind } from "../../components/stock/moveme
 import { ScanBar, type ScanEvent } from "../../components/scan/scan-bar";
 import { api, useRequireAuth } from "../../lib/api";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
-import { rejectionText } from "../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../lib/error-copy";
 import { formatQtyMilli } from "../../lib/stock-format";
 import type { FilterClause } from "@marula-core/ui";
 
@@ -191,7 +191,9 @@ export default function StockPage(): ReactNode {
       api.api.GET("/api/v1/stock-serials", { params: { query: { tool_only: true, limit: 500 } } }),
     ]);
     if (itemsRes.data === undefined) {
-      setLoadError("Could not load stock — try reloading.");
+      // A 403 is a permission answer, not a transient load failure: telling
+      // the role to "try reloading" would be a lie the reload never fixes.
+      setLoadError(resultErrorText(itemsRes, "Could not load stock — try reloading."));
       return;
     }
     setItems(itemsRes.data ?? []);

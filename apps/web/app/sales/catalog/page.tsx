@@ -11,7 +11,7 @@
 // truth; inventory tracking lives with config items/assets).
 "use client";
 
-import { rejectionText } from "../../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import {
   Badge,
   Button,
@@ -92,12 +92,12 @@ export default function CatalogPage(): ReactNode {
   useEffect(() => {
     if (auth.status !== "authed") return;
     void (async () => {
-      const { data, error } = await api.api.GET("/api/v1/catalog-items");
-      if (data === undefined) {
-        setLoadError("Could not load the catalog — try reloading.");
+      const result = await api.api.GET("/api/v1/catalog-items");
+      if (result.data === undefined) {
+        setLoadError(resultErrorText(result, "Could not load the catalog — try reloading."));
         return;
       }
-      setItems(data ?? []);
+      setItems(result.data ?? []);
     })();
   }, [auth.status]);
 
