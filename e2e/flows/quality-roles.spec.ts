@@ -131,10 +131,22 @@ async function firstInvoiceNumber(accessToken: string): Promise<string | null> {
  *  candidate's client keeps the run from sweeping the whole org. */
 async function createInvoiceRun(accessToken: string): Promise<string | null> {
   const headers = { authorization: `Bearer ${accessToken}` };
+  // The candidate feed lists billable cost lines and expenses only; a
+  // time-and-materials org can have unbilled time and an empty feed. Fall back
+  // to the first client so the run still has a scope, and let an empty run say
+  // whether there was work to bill.
   const candidates = await fetch(`${API_URL}/api/v1/invoice-candidates`, { headers });
-  if (!candidates.ok) return null;
-  const rows = (await candidates.json()) as Array<{ client_id?: string }>;
-  const clientId = rows[0]?.client_id;
+  let clientId: string | undefined;
+  if (candidates.ok) {
+    const rows = (await candidates.json()) as Array<{ client_id?: string }>;
+    clientId = rows[0]?.client_id;
+  }
+  if (clientId === undefined) {
+    const clients = await fetch(`${API_URL}/api/v1/clients`, { headers });
+    if (!clients.ok) return null;
+    const rows = (await clients.json()) as Array<{ id?: string }>;
+    clientId = rows[0]?.id;
+  }
   if (clientId === undefined) return null;
   const to = new Date();
   const from = new Date(to.getTime() - 90 * 24 * 60 * 60 * 1000);
