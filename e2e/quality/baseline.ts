@@ -11,7 +11,7 @@
 // key still matches; only new keys get the defaults.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { dedupe, findingKey, sortFindings, type Finding } from "./findings";
+import { dedupe, findingKey, legacyFindingKey, sortFindings, type Finding } from "./findings";
 
 const BASELINE_PATH = path.join(__dirname, "baseline.json");
 
@@ -81,9 +81,19 @@ export function judge(
 
   for (const finding of dedupe(findings)) {
     const key = findingKey(surface, theme, viewport, finding);
-    const entry = baseline.entries[key];
+    let entry = baseline.entries[key];
+    let matchedKey = key;
+    if (!entry) {
+      // A snapshot written before axe rules were part of the identity still
+      // owns the finding it recorded; the next update run migrates it.
+      const legacy = legacyFindingKey(surface, theme, viewport, finding);
+      if (legacy) {
+        entry = baseline.entries[legacy];
+        if (entry) matchedKey = legacy;
+      }
+    }
     if (entry) {
-      matched.add(key);
+      matched.add(matchedKey);
       if (entry.expires < today()) {
         // Handled below so the same entry is not reported twice.
       }
@@ -134,15 +144,20 @@ export function record(
     if (finding.severity !== "error") continue;
     const key = findingKey(surface, theme, viewport, finding);
     if (next.entries[key]) continue;
+    // Carry a pre-rule entry's decision onto the rule-scoped key instead of
+    // leaving a duplicate behind for the stale check to report.
+    const legacy = legacyFindingKey(surface, theme, viewport, finding);
+    const previous = legacy ? next.entries[legacy] : undefined;
+    if (legacy && previous) delete next.entries[legacy];
     next.entries[key] = {
       check: finding.check,
       surface,
       theme,
       viewport,
       selector: finding.selector,
-      owner: defaults.owner,
-      reason: "first sweep snapshot — review before the gate turns on",
-      expires: defaults.expires,
+      owner: previous?.owner ?? defaults.owner,
+      reason: previous?.reason ?? "first sweep snapshot — review before the gate turns on",
+      expires: previous?.expires ?? defaults.expires,
     };
   }
   next._meta = { updated: new Date().toISOString(), note: NOTE };

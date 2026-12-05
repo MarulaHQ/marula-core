@@ -83,13 +83,18 @@ async function openSurface(
 function axeFindings(violations: Awaited<ReturnType<typeof analyzePage>>): Finding[] {
   return violations
     .filter((violation) => violation.impact === "critical")
-    .map((violation) => ({
-      check: "axe-critical" as const,
-      severity: "error" as const,
-      selector: violation.nodes[0]?.target.join(" ") ?? "document",
-      message: `axe ${violation.id}: ${violation.help}`,
-      detail: { rule: violation.id, nodes: violation.nodes.length },
-    }));
+    .flatMap((violation) => {
+      // One finding per affected node: a second element added to an accepted
+      // violation is a new error, not the same one with different detail.
+      const nodes = violation.nodes.length > 0 ? violation.nodes : [{ target: [] as string[] }];
+      return nodes.map((node) => ({
+        check: "axe-critical" as const,
+        severity: "error" as const,
+        selector: node.target.join(" ") || "document",
+        message: `axe ${violation.id}: ${violation.help}`,
+        detail: { rule: violation.id, nodes: violation.nodes.length },
+      }));
+    });
 }
 
 function writeRecord(surface: Surface, theme: Theme, payload: unknown): void {

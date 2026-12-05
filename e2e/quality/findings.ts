@@ -3,7 +3,9 @@
 //
 // The key is what the baseline stores, so it must be stable across runs and
 // across machines: surface id (never the URL, which carries query state),
-// viewport, check, and a selector that is truncated but deterministic.
+// viewport, check, and a selector that is truncated but deterministic. An axe
+// finding also carries its rule id: two rules can report the same element, and
+// one rule's baseline entry must not accept the other's violation.
 //
 // Severity is the difference between a defect and a suspicion. `error` fails
 // the run when it is not baselined. `warn` is written to the record and never
@@ -50,8 +52,29 @@ export interface Finding {
 
 export const MAX_SELECTOR = 180;
 
-/** The baseline key: surface + theme + viewport + check + selector. */
+/** The axe rule id, when the finding carries one. */
+function axeRule(finding: Finding): string {
+  const rule = finding.detail?.rule;
+  return typeof rule === "string" ? rule : "";
+}
+
+/** The baseline key: surface + theme + viewport + check + selector, plus the
+ *  axe rule id so two rules on one element keep separate identities. */
 export function findingKey(surface: string, theme: string, viewport: string, finding: Finding): string {
+  const rule = finding.check === "axe-critical" ? axeRule(finding) : "";
+  return `${surface}|${theme}|${viewport}|${finding.check}|${finding.selector}${rule ? `|${rule}` : ""}`;
+}
+
+/** The key this finding would have had before axe rules were part of it. The
+ *  committed snapshot predates that discriminator, so entries keep matching
+ *  until an update run rewrites them under the rule-scoped key. */
+export function legacyFindingKey(
+  surface: string,
+  theme: string,
+  viewport: string,
+  finding: Finding,
+): string | null {
+  if (finding.check !== "axe-critical") return null;
   return `${surface}|${theme}|${viewport}|${finding.check}|${finding.selector}`;
 }
 
