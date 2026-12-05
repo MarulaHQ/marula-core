@@ -166,7 +166,8 @@ interface Signature {
 
 async function signature(page: Page): Promise<Signature> {
   return (await page.evaluate(() => ({
-    url: location.pathname + location.search,
+    // The fragment is part of the URL an anchor can change on its own.
+    url: location.pathname + location.search + location.hash,
     nodes: document.querySelectorAll("*").length,
     dialogs: document.querySelectorAll("[role=dialog]:not([hidden]),dialog[open]").length,
     focused: document.activeElement
@@ -178,7 +179,10 @@ async function signature(page: Page): Promise<Signature> {
         '[aria-pressed="true"],[aria-selected="true"],[aria-checked="true"],[data-state="active"],[data-state="on"]',
       ),
     )
-      .map((el) => el.getAttribute("aria-controls") ?? el.id ?? (el.textContent ?? "").trim().slice(0, 24))
+      // `||`, not `??`: an absent id is "", which would otherwise stop the
+      // chain before the text fallback and collapse differently labelled
+      // controls into one identity.
+      .map((el) => el.getAttribute("aria-controls") || el.id || (el.textContent ?? "").trim().slice(0, 24))
       .join("|")
       .slice(0, 2000),
     open: document.querySelectorAll("details[open]").length,
