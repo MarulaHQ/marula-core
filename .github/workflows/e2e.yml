@@ -119,12 +119,18 @@ jobs:
       - name: Lint the web app (design-system enforcement, @shadcn/lint)
         run: pnpm turbo run lint --filter @marula-core/web
       # Includes flows/axe-audit.spec.ts: known criticals live in
-      # e2e/axe-baseline.json and a NEW one fails the run.
+      # e2e/axe-baseline.json and a NEW one fails the run. The flow projects
+      # are named explicitly so the breadth sweep (its own project, its own
+      # worker count) does not run serially inside this step.
       - name: Run the flows in both themes
-        run: pnpm exec playwright test --config=e2e/playwright.config.ts
+        run: pnpm e2e:flows
       - name: Flake-gate verdict (budget from e2e/helpers/budget.ts)
         if: always()
         run: node e2e/flake-gate.ts
+      # Read-only, parallel-safe, and runs against the same booted stack. The
+      # committed baseline decides what passes; new errors fail.
+      - name: Breadth sweep — every static surface, six widths, two themes
+        run: pnpm e2e:quality
       # A boot that never reached a healthy core-api leaves its reason in the
       # service logs, which no other artifact carries: the suite's own reports
       # only exist once Playwright started.

@@ -80,8 +80,19 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   projects: [
-    { name: "light", use: { ...devices["Desktop Chrome"] } },
-    { name: "dark", use: { ...devices["Desktop Chrome"] } },
+    // The quality sweep owns its own widths and seeds its own theme, so the
+    // base projects must not also pick up its specs (they used to match every
+    // file under flows/).
+    {
+      name: "light",
+      use: { ...devices["Desktop Chrome"] },
+      testIgnore: ["flows/quality-*.spec.ts"],
+    },
+    {
+      name: "dark",
+      use: { ...devices["Desktop Chrome"] },
+      testIgnore: ["flows/quality-*.spec.ts"],
+    },
     // Wave 24 (leg C): the SHIPPED default presets ride the SAME flow
     // set as light/dark; arbitrary custom packs stay out of the matrix
     // (restyle-only manifests are enforced mechanically per-theme by
@@ -122,6 +133,15 @@ export default defineConfig({
         "flows/10-settings.spec.ts",
         "flows/theme-matrix.spec.ts",
       ],
+    },
+    // The breadth sweep. It is read-only and parallel-safe, so run it with
+    // `--workers=4`. The interaction spec in this project self-skips unless
+    // QUALITY_INTERACTIONS=1, which also requires its own stack run.
+    {
+      name: "quality",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: ["flows/quality-*.spec.ts"],
+      fullyParallel: true,
     },
   ],
   // Production build served standalone (apps/web uses output:"standalone";

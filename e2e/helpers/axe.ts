@@ -108,6 +108,12 @@ export const SURFACES: { path: string; label: string }[] = [
 /** Scan one surface. Waits for the network to settle so async states render. */
 export async function scanSurface(page: Page, route: string): Promise<AxeViolation[]> {
   await page.goto(route, { waitUntil: "networkidle" });
+  return analyzePage(page);
+}
+
+/** Analyze the page as it stands. The breadth sweep owns navigation (and does
+ *  it once per surface across six widths), so it calls this instead. */
+export async function analyzePage(page: Page): Promise<AxeViolation[]> {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze();
@@ -137,6 +143,10 @@ export function newViolations(surface: string, violations: AxeViolation[], basel
 export interface AuditOutcome {
   surface: string;
   route: string;
+  /** Where the browser actually landed (pathname). A session-restore failure
+   *  can redirect a staff surface to /login; the scan then covered /login, not
+   *  the requested route. */
+  landed: string;
   violations: AxeViolation[];
   newCritical: AxeViolation[];
 }
@@ -152,7 +162,13 @@ export async function runAudit(
     const newCritical = newViolations(surface, violations, baseline).filter(
       (v) => v.impact === "critical",
     );
-    outcomes.push({ surface, route, violations, newCritical });
+    let landed = route;
+    try {
+      landed = new URL(page.url()).pathname;
+    } catch {
+      // A page without a URL keeps the requested route.
+    }
+    outcomes.push({ surface, route, landed, violations, newCritical });
   }
 
   // Evidence for the coverage matrix + Wave 35 re-verification.  It lands in

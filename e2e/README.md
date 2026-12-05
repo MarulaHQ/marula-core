@@ -151,3 +151,23 @@ leaves the poisoned release artifact in place.
 A boot that fails before the registry entry is written now removes its own
 container pair, so a failed `up` no longer leaves an unregistered stack behind
 (`E2E_KEEP=1` opts out). It only ever touches the run id it created.
+
+## The quality sweep
+
+`pnpm e2e:flows` runs the flow projects. `pnpm e2e:quality` runs the breadth
+sweep: every static staff and public surface at 1440, 1280, 1024, 768, 640 and
+390, in light and dark, read-only, four workers. It judges findings against
+`e2e/quality/baseline.json` and writes each surface's record under the running
+lane's evidence directory (`quality/`).
+
+- Rewrite the baseline deliberately:
+  `QUALITY_UPDATE_BASELINE=1 pnpm exec playwright test --config=e2e/playwright.config.ts --project=quality --workers=1`.
+  Review the diff like code. Every entry names an owner and an expiry; an
+  expired entry fails the run.
+- The interaction sweep clicks, so it needs its own stack run:
+  `QUALITY_INTERACTIONS=1 QUALITY_MUTATING_STACK=1 pnpm exec playwright test --config=e2e/playwright.config.ts --project=quality --grep @interactions --workers=1`.
+  It is report-only until `QUALITY_INTERACTIONS_GATE=1`, and it must not share a
+  stack with the read-only run.
+- Dynamic routes, portal routes and the two token surfaces are listed as skipped
+  with a reason in `e2e/flows/quality-sweep.spec.ts`; the accounting test keeps
+  that list honest.
