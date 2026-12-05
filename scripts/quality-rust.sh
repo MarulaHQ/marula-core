@@ -47,7 +47,9 @@ while [ $# -gt 0 ]; do
       ;;
     --status) STATUS=1 ;;
     -h|--help)
-      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+      # `$0` may be relative (`../../scripts/quality-rust.sh`); the `cd` above
+      # has already moved the working directory, so resolve against ROOT.
+      sed -n '2,20p' "$ROOT/scripts/quality-rust.sh" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -66,6 +68,8 @@ if ! command -v cargo-llvm-cov >/dev/null 2>&1 && ! cargo llvm-cov --version >/d
   fi
   echo "quality-rust: cargo-llvm-cov is not installed." >&2
   echo "  cargo install cargo-llvm-cov && rustup component add llvm-tools-preview" >&2
+  # A report from an earlier run must not stand in for this failed measurement.
+  rm -f "$OUTPUT"
   exit 2
 fi
 
