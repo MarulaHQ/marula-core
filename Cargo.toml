@@ -236,6 +236,7 @@ data-encoding = "2"
 async-trait = "0.1"
 base64 = "0.23"
 proptest = "1"
+insta = { version = "1", features = ["json"] }
 object_store = { version = "0.14", default-features = false, features = ["aws"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"

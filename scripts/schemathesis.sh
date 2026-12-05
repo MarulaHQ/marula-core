@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+# Schemathesis contract sweep against a booted disposable stack.
+#
+# The OpenAPI document the server serves is the oracle: Schemathesis generates
+# requests the example-based suites never wrote, then checks the responses
+# against the schema and the HTTP contract. The checks that matter here are
+# `not_a_server_error`, `status_code_conformance`, `response_schema_conformance`,
+# `negative_data_rejection`, `positive_data_acceptance`, `ignored_auth` and
+# `object_level_authorization`; 4.x runs them by default, so the script does not
+# narrow the list unless a stage needs to.
+#
+# What this script will not do:
+#   - point at anything that is not this machine's disposable stack. The API
+#     host must be loopback and the database name must carry the `marula_e2e`
+#     prefix the stack boots.
+#   - mutate unless asked twice: `--widen` is the first key and
+#     `MARULA_SCHEMATHESIS_WRITES=1` is the second. The default pass is
+#     read-only.
+#
+# Stages, in order:
+#   1. read-only, tenant A — GET/HEAD, examples + coverage + fuzzing.
+#   2. read-only, tenant B — the same operations under a second organization.
+#      A seeded row from tenant A leaking through a collection endpoint shows up
+#      as a 200 here. ID-specific IDORs are the authorization matrix's job:
+#      Schemathesis does not know tenant A's ids.
+#   3. (only with --widen) full contract, tenant A — every method and phase,
+#      stateful included. This one writes.
+#   4. (only with --widen) full contract, tenant B.
+#
+# Every stage writes a JUnit + JSON report under
+# design/qa-q4-contract/schemathesis/<utc-stamp>/ and one line in summary.tsv.
+# A failing stage does not stop the later stages: the point of a sweep is the
+# whole list, and the script exits non-zero at the end if any stage failed.
+#
+# Usage:
+#   scripts/schemathesis.sh                 # read-only, both tenants
+#   scripts/schemathesis.sh --widen         # + full writes (needs the env key)
+#   scripts/schemathesis.sh --read-only     # explicit default
+#   MARULA_SCHEMATHESIS_MAX_TIME=300 scripts/schemathesis.sh
+#
+# Replaying a finding: pass `--seed <n>` to this script (it forwards the seed
+# to every stage) and re-run with the same stack; Schemathesis is deterministic
+# for a fixed seed and schema.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ENV_FILE=${E2E_ENV_FILE:-$ROOT/e2e/.e2e-stack.env}
+SCHEMATHESIS_VERSION=${SCHEMATHESIS_VERSION:-4.35.0}
+MAX_TIME=${MARULA_SCHEMATHESIS_MAX_TIME:-600}
+MAX_EXAMPLES=${MARULA_SCHEMATHESIS_MAX_EXAMPLES:-20}
+MAX_FAILURES=${MARULA_SCHEMATHESIS_MAX_FAILURES:-25}
+SEED=${MARULA_SCHEMATHESIS_SEED:-20261205}
+OWNER_EMAIL=${MARULA_SCHEMATHESIS_OWNER_EMAIL:-owner@demo.local}
+OWNER_PASSWORD=${MARULA_SCHEMATHESIS_OWNER_PASSWORD:-demo-password-123}
+WRITES=0
+
+usage() {
+  sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --widen) WRITES=1 ;;
+    --read-only) WRITES=0 ;;
+    --max-time) MAX_TIME=${2:?--max-time needs a value}; shift ;;
+    --seed) SEED=${2:?--seed needs a value}; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "[schemathesis] unknown argument: $1" >&2; usage 1 ;;
+  esac
+  shift
+done
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "[schemathesis] error: $ENV_FILE is missing." >&2
+  echo "[schemathesis] boot a disposable stack first: ./scripts/e2e-stack.sh up" >&2
+  exit 1
+fi
+set -a
+# shellcheck disable=SC1090 # the path is intentional (E2E_ENV_FILE)
+. "$ENV_FILE"
+set +a
+
+API_URL=${E2E_API_URL:?E2E_API_URL missing from the stack env}
+API_URL=${API_URL%/}
+RUN_ID=${MARULA_RUN_ID:-}
+
+host_of() {
+  python3 - "$1" <<'PY'
+import sys
+from urllib.parse import urlsplit
+print(urlsplit(sys.argv[1]).hostname or "")
+PY
+}
+
+db_name_of() {
+  python3 - "$1" <<'PY'
+import sys
+from urllib.parse import urlsplit
+print(urlsplit(sys.argv[1]).path.lstrip("/") or "")
+PY
+}
+
+api_host=$(host_of "$API_URL")
+db_url=${E2E_DATABASE_URL:-${DATABASE_URL:-}}
+db_name=$(db_name_of "$db_url")
+
+# Disposable-stack guard. A loopback API on an e2e-named database is the shape
+# `scripts/e2e-stack.sh up` produces; anything else is not the target this
+# script is allowed to fuzz.
+refuse_disposable() {
+  echo "[schemathesis] error: $1" >&2
+  echo "[schemathesis] refusing to fuzz a stack that is not this machine's disposable one." >&2
+  echo "[schemathesis] set MARULA_SCHEMATHESIS_ALLOW_NON_E2E=1 only if you truly mean it." >&2
+  exit 1
+}
+if [ "${MARULA_SCHEMATHESIS_ALLOW_NON_E2E:-0}" != "1" ]; then
+  case "$api_host" in
+    localhost|127.0.0.1|::1) ;;
+    *) refuse_disposable "E2E_API_URL host is ${api_host:-unparseable}, not loopback" ;;
+  esac
+  case "$db_name" in
+    marula_e2e*) ;;
+    *) refuse_disposable "database name is ${db_name:-missing}, not a marula_e2e stack database" ;;
+  esac
+  case "$RUN_ID" in
+    e2e-*) ;;
+    *) refuse_disposable "MARULA_RUN_ID is ${RUN_ID:-missing}, not a run the stack recorded" ;;
+  esac
+fi
+
+if [ "$WRITES" = "1" ] && [ "${MARULA_SCHEMATHESIS_WRITES:-0}" != "1" ]; then
+  echo "[schemathesis] --widen also needs MARULA_SCHEMATHESIS_WRITES=1." >&2
+  echo "[schemathesis] The write/stateful phases create, update and delete rows; the read-only pass is the default." >&2
+  exit 1
+fi
+
+if ! command -v uvx >/dev/null 2>&1; then
+  echo "[schemathesis] error: uvx is not on PATH (install uv: https://docs.astral.sh/uv/)" >&2
+  exit 1
+fi
+if ! command -v jq >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+  echo "[schemathesis] error: need python3 (or jq) to read login responses" >&2
+  exit 1
+fi
+
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+EVIDENCE=${MARULA_EVIDENCE_DIR:-$ROOT/design/qa-q4-contract}
+case "$EVIDENCE" in
+  /*) ;;
+  *) EVIDENCE=$ROOT/$EVIDENCE ;;
+esac
+OUT=$EVIDENCE/schemathesis/$STAMP
+mkdir -p "$OUT"
+SUMMARY="$OUT/summary.tsv"
+printf 'stage\ttenant\texit\tmax_time\tseed\n' >"$SUMMARY"
+
+# JSON field reader, preferring jq when present.
+json_field() {
+  local field=$1
+  if command -v jq >/dev/null 2>&1; then
+    jq -r --arg f "$field" '.[$f] // empty'
+  else
+    python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$field"
+  fi
+}
+
+login() {
+  local email=$1 password=$2
+  local body
+  body=$(curl -sS -X POST "$API_URL/api/v1/auth/login" \
+    -H 'content-type: application/json' \
+    --data "$(python3 - "$email" "$password" <<'PY'
+import json, sys
+print(json.dumps({"email": sys.argv[1], "password": sys.argv[2]}))
+PY
+)")
+  printf '%s' "$body" | json_field access_token
+}
+
+# Sets TENANT_B_TOKEN, TENANT_B_EMAIL and TENANT_B_PASSWORD. It cannot print the
+# token and have the caller keep the credentials: command substitution runs in a
+# subshell, so the assignments would be lost with it.
+register_tenant_b() {
+  local slug
+  slug="schemathesis-$(date +%s)-$RANDOM"
+  TENANT_B_EMAIL="owner@$slug.test"
+  TENANT_B_PASSWORD="schemathesis-probe-password"
+  local body
+  body=$(curl -sS -X POST "$API_URL/api/auth/register" \
+    -H 'content-type: application/json' \
+    --data "$(python3 - "$slug" "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD" <<'PY'
+import json, sys
+slug, email, password = sys.argv[1:4]
+print(json.dumps({
+    "org_name": f"Schemathesis {slug}",
+    "org_slug": slug,
+    "email": email,
+    "password": password,
+    "display_name": "Schemathesis owner",
+}))
+PY
+)")
+  TENANT_B_TOKEN=$(printf '%s' "$body" | json_field access_token)
+  if [ -z "$TENANT_B_TOKEN" ]; then
+    echo "[schemathesis] tenant B registration failed: $body" >&2
+    return 1
+  fi
+}
+
+# One stage: a fresh token (the access token lives 15 minutes; each stage is
+# budgeted below that), a fresh report dir, and its exit recorded.
+run_stage() {
+  local stage=$1 tenant=$2 token=$3
+  shift 3
+  local dir="$OUT/$stage-$tenant"
+  mkdir -p "$dir"
+  echo "[schemathesis] $stage / $tenant — $MAX_TIME s budget, seed $SEED"
+  local rc=0
+  uvx --from "schemathesis==$SCHEMATHESIS_VERSION" schemathesis run \
+    "$API_URL/openapi.json" \
+    --header "Authorization: Bearer $token" \
+    --max-time "$MAX_TIME" \
+    --max-examples "$MAX_EXAMPLES" \
+    --max-failures "$MAX_FAILURES" \
+    --seed "$SEED" \
+    --request-timeout 30 \
+    --request-retries 1 \
+    --rate-limit "60/m" \
+    --report junit,json \
+    --report-dir "$dir" \
+    "$@" 2>&1 | tee "$dir/output.log" || rc=$?
+  printf '%s\t%s\t%s\t%s\t%s\n' "$stage" "$tenant" "$rc" "$MAX_TIME" "$SEED" >>"$SUMMARY"
+  return 0
+}
+
+if [ "$WRITES" = "1" ]; then
+  echo "[schemathesis] WIDENED: full contract passes will write to $db_name (run $RUN_ID)."
+else
+  echo "[schemathesis] read-only passes only; --widen adds the write/stateful stages."
+fi
+
+token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+if [ -z "$token_a" ]; then
+  echo "[schemathesis] error: owner login failed for $OWNER_EMAIL" >&2
+  exit 1
+fi
+
+if [ "${MARULA_SCHEMATHESIS_SKIP_TENANT_B:-0}" = "1" ]; then
+  echo "[schemathesis] tenant B skipped by MARULA_SCHEMATHESIS_SKIP_TENANT_B=1"
+  token_b=""
+else
+  if ! register_tenant_b; then
+    echo "[schemathesis] error: the two-tenant pass needs a second organization." >&2
+    echo "[schemathesis] set MARULA_SCHEMATHESIS_SKIP_TENANT_B=1 to run tenant A alone." >&2
+    exit 1
+  fi
+  token_b=$TENANT_B_TOKEN
+fi
+
+# shellcheck disable=SC2054 # the comma list is one --phases argument, not an array separator
+read_only=(
+  --include-method GET
+  --include-method HEAD
+  --phases examples,coverage,fuzzing
+  --mode all
+)
+full=(
+  --mode all
+)
+
+run_stage read-only a "$token_a" "${read_only[@]}"
+if [ -n "$token_b" ]; then
+  # Tenant B's token was minted before tenant A's stage, which may spend the
+  # whole 600 s budget. The access token lives 15 minutes, so re-login here
+  # rather than let an expired bearer look like a contract finding.
+  token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+  if [ -z "$token_b" ]; then
+    echo "[schemathesis] error: tenant B re-login failed" >&2
+    exit 1
+  fi
+  run_stage read-only b "$token_b" "${read_only[@]}"
+fi
+
+if [ "$WRITES" = "1" ]; then
+  # A fresh token per write stage: the stateful phase can outlast the 15-minute
+  # access token if a previous stage spent the budget, and an expired bearer
+  # would be reported as a finding it is not.
+  token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+  run_stage widen a "$token_a" "${full[@]}"
+  if [ -n "$token_b" ]; then
+    token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+    run_stage widen b "$token_b" "${full[@]}"
+  fi
+fi
+
+failures=$(awk -F'\t' 'NR > 1 && $3 != 0 { n++ } END { print n + 0 }' "$SUMMARY")
+total=$(awk 'END { print NR - 1 }' "$SUMMARY")
+echo "[schemathesis] $((total - failures))/$total stage(s) clean — reports in $OUT"
+if [ "$failures" -ne 0 ]; then
+  echo "[schemathesis] failing stages:"
+  awk -F'\t' 'NR > 1 && $3 != 0 { printf "  %s / %s (exit %s)\n", $1, $2, $3 }' "$SUMMARY" >&2
+  exit 1
+fi

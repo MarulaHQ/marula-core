@@ -1,0 +1,15 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 409,
+    "message": "pre-close checklist incomplete",
+    "missing": [
+      "deposit received",
+      "signed scope"
+    ],
+    "reason": "pre_close_checklist_blocked"
+  }
+}

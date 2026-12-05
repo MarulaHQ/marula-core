@@ -17,6 +17,7 @@ ed25519-dalek = { workspace = true }
 hex = { workspace = true }
 rsa = { version = "0.9", features = ["sha2", "getrandom"] }
 serial_test = "4"
+insta = { workspace = true }
 # The CI feeder gate drives the REAL feeder adapters over the wire
 # (public API contract) against this router — test-only edge; the
 # connector never imports the core.

@@ -363,7 +363,7 @@ pub async fn pay_invoice(
         // (Wave 22: none-mode by default; Stripe once the org opts in
         // via billing.payment_provider AND the instance key exists —
         // resolve fails closed to none-mode). Declines are TYPED on the
-        // wire (payment_declined + code extra), never PSP prose.
+        // wire (payment_declined + decline_code extra), never PSP prose.
         let receipt = provider
             .charge(&ChargeRequest {
                 org_id,

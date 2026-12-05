@@ -23,7 +23,7 @@ use uuid::Uuid;
 pub enum PaymentError {
     /// The provider processed the attempt and refused it; the typed
     /// component is a [`PaymentDeclinedCode`] so the 409 envelope is
-    /// actionable (`payment_declined` + `code` extra), with the raw
+    /// actionable (`payment_declined` + `decline_code` extra), with the raw
     /// provider reason preserved as the non-primary detail.
     #[error("provider declined the charge ({code:?}): {reason}")]
     Declined {
@@ -182,7 +182,7 @@ pub enum PaymentDeclinedCode {
 }
 
 impl PaymentDeclinedCode {
-    /// Canonical wire code (the `payment_declined` envelope's `code`).
+    /// Canonical wire code (the `payment_declined` envelope's `decline_code`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CardDeclined => "card_declined",

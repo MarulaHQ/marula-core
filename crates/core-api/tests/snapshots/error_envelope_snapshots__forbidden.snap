@@ -1,0 +1,11 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 403,
+    "message": "commercial module",
+    "reason": "forbidden"
+  }
+}

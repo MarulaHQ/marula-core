@@ -1,0 +1,11 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 401,
+    "message": "the identity assertion could not be verified",
+    "reason": "edge_assertion_invalid"
+  }
+}

@@ -1,0 +1,16 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 422,
+    "detail": null,
+    "filename": "vault-entry",
+    "held_for_operator": false,
+    "message": "the file was rejected by the malware scanner; nothing was stored",
+    "reason": "upload_refused",
+    "scanner": "clamd",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}

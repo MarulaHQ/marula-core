@@ -1,0 +1,13 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 409,
+    "decline_code": "card_declined",
+    "message": "the payment was declined (card_declined); the provider's reason is kept in the extra field",
+    "provider_reason": "Your card was declined (insufficient_funds)",
+    "reason": "payment_declined"
+  }
+}
