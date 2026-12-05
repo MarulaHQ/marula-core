@@ -37,6 +37,32 @@ export type CheckId =
   | "dead-control"
   | "control-crashed";
 
+/** The check families each sweep performs. `judge` takes a caller's list so the
+ *  other sweep's expiring entries stay out of its stale set: breadth and
+ *  interaction findings share one surface/theme/viewport prefix in the
+ *  baseline, and a prefix scan alone would fail the breadth run for an expired
+ *  interaction entry it never performs. */
+export const BREADTH_CHECKS: readonly CheckId[] = [
+  "page-overflow-x",
+  "element-past-viewport",
+  "clipped-text",
+  "child-escapes-parent",
+  "zero-size-control",
+  "touch-target-small",
+  "occluded-control",
+  "overlapping-siblings",
+  "runtime-pageerror",
+  "console-error",
+  "console-warn",
+  "request-failed",
+  "server-error",
+  "forbidden",
+  "unexpected-redirect",
+  "axe-critical",
+];
+
+export const INTERACTION_CHECKS: readonly CheckId[] = ["dead-control", "control-crashed"];
+
 export type Severity = "error" | "warn";
 
 export interface Finding {

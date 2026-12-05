@@ -20,9 +20,9 @@ import { loginContext, seedAuth } from "../helpers/harness";
 import { suppressAutoTours } from "../helpers/tours";
 import { evidenceDir } from "../helpers/evidence";
 import { CRITICAL_SURFACES } from "../quality/surface-inventory";
-import { enumerateControls, sweepInteractions } from "../quality/interactions";
+import { enumerateControls, sweepInteractions, type InteractionReport } from "../quality/interactions";
 import { judge, loadBaseline, record, saveBaseline } from "../quality/baseline";
-import type { Finding } from "../quality/findings";
+import { INTERACTION_CHECKS, type Finding } from "../quality/findings";
 
 const VIEWPORT = "1440x900";
 const ENABLED = process.env.QUALITY_INTERACTIONS === "1";
@@ -59,8 +59,31 @@ test.describe("@interactions dead-control sweep", () => {
         await page.locator("main, [role=main]").first().waitFor({ timeout: 8_000 }).catch(() => {});
         await page.waitForTimeout(300);
 
-        const controls = await enumerateControls(page);
-        const report = await sweepInteractions(page, surface.path, controls);
+        // A target that redirects to /login reports navigation success, and the
+        // missing-main wait above swallowed it. Clicking that page's controls
+        // and filing them under this surface would report a clean surface the
+        // sweep never opened.
+        const landed = new URL(page.url()).pathname.replace(/\/$/, "") || "/";
+        const expected = surface.path.replace(/\/$/, "") || "/";
+        const redirects: Finding[] =
+          landed === expected
+            ? []
+            : [
+                {
+                  check: "unexpected-redirect",
+                  severity: "error",
+                  selector: "window",
+                  message:
+                    landed === "/login"
+                      ? `${surface.path} rendered the login page (session lost or route broken)`
+                      : `${surface.path} landed on ${landed}`,
+                },
+              ];
+
+        const report: InteractionReport =
+          redirects.length > 0
+            ? { controls: [], findings: redirects }
+            : await sweepInteractions(page, surface.path, await enumerateControls(page));
 
         const dir = evidenceDir("quality");
         writeFileSync(
@@ -81,11 +104,18 @@ test.describe("@interactions dead-control sweep", () => {
           saveBaseline(baseline);
         }
 
-        const verdict = judge(surface.id, "light", VIEWPORT, report.findings as Finding[], baseline);
-        if (GATE && (verdict.unbaselined.length > 0 || verdict.expired.length > 0)) {
+        const verdict = judge(surface.id, "light", VIEWPORT, report.findings as Finding[], baseline, {
+          checks: INTERACTION_CHECKS,
+        });
+        const failed =
+          verdict.unbaselined.length > 0 || verdict.expired.length > 0 || verdict.stale.length > 0;
+        if (GATE && failed) {
           const lines = [
             ...verdict.unbaselined.map((f) => `${f.check} ${f.selector}: ${f.message}`),
             ...verdict.expired.map((e) => `EXPIRED baseline (${e.owner}): ${e.check} ${e.selector}`),
+            ...verdict.stale.map(
+              (e) => `STALE baseline (${e.owner}): ${e.check} ${e.selector} — fixed? remove it`,
+            ),
           ];
           expect(lines, `${surface.path} interaction findings:\n${lines.join("\n")}`).toEqual([]);
         }

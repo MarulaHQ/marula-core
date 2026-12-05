@@ -11,7 +11,7 @@
 // key still matches; only new keys get the defaults.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { dedupe, findingKey, legacyFindingKey, sortFindings, type Finding } from "./findings";
+import { dedupe, findingKey, legacyFindingKey, sortFindings, type CheckId, type Finding } from "./findings";
 
 const BASELINE_PATH = path.join(__dirname, "baseline.json");
 
@@ -36,13 +36,62 @@ export interface QualityBaseline {
 const NOTE =
   "Known sweep findings, each with an owner and an expiry. A new error fails the run; a warn is recorded but does not block. Renew or fix before `expires`.";
 
+const ENTRY_FIELDS: readonly (keyof BaselineEntry)[] = [
+  "check",
+  "surface",
+  "theme",
+  "viewport",
+  "selector",
+  "owner",
+  "reason",
+  "expires",
+];
+
+function invalid(reason: string): never {
+  throw new Error(`baseline: ${reason} (${BASELINE_PATH})`);
+}
+
+/**
+ * An existing file must have the shape this module writes. `{"entries":null}`
+ * or a bare `[]` parses successfully, and treating either as an empty baseline
+ * would let update mode replace every owner and reason with the defaults.
+ */
+function parseBaseline(text: string): QualityBaseline {
+  const parsed: unknown = JSON.parse(text);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    invalid("the root must be an object");
+  }
+  const root = parsed as Record<string, unknown>;
+  const entries = root.entries;
+  if (typeof entries !== "object" || entries === null || Array.isArray(entries)) {
+    invalid("`entries` must be an object");
+  }
+  for (const [key, value] of Object.entries(entries)) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      invalid(`entry "${key}" must be an object`);
+    }
+    for (const field of ENTRY_FIELDS) {
+      if (typeof (value as Record<string, unknown>)[field] !== "string") {
+        invalid(`entry "${key}" is missing a string \`${field}\``);
+      }
+    }
+  }
+  const meta = root._meta;
+  if (meta !== undefined && (typeof meta !== "object" || meta === null || Array.isArray(meta))) {
+    invalid("`_meta` must be an object when present");
+  }
+  return {
+    _meta: (meta as QualityBaseline["_meta"] | undefined) ?? { updated: "", note: NOTE },
+    entries: entries as Record<string, BaselineEntry>,
+  };
+}
+
 export function loadBaseline(): QualityBaseline {
   if (!existsSync(BASELINE_PATH)) return { _meta: { updated: "", note: NOTE }, entries: {} };
   // An existing file that cannot be read or parsed is an error, not an empty
   // baseline: update mode would otherwise overwrite every owner and reason
   // with the defaults. A missing file stays a legitimate first run.
-  const parsed = JSON.parse(readFileSync(BASELINE_PATH, "utf8")) as QualityBaseline;
-  return { _meta: parsed._meta ?? { updated: "", note: NOTE }, entries: parsed.entries ?? {} };
+  return parseBaseline(readFileSync(BASELINE_PATH, "utf8"));
 }
 
 function today(): string {
@@ -62,6 +111,13 @@ export interface BaselineVerdict {
   baselined: Finding[];
 }
 
+export interface JudgeOptions {
+  /** The check families the caller performs. When set, an expired entry from
+   *  another family is neither this caller's stale set nor a failure: both
+   *  sweeps share one surface/theme/viewport prefix in the baseline. */
+  checks?: readonly CheckId[];
+}
+
 /**
  * Compare one surface's findings (for one viewport) against the baseline.
  * Baseline entries for other viewports of the same surface are not judged here.
@@ -72,6 +128,7 @@ export function judge(
   viewport: string,
   findings: Finding[],
   baseline: QualityBaseline,
+  options: JudgeOptions = {},
 ): BaselineVerdict {
   const unbaselined: Finding[] = [];
   const warnings: Finding[] = [];
@@ -107,8 +164,10 @@ export function judge(
   const expired: BaselineEntry[] = [];
   const stale: BaselineEntry[] = [];
   const prefix = `${surface}|${theme}|${viewport}|`;
+  const families = options.checks ? new Set<string>(options.checks) : null;
   for (const [key, entry] of Object.entries(baseline.entries)) {
     if (!key.startsWith(prefix)) continue;
+    if (families && !families.has(entry.check)) continue;
     if (entry.expires >= today()) continue;
     if (matched.has(key)) expired.push(entry);
     else stale.push(entry);

@@ -201,7 +201,13 @@ for (const outcome of axeRun?.outcomes ?? []) {
   const route = surfaces.find(
     (s) => s.path === outcome.route || s.id === outcome.surface || s.path === `/${outcome.surface}`,
   );
-  if (route) axePaths.add(route.path);
+  if (route) {
+    axePaths.add(route.path);
+    // The live audit navigated this route, so it is a browser visit even when
+    // no visits.json or sweep record exists. Historical baseline entries below
+    // stay out of the visit set: they record coverage, not a run.
+    visitedPaths.add(route.path);
+  }
 }
 for (const record of sweepRecords) {
   const route = surfaces.find((s) => s.id === record.surface || s.path === record.path);

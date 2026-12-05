@@ -25,7 +25,7 @@ import { evidenceDir } from "../helpers/evidence";
 import { SURFACES, type Surface } from "../quality/surface-inventory";
 import { LAYOUT_VIEWPORTS, collectLayout, viewportKey, type Viewport } from "../quality/layout";
 import { RuntimeCollector } from "../quality/runtime";
-import { dedupe, type Finding } from "../quality/findings";
+import { BREADTH_CHECKS, dedupe, type Finding } from "../quality/findings";
 import { judge, loadBaseline, record, saveBaseline, type QualityBaseline } from "../quality/baseline";
 
 type Theme = "light" | "dark";
@@ -182,7 +182,7 @@ for (const theme of THEMES) {
             baseline = recordCell(surface, theme, viewport, unique, baseline);
           }
 
-          const verdict = judge(surface.id, theme, key, unique, baseline);
+          const verdict = judge(surface.id, theme, key, unique, baseline, { checks: BREADTH_CHECKS });
           for (const finding of verdict.unbaselined) {
             failures.push(`${key} ${finding.check} ${finding.selector}: ${finding.message}`);
           }

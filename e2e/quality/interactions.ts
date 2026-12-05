@@ -108,13 +108,15 @@ export async function enumerateControls(page: Page, limit = 40): Promise<Control
         if (out.length >= limit) break;
         if (!(el instanceof HTMLElement)) continue;
         if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") continue;
-        // A control that is already selected (an active tab, a pressed filter)
-        // is a no-op by design. Clicking it and calling the silence dead is the
-        // single biggest false positive this layer can produce.
+        // A control that is already selected (an active tab, a current nav
+        // item) is a no-op by design. Clicking it and calling the silence dead
+        // is the single biggest false positive this layer can produce.
+        // A pressed/checked toggle is different: `aria-pressed="true"` flips
+        // back on the next click, and the fresh staff shell renders its rail
+        // toggle pressed. The signature measures `selected`, so they stay
+        // eligible.
         const active =
-          el.getAttribute("aria-pressed") === "true" ||
           el.getAttribute("aria-selected") === "true" ||
-          el.getAttribute("aria-checked") === "true" ||
           el.hasAttribute("aria-current") ||
           el.getAttribute("data-state") === "active" ||
           el.getAttribute("data-active") === "true" ||
@@ -162,6 +164,10 @@ interface Signature {
   open: number;
   /** Hash of input/select/textarea values. A stepper changes only this. */
   values: number;
+  /** Hash of the page's text. A label that flips from "Expand" to "Collapse"
+   *  keeps the node count identical, and a one- or two-node change is below
+   *  any reliable count threshold. */
+  text: number;
 }
 
 async function signature(page: Page): Promise<Signature> {
@@ -192,6 +198,12 @@ async function signature(page: Page): Promise<Signature> {
         const value = `${(field as HTMLInputElement).value}|${(field as HTMLInputElement).checked}`;
         for (let i = 0; i < value.length; i += 1) hash = (hash * 31 + value.charCodeAt(i)) | 0;
       }
+      return hash;
+    })(),
+    text: (() => {
+      const text = document.body?.textContent ?? "";
+      let hash = 0;
+      for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
       return hash;
     })(),
   }))) as Signature;
@@ -266,7 +278,7 @@ export async function sweepInteractions(
     if (after.url !== before.url) effect = "url";
     else if (after.dialogs > before.dialogs) effect = "dialog";
     else if (requests > 0) effect = "network";
-    else if (Math.abs(after.nodes - before.nodes) > 2) effect = "dom";
+    else if (after.nodes !== before.nodes || after.text !== before.text) effect = "dom";
     else if (
       after.selected !== before.selected ||
       after.values !== before.values ||
