@@ -1,14 +1,23 @@
 name: Native (Expo / React Native)
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PARKED (`.disabled` suffix), by user direction 2026-10-21: "keep any CI that
-# will take a lot of minutes disabled for now — keep it light." This is the
-# scheduled set, and it is the heavy one: perf smoke and the load budget build
-# release binaries, the 100k scale run seeds a large tenant, e2e boots the stack
-# for both themes, and the security and scanner legs pull containers and a
-# signature database. Rename the file back to enable it; nothing else in it
-# needs to change. The per-push and pull-request gates in `ci.yml` are the ones
-# that decide whether a change may merge, and they stay on.
+# Native CI. The `native-checks` lane runs on a pull request that touches the
+# mobile app (ubuntu minutes, deterministic). `maestro-ios` stays on the nightly
+# schedule and manual dispatch: it drives a macOS simulator and must not sit on
+# a merge's critical path.
+#
+# This file was parked whole on 2026-10-21. Re-enabled 2026-12-04 by the testing
+# strategy's Phase 0: the cheap lane is back on the pull-request path, the
+# simulator lane is not.
+#
+# Two facts about the pull-request trigger:
+#   - It is path-filtered, which is only safe because `native-checks` is NOT a
+#     required status check. A skipped required check never reports and blocks
+#     the pull request forever (the same reasoning as `installer-lint.yml`).
+#   - `ci.yml`'s `frontend` job already runs lint/typecheck/test for every
+#     workspace member, native included. The steps below keep the native lane
+#     self-contained and are the reason `export:web` — the one check the
+#     frontend job does not do — lands on a mobile diff.
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -26,9 +35,20 @@ name: Native (Expo / React Native)
 # lane (typecheck, lint, unit tests, web export on ubuntu); `maestro-ios` keeps
 # macOS runner minutes off the per-merge path by design. The Wave 52 split put
 # the native set on the nightly side as a whole: a native regression is real,
-# but it is not the thing a web or backend change should wait for.
+# but it is not the thing a web or backend change should wait for. The 2026-12-04
+# re-enable puts only the cheap lane back on pull requests.
 
 on:
+  pull_request:
+    paths:
+      - "native/**"
+      - "packages/ui-native/**"
+      - "packages/sdk/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "package.json"
+      - "turbo.json"
+      - ".github/workflows/native.yml"
   workflow_dispatch: {}
   schedule:
     - cron: "45 5 * * *" # nightly, after the perf sweep
@@ -42,11 +62,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-      - uses: actions/setup-node@v4
+      # No `version:` on pnpm/action-setup — package.json's `packageManager`
+      # (pnpm@12.16.1) is the source of truth, and naming one here fails with
+      # "Multiple versions of pnpm specified", exactly as ci.yml documents.
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -71,13 +92,13 @@ jobs:
     name: Maestro simulator matrix (macOS)
     runs-on: macos-14
     timeout-minutes: 90
-    # Lane close / nightly only — never the per-merge path.
+    # Lane close / nightly only — never the per-merge path, even though this
+    # workflow now answers `pull_request` for the cheap lane above.
+    if: github.event_name != 'pull_request'
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -118,7 +139,7 @@ jobs:
       - name: Run Maestro flows
         run: |
           export PATH="$PATH:$HOME/.maestro/bin"
-          maestro test native/e2e/flows || true
+          maestro test native/e2e/flows
       - name: Collect simulator captures
         if: always()
         run: |
@@ -133,4 +154,4 @@ jobs:
           retention-days: 14
       - name: Tear down the stack
         if: always()
-        run: bash scripts/e2e-stack.sh down "$(grep -m1 RUN_ID e2e/.e2e-stack.env | cut -d= -f2)" || true
+        run: bash scripts/e2e-stack.sh down "$(grep -m1 '^MARULA_RUN_ID=' e2e/.e2e-stack.env | cut -d= -f2 | tr -d '"')" || true

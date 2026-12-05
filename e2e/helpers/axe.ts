@@ -108,6 +108,12 @@ export const SURFACES: { path: string; label: string }[] = [
 /** Scan one surface. Waits for the network to settle so async states render. */
 export async function scanSurface(page: Page, route: string): Promise<AxeViolation[]> {
   await page.goto(route, { waitUntil: "networkidle" });
+  return analyzePage(page);
+}
+
+/** Analyze the page as it stands. The breadth sweep owns navigation (and does
+ *  it once per surface across six widths), so it calls this instead. */
+export async function analyzePage(page: Page): Promise<AxeViolation[]> {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze();

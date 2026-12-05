@@ -1,0 +1,160 @@
+// The sweep's baseline: what a reviewer has already seen and owned.
+//
+// Shape is deliberately the same idea as e2e/axe-baseline.json: an entry names
+// its owner, a reason, and an expiry date. A finding that is not in the
+// baseline fails the run. An entry whose expiry has passed fails with "fix it
+// or renew it", so this cannot quietly become a graveyard.
+//
+// `QUALITY_UPDATE_BASELINE=1` rewrites the file from a run. That run is a
+// deliberate review, not a convenience: every entry it writes is a decision
+// somebody has to own. Existing entries keep their owner and reason when the
+// key still matches; only new keys get the defaults.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { dedupe, findingKey, sortFindings, type Finding } from "./findings";
+
+const BASELINE_PATH = path.join(__dirname, "baseline.json");
+
+export interface BaselineEntry {
+  check: string;
+  surface: string;
+  /** A layout defect can be theme-specific; the key must not hide the other one. */
+  theme: string;
+  viewport: string;
+  selector: string;
+  owner: string;
+  reason: string;
+  /** YYYY-MM-DD. */
+  expires: string;
+}
+
+export interface QualityBaseline {
+  _meta: { updated: string; note: string };
+  entries: Record<string, BaselineEntry>;
+}
+
+const NOTE =
+  "Known sweep findings, each with an owner and an expiry. A new error fails the run; a warn is recorded but does not block. Renew or fix before `expires`.";
+
+export function loadBaseline(): QualityBaseline {
+  if (!existsSync(BASELINE_PATH)) return { _meta: { updated: "", note: NOTE }, entries: {} };
+  try {
+    const parsed = JSON.parse(readFileSync(BASELINE_PATH, "utf8")) as QualityBaseline;
+    return { _meta: parsed._meta ?? { updated: "", note: NOTE }, entries: parsed.entries ?? {} };
+  } catch {
+    return { _meta: { updated: "", note: NOTE }, entries: {} };
+  }
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export interface BaselineVerdict {
+  /** Errors with no entry: these fail the run. */
+  unbaselined: Finding[];
+  /** Entries past their expiry that still match a finding: report and fail. */
+  expired: BaselineEntry[];
+  /** Entries past their expiry with no matching finding: stale, remove them. */
+  stale: BaselineEntry[];
+  /** Warnings with no entry: recorded, never blocking. */
+  warnings: Finding[];
+  /** Findings that matched a live entry. */
+  baselined: Finding[];
+}
+
+/**
+ * Compare one surface's findings (for one viewport) against the baseline.
+ * Baseline entries for other viewports of the same surface are not judged here.
+ */
+export function judge(
+  surface: string,
+  theme: string,
+  viewport: string,
+  findings: Finding[],
+  baseline: QualityBaseline,
+): BaselineVerdict {
+  const unbaselined: Finding[] = [];
+  const warnings: Finding[] = [];
+  const baselined: Finding[] = [];
+  const matched = new Set<string>();
+
+  for (const finding of dedupe(findings)) {
+    const key = findingKey(surface, theme, viewport, finding);
+    const entry = baseline.entries[key];
+    if (entry) {
+      matched.add(key);
+      if (entry.expires < today()) {
+        // Handled below so the same entry is not reported twice.
+      }
+      baselined.push(finding);
+    } else if (finding.severity === "error") {
+      unbaselined.push(finding);
+    } else {
+      warnings.push(finding);
+    }
+  }
+
+  const expired: BaselineEntry[] = [];
+  const stale: BaselineEntry[] = [];
+  const prefix = `${surface}|${theme}|${viewport}|`;
+  for (const [key, entry] of Object.entries(baseline.entries)) {
+    if (!key.startsWith(prefix)) continue;
+    if (entry.expires >= today()) continue;
+    if (matched.has(key)) expired.push(entry);
+    else stale.push(entry);
+  }
+
+  return {
+    unbaselined: sortFindings(unbaselined),
+    expired,
+    stale,
+    warnings: sortFindings(warnings),
+    baselined: sortFindings(baselined),
+  };
+}
+
+/**
+ * In update mode, return the baseline with every finding of this surface and
+ * viewport recorded. Called once per swept cell, so each file write carries
+ * forward the other cells.
+ */
+export function record(
+  surface: string,
+  theme: string,
+  viewport: string,
+  findings: Finding[],
+  baseline: QualityBaseline,
+  defaults: { owner: string; expires: string },
+): QualityBaseline {
+  const next: QualityBaseline = { ...baseline, entries: { ...baseline.entries } };
+  for (const finding of dedupe(findings)) {
+    // Warnings do not block, so they do not belong in the baseline. Recording
+    // them would turn a report into a graveyard.
+    if (finding.severity !== "error") continue;
+    const key = findingKey(surface, theme, viewport, finding);
+    if (next.entries[key]) continue;
+    next.entries[key] = {
+      check: finding.check,
+      surface,
+      theme,
+      viewport,
+      selector: finding.selector,
+      owner: defaults.owner,
+      reason: "first sweep snapshot — review before the gate turns on",
+      expires: defaults.expires,
+    };
+  }
+  next._meta = { updated: new Date().toISOString(), note: NOTE };
+  return next;
+}
+
+export function saveBaseline(baseline: QualityBaseline): void {
+  const sorted: QualityBaseline = { _meta: baseline._meta, entries: {} };
+  for (const key of Object.keys(baseline.entries).sort()) {
+    sorted.entries[key] = baseline.entries[key]!;
+  }
+  writeFileSync(BASELINE_PATH, `${JSON.stringify(sorted, null, 2)}\n`);
+}
+
+export const baselinePath = BASELINE_PATH;

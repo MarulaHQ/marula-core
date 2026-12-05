@@ -68,5 +68,17 @@ export default defineConfig({
     // everywhere else. A slow machine should make the suite slower, not red.
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    // Coverage is a trend line, not a gate (testing strategy Phase 0). The
+    // include spans the whole app on purpose: page and component files that no
+    // jsdom test imports report 0%, which is the real number. Test files are
+    // excluded because `lib/` carries colocated specs, and counting a spec as
+    // source flatters the total.
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "lcov", "json-summary"],
+      reportsDirectory: "./coverage",
+      include: ["app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}"],
+      exclude: ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}", "**/*.d.ts", "tests/**"],
+    },
   },
 });

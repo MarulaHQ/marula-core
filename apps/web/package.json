@@ -12,7 +12,8 @@
     "lint": "oxlint .",
     "perf:budget": "node ../../scripts/check-web-bundle-budget.mjs --app .",
     "perf:budget:report": "node ../../scripts/check-web-bundle-budget.mjs --app . --report",
-    "perf:analyze": "ANALYZE=1 next build --webpack"
+    "perf:analyze": "ANALYZE=1 next build --webpack",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@marula-core/layout": "workspace:*",
@@ -54,6 +55,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "5.1.2",
     "jsdom": "^31.0.1",
     "oxlint": "1.95.0",
     "shadcn": "^4.23.1",

@@ -24,7 +24,11 @@
     "e2e:stack": "bash scripts/e2e-stack.sh",
     "e2e:build-web": "bash scripts/e2e-build-web.sh",
     "demo:smoke": "bash scripts/demo-smoke.sh",
-    "e2e": "pnpm exec playwright test --config=e2e/playwright.config.ts && node e2e/flake-gate.ts"
+    "e2e": "pnpm e2e:flows && node e2e/flake-gate.ts",
+    "test:coverage": "turbo run test:coverage --filter=@marula-core/web --filter=@marula-core/ui",
+    "quality:report": "node scripts/quality-report.mjs",
+    "e2e:flows": "playwright test --config=e2e/playwright.config.ts --project=light --project=dark --project=warm-preset-light --project=warm-preset-dark --project=high-contrast-preset-light --project=high-contrast-preset-dark",
+    "e2e:quality": "playwright test --config=e2e/playwright.config.ts --project=quality --workers=4"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

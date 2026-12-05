@@ -1,0 +1,105 @@
+// Interaction sweep: the "do all the buttons work" layer.
+//
+// Not part of `pnpm e2e`. It mutates, so it needs its own stack run:
+//
+//   scripts/e2e-stack.sh up
+//   QUALITY_INTERACTIONS=1 QUALITY_MUTATING_STACK=1 \
+//     pnpm exec playwright test --config=e2e/playwright.config.ts \
+//     --project=quality --grep @interactions --workers=1
+//
+// Report-only by default: findings are written to the evidence directory and
+// the run stays green. `QUALITY_INTERACTIONS_GATE=1` turns them into failures
+// once the false-positive rate has been measured against the baseline.
+// `QUALITY_UPDATE_BASELINE=1` records the current findings, with an owner and
+// an expiry, exactly like the read-only sweep.
+import { test, expect } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { API_URL, WEB_URL } from "../helpers/api";
+import { loginContext, seedAuth } from "../helpers/harness";
+import { evidenceDir } from "../helpers/evidence";
+import { CRITICAL_SURFACES } from "../quality/surface-inventory";
+import { enumerateControls, sweepInteractions } from "../quality/interactions";
+import { judge, loadBaseline, record, saveBaseline } from "../quality/baseline";
+import type { Finding } from "../quality/findings";
+
+const VIEWPORT = "1440x900";
+const ENABLED = process.env.QUALITY_INTERACTIONS === "1";
+const OWN_STACK = process.env.QUALITY_MUTATING_STACK === "1";
+const GATE = process.env.QUALITY_INTERACTIONS_GATE === "1";
+const UPDATE = process.env.QUALITY_UPDATE_BASELINE === "1";
+
+// Critical surfaces this phase can open as the demo owner on a disposable
+// stack. Dynamic and portal routes wait for the account matrix.
+const TARGETS = CRITICAL_SURFACES.filter(
+  (surface) => !surface.dynamic && surface.auth === "staff" && surface.path !== "/dev",
+);
+
+test.describe("@interactions dead-control sweep", () => {
+  test.skip(!ENABLED, "set QUALITY_INTERACTIONS=1 to run the mutating sweep");
+  test.skip(!OWN_STACK, "set QUALITY_MUTATING_STACK=1 on a stack that the read-only sweep is not using");
+
+  for (const surface of TARGETS) {
+    test(`${surface.path}`, async ({ browser }, testInfo) => {
+      test.setTimeout(180_000);
+      if (UPDATE && testInfo.config.workers > 1) {
+        throw new Error("QUALITY_UPDATE_BASELINE=1 needs --workers=1 (one read-modify-write of baseline.json)");
+      }
+      const ctx = await browser.newContext({ baseURL: WEB_URL, viewport: { width: 1440, height: 900 } });
+      try {
+        const page = await ctx.newPage();
+        const tokens = await loginContext(ctx);
+        await seedAuth(page, tokens, "light", null);
+        await ctx.request
+          .put(`${API_URL}/api/v1/settings/user`, {
+            data: { key: "tours.disabled", value: true },
+            headers: { authorization: `Bearer ${tokens.access_token}` },
+          })
+          .catch(() => {});
+
+        await page.goto(surface.path, { waitUntil: "domcontentloaded", timeout: 30_000 });
+        await page.locator("main, [role=main]").first().waitFor({ timeout: 8_000 }).catch(() => {});
+        await page.waitForTimeout(300);
+
+        const controls = await enumerateControls(page);
+        const report = await sweepInteractions(page, surface.path, controls);
+
+        const dir = evidenceDir("quality");
+        writeFileSync(
+          path.join(dir, `interactions-${surface.id}.json`),
+          `${JSON.stringify(
+            { surface: surface.id, path: surface.path, generated: new Date().toISOString(), controls: report.controls, findings: report.findings },
+            null,
+            2,
+          )}\n`,
+        );
+
+        // Attribution for the baseline: every finding is a 1440/light cell.
+        let baseline = loadBaseline();
+        if (UPDATE) {
+          const owner = process.env.QUALITY_BASELINE_OWNER ?? "q1-sweep";
+          const expires = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+          baseline = record(surface.id, "light", VIEWPORT, report.findings as Finding[], baseline, { owner, expires });
+          saveBaseline(baseline);
+        }
+
+        const verdict = judge(surface.id, "light", VIEWPORT, report.findings as Finding[], baseline);
+        if (GATE && (verdict.unbaselined.length > 0 || verdict.expired.length > 0)) {
+          const lines = [
+            ...verdict.unbaselined.map((f) => `${f.check} ${f.selector}: ${f.message}`),
+            ...verdict.expired.map((e) => `EXPIRED baseline (${e.owner}): ${e.check} ${e.selector}`),
+          ];
+          expect(lines, `${surface.path} interaction findings:\n${lines.join("\n")}`).toEqual([]);
+        }
+      } finally {
+        await ctx.close();
+      }
+    });
+  }
+});
+
+test("@interactions accounting: the target set is non-empty and static", () => {
+  test.skip(!ENABLED, "set QUALITY_INTERACTIONS=1");
+  expect(TARGETS.length).toBeGreaterThan(10);
+  expect(TARGETS.every((surface) => !surface.dynamic)).toBe(true);
+});

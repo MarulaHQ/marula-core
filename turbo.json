@@ -14,6 +14,9 @@
       "dependsOn": ["^build"]
     },
     "typecheck": {},
-    "test": {}
+    "test": {},
+    "test:coverage": {
+      "outputs": ["coverage/**"]
+    }
   }
 }
