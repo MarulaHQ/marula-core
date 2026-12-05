@@ -138,6 +138,45 @@ export async function loginContext(
   throw new Error(`context login failed after gate retries: ${lastError}`);
 }
 
+/** The minimum shape a refresh answer must carry to be replayable here. */
+interface PinnedTokens {
+  access_token: string;
+  expires_in: number;
+}
+
+/**
+ * Answers session refreshes from the token the run already holds.
+ *
+ * The app's access token is memory-only, so every full document load starts
+ * without one and asks the server to rotate the refresh cookie. A matrix that
+ * loads a hundred routes per actor from one IP produces that rotation far more
+ * often than a browser ever does, and the durable auth gate — correctly —
+ * throttles it; after that every surface reads as a lost session and the
+ * matrix measures the gate instead of the page. A real browser keeps its
+ * access token across client-side navigation, so replay the token here and
+ * only re-authenticate when it is about to expire.
+ */
+export async function pinRefresh<T extends PinnedTokens>(
+  ctx: BrowserContext,
+  refreshPath: string,
+  first: T,
+  renew: () => Promise<T>,
+): Promise<void> {
+  let pair = first;
+  let expiresAt = Date.now() + first.expires_in * 1000;
+  await ctx.route(`**${refreshPath}`, async (route) => {
+    if (Date.now() > expiresAt - 60_000) {
+      pair = await renew();
+      expiresAt = Date.now() + pair.expires_in * 1000;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(pair),
+    });
+  });
+}
+
 /** Seed the token pair + expiry hint + theme preset into a page's
  * localStorage (the project determines both). */export async function seedAuth(
   page: Page,

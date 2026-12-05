@@ -18,7 +18,7 @@
 // no gap (pack Q12).
 "use client";
 
-import { rejectionText } from "../../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import {
   Button,
   Card,
@@ -257,7 +257,7 @@ export default function QuotesPage(): ReactNode {
         api.api.GET("/api/v1/clients"),
       ]);
       if (quoteRes.data === undefined) {
-        setLoadError("Could not load quotes — try reloading.");
+        setLoadError(resultErrorText(quoteRes, "Could not load quotes — try reloading."));
         return;
       }
       setQuotes(quoteRes.data ?? []);

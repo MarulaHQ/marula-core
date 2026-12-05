@@ -182,3 +182,10 @@ the demo password, one user per worker.
 Run it **before** the sweep on a stack: the durable auth gate is in-memory and
 per stack, and the sweep's ~200 logins can arm it. Once armed, the app's refresh
 retry keeps it engaged until the browser contexts close.
+
+The matrix hard-loads every route, and the app's access token is memory-only, so
+each document would rotate the refresh cookie once. A hundred rotations per actor
+from one IP is not a browser pattern, and the gate throttles it — which the
+matrix would read as a lost session. `pinRefresh` answers that rotation from the
+token the run already holds, as a browser does across client-side navigation, and
+re-logs in only when the token is about to expire.

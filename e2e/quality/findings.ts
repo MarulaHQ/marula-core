@@ -42,7 +42,9 @@ export type CheckId =
   | "role-session-lost"
   | "role-missing-denial"
   | "role-unexpected-denial"
-  | "role-data-leak";
+  | "role-data-leak"
+  | "role-http-error"
+  | "role-fixture-missing";
 
 /** The check families each sweep performs. `judge` takes a caller's list so the
  *  other sweep's expiring entries stay out of its stale set: breadth and

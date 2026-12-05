@@ -16,7 +16,7 @@
 // entry is major units; stored/displayed money is `money(minor, currency)`.
 "use client";
 
-import { rejectionText } from "../../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import {
   Badge,
   Button,
@@ -88,7 +88,8 @@ export default function PipelinePage(): ReactNode {
         api.api.GET("/api/v1/clients"),
       ]);
       if (stageRes.data === undefined || dealRes.data === undefined) {
-        setLoadError("Could not load the pipeline — try reloading.");
+        const failed = stageRes.data === undefined ? stageRes : dealRes;
+        setLoadError(resultErrorText(failed, "Could not load the pipeline — try reloading."));
         return;
       }
       setStages(stageRes.data ?? []);

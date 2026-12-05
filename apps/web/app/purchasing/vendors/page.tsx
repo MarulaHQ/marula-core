@@ -41,7 +41,7 @@ import { csvFileName, downloadCsv } from "../../../components/assets-stock/csv";
 import { NeutralMark, ReturnedMark } from "../../../components/assets-stock/ledger-marks";
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
-import { rejectionText } from "../../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import type { FilterClause } from "@marula-core/ui";
 
 const VENDOR_VIEWS = [
@@ -169,14 +169,14 @@ export default function VendorsPage(): ReactNode {
   const [linkBusyId, setLinkBusyId] = useState<string | null>(null);
 
   async function refresh(): Promise<void> {
-    const { data } = await api.api.GET("/api/v1/vendors", {
+    const result = await api.api.GET("/api/v1/vendors", {
       params: { query: { q: query.trim() === "" ? null : query.trim(), include_inactive: showInactive } },
     });
-    if (data === undefined) {
-      setLoadError("Could not load vendors — try reloading.");
+    if (result.data === undefined) {
+      setLoadError(resultErrorText(result, "Could not load vendors — try reloading."));
       return;
     }
-    setVendors(data);
+    setVendors(result.data);
   }
 
   useEffect(() => {
