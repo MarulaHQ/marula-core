@@ -44,6 +44,7 @@ lookup is [`site/troubleshooting.md`](site/troubleshooting.md). Vocabulary is
 | [`perf.md`](perf.md) | Budgets, the measurement harness, the recorded baselines |
 | [`upgrade-compatibility-policy.md`](upgrade-compatibility-policy.md) | The N−2 support window and the expand-then-contract migration rule |
 | [`release.md`](release.md) | Cut a release, verify a download, and install one on a host with no network |
+| [`ci-cache.md`](ci-cache.md) | The CI sccache bucket: its retention policy, the script that applies it, and what it costs |
 | [`release-images.md`](release-images.md) | The four application images: how they are named and pinned by digest, and what the release must publish |
 | [`update.md`](update.md) | `marula update`: a signed manifest, the sentence a check prints, and what a rollback restores |
 | [`desktop-release.md`](desktop-release.md) | Desktop client: packaging, connecting to an instance, the auto-update path and uninstall |
