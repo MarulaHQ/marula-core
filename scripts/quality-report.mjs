@@ -27,7 +27,8 @@
 //   node scripts/quality-report.mjs --run design/qa-q0-instrument --out design/qa-q0-instrument/coverage.md
 //   node scripts/quality-report.mjs --json
 //
-// Exit codes: 0 report written, 1 the inventory could not be read.
+// Exit codes: 0 report written, 1 the inventory or an evidence file could not
+// be read or parsed.
 
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import * as path from "node:path";
@@ -42,10 +43,22 @@ function arg(name, fallback = "") {
 }
 
 function readJson(file) {
+  let text;
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return null;
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    // A missing optional input is legitimate; anything else is evidence the
+    // report was asked to read and could not. Saying "zero visits" for a
+    // truncated visits.json would present damage as a clean result.
+    if (error.code === "ENOENT") return null;
+    console.error(`quality-report: cannot read ${path.relative(REPO, file)}: ${error.message}`);
+    process.exit(1);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    console.error(`quality-report: invalid JSON in ${path.relative(REPO, file)}: ${error.message}`);
+    process.exit(1);
   }
 }
 
@@ -66,7 +79,42 @@ const surfaces = inventory.surfaces;
 
 // ── Where the run artifacts live ────────────────────────────────────────────
 // Explicit --run wins; otherwise the newest design/qa-* directory that holds
-// at least one artifact this report understands.
+// at least one input artifact this report understands. Only inputs count
+// toward "newest": the report writes coverage.md into the same directory, and
+// a generated report must not make an older run look current.
+const ROOT_INPUT = /^(visits\.json|axe-results\.json|layout-.*\.json)$/;
+
+/** Modification times of the recognized input artifacts in one run dir. */
+function inputArtifactTimes(dir) {
+  const times = [];
+  const add = (file) => {
+    try {
+      const info = statSync(file);
+      if (info.isFile()) times.push(info.mtimeMs);
+    } catch {
+      // A file that vanished mid-scan does not affect the choice.
+    }
+  };
+  try {
+    for (const name of readdirSync(dir)) {
+      if (ROOT_INPUT.test(name)) add(path.join(dir, name));
+    }
+  } catch {
+    return times;
+  }
+  const quality = path.join(dir, "quality");
+  if (existsSync(quality)) {
+    try {
+      for (const name of readdirSync(quality)) {
+        if (name.endsWith(".json")) add(path.join(quality, name));
+      }
+    } catch {
+      // A directory that vanished mid-scan contributes nothing.
+    }
+  }
+  return times;
+}
+
 function newestRunDir() {
   const design = path.join(REPO, "design");
   if (!existsSync(design)) return null;
@@ -75,34 +123,12 @@ function newestRunDir() {
     .map((name) => path.join(design, name))
     .filter((dir) => {
       try {
-        if (!statSync(dir).isDirectory()) return false;
-        const entries = readdirSync(dir);
-        if (entries.some((f) => f === "visits.json" || f === "axe-results.json" || f.startsWith("layout-"))) {
-          return true;
-        }
-        const quality = path.join(dir, "quality");
-        return existsSync(quality) && readdirSync(quality).some((f) => f.endsWith(".json"));
+        return statSync(dir).isDirectory() && inputArtifactTimes(dir).length > 0;
       } catch {
         return false;
       }
     });
-  // The directory's own mtime does not move when a sweep rewrites files inside
-  // its `quality/` subdirectory, so compare the artifacts themselves.
-  const latest = (dir) => {
-    let max = statSync(dir).mtimeMs;
-    for (const sub of [dir, path.join(dir, "quality")]) {
-      if (!existsSync(sub)) continue;
-      for (const name of readdirSync(sub)) {
-        try {
-          const info = statSync(path.join(sub, name));
-          if (info.isFile()) max = Math.max(max, info.mtimeMs);
-        } catch {
-          // A file that vanished mid-scan does not affect the choice.
-        }
-      }
-    }
-    return max;
-  };
+  const latest = (dir) => Math.max(0, ...inputArtifactTimes(dir));
   candidates.sort((a, b) => latest(a) - latest(b));
   return candidates.at(-1) ?? null;
 }
