@@ -155,9 +155,7 @@ fn code_only(src: &str) -> String {
             continue;
         }
         if let Some(end) = raw_string_end(bytes, i) {
-            for _ in i..end {
-                out.push(b' ');
-            }
+            out.resize(out.len() + (end - i), b' ');
             i = end;
             continue;
         }
@@ -174,9 +172,7 @@ fn code_only(src: &str) -> String {
             }
             b'\'' => {
                 if let Some(end) = char_literal_end(bytes, i) {
-                    for _ in i..end {
-                        out.push(b' ');
-                    }
+                    out.resize(out.len() + (end - i), b' ');
                     i = end;
                 } else {
                     out.push(c);
