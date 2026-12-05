@@ -35,7 +35,14 @@ export type CheckId =
   | "axe-critical"
   // Interaction sweep (e2e/quality/interactions.ts)
   | "dead-control"
-  | "control-crashed";
+  | "control-crashed"
+  // Account matrix (e2e/flows/quality-roles.spec.ts)
+  | "role-blank-surface"
+  | "role-server-error"
+  | "role-session-lost"
+  | "role-missing-denial"
+  | "role-unexpected-denial"
+  | "role-data-leak";
 
 /** The check families each sweep performs. `judge` takes a caller's list so the
  *  other sweep's expiring entries stay out of its stale set: breadth and
