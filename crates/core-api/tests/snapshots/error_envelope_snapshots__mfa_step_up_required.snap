@@ -1,0 +1,13 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 428,
+    "endpoint": "/api/v1/me/mfa/step-up",
+    "message": "confirm your factor before changing it",
+    "reason": "step_up_required",
+    "ttl_secs": 300
+  }
+}

@@ -1,0 +1,11 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 422,
+    "message": "amount must be positive",
+    "reason": "validation_failed"
+  }
+}

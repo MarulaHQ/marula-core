@@ -1,0 +1,230 @@
+name: Contract
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The checks that ask "would an example-based test have noticed?".
+#
+# Schemathesis generates requests from the OpenAPI document the server itself
+# serves, then holds the responses to the schema and the HTTP contract.
+# Mutation testing rewrites one expression at a time and asks whether any test
+# fails. Neither belongs on the per-push path: the first needs a booted,
+# disposable stack and deliberately invalid payloads, and the second rebuilds
+# the workspace once per mutant.
+#
+# Triggers, one job each:
+#   - schedule 04:15 UTC — read-only Schemathesis against both tenants. A
+#     finding waits at most a day and never blocks a change.
+#   - schedule 06:00 UTC on the 1st — the monthly full mutation trend on
+#     core-domain and core-billing (money, scheduling, billing rules).
+#   - workflow_dispatch — ask for either by hand; `widen` also runs the
+#     write/stateful Schemathesis stages.
+#   - pull_request labelled `run-contract` — the read-only sweep plus the
+#     write/stateful stages, for a change under `crates/core-api/src/routes/`.
+#   - pull_request labelled `run-mutants` — the diff-scoped mutation pass.
+#     Add the label again to re-run; the `labeled` event does nothing for a
+#     label the pull request already carries.
+#
+# Neither job decides whether a change may merge. Read-only findings are
+# expected to reach zero and stay there; mutation survivors are published as a
+# trend and never gate.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  schedule:
+    - cron: "15 4 * * *" # nightly read-only contract sweep
+    - cron: "0 6 1 * *" # monthly full mutation trend
+  workflow_dispatch:
+    inputs:
+      widen:
+        description: "Run the write/stateful Schemathesis stages too"
+        type: boolean
+        default: false
+      mutants:
+        description: "Run the diff-scoped mutation pass too"
+        type: boolean
+        default: false
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  schemathesis:
+    name: Contract — Schemathesis against the served OpenAPI document
+    # A `labeled` event fires for every label; only the one this job acts on
+    # may start it. The schedule branch is what keeps the nightly job on the
+    # nightly cron and not the monthly one.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && github.event.schedule == '15 4 * * *') ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'run-contract')
+    concurrency:
+      group: contract-schemathesis-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    # Same pinned image as the Rust and E2E jobs: a rust-cache key carries the
+    # OS, not the distro, so a target dir built on 26.04 must not be restored
+    # on 24.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      # A 2-core runner is below the `standard` embedding tier's floor, and
+      # core-api refuses to boot rather than under-provision the model.
+      MARULA_EMBEDDING_TIER: minimal
+      # The label widens; the schedule stays read-only; a manual dispatch
+      # decides with its `widen` input.
+      MARULA_SCHEMATHESIS_WRITES: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.widen == true)) && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v7
+      # Same headroom as `e2e.yml`: this job builds core-api and the worker in
+      # release before Schemathesis starts, and a full runner disk fails as a
+      # linker "Bus error" rather than as an out-of-space message.
+      - name: Reclaim runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          echo "--- after reclaim ---"
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install uv (runs the pinned Schemathesis)
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Boot the seeded demo stack (migrate → seed-demo → core-api)
+        run: ./scripts/e2e-stack.sh up
+      - name: Contract sweep
+        run: |
+          if [ "$MARULA_SCHEMATHESIS_WRITES" = "1" ]; then
+            ./scripts/schemathesis.sh --widen
+          else
+            ./scripts/schemathesis.sh
+          fi
+      - name: Publish the stage summary
+        if: always()
+        run: |
+          for summary in design/qa-q4-contract/schemathesis/*/summary.tsv; do
+            [ -f "$summary" ] || continue
+            {
+              echo "### Schemathesis stages"
+              echo '```'
+              cat "$summary"
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          done
+      - name: Upload contract evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract-schemathesis
+          path: |
+            design/qa-q4-contract/schemathesis/
+            .kilo/e2e-logs/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Tear the stack down
+        if: always()
+        run: |
+          if [ -f e2e/.e2e-stack.env ]; then
+            ./scripts/e2e-stack.sh down
+          else
+            echo "no e2e/.e2e-stack.env: the stack never recorded a run, nothing to tear down"
+          fi
+
+  mutants:
+    name: Contract — mutation trend on money, policy and scheduling
+    if: >
+      (github.event_name == 'workflow_dispatch' && inputs.mutants == true) ||
+      (github.event_name == 'schedule' && github.event.schedule == '0 6 1 * *') ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'run-mutants')
+    concurrency:
+      group: contract-mutants-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    # A cold workspace build is the expensive half of the first mutant; the
+    # monthly full run is the long one. Three cycles of the diff mode fit here
+    # comfortably; the monthly run is allowed the whole clock.
+    timeout-minutes: 240
+    env:
+      MARULA_EMBEDDING_TIER: minimal
+      # One cache across runs, inside `target/` so rust-cache sees it.
+      MARULA_MUTANTS_TARGET_DIR: ${{ github.workspace }}/target/mutants-build
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `--in-diff` computes the pull request's diff against its base, and
+          # the monthly run names origin/main; both need history.
+          fetch-depth: 0
+      - name: Reclaim runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          echo "--- after reclaim ---"
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The mutation build cache lives under target/mutants-build, which the
+          # action's default target scan already covers.
+          shared-key: contract-mutants
+      - name: Cache the cargo-mutants binary
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: cargo-mutants-${{ runner.os }}-${{ hashFiles('.cargo/mutants.toml') }}
+      - name: Install cargo-mutants
+        run: |
+          if ! command -v cargo-mutants >/dev/null 2>&1; then
+            cargo install cargo-mutants --locked
+          fi
+          cargo mutants --version
+      # core-billing's integration tests read MARULA_TEST_DATABASE_URL, so the
+      # mutation job boots the same disposable stack the sweep uses and exports
+      # its env. core-domain's tests are pure and ignore it.
+      - name: Boot the seeded demo stack (test database for core-billing)
+        run: ./scripts/e2e-stack.sh up
+      - name: Mutation pass
+        run: |
+          set -a
+          . e2e/.e2e-stack.env
+          set +a
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            ./scripts/mutants-diff.sh "origin/${{ github.base_ref }}"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            # The monthly trend: the decision layer, not the route handlers.
+            ./scripts/mutants-diff.sh --full --package core-domain --package core-billing
+          else
+            ./scripts/mutants-diff.sh
+          fi
+      - name: Publish the mutation trend
+        if: always()
+        run: |
+          if [ -f design/qa-q4-contract/mutants/trend.tsv ]; then
+            {
+              echo "### Mutation trend"
+              echo '```'
+              cat design/qa-q4-contract/mutants/trend.tsv
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload mutation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: contract-mutants
+          path: |
+            design/qa-q4-contract/mutants/
+            .kilo/e2e-logs/
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Tear the stack down
+        if: always()
+        run: |
+          if [ -f e2e/.e2e-stack.env ]; then
+            ./scripts/e2e-stack.sh down
+          else
+            echo "no e2e/.e2e-stack.env: the stack never recorded a run, nothing to tear down"
+          fi

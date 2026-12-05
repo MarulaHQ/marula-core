@@ -895,6 +895,61 @@ mod tests {
                 prop_assert_eq!(contained, counted, "minute {} mismatch", off);
             }
         }
+
+        /// Whatever a schedule is made of — mixed timezones, spring-forward
+        /// days, overlapping exclusions — the interval algebra never emits a
+        /// reversed or negative span, never leaves the queried window, and
+        /// never reports negative minutes. A DST gap that produced `end <
+        /// start` would surface here as a min/max inversion rather than as a
+        /// silently short day.
+        #[test]
+        fn intervals_stay_well_formed_across_timezones_and_dst(
+            days in 1i64..=4,
+            windows in proptest::collection::vec((0i16..7, 0u32..23, 1u32..=8, 0usize..3), 1..8),
+            exclusions in proptest::collection::vec((0i64..=96, 1i64..=12), 0..6),
+        ) {
+            let u = uuid::Uuid::now_v7();
+            // Starts the day before the US spring-forward transition.
+            let from = utc(2026, 3, 7, 0, 0);
+            let to = from + Duration::days(days);
+            let timezones = ["UTC", "America/New_York", "Asia/Kolkata"];
+            let ws: Vec<AvailabilityWindow> = windows
+                .iter()
+                .map(|(weekday, start_h, len_h, tz)| {
+                    let mut w = win(u, *weekday, *start_h, (*start_h + len_h).min(24));
+                    w.timezone = timezones[*tz % timezones.len()].into();
+                    w
+                })
+                .collect();
+            let exs: Vec<CalendarExclusion> = exclusions
+                .iter()
+                .map(|(h, l)| excl(from + Duration::hours(*h), from + Duration::hours(*h + l)))
+                .collect();
+
+            let available = available_intervals(&ws, &exs, from, to);
+            for (start, end) in &available {
+                prop_assert!(start < end, "reversed availability span {start:?}..{end:?}");
+                prop_assert!(*start >= from && *end <= to, "span outside the window");
+            }
+            prop_assert!(available.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+
+            let covered = covered_minutes(&ws, &exs, from, to);
+            prop_assert!(covered >= 0 && covered <= (to - from).num_minutes());
+
+            let busy = [(from + Duration::hours(2), from + Duration::hours(5))];
+            let free = free_intervals(&ws, &exs, &busy, from, to);
+            for (start, end) in &free {
+                prop_assert!(start < end, "reversed free span {start:?}..{end:?}");
+                prop_assert!(*start >= from && *end <= to, "free span outside the window");
+            }
+            prop_assert!(free.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+
+            let booked = booked_minutes([busy[0]], from, to);
+            prop_assert!(booked >= 0);
+            let occupied = occupied_minutes([(busy[0].0, busy[0].1, 45)], from, to);
+            prop_assert!(occupied >= booked, "travel must add to the booking");
+            prop_assert!(capacity_percent(booked, covered) >= 0);
+        }
     }
 
     #[test]

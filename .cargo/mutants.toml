@@ -1,0 +1,56 @@
+# cargo-mutants configuration (https://mutants.rs/config-file.html).
+#
+# The floor is a trend, not a merge gate: mutation numbers are published per
+# run and raised deliberately. A surviving mutant is a test gap with a file and
+# line; an equivalent mutant is recorded, not chased.
+#
+# Scope is the decision layer the plan names: money and scheduling live in
+# `core-domain`, billing rules in `core-billing`, and the permission gates in
+# `core-api/src/auth`. Route handlers are too broad to mutate on a clock and
+# are covered by the authorization matrix instead.
+examine_globs = [
+  "crates/core-domain/src/*.rs",
+  "crates/core-domain/src/**/*.rs",
+  "crates/core-billing/src/*.rs",
+  "crates/core-billing/src/**/*.rs",
+  "crates/core-api/src/auth/*.rs",
+  "crates/core-api/src/auth/**/*.rs",
+]
+
+# Tests and binaries are not the product. Mutating an assertion or a fixture
+# says nothing about the code under test.
+exclude_globs = [
+  "crates/*/tests/**",
+  "crates/*/src/**/tests.rs",
+  "crates/*/src/**/*_test.rs",
+  "crates/*/src/bin/**",
+]
+
+# Built-in defaults skip `with_capacity`, whose argument is a capacity hint
+# that cannot change an outcome. The macros below print or abort; mutating
+# their arguments says nothing about the logic under test.
+skip_calls_defaults = true
+skip_calls = [
+  "println!",
+  "eprintln!",
+  "debug!",
+  "info!",
+  "warn!",
+  "error!",
+  "trace!",
+  "panic!",
+  "unreachable!",
+  "todo!",
+  "unimplemented!",
+]
+
+# A workspace test binary here links the whole product (~225 MB) and its first
+# build is the expensive half of a cold run. The multipliers leave room for
+# that without making a genuine hang wait forever.
+build_timeout_multiplier = 4.0
+timeout_multiplier = 3.0
+minimum_test_timeout = 60.0
+
+# Warnings are not the subject of the run; a mutation that trips a lint must
+# still be judged by the tests.
+cap_lints = true

@@ -1,0 +1,16 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 422,
+    "detail": "Eicar-Test-Signature",
+    "filename": "invoice.pdf",
+    "held_for_operator": true,
+    "message": "the file was rejected by the malware scanner and is held for an operator; nothing was attached",
+    "reason": "upload_quarantined",
+    "scanner": "clamd",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

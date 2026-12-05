@@ -1,0 +1,11 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 409,
+    "message": "an account with this email already exists",
+    "reason": "user_email_taken"
+  }
+}

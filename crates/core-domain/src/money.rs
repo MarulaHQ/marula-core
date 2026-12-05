@@ -227,5 +227,47 @@ mod tests {
             let reparsed = Money::parse_major(amt, &CurrencyCode::new(cur).unwrap()).unwrap();
             prop_assert_eq!(reparsed, m);
         }
+
+        /// Addition is associative while the sums stay inside i64: the
+        /// three-term range here tops out at 9e9, far from the edge, so the
+        /// only thing the law can be testing is the arithmetic itself.
+        #[test]
+        fn addition_is_associative(
+            a in -3_000_000_000_i64..3_000_000_000_i64,
+            b in -3_000_000_000_i64..3_000_000_000_i64,
+            c in -3_000_000_000_i64..3_000_000_000_i64,
+        ) {
+            let (x, y, z) = (Money::new(a, usd()), Money::new(b, usd()), Money::new(c, usd()));
+            let left = x.checked_add(&y).unwrap().checked_add(&z).unwrap();
+            let right = x.checked_add(&y.checked_add(&z).unwrap()).unwrap();
+            prop_assert_eq!(left, right);
+        }
+
+        /// `percent` is banker's rounding at the minor-unit boundary: the
+        /// rounded answer is never more than half a minor unit from the exact
+        /// product, and negating the amount negates the result. Both laws
+        /// fail for a truncating implementation, which is what keeps invoice
+        /// totals stable when a discount is applied to a credit.
+        #[test]
+        fn percent_is_within_half_a_minor_unit_and_sign_symmetric(
+            amount in -1_000_000_000_i64..1_000_000_000_i64,
+            pct in 0i64..=100,
+        ) {
+            let m = Money::new(amount, usd());
+            let rounded = m.percent(pct).unwrap();
+            let exact = (amount as i128) * (pct as i128);
+            let error = (rounded.minor as i128) * 100 - exact;
+            prop_assert!(
+                error.abs() <= 50,
+                "percent({pct}) of {amount} is {} minor, off by {error}/100",
+                rounded.minor
+            );
+            prop_assert_eq!(
+                Money::new(-amount, usd()).percent(pct).unwrap().minor,
+                -rounded.minor
+            );
+            prop_assert_eq!(m.percent(100).unwrap(), m.clone());
+            prop_assert_eq!(m.percent(0).unwrap(), Money::zero(usd()));
+        }
     }
 }

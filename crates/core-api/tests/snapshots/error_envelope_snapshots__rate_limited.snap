@@ -1,0 +1,12 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 429,
+    "message": "rate limit exceeded; retry after 42s",
+    "reason": "rate_limited",
+    "retry_after_secs": 42
+  }
+}

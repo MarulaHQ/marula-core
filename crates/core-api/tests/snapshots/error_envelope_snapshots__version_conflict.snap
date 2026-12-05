@@ -1,0 +1,13 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 409,
+    "expected": 7,
+    "message": "version conflict: entity moved from version 5 to 7",
+    "provided": 5,
+    "reason": "version_conflict"
+  }
+}

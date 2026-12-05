@@ -1,0 +1,26 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 409,
+    "from_category": "open",
+    "from_status_id": "00000000-0000-0000-0000-000000000002",
+    "message": "no status on the target board matches the current semantic category",
+    "reason": "board_move_status_conflict",
+    "target_board_id": "00000000-0000-0000-0000-000000000001",
+    "target_statuses": [
+      {
+        "category": "open",
+        "id": "00000000-0000-0000-0000-000000000003",
+        "name": "New"
+      },
+      {
+        "category": "closed",
+        "id": "00000000-0000-0000-0000-000000000004",
+        "name": "Done"
+      }
+    ]
+  }
+}

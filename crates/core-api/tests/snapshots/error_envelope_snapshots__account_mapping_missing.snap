@@ -1,0 +1,15 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "classes": [
+      "cogs",
+      "sales"
+    ],
+    "code": 409,
+    "message": "the package holds because no account is mapped for: cogs, sales",
+    "reason": "account_mapping_missing"
+  }
+}

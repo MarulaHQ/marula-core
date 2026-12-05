@@ -1,0 +1,11 @@
+---
+source: crates/core-api/tests/error_envelope_snapshots.rs
+expression: body
+---
+{
+  "error": {
+    "code": 404,
+    "message": "mutation target not visible in scope",
+    "reason": "rls_sparse"
+  }
+}

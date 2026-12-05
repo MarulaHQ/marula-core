@@ -513,6 +513,37 @@ proptest! {
         }
     }
 
+    /// An exported row re-imports to the same operator-meaningful projection:
+    /// the second import is a no-op rather than a phantom update. The export
+    /// is the projection plus the external key, which is what a caller writes
+    /// back when it round-trips a row through the API.
+    #[test]
+    fn projection_reimports_to_the_same_projection(
+        key in "[a-zA-Z0-9_-]{1,40}",
+        name in "[A-Za-z][A-Za-z0-9 _.-]{0,59}",
+        notes in proptest::option::of(arb_simple_text(80)),
+    ) {
+        let mut fields = BTreeMap::new();
+        fields.insert("external_key".to_string(), key.clone());
+        fields.insert("name".to_string(), name.clone());
+        if let Some(n) = &notes {
+            fields.insert("notes".to_string(), n.clone());
+        }
+        let specs = build_specs(EntityKind::Client, &[RawRow { index: 0, fields }]);
+        let spec = specs[0].spec.as_ref().expect("generated row validates");
+        let projection = spec.projection();
+
+        let mut exported = BTreeMap::new();
+        exported.insert("external_key".to_string(), spec.external_key().to_string());
+        for (column, value) in &projection {
+            exported.insert(column.clone(), value.clone());
+        }
+        let again = build_specs(EntityKind::Client, &[RawRow { index: 0, fields: exported }]);
+        let second = again[0].spec.as_ref().expect("exported row re-imports");
+        prop_assert_eq!(second.projection(), projection);
+        prop_assert_eq!(second.external_key(), spec.external_key());
+    }
+
     /// Arbitrary text can never panic or hang the CSV parser, and parsing is
     /// deterministic.
     #[test]
