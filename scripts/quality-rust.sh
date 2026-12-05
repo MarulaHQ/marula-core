@@ -92,6 +92,12 @@ export CARGO_TARGET_DIR="${QUALITY_RUST_TARGET_DIR:-target/coverage}"
 # --summary-only pairs with --json: on its own it prints the human table, which
 # a trend line cannot read.
 cargo llvm-cov "${ARGS[@]}" --json --summary-only --output-path "$OUTPUT"
+status=$?
+if [ "$status" -ne 0 ]; then
+  # A partial report must not stand in for a measurement that failed.
+  rm -f "$OUTPUT"
+  exit 1
+fi
 
 # shellcheck disable=SC2016 # the JS reads process.argv; no shell expansion wanted
 node -e '
