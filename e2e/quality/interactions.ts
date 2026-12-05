@@ -170,7 +170,7 @@ interface Signature {
   text: number;
 }
 
-async function signature(page: Page): Promise<Signature> {
+async function signature(page: Page, controlIndex?: number): Promise<Signature> {
   return (await page.evaluate(() => ({
     // The fragment is part of the URL an anchor can change on its own.
     url: location.pathname + location.search + location.hash,
@@ -201,7 +201,14 @@ async function signature(page: Page): Promise<Signature> {
       return hash;
     })(),
     text: (() => {
-      const text = document.body?.textContent ?? "";
+      // Scope to the clicked control's neighbourhood: a page-wide body hash
+      // would treat a live SLA timer as the effect of every click and hide the
+      // dead controls this sweep exists to find.
+      const marked =
+        controlIndex === undefined
+          ? null
+          : document.querySelector(`[data-quality-control="${controlIndex}"]`);
+      const text = (marked?.parentElement ?? document.body)?.textContent ?? "";
       let hash = 0;
       for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
       return hash;
@@ -233,7 +240,7 @@ export async function sweepInteractions(
     if ((await locator.count()) === 0) continue;
 
     await locator.scrollIntoViewIfNeeded({ timeout: 1_000 }).catch(() => {});
-    const before = await signature(page);
+    const before = await signature(page, control.index);
 
     let requests = 0;
     const onRequest = () => {
@@ -273,7 +280,7 @@ export async function sweepInteractions(
       continue;
     }
 
-    const after = await signature(page);
+    const after = await signature(page, control.index);
     let effect: ControlResult["effect"] = "nothing";
     if (after.url !== before.url) effect = "url";
     else if (after.dialogs > before.dialogs) effect = "dialog";
