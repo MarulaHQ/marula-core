@@ -2884,6 +2884,13 @@ fn document_auth_responses(spec: &mut serde_json::Value) {
     }
 }
 
+/// JSON-declared operations whose handler reads the body itself.
+///
+/// A webhook signature covers the exact bytes, so these routes take `Bytes`
+/// and verify the payload before parsing it. No `Json` extractor runs, so the
+/// 415 inference would describe a rejection that cannot happen.
+const RAW_JSON_BODY_OPERATIONS: [&str; 2] = ["alerts_ingest", "stripe_webhook_receive"];
+
 /// Documents the status a JSON-body operation returns for a body that is not
 /// JSON.
 ///
@@ -2919,7 +2926,11 @@ fn document_media_type_rejection(spec: &mut serde_json::Value) {
             let Some(operation) = operation.as_object_mut() else {
                 continue;
             };
-            if !has_request_body(operation) || !declares_json_body(operation) {
+            let raw_body = operation
+                .get("operationId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| RAW_JSON_BODY_OPERATIONS.contains(&id));
+            if !has_request_body(operation) || !declares_json_body(operation) || raw_body {
                 continue;
             }
             let Some(responses) = operation
@@ -3227,12 +3238,21 @@ fn has_request_body(operation: &serde_json::Map<String, serde_json::Value>) -> b
 
 /// True when at least one parameter carries a type or a constraint, so a value
 /// exists that the schema admits but the extractor cannot parse.
-fn has_typed_parameter(operation: &serde_json::Map<String, serde_json::Value>) -> bool {
+/// True when a value exists that the schema admits but the extractor cannot
+/// parse.
+///
+/// A typed or constrained parameter is the obvious case. A path parameter is
+/// the other: its percent-decoded segment must be UTF-8, even when the schema
+/// says only `type: string`, so `%FF` reaches the extractor as a 400.
+fn has_parse_sensitive_parameter(operation: &serde_json::Map<String, serde_json::Value>) -> bool {
     operation
         .get("parameters")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|params| {
             params.iter().any(|parameter| {
+                if parameter.get("in").and_then(serde_json::Value::as_str) == Some("path") {
+                    return true;
+                }
                 let Some(schema) = parameter.get("schema") else {
                     return false;
                 };
@@ -3316,7 +3336,7 @@ fn document_validation_responses(spec: &mut serde_json::Value) {
             if !has_params && !has_body {
                 continue;
             }
-            let parsed_param = has_typed_parameter(operation);
+            let parsed_param = has_parse_sensitive_parameter(operation);
 
             let Some(responses) = operation
                 .get_mut("responses")
@@ -3582,17 +3602,22 @@ mod scope_publication_tests {
             if !has_request_body(object) {
                 continue;
             }
+            let operation_id = object
+                .get("operationId")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let raw_body = RAW_JSON_BODY_OPERATIONS.contains(&operation_id);
             let documents_415 = operation.pointer("/responses/415").is_some();
-            if declares_json_body(object) {
+            let shares_the_json_rejection = operation
+                .pointer("/responses/415/$ref")
+                .and_then(serde_json::Value::as_str)
+                == Some("#/components/responses/UnsupportedMediaType");
+            if declares_json_body(object) && !raw_body {
                 with_json += 1;
                 if !documents_415 {
                     missing.push(format!("{method} {path}"));
                 }
-            } else if operation
-                .pointer("/responses/415/$ref")
-                .and_then(serde_json::Value::as_str)
-                == Some("#/components/responses/UnsupportedMediaType")
-            {
+            } else if shares_the_json_rejection {
                 wrongly_shared.push(format!("{method} {path}"));
             }
         }
@@ -3616,7 +3641,7 @@ mod scope_publication_tests {
         let mut offenders = Vec::new();
         for (path, method, operation) in operations(&spec) {
             let operation = operation.as_object().expect("operation is an object");
-            if !(has_request_body(operation) || has_typed_parameter(operation)) {
+            if !(has_request_body(operation) || has_parse_sensitive_parameter(operation)) {
                 continue;
             }
             if operation
@@ -3635,6 +3660,18 @@ mod scope_publication_tests {
             spec.pointer("/components/responses/MalformedRequest")
                 .is_some(),
             "the shared 400 response is published"
+        );
+    }
+
+    #[test]
+    fn a_string_path_parameter_documents_its_400() {
+        let spec = doc();
+        let operation = spec
+            .pointer("/paths/~1api~1v1~1ai~1me~1model-picks~1{surface_key}/delete")
+            .expect("the delete-pick operation is documented");
+        assert!(
+            operation.pointer("/responses/400").is_some(),
+            "a percent-decoded path segment can fail UTF-8 and answer 400"
         );
     }
 
