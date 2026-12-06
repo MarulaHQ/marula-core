@@ -3000,6 +3000,7 @@ pub struct CustodyClassView {
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct ClassMovementQuery {
     /// `serial` or `asset`; absent = both.
+    #[param(pattern = "^(serial|asset)$")]
     pub unit_kind: Option<String>,
     pub limit: Option<i64>,
 }

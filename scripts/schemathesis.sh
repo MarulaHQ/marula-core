@@ -19,13 +19,16 @@
 #
 # Stages, in order:
 #   1. read-only, tenant A — GET/HEAD, examples + coverage + fuzzing.
-#   2. read-only, tenant B — the same operations under a second organization.
+#   2. gaps, tenant A — the operations whose acceptance rule a schema cannot
+#      state, run with every check except `positive_data_acceptance`.
+#   3. read-only, tenant B — the same operations under a second organization.
 #      A seeded row from tenant A leaking through a collection endpoint shows up
 #      as a 200 here. ID-specific IDORs are the authorization matrix's job:
 #      Schemathesis does not know tenant A's ids.
-#   3. (only with --widen) full contract, tenant A — every method and phase,
+#   4. gaps, tenant B.
+#   5. (only with --widen) full contract, tenant A — every method and phase,
 #      stateful included. This one writes.
-#   4. (only with --widen) full contract, tenant B.
+#   6. (only with --widen) full contract, tenant B.
 #
 # Every stage writes a JUnit + JSON report under
 # design/qa-q4-contract/schemathesis/<utc-stamp>/ and one line in summary.tsv.
@@ -269,7 +272,72 @@ full=(
   --mode all
 )
 
-run_stage read-only a "$token_a" "${read_only[@]}"
+# Operations whose acceptance rule the schema cannot state.
+#
+# Each one decides validity from a value the server issued or from a pair of
+# parameters: an opaque keyset cursor, two cursors that may not both be
+# present, a 62-day window, ISO 4217 membership. OpenAPI 3.1 can describe each
+# parameter's shape and nothing about those rules, so the generator produces a
+# schema-valid request the API must refuse — a finding about the checker, not
+# about the endpoint. These operations still run every other check; only
+# `positive_data_acceptance` is skipped, and only for the ids named here.
+#
+# The list is read operations today because that is where the sweep found
+# them. A write operation that needs the same treatment is added here by id;
+# the gaps stage selects on ids alone.
+ACCEPTED_INPUT_GAPS=(
+  # opaque keyset cursors the server issues and validates
+  agent_proposals_list
+  directory_groups_list
+  email_delivery_ledger_get
+  migration_pull
+  notifications_list
+  report_schedules_list
+  # `cursor` and `after` are mutually exclusive by design (400, documented)
+  audit_list
+  # a range longer than 62 days is refused; both bounds are valid alone
+  calendar_deadlines
+  calendar_team
+  # the code must be a real ISO 4217 currency, not just three capitals
+  fx_rates_resolve
+)
+gap_excludes=()
+gap_includes=()
+for id in "${ACCEPTED_INPUT_GAPS[@]}"; do
+  gap_excludes+=(--exclude-operation-id "$id")
+  gap_includes+=(--include-operation-id "$id")
+done
+
+# A misspelled id in ACCEPTED_INPUT_GAPS would drop that operation from the
+# read-only stage (`--exclude-operation-id`) and select nothing in the gaps
+# stage (`--include-operation-id`), and both stages would pass. Check the ids
+# against the document the server publishes before any stage runs.
+served_ids=$(curl -sS -m 10 "$API_URL/openapi.json" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+for item in doc.get("paths", {}).values():
+    for method, op in item.items():
+        if method in methods and isinstance(op, dict) and op.get("operationId"):
+            print(op["operationId"])
+')
+if [ -z "$served_ids" ]; then
+  echo "[schemathesis] error: could not read operation ids from $API_URL/openapi.json" >&2
+  exit 1
+fi
+for id in "${ACCEPTED_INPUT_GAPS[@]}"; do
+  if ! grep -qxF "$id" <<<"$served_ids"; then
+    echo "[schemathesis] error: ACCEPTED_INPUT_GAPS names $id, which the served document does not define" >&2
+    exit 1
+  fi
+done
+
+run_stage read-only a "$token_a" "${read_only[@]}" "${gap_excludes[@]}"
+# The gaps stage names its operations by id only. Adding the GET filter would
+# OR with the id list and sweep the whole document again — the filters of one
+# type are alternatives, not conditions.
+run_stage gaps a "$token_a" --phases examples,coverage,fuzzing --mode all \
+  "${gap_includes[@]}" --exclude-checks positive_data_acceptance
 if [ -n "$token_b" ]; then
   # Tenant B's token was minted before tenant A's stage, which may spend the
   # whole 600 s budget. The access token lives 15 minutes, so re-login here
@@ -279,7 +347,9 @@ if [ -n "$token_b" ]; then
     echo "[schemathesis] error: tenant B re-login failed" >&2
     exit 1
   fi
-  run_stage read-only b "$token_b" "${read_only[@]}"
+  run_stage read-only b "$token_b" "${read_only[@]}" "${gap_excludes[@]}"
+  run_stage gaps b "$token_b" --phases examples,coverage,fuzzing --mode all \
+    "${gap_includes[@]}" --exclude-checks positive_data_acceptance
 fi
 
 if [ "$WRITES" = "1" ]; then
@@ -287,10 +357,10 @@ if [ "$WRITES" = "1" ]; then
   # access token if a previous stage spent the budget, and an expired bearer
   # would be reported as a finding it is not.
   token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
-  run_stage widen a "$token_a" "${full[@]}"
+  run_stage widen a "$token_a" "${full[@]}" "${gap_excludes[@]}"
   if [ -n "$token_b" ]; then
     token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
-    run_stage widen b "$token_b" "${full[@]}"
+    run_stage widen b "$token_b" "${full[@]}" "${gap_excludes[@]}"
   fi
 fi
 

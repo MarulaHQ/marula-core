@@ -100,6 +100,7 @@ pub struct ApiKeyList {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateApiKeyRequest {
+    #[schema(min_length = 1, max_length = 120, pattern = "\\S")]
     pub name: String,
     /// Capability scopes from [`crate::api_scopes`]. Must be empty when the
     /// key is bound to a service account: the account's own keys decide.
@@ -152,7 +153,7 @@ pub async fn create(
     let user_id = authed.principal.user.id;
     let org_id = authed.principal.user.org_id;
     let name = req.name.trim();
-    if name.is_empty() || name.len() > 120 {
+    if name.is_empty() || name.chars().count() > 120 {
         return Err(ApiError::Validation("name must be 1..=120 chars".into()));
     }
     // The service-account lookup rides the same org-bound transaction the write

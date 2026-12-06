@@ -775,6 +775,7 @@ pub async fn put_workflow(
 #[utoipa::path(operation_id = "dedupe_run_workflow", post, path = "/api/dedupe/workflow/run", tag = "dedupe", security(("bearer" = [])),
     request_body = DedupeRunRequest,
     responses((status = 200, body = DedupeRunResponse),
+              (status = 404, description = "no workflow runs in this organization"),
               (status = 409, description = "the workflow is disabled or its decision model is unconfigured")))]
 pub async fn run_workflow(
     State(state): State<AppState>,

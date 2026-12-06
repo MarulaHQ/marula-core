@@ -254,7 +254,6 @@ pub struct RateListQuery {
 pub struct ResolveRateQuery {
     pub from: String,
     pub to: String,
-    #[schema(value_type = String)]
     pub as_of: Option<NaiveDate>,
 }
 
@@ -439,7 +438,11 @@ pub async fn record_rate(
 /// one date (defaults to today). Read-only; mirrors the resolver the
 /// lock-moment write paths use.
 #[utoipa::path(operation_id = "fx_rates_resolve", get, path = "/api/fx/rates/resolve", tag = "fx",
-    security(("bearer" = [])), params(("from" = String, Query), ("to" = String, Query), ("as_of" = Option<String>, Query)),
+    security(("bearer" = [])), params(
+        ("from" = String, Query, pattern = "^[A-Za-z]{3}$"),
+        ("to" = String, Query, pattern = "^[A-Za-z]{3}$"),
+        ("as_of" = Option<chrono::NaiveDate>, Query),
+    ),
     responses((status = 200, body = FxRateEntry), (status = 404)))]
 pub async fn resolve_rate(
     State(state): State<AppState>,

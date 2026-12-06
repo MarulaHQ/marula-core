@@ -161,7 +161,9 @@ pub struct MarkReadResult {
 /// POST /api/notifications/{id}/read — marks one notification read and
 /// emits `notification.read` for cross-session badge sync.
 #[utoipa::path(operation_id = "notifications_mark_read", post, path = "/api/notifications/{id}/read", tag = "notifications",
-    security(("bearer" = [])), params(("id" = Uuid, Path)), responses((status = 204)))]
+    security(("bearer" = [])), params(("id" = Uuid, Path)),
+    responses((status = 204),
+              (status = 404, description = "no notification with that id in this organization")))]
 pub async fn mark_read(
     State(state): State<AppState>,
     extensions: Extensions,

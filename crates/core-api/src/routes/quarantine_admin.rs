@@ -288,8 +288,9 @@ pub async fn list(
 #[utoipa::path(operation_id = "quarantine_admin_get", get,
     path = "/api/admin/quarantine/{sha256}", tag = "quarantine",
     security(("bearer" = [])),
-    params(("sha256" = String, Path)),
-    responses((status = 200, body = QuarantineItemView)))]
+    params(("sha256" = String, Path, pattern = "^[0-9a-f]{64}$")),
+    responses((status = 200, body = QuarantineItemView),
+              (status = 404, description = "no quarantined object with that digest")))]
 pub async fn get_one(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -318,9 +319,10 @@ pub async fn get_one(
 #[utoipa::path(operation_id = "quarantine_admin_release", post,
     path = "/api/admin/quarantine/{sha256}/release", tag = "quarantine",
     security(("bearer" = [])),
-    params(("sha256" = String, Path)),
+    params(("sha256" = String, Path, pattern = "^[0-9a-f]{64}$")),
     request_body = ReleaseQuarantineRequest,
-    responses((status = 200, body = QuarantineItemView)))]
+    responses((status = 200, body = QuarantineItemView),
+              (status = 404, description = "no quarantined object with that digest")))]
 pub async fn release(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -435,8 +437,9 @@ pub async fn release(
 #[utoipa::path(operation_id = "quarantine_admin_delete", delete,
     path = "/api/admin/quarantine/{sha256}", tag = "quarantine",
     security(("bearer" = [])),
-    params(("sha256" = String, Path), DeleteQuarantineQuery),
-    responses((status = 204)))]
+    params(("sha256" = String, Path, pattern = "^[0-9a-f]{64}$"), DeleteQuarantineQuery),
+    responses((status = 204),
+              (status = 404, description = "no quarantined object with that digest")))]
 pub async fn remove(
     State(state): State<AppState>,
     extensions: Extensions,

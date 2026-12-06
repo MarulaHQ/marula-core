@@ -344,6 +344,7 @@ pub struct AiMySurfacesResponse {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct AiAuthorizeRequest {
+    #[schema(min_length = 1, pattern = "\\S")]
     pub surface_key: String,
     /// Optional explicit (provider, model) ask — must sit inside the
     /// admin allowlist (an out-of-list ask is REFUSED, never redirected).

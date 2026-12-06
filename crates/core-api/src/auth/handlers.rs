@@ -27,10 +27,13 @@ pub struct RegisterRequest {
     /// Organization name — becomes the tenant for this deployment.
     pub org_name: String,
     /// URL-safe org slug (unique).
+    #[schema(pattern = "^[a-z0-9-]+$")]
     pub org_slug: String,
     /// Ticket number prefix, e.g. "MAR" → MAR-2841. Defaults to "MAR".
     pub ticket_prefix: Option<String>,
+    #[schema(format = Email)]
     pub email: String,
+    #[schema(min_length = 12)]
     pub password: String,
     pub display_name: String,
     #[schema(default = "UTC")]
@@ -87,7 +90,7 @@ pub enum LoginResponse {
 pub const MIN_PASSWORD_LEN: usize = 12;
 
 pub(crate) fn validate_password(pw: &str) -> ApiResult<()> {
-    if pw.len() < MIN_PASSWORD_LEN {
+    if pw.chars().count() < MIN_PASSWORD_LEN {
         return Err(ApiError::Validation(format!(
             "password must be at least {MIN_PASSWORD_LEN} characters"
         )));
@@ -638,7 +641,9 @@ pub(crate) fn mfa_cookie_response(state: &AppState, tokens: TokenPair) -> axum::
 /// Presenting an already-consumed (rotated/revoked/expired) token proves
 /// replay: the WHOLE chain is revoked and the event is audited.
 #[utoipa::path(operation_id = "handlers_refresh", post, path = "/api/auth/refresh", tag = "auth",
-    request_body = RefreshRequest, responses((status = 200, body = TokenPair)))]
+    request_body = RefreshRequest,
+    responses((status = 200, body = TokenPair),
+              (status = 401, description = "the refresh token is invalid, expired or revoked")))]
 pub async fn refresh(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -911,7 +916,9 @@ async fn revoke_presented_session(
 
 /// POST /api/auth/logout — revokes the refresh session and audits the event.
 #[utoipa::path(operation_id = "handlers_logout", post, path = "/api/auth/logout", tag = "auth",
-    request_body = RefreshRequest, responses((status = 200)))]
+    request_body = RefreshRequest,
+    responses((status = 204),
+              (status = 403, description = "the csrf check failed")))]
 pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,

@@ -120,7 +120,7 @@ pub async fn index(
 /// POST /api/v1/connectors/{kind} — the admin installs / re-consents.
 #[utoipa::path(operation_id = "connectors_install", post,
     path = "/api/connectors/{kind}", tag = "integrations",
-    security(("bearer" = [])), params(("kind" = String, Path)),
+    security(("bearer" = [])), params(("kind" = String, Path, pattern = "^(slack|teams|rewst|voip)$")),
     request_body = ConnectorInstallRequest,
     responses((status = 200, body = ConnectorInstallationView), (status = 422)))]
 pub async fn install(
@@ -251,7 +251,7 @@ pub struct TestResult {
 /// the adapter (slack/teams notifications; rewst trigger).
 #[utoipa::path(operation_id = "connectors_test", post,
     path = "/api/connectors/{kind}/test", tag = "integrations",
-    security(("bearer" = [])), params(("kind" = String, Path)),
+    security(("bearer" = [])), params(("kind" = String, Path, pattern = "^(slack|teams|rewst|voip)$")),
     responses((status = 200, body = TestResult), (status = 404)))]
 pub async fn test(
     State(state): State<AppState>,

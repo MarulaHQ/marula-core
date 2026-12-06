@@ -1333,9 +1333,9 @@ fn decode_ledger_cursor(raw: &str) -> ApiResult<(chrono::DateTime<chrono::Utc>, 
     path = "/api/email/delivery-ledger", tag = "email",
     security(("bearer" = [])),
     params(
-        ("status" = Option<String>, Query, description = "queued | sending | sent | dead"),
+        ("status" = Option<String>, Query, pattern = "^(queued|sending|sent|dead)$", description = "queued | sending | sent | dead"),
         ("limit" = Option<i64>, Query, description = "page size (default 25, max 100)"),
-        ("cursor" = Option<String>, Query, description = "opaque next-page cursor"),
+        ("cursor" = Option<String>, Query, min_length = 1, description = "opaque next-page cursor"),
     ),
     responses((status = 200, body = DeliveryLedgerResponse)))]
 pub async fn get_delivery_ledger(

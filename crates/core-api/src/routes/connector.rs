@@ -365,6 +365,7 @@ pub struct PushSessionFinishedResponse {
 pub struct PullQuery {
     /// Opaque keyset cursor from a previous page's `next_cursor` (the last
     /// row id). Absent = start of the family.
+    #[param(min_length = 1)]
     pub cursor: Option<String>,
     /// Page size, clamped to [1, 200] (default 100).
     pub limit: Option<i64>,
@@ -970,7 +971,7 @@ fn decode_cursor(raw: &str) -> ApiResult<Uuid> {
 /// pages never skip or repeat rows under concurrent writes.
 #[utoipa::path(operation_id = "migration_pull", get, path = "/api/migration/pull/{family}", tag = "migration",
     security(("bearer" = [])),
-    params(("family" = String, Path, description = "Entity family: client, site, contact, board, ticket, time_entry, kb_category, kb_article"),
+    params(("family" = String, Path, pattern = "^(client|site|contact|board|ticket|time_entry|kb_category|kb_article)$", description = "Entity family: client, site, contact, board, ticket, time_entry, kb_category, kb_article"),
            PullQuery),
     responses((status = 200, body = PullPage)))]
 pub async fn pull(

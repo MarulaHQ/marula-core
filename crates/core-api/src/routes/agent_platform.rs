@@ -381,6 +381,7 @@ pub struct AgentSkillList {
 pub struct PublishSkillRequest {
     /// Slug; version is derived server-side (max + 1) — append-only
     /// history, never an in-place edit.
+    #[schema(pattern = "^\\s*[a-z0-9][a-z0-9_-]{0,63}\\s*$")]
     pub slug: String,
     /// `{capabilities: [...], prompts: [...], rules: [...]}`.
     #[schema(value_type = Object)]
@@ -391,7 +392,7 @@ pub struct PublishSkillRequest {
 pub struct SkillListQuery {
     /// When present, every version of this slug (newest first) instead of
     /// the latest version of each slug.
-    #[param(nullable = true)]
+    #[param(pattern = "^\\s*[a-z0-9][a-z0-9_-]{0,63}\\s*$")]
     pub slug: Option<String>,
 }
 
@@ -657,9 +658,10 @@ impl From<AgentProposalRow> for AgentProposalView {
 #[derive(Debug, Deserialize, utoipa::IntoParams, ToSchema)]
 pub struct ProposalListQuery {
     /// Filter by lifecycle state.
-    #[param(nullable = true)]
+    #[param(pattern = "^(proposed|approved|declined|withdrawn|applied)$")]
     pub status: Option<String>,
     /// Opaque keyset cursor from a previous page's `next_cursor`.
+    #[param(min_length = 1)]
     pub cursor: Option<String>,
     /// Page size, clamped to [1, 200].
     pub limit: Option<i64>,
@@ -676,10 +678,12 @@ pub struct AgentProposalPage {
 /// POST /api/agent-proposals body.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateProposalRequest {
+    #[schema(min_length = 1, max_length = 64, pattern = "\\S")]
     pub entity: String,
     #[serde(default)]
     #[schema(nullable = true)]
     pub entity_id: Option<Uuid>,
+    #[schema(pattern = "^\\s*(create|update|delete)\\s*$")]
     pub op: String,
     /// The value the agent saw when it drafted the change (the IF8
     /// before-snapshot). `null` for creates. Application re-reads the
@@ -876,7 +880,7 @@ pub async fn proposals_create(
     let classification = req.classification;
     let entity = req.entity.trim().to_string();
     let op = req.op.trim().to_string();
-    if entity.is_empty() || entity.len() > 64 {
+    if entity.is_empty() || entity.chars().count() > 64 {
         return Err(ApiError::Validation("entity must be 1..=64 chars".into()));
     }
     if !matches!(op.as_str(), "create" | "update" | "delete") {
@@ -1487,7 +1491,7 @@ fn validate_capability(capability: &str) -> ApiResult<()> {
 
 fn validate_slug(slug: &str) -> ApiResult<()> {
     let valid = !slug.is_empty()
-        && slug.len() <= 64
+        && slug.chars().count() <= 64
         && slug
             .chars()
             .next()
