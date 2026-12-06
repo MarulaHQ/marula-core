@@ -2304,7 +2304,7 @@ pub struct PortalDocsQuery {
 #[utoipa::path(operation_id = "knowledge_portal_documents", get, path = "/api/knowledge/portal/documents", tag = "portal", 
     params(("client_id" = Uuid, Query)),
     responses((status = 200, body = [kh::PortalDocRow]),
-              (status = 401, description = "missing or expired portal session")))]
+              (status = 401, description = "missing or invalid staff credentials")))]
 pub async fn portal_documents(
     State(state): State<AppState>,
     extensions: Extensions,

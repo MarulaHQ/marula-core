@@ -391,8 +391,9 @@ pub struct PublishSkillRequest {
 #[derive(Debug, Deserialize, utoipa::IntoParams, ToSchema)]
 pub struct SkillListQuery {
     /// When present, every version of this slug (newest first) instead of
-    /// the latest version of each slug.
-    #[param(pattern = "^\\s*[a-z0-9][a-z0-9_-]{0,63}\\s*$")]
+    /// the latest version of each slug. The query is not trimmed before
+    /// validation, so the pattern allows no surrounding space.
+    #[param(pattern = "^[a-z0-9][a-z0-9_-]{0,63}$")]
     pub slug: Option<String>,
 }
 
@@ -678,7 +679,9 @@ pub struct AgentProposalPage {
 /// POST /api/agent-proposals body.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateProposalRequest {
-    #[schema(min_length = 1, max_length = 64, pattern = "\\S")]
+    /// Trimmed; 1..=64 characters. The limit applies to the trim, so the
+    /// schema does not publish `maxLength` against the raw string.
+    #[schema(min_length = 1, pattern = "\\S")]
     pub entity: String,
     #[serde(default)]
     #[schema(nullable = true)]

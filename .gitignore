@@ -57,6 +57,10 @@ e2e/.e2e-stack.env
 # measured at 15 GB on one machine; it is never a source file, and an
 # unanchored `git add -A` must never be able to reach it.
 .kilo/target-shared/
+# cargo-mutants cache (scripts/mutants-diff.sh). Same rule as the shared build
+# tree: regenerable, measured in gigabytes, never a source file. The scratch
+# worktree mutation runs in is created under the system temp dir, not here.
+.kilo/target-mutants/
 # Worktree archival output: a lane's patch plus the untracked files it held
 # when it was retired. Per-run local state, like the registry and the logs.
 # A patch of an unmerged lane must never ride an unrelated `git add -A`, so

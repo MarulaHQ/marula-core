@@ -1615,8 +1615,7 @@ pub struct OAuthCallbackQuery {
 #[utoipa::path(operation_id = "calendar_sync_oauth_callback", get,
     path = "/api/calendar-sync/{provider}/callback", tag = "calendar-sync",
     params(("provider" = String, Path, pattern = "^(google|microsoft)$"), OAuthCallbackQuery),
-    responses((status = 200, body = OAuthCallbackResult),
-              (status = 401, description = "the state is not a nonce this server issued, or it expired")))]
+    responses((status = 200, body = OAuthCallbackResult)))]
 pub async fn oauth_callback(
     State(state): State<AppState>,
     Path(provider): Path<String>,

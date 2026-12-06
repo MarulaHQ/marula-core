@@ -163,7 +163,7 @@ pub struct MarkReadResult {
 #[utoipa::path(operation_id = "notifications_mark_read", post, path = "/api/notifications/{id}/read", tag = "notifications",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
     responses((status = 204),
-              (status = 404, description = "no notification with that id in this organization")))]
+              (status = 404, description = "no unread notification with that id belongs to the current user")))]
 pub async fn mark_read(
     State(state): State<AppState>,
     extensions: Extensions,

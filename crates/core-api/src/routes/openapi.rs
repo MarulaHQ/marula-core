@@ -2884,15 +2884,19 @@ fn document_auth_responses(spec: &mut serde_json::Value) {
     }
 }
 
-/// Documents the status a body-bearing operation returns for a body that is
-/// not JSON.
+/// Documents the status a JSON-body operation returns for a body that is not
+/// JSON.
 ///
-/// The extractor rejects a mismatched `Content-Type` with 415 before the
-/// handler runs, on every operation that declares a `requestBody`. Utoipa
-/// never infers that from the body declaration, so the widened sweep found
-/// 21 reachable operations publishing a document without it. The status is a
-/// property of the framework, not of the handler, which is why one shared
-/// component describes all of them.
+/// The `Json` extractor rejects a mismatched `Content-Type` with 415 before
+/// the handler runs, on every operation that declares a JSON request body.
+/// Utoipa never infers that from the body declaration, so the widened sweep
+/// found reachable operations publishing a document without it. The status is
+/// a property of the extractor, not of the handler, which is why one shared
+/// component describes them.
+///
+/// Raw-body operations (an uploaded file, a zip, a webhook's text) are
+/// deliberately excluded: their extractor reads bytes and does not refuse a
+/// media type, so the shared description would be false there.
 fn document_media_type_rejection(spec: &mut serde_json::Value) {
     use serde_json::{json, Value};
 
@@ -2915,7 +2919,7 @@ fn document_media_type_rejection(spec: &mut serde_json::Value) {
             let Some(operation) = operation.as_object_mut() else {
                 continue;
             };
-            if !has_request_body(operation) {
+            if !has_request_body(operation) || !declares_json_body(operation) {
                 continue;
             }
             let Some(responses) = operation
@@ -3246,6 +3250,24 @@ fn has_typed_parameter(operation: &serde_json::Map<String, serde_json::Value>) -
         })
 }
 
+/// True when the request body is declared as JSON.
+///
+/// The 415 this pass documents comes from the `Json` extractor. An operation
+/// that takes raw bytes, a zip or form text has no such rejection to document,
+/// and the shared description would contradict its own media type.
+fn declares_json_body(operation: &serde_json::Map<String, serde_json::Value>) -> bool {
+    operation
+        .get("requestBody")
+        .and_then(|body| body.get("content"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|content| {
+            content.keys().any(|media_type| {
+                let base = media_type.split(';').next().unwrap_or(media_type).trim();
+                base == "application/json" || base.ends_with("+json")
+            })
+        })
+}
+
 /// Documents the statuses a rejected request can carry.
 ///
 /// Negative testing sends values the schema forbids — a literal `null` in a
@@ -3548,26 +3570,43 @@ mod scope_publication_tests {
     }
 
     #[test]
-    fn every_body_carrying_operation_documents_its_415() {
+    fn every_json_body_operation_documents_its_415() {
         let spec = doc();
-        let mut with_body = 0usize;
+        let mut with_json = 0usize;
         let mut missing = Vec::new();
+        let mut wrongly_shared = Vec::new();
         for (path, method, operation) in operations(&spec) {
-            if operation
-                .get("requestBody")
-                .is_none_or(serde_json::Value::is_null)
-            {
+            let Some(object) = operation.as_object() else {
+                continue;
+            };
+            if !has_request_body(object) {
                 continue;
             }
-            with_body += 1;
-            if operation.pointer("/responses/415").is_none() {
-                missing.push(format!("{method} {path}"));
+            let documents_415 = operation.pointer("/responses/415").is_some();
+            if declares_json_body(object) {
+                with_json += 1;
+                if !documents_415 {
+                    missing.push(format!("{method} {path}"));
+                }
+            } else if operation
+                .pointer("/responses/415/$ref")
+                .and_then(serde_json::Value::as_str)
+                == Some("#/components/responses/UnsupportedMediaType")
+            {
+                wrongly_shared.push(format!("{method} {path}"));
             }
         }
-        assert!(with_body > 400, "most writes carry a body, saw {with_body}");
+        assert!(
+            with_json > 400,
+            "most writes carry a JSON body, saw {with_json}"
+        );
         assert!(
             missing.is_empty(),
-            "body operations without a documented 415: {missing:#?}"
+            "JSON body operations without a documented 415: {missing:#?}"
+        );
+        assert!(
+            wrongly_shared.is_empty(),
+            "raw-body operations carrying the JSON rejection: {wrongly_shared:#?}"
         );
     }
 

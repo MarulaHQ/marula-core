@@ -100,7 +100,9 @@ pub struct ApiKeyList {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateApiKeyRequest {
-    #[schema(min_length = 1, max_length = 120, pattern = "\\S")]
+    /// Trimmed; 1..=120 characters. The limit applies to the trim, so the
+    /// schema does not publish `maxLength` against the raw string.
+    #[schema(min_length = 1, pattern = "\\S")]
     pub name: String,
     /// Capability scopes from [`crate::api_scopes`]. Must be empty when the
     /// key is bound to a service account: the account's own keys decide.

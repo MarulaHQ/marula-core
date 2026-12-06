@@ -27,8 +27,11 @@
 #      Schemathesis does not know tenant A's ids.
 #   4. gaps, tenant B.
 #   5. (only with --widen) full contract, tenant A — every method and phase,
-#      stateful included. This one writes.
-#   6. (only with --widen) full contract, tenant B.
+#      stateful included, minus the gap operations. This one writes.
+#   6. gaps widened, tenant A — the gap operations with every phase, skipping
+#      only `positive_data_acceptance`.
+#   7. (only with --widen) full contract, tenant B.
+#   8. gaps widened, tenant B.
 #
 # Every stage writes a JUnit + JSON report under
 # design/qa-q4-contract/schemathesis/<utc-stamp>/ and one line in summary.tsv.
@@ -333,6 +336,14 @@ for id in "${ACCEPTED_INPUT_GAPS[@]}"; do
 done
 
 run_stage read-only a "$token_a" "${read_only[@]}" "${gap_excludes[@]}"
+# The access token lives 15 minutes and read-only can spend ten of them. Mint a
+# fresh one for the gaps stage rather than let its last minutes test an expired
+# bearer, which reads as an authentication refusal and hides the endpoint.
+token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+if [ -z "$token_a" ]; then
+  echo "[schemathesis] error: owner re-login failed before the gaps stage" >&2
+  exit 1
+fi
 # The gaps stage names its operations by id only. Adding the GET filter would
 # OR with the id list and sweep the whole document again — the filters of one
 # type are alternatives, not conditions.
@@ -348,6 +359,11 @@ if [ -n "$token_b" ]; then
     exit 1
   fi
   run_stage read-only b "$token_b" "${read_only[@]}" "${gap_excludes[@]}"
+  token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+  if [ -z "$token_b" ]; then
+    echo "[schemathesis] error: tenant B re-login failed before the gaps stage" >&2
+    exit 1
+  fi
   run_stage gaps b "$token_b" --phases examples,coverage,fuzzing --mode all \
     "${gap_includes[@]}" --exclude-checks positive_data_acceptance
 fi
@@ -357,10 +373,35 @@ if [ "$WRITES" = "1" ]; then
   # access token if a previous stage spent the budget, and an expired bearer
   # would be reported as a finding it is not.
   token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+  if [ -z "$token_a" ]; then
+    echo "[schemathesis] error: owner re-login failed before the widened stage" >&2
+    exit 1
+  fi
   run_stage widen a "$token_a" "${full[@]}" "${gap_excludes[@]}"
+  # The gap operations were excluded above, so without this stage they would
+  # never see the stateful phase the widened run promises. Run them with every
+  # phase; the one check they cannot satisfy is the only one skipped.
+  token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+  if [ -z "$token_a" ]; then
+    echo "[schemathesis] error: owner re-login failed before the widened gaps stage" >&2
+    exit 1
+  fi
+  run_stage gaps-widen a "$token_a" "${full[@]}" "${gap_includes[@]}" \
+    --exclude-checks positive_data_acceptance
   if [ -n "$token_b" ]; then
     token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+    if [ -z "$token_b" ]; then
+      echo "[schemathesis] error: tenant B re-login failed before the widened stage" >&2
+      exit 1
+    fi
     run_stage widen b "$token_b" "${full[@]}" "${gap_excludes[@]}"
+    token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+    if [ -z "$token_b" ]; then
+      echo "[schemathesis] error: tenant B re-login failed before the widened gaps stage" >&2
+      exit 1
+    fi
+    run_stage gaps-widen b "$token_b" "${full[@]}" "${gap_includes[@]}" \
+      --exclude-checks positive_data_acceptance
   fi
 fi
 
