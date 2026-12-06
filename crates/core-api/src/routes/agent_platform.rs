@@ -381,7 +381,9 @@ pub struct AgentSkillList {
 pub struct PublishSkillRequest {
     /// Slug; version is derived server-side (max + 1) — append-only
     /// history, never an in-place edit.
-    #[schema(pattern = "^\\s*[a-z0-9][a-z0-9_-]{0,63}\\s*$")]
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[a-z0-9][a-z0-9_-]{0,63}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub slug: String,
     /// `{capabilities: [...], prompts: [...], rules: [...]}`.
     #[schema(value_type = Object)]
@@ -689,7 +691,9 @@ pub struct CreateProposalRequest {
     #[serde(default)]
     #[schema(nullable = true)]
     pub entity_id: Option<Uuid>,
-    #[schema(pattern = "^\\s*(create|update|delete)\\s*$")]
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(create|update|delete)[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub op: String,
     /// The value the agent saw when it drafted the change (the IF8
     /// before-snapshot). `null` for creates. Application re-reads the
