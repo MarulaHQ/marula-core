@@ -793,9 +793,8 @@ pub async fn run_workflow(
         .map_err(ApiError::from)?;
     let workflow = match core_db::entity_dedupe::get_dedupe_workflow(&mut tx, org_id).await {
         Ok(w) => w,
-        Err(_) => {
-            return Err(ApiError::NotFound);
-        }
+        Err(core_db::DbError::NotFound) => return Err(ApiError::NotFound),
+        Err(e) => return Err(e.into()),
     };
     tx.commit().await.map_err(ApiError::from)?;
 

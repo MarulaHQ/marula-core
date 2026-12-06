@@ -31,7 +31,7 @@ pub struct RegisterRequest {
     pub org_slug: String,
     /// Ticket number prefix, e.g. "MAR" → MAR-2841. Defaults to "MAR".
     pub ticket_prefix: Option<String>,
-    #[schema(min_length = 5, pattern = "^(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
+    #[schema(pattern = "^(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
     pub email: String,
     #[schema(min_length = 12)]
     pub password: String,
@@ -99,10 +99,7 @@ pub(crate) fn validate_password(pw: &str) -> ApiResult<()> {
 }
 
 pub(crate) fn validate_email(email: &str) -> ApiResult<()> {
-    let ok = email.contains('@')
-        && email.contains('.')
-        && !email.contains(' ')
-        && email.chars().count() >= 5;
+    let ok = email.contains('@') && email.contains('.') && !email.contains(' ') && email.len() >= 5;
     if ok {
         Ok(())
     } else {
@@ -646,7 +643,8 @@ pub(crate) fn mfa_cookie_response(state: &AppState, tokens: TokenPair) -> axum::
 #[utoipa::path(operation_id = "handlers_refresh", post, path = "/api/auth/refresh", tag = "auth",
     request_body = Option<RefreshRequest>,
     responses((status = 200, body = TokenPair),
-              (status = 401, description = "the refresh token is invalid, expired or revoked")))]
+              (status = 401, description = "the refresh token is invalid, expired or revoked"),
+              (status = 403, description = "the csrf check failed on the cookie fallback")))]
 pub async fn refresh(
     State(state): State<AppState>,
     headers: HeaderMap,
