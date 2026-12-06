@@ -198,10 +198,14 @@ test("parts used on a ticket consumes stock and lands on the timeline", async ({
     name: `E2E Dock ${run}`,
     kind: "warehouse",
   });
+  // A use against a ticket is billable by default and priced from the item's
+  // last unit cost; an unpriced receipt is refused with a conflict, so the
+  // shelf has to carry a cost before the panel can post the use.
   await post("/stock/receive", {
     item_id: item.id,
     location_id: location.id,
     qty_milli: 5000,
+    unit_cost_minor: 500,
     note: "e2e staging",
   });
   const ticket = await firstDemoTicket(ownerTokens.access_token);

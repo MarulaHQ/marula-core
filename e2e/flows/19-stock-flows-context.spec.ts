@@ -149,10 +149,14 @@ test("a stockroom wedge burst stages the item and the picker attaches it to a ti
     kind: "van",
     code: `D6-${run}`,
   });
+  // Attaching the movement to a ticket makes it a billable use, priced from
+  // the item's last unit cost: a receipt with no cost is refused with a
+  // conflict, so this shelf carries one.
   await post("/stock/receive", {
     item_id: item.id,
     location_id: location.id,
     qty_milli: 10_000,
+    unit_cost_minor: 500,
     idempotency_key: crypto.randomUUID(),
   });
   const ticket = await post<Ticket>("/tickets", {
