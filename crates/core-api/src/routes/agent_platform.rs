@@ -381,6 +381,9 @@ pub struct AgentSkillList {
 pub struct PublishSkillRequest {
     /// Slug; version is derived server-side (max + 1) — append-only
     /// history, never an in-place edit.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[a-z0-9][a-z0-9_-]{0,63}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub slug: String,
     /// `{capabilities: [...], prompts: [...], rules: [...]}`.
     #[schema(value_type = Object)]
@@ -390,8 +393,9 @@ pub struct PublishSkillRequest {
 #[derive(Debug, Deserialize, utoipa::IntoParams, ToSchema)]
 pub struct SkillListQuery {
     /// When present, every version of this slug (newest first) instead of
-    /// the latest version of each slug.
-    #[param(nullable = true)]
+    /// the latest version of each slug. The query is not trimmed before
+    /// validation, so the pattern allows no surrounding space.
+    #[param(pattern = "^[a-z0-9][a-z0-9_-]{0,63}$")]
     pub slug: Option<String>,
 }
 
@@ -657,9 +661,10 @@ impl From<AgentProposalRow> for AgentProposalView {
 #[derive(Debug, Deserialize, utoipa::IntoParams, ToSchema)]
 pub struct ProposalListQuery {
     /// Filter by lifecycle state.
-    #[param(nullable = true)]
+    #[param(pattern = "^(proposed|approved|declined|withdrawn|applied)$")]
     pub status: Option<String>,
     /// Opaque keyset cursor from a previous page's `next_cursor`.
+    #[param(min_length = 1)]
     pub cursor: Option<String>,
     /// Page size, clamped to [1, 200].
     pub limit: Option<i64>,
@@ -676,10 +681,19 @@ pub struct AgentProposalPage {
 /// POST /api/agent-proposals body.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateProposalRequest {
+    /// Trimmed; 1..=64 characters. The limit applies to the trim, so the
+    /// schema does not publish `maxLength` against the raw string.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub entity: String,
     #[serde(default)]
     #[schema(nullable = true)]
     pub entity_id: Option<Uuid>,
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(create|update|delete)[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub op: String,
     /// The value the agent saw when it drafted the change (the IF8
     /// before-snapshot). `null` for creates. Application re-reads the
@@ -876,7 +890,7 @@ pub async fn proposals_create(
     let classification = req.classification;
     let entity = req.entity.trim().to_string();
     let op = req.op.trim().to_string();
-    if entity.is_empty() || entity.len() > 64 {
+    if entity.is_empty() || entity.chars().count() > 64 {
         return Err(ApiError::Validation("entity must be 1..=64 chars".into()));
     }
     if !matches!(op.as_str(), "create" | "update" | "delete") {
@@ -1487,7 +1501,7 @@ fn validate_capability(capability: &str) -> ApiResult<()> {
 
 fn validate_slug(slug: &str) -> ApiResult<()> {
     let valid = !slug.is_empty()
-        && slug.len() <= 64
+        && slug.chars().count() <= 64
         && slug
             .chars()
             .next()

@@ -64,14 +64,17 @@ pub struct AuditQuery {
     pub before: Option<chrono::DateTime<chrono::Utc>>,
     /// Keyset cursor from a previous page's `next_cursor`; strictly older
     /// than this position (newest-first mode).
+    #[param(min_length = 1)]
     pub cursor: Option<String>,
     /// EXPORT cursor: a previous page's `next_cursor` in ascending mode.
     /// Rows strictly AFTER this position, oldest first, so an external
     /// consumer can resume exactly where it stopped. Mutually exclusive with
     /// `cursor`.
+    #[param(min_length = 1)]
     pub after: Option<String>,
     /// `desc` (default) for a human list, `asc` for an export tail. `after`
     /// implies `asc`.
+    #[param(pattern = "^(asc|desc)$")]
     pub order: Option<String>,
     /// Actor filter: user uuid or "system".
     pub actor: Option<String>,

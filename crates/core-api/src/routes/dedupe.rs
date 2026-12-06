@@ -775,6 +775,7 @@ pub async fn put_workflow(
 #[utoipa::path(operation_id = "dedupe_run_workflow", post, path = "/api/dedupe/workflow/run", tag = "dedupe", security(("bearer" = [])),
     request_body = DedupeRunRequest,
     responses((status = 200, body = DedupeRunResponse),
+              (status = 404, description = "no dedupe workflow is configured for this organization"),
               (status = 409, description = "the workflow is disabled or its decision model is unconfigured")))]
 pub async fn run_workflow(
     State(state): State<AppState>,
@@ -792,9 +793,8 @@ pub async fn run_workflow(
         .map_err(ApiError::from)?;
     let workflow = match core_db::entity_dedupe::get_dedupe_workflow(&mut tx, org_id).await {
         Ok(w) => w,
-        Err(_) => {
-            return Err(ApiError::NotFound);
-        }
+        Err(core_db::DbError::NotFound) => return Err(ApiError::NotFound),
+        Err(e) => return Err(e.into()),
     };
     tx.commit().await.map_err(ApiError::from)?;
 

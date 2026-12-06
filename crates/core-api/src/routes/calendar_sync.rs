@@ -1447,7 +1447,8 @@ fn sealed_slot(provider: &str) -> Option<&'static str> {
 #[utoipa::path(operation_id = "calendar_sync_authorize_start", post,
     path = "/api/calendar-sync/{connection_id}/authorize", tag = "calendar-sync",
     security(("bearer" = [])), params(("connection_id" = Uuid, Path)),
-    responses((status = 200, body = OAuthStartResponse)))]
+    responses((status = 200, body = OAuthStartResponse),
+              (status = 404, description = "no connection with that id in this organization")))]
 pub async fn authorize_start(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1613,7 +1614,7 @@ pub struct OAuthCallbackQuery {
 /// browser a code obtained under someone else's consent.
 #[utoipa::path(operation_id = "calendar_sync_oauth_callback", get,
     path = "/api/calendar-sync/{provider}/callback", tag = "calendar-sync",
-    params(("provider" = String, Path), OAuthCallbackQuery),
+    params(("provider" = String, Path, pattern = "^(google|microsoft)$"), OAuthCallbackQuery),
     responses((status = 200, body = OAuthCallbackResult)))]
 pub async fn oauth_callback(
     State(state): State<AppState>,

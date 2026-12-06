@@ -2175,7 +2175,7 @@ pub struct TemplateListQuery {
 
 /// GET /api/knowledge/templates?kind=
 #[utoipa::path(operation_id = "knowledge_list_templates", get, path = "/api/knowledge/templates", tag = "knowledge", security(("bearer" = [])), 
-    params(("kind" = Option<String>, Query)),
+    params(("kind" = Option<String>, Query, pattern = "^(article|document|procedure)$")),
     responses((status = 200, body = [kh::TemplateRecord])))]
 pub async fn list_templates(
     State(state): State<AppState>,
@@ -2303,7 +2303,8 @@ pub struct PortalDocsQuery {
 /// as them.
 #[utoipa::path(operation_id = "knowledge_portal_documents", get, path = "/api/knowledge/portal/documents", tag = "portal", 
     params(("client_id" = Uuid, Query)),
-    responses((status = 200, body = [kh::PortalDocRow])))]
+    responses((status = 200, body = [kh::PortalDocRow]),
+              (status = 401, description = "missing or invalid staff credentials")))]
 pub async fn portal_documents(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2330,7 +2331,8 @@ pub async fn portal_documents(
 /// gated on the same `ViewKb` action the portal's article list uses, so a
 /// portal role that cannot read help pages cannot read documents either.
 #[utoipa::path(operation_id = "knowledge_portal_knowledge_documents", get, path = "/api/portal/knowledge/documents", tag = "portal", 
-    responses((status = 200, body = [kh::PortalDocRow])))]
+    responses((status = 200, body = [kh::PortalDocRow]),
+              (status = 401, description = "missing or expired session")))]
 pub async fn portal_knowledge_documents(
     State(state): State<AppState>,
     extensions: Extensions,

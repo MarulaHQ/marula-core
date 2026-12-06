@@ -103,6 +103,7 @@ pub struct IntegrityFindingPage {
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct IntegrityFindingQuery {
     /// Restrict to one direction: `orphan_deleted` or `bytes_missing`.
+    #[param(pattern = "^(orphan_deleted|bytes_missing)$")]
     pub kind: Option<String>,
     /// Include findings a later pass resolved. Off by default: the list exists
     /// to show what is still broken.
