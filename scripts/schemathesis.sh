@@ -19,13 +19,19 @@
 #
 # Stages, in order:
 #   1. read-only, tenant A — GET/HEAD, examples + coverage + fuzzing.
-#   2. read-only, tenant B — the same operations under a second organization.
+#   2. gaps, tenant A — the operations whose acceptance rule a schema cannot
+#      state, run with every check except `positive_data_acceptance`.
+#   3. read-only, tenant B — the same operations under a second organization.
 #      A seeded row from tenant A leaking through a collection endpoint shows up
 #      as a 200 here. ID-specific IDORs are the authorization matrix's job:
 #      Schemathesis does not know tenant A's ids.
-#   3. (only with --widen) full contract, tenant A — every method and phase,
-#      stateful included. This one writes.
-#   4. (only with --widen) full contract, tenant B.
+#   4. gaps, tenant B.
+#   5. (only with --widen) full contract, tenant A — every method and phase,
+#      stateful included, minus the gap operations. This one writes.
+#   6. gaps widened, tenant A — the gap operations with every phase, skipping
+#      only `positive_data_acceptance`.
+#   7. (only with --widen) full contract, tenant B.
+#   8. gaps widened, tenant B.
 #
 # Every stage writes a JUnit + JSON report under
 # design/qa-q4-contract/schemathesis/<utc-stamp>/ and one line in summary.tsv.
@@ -37,6 +43,7 @@
 #   scripts/schemathesis.sh --widen         # + full writes (needs the env key)
 #   scripts/schemathesis.sh --read-only     # explicit default
 #   MARULA_SCHEMATHESIS_MAX_TIME=300 scripts/schemathesis.sh
+#   MARULA_SCHEMATHESIS_GAP_TIME=60  scripts/schemathesis.sh
 #
 # Replaying a finding: pass `--seed <n>` to this script (it forwards the seed
 # to every stage) and re-run with the same stack; Schemathesis is deterministic
@@ -47,6 +54,10 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ENV_FILE=${E2E_ENV_FILE:-$ROOT/e2e/.e2e-stack.env}
 SCHEMATHESIS_VERSION=${SCHEMATHESIS_VERSION:-4.35.0}
 MAX_TIME=${MARULA_SCHEMATHESIS_MAX_TIME:-600}
+# Ten operations exhaust coverage in seconds; spending the full read budget on
+# them only delays the run. Kept as its own knob so a deep local pass can raise
+# it without changing every stage.
+GAP_TIME=${MARULA_SCHEMATHESIS_GAP_TIME:-120}
 MAX_EXAMPLES=${MARULA_SCHEMATHESIS_MAX_EXAMPLES:-20}
 MAX_FAILURES=${MARULA_SCHEMATHESIS_MAX_FAILURES:-25}
 SEED=${MARULA_SCHEMATHESIS_SEED:-20261205}
@@ -211,8 +222,8 @@ PY
 # One stage: a fresh token (the access token lives 15 minutes; each stage is
 # budgeted below that), a fresh report dir, and its exit recorded.
 run_stage() {
-  local stage=$1 tenant=$2 token=$3
-  shift 3
+  local stage=$1 tenant=$2 token=$3 budget=$4
+  shift 4
   local dir="$OUT/$stage-$tenant"
   mkdir -p "$dir"
   echo "[schemathesis] $stage / $tenant — $MAX_TIME s budget, seed $SEED"
@@ -220,7 +231,7 @@ run_stage() {
   uvx --from "schemathesis==$SCHEMATHESIS_VERSION" schemathesis run \
     "$API_URL/openapi.json" \
     --header "Authorization: Bearer $token" \
-    --max-time "$MAX_TIME" \
+    --max-time "$budget" \
     --max-examples "$MAX_EXAMPLES" \
     --max-failures "$MAX_FAILURES" \
     --seed "$SEED" \
@@ -230,7 +241,7 @@ run_stage() {
     --report junit,json \
     --report-dir "$dir" \
     "$@" 2>&1 | tee "$dir/output.log" || rc=$?
-  printf '%s\t%s\t%s\t%s\t%s\n' "$stage" "$tenant" "$rc" "$MAX_TIME" "$SEED" >>"$SUMMARY"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$stage" "$tenant" "$rc" "$budget" "$SEED" >>"$SUMMARY"
   return 0
 }
 
@@ -269,7 +280,80 @@ full=(
   --mode all
 )
 
-run_stage read-only a "$token_a" "${read_only[@]}"
+# Operations whose acceptance rule the schema cannot state.
+#
+# Each one decides validity from a value the server issued or from a pair of
+# parameters: an opaque keyset cursor, two cursors that may not both be
+# present, a 62-day window, ISO 4217 membership. OpenAPI 3.1 can describe each
+# parameter's shape and nothing about those rules, so the generator produces a
+# schema-valid request the API must refuse — a finding about the checker, not
+# about the endpoint. These operations still run every other check; only
+# `positive_data_acceptance` is skipped, and only for the ids named here.
+#
+# The list is read operations today because that is where the sweep found
+# them. A write operation that needs the same treatment is added here by id;
+# the gaps stage selects on ids alone.
+ACCEPTED_INPUT_GAPS=(
+  # opaque keyset cursors the server issues and validates
+  agent_proposals_list
+  directory_groups_list
+  email_delivery_ledger_get
+  migration_pull
+  notifications_list
+  report_schedules_list
+  # `cursor` and `after` are mutually exclusive by design (400, documented)
+  audit_list
+  # a range longer than 62 days is refused; both bounds are valid alone
+  calendar_deadlines
+  calendar_team
+  # the code must be a real ISO 4217 currency, not just three capitals
+  fx_rates_resolve
+)
+gap_excludes=()
+gap_includes=()
+for id in "${ACCEPTED_INPUT_GAPS[@]}"; do
+  gap_excludes+=(--exclude-operation-id "$id")
+  gap_includes+=(--include-operation-id "$id")
+done
+
+# A misspelled id in ACCEPTED_INPUT_GAPS would drop that operation from the
+# read-only stage (`--exclude-operation-id`) and select nothing in the gaps
+# stage (`--include-operation-id`), and both stages would pass. Check the ids
+# against the document the server publishes before any stage runs.
+served_ids=$(curl -sS -m 10 "$API_URL/openapi.json" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+for item in doc.get("paths", {}).values():
+    for method, op in item.items():
+        if method in methods and isinstance(op, dict) and op.get("operationId"):
+            print(op["operationId"])
+')
+if [ -z "$served_ids" ]; then
+  echo "[schemathesis] error: could not read operation ids from $API_URL/openapi.json" >&2
+  exit 1
+fi
+for id in "${ACCEPTED_INPUT_GAPS[@]}"; do
+  if ! grep -qxF "$id" <<<"$served_ids"; then
+    echo "[schemathesis] error: ACCEPTED_INPUT_GAPS names $id, which the served document does not define" >&2
+    exit 1
+  fi
+done
+
+run_stage read-only a "$token_a" "$MAX_TIME" "${read_only[@]}" "${gap_excludes[@]}"
+# The access token lives 15 minutes and read-only can spend ten of them. Mint a
+# fresh one for the gaps stage rather than let its last minutes test an expired
+# bearer, which reads as an authentication refusal and hides the endpoint.
+token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+if [ -z "$token_a" ]; then
+  echo "[schemathesis] error: owner re-login failed before the gaps stage" >&2
+  exit 1
+fi
+# The gaps stage names its operations by id only. Adding the GET filter would
+# OR with the id list and sweep the whole document again — the filters of one
+# type are alternatives, not conditions.
+run_stage gaps a "$token_a" "$GAP_TIME" --phases examples,coverage,fuzzing --mode all \
+  "${gap_includes[@]}" --exclude-checks positive_data_acceptance
 if [ -n "$token_b" ]; then
   # Tenant B's token was minted before tenant A's stage, which may spend the
   # whole 600 s budget. The access token lives 15 minutes, so re-login here
@@ -279,7 +363,14 @@ if [ -n "$token_b" ]; then
     echo "[schemathesis] error: tenant B re-login failed" >&2
     exit 1
   fi
-  run_stage read-only b "$token_b" "${read_only[@]}"
+  run_stage read-only b "$token_b" "$MAX_TIME" "${read_only[@]}" "${gap_excludes[@]}"
+  token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+  if [ -z "$token_b" ]; then
+    echo "[schemathesis] error: tenant B re-login failed before the gaps stage" >&2
+    exit 1
+  fi
+  run_stage gaps b "$token_b" "$GAP_TIME" --phases examples,coverage,fuzzing --mode all \
+    "${gap_includes[@]}" --exclude-checks positive_data_acceptance
 fi
 
 if [ "$WRITES" = "1" ]; then
@@ -287,10 +378,35 @@ if [ "$WRITES" = "1" ]; then
   # access token if a previous stage spent the budget, and an expired bearer
   # would be reported as a finding it is not.
   token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
-  run_stage widen a "$token_a" "${full[@]}"
+  if [ -z "$token_a" ]; then
+    echo "[schemathesis] error: owner re-login failed before the widened stage" >&2
+    exit 1
+  fi
+  run_stage widen a "$token_a" "$MAX_TIME" "${full[@]}" "${gap_excludes[@]}"
+  # The gap operations were excluded above, so without this stage they would
+  # never see the stateful phase the widened run promises. Run them with every
+  # phase; the one check they cannot satisfy is the only one skipped.
+  token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+  if [ -z "$token_a" ]; then
+    echo "[schemathesis] error: owner re-login failed before the widened gaps stage" >&2
+    exit 1
+  fi
+  run_stage gaps-widen a "$token_a" "$GAP_TIME" "${full[@]}" "${gap_includes[@]}" \
+    --exclude-checks positive_data_acceptance
   if [ -n "$token_b" ]; then
     token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
-    run_stage widen b "$token_b" "${full[@]}"
+    if [ -z "$token_b" ]; then
+      echo "[schemathesis] error: tenant B re-login failed before the widened stage" >&2
+      exit 1
+    fi
+    run_stage widen b "$token_b" "$MAX_TIME" "${full[@]}" "${gap_excludes[@]}"
+    token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+    if [ -z "$token_b" ]; then
+      echo "[schemathesis] error: tenant B re-login failed before the widened gaps stage" >&2
+      exit 1
+    fi
+    run_stage gaps-widen b "$token_b" "$GAP_TIME" "${full[@]}" "${gap_includes[@]}" \
+      --exclude-checks positive_data_acceptance
   fi
 fi
 

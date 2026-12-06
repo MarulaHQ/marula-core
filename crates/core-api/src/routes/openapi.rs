@@ -2808,6 +2808,585 @@ fn apply_machine_surface(spec: &mut serde_json::Value) {
     }
 }
 
+/// Documents the one status every secured operation can return.
+///
+/// A session token can be missing, expired or revoked on any operation that
+/// declares a `security` requirement, and the API answers 401 with the
+/// standard error envelope when it is. The generator records only a 401 a
+/// handler spelled out by hand, so the first contract sweep found 994 of 1023
+/// secured operations publishing a document that left a reachable status
+/// undocumented (`ST103`). A document that hides a status every caller can hit
+/// cannot describe the contract.
+///
+/// The response is one shared component so generated clients handle a single
+/// name, and an operation that already documents its own 401 keeps the
+/// specific description it wrote — those are the signature and exchange routes,
+/// where 401 means something narrower than "no session".
+fn document_auth_responses(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    let mut documented = 0usize;
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let secured = operation
+                .get("security")
+                .and_then(Value::as_array)
+                .is_some_and(|schemes| !schemes.is_empty());
+            if !secured {
+                continue;
+            }
+            let Some(responses) = operation
+                .get_mut("responses")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            responses
+                .entry("401")
+                .or_insert_with(|| json!({ "$ref": "#/components/responses/Unauthorized" }));
+            documented += 1;
+        }
+    }
+
+    if documented == 0 {
+        return;
+    }
+
+    let Some(components) = spec.get_mut("components").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let responses = components.entry("responses").or_insert_with(|| json!({}));
+    if let Some(responses) = responses.as_object_mut() {
+        responses.insert(
+            "Unauthorized".into(),
+            json!({
+                "description": "The request carried no credentials, or credentials that \
+                                could not be verified. `error.reason` says which, and \
+                                `error.code` repeats this status.",
+            }),
+        );
+    }
+}
+
+/// JSON-declared operations whose handler reads the body itself.
+///
+/// A webhook signature covers the exact bytes, so these routes take `Bytes`
+/// and verify the payload before parsing it. No `Json` extractor runs, so the
+/// 415 inference would describe a rejection that cannot happen.
+const RAW_JSON_BODY_OPERATIONS: [&str; 2] = ["alerts_ingest", "stripe_webhook_receive"];
+
+/// Documents the status a JSON-body operation returns for a body that is not
+/// JSON.
+///
+/// The `Json` extractor rejects a mismatched `Content-Type` with 415 before
+/// the handler runs, on every operation that declares a JSON request body.
+/// Utoipa never infers that from the body declaration, so the widened sweep
+/// found reachable operations publishing a document without it. The status is
+/// a property of the extractor, not of the handler, which is why one shared
+/// component describes them.
+///
+/// Raw-body operations (an uploaded file, a zip, a webhook's text) are
+/// deliberately excluded: their extractor reads bytes and does not refuse a
+/// media type, so the shared description would be false there.
+fn document_media_type_rejection(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    let mut documented = 0usize;
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let raw_body = operation
+                .get("operationId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| RAW_JSON_BODY_OPERATIONS.contains(&id));
+            if !has_request_body(operation) || !declares_json_body(operation) || raw_body {
+                continue;
+            }
+            let Some(responses) = operation
+                .get_mut("responses")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            responses.entry("415").or_insert_with(
+                || json!({ "$ref": "#/components/responses/UnsupportedMediaType" }),
+            );
+            documented += 1;
+        }
+    }
+
+    if documented == 0 {
+        return;
+    }
+
+    let Some(components) = spec.get_mut("components").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let responses = components.entry("responses").or_insert_with(|| json!({}));
+    if let Some(responses) = responses.as_object_mut() {
+        responses.insert(
+            "UnsupportedMediaType".into(),
+            json!({
+                "description": "The request body was not JSON, so it was rejected before \
+                                the handler ran. `error.reason` is `validation_failed` and \
+                                `error.code` repeats this status.",
+            }),
+        );
+    }
+}
+
+/// Makes every URL parameter describe what a URL can carry.
+///
+/// The generator marks an `Option<T>` field nullable, which is true of a JSON
+/// body and false of a query or path parameter: a URL parameter is either
+/// absent or a string, never `null`, or a generator that reads the schema
+/// sends the literal text `null` and the server rejects it. The same artifact
+/// let every string filter carry an empty value, which several handlers refuse.
+/// The sweep read each of those as a schema-valid request the API rejected.
+///
+/// `null` leaves the type, the `oneOf`/`anyOf` branches, and the `nullable`
+/// flag; a branch that becomes a single member collapses to that member.
+///
+/// One thing this pass deliberately does not do is bound an integer
+/// parameter. The declared type is the whole contract for an out-of-range
+/// number: the extractor refuses it with 400, which every operation that takes
+/// a typed parameter now documents. Emitting `i64::MAX` instead would be
+/// exact in Rust and rounded by the Node step that minifies the committed pins,
+/// so the pin and the served document could never agree.
+fn normalize_url_parameters(spec: &mut serde_json::Value) {
+    use serde_json::{Map, Value};
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    fn strip_null(schema: &mut Map<String, Value>) {
+        if let Some(Value::Array(types)) = schema.get_mut("type") {
+            types.retain(|t| t.as_str() != Some("null"));
+            if types.len() == 1 {
+                if let Some(only) = types.first().cloned() {
+                    schema.insert("type".into(), only);
+                }
+            } else if types.is_empty() {
+                schema.remove("type");
+            }
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(Value::Array(branches)) = schema.get_mut(key) {
+                branches.retain(|b| b.get("type").and_then(Value::as_str) != Some("null"));
+                if branches.len() == 1 {
+                    if let Some(only) = branches.first().and_then(Value::as_object).cloned() {
+                        *schema = only;
+                        // The collapsed member may itself carry a nullable type.
+                        strip_null(schema);
+                        return;
+                    }
+                }
+            }
+        }
+        schema.remove("nullable");
+    }
+
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let Some(parameters) = operation
+                .get_mut("parameters")
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for parameter in parameters.iter_mut() {
+                let Some(parameter) = parameter.as_object_mut() else {
+                    continue;
+                };
+                let location = parameter.get("in").and_then(Value::as_str);
+                if !matches!(location, Some("query") | Some("path") | Some("header")) {
+                    continue;
+                }
+                let Some(schema) = parameter.get_mut("schema").and_then(Value::as_object_mut)
+                else {
+                    continue;
+                };
+                strip_null(schema);
+            }
+        }
+    }
+}
+
+/// Spells a nullable request-body type as branches, so a format survives.
+///
+/// `type: ["string", "null"]` is valid JSON Schema and every generator reads
+/// it differently: some invent any string and ignore `format: uuid`, so a
+/// UUID field receives `""` and the handler answers 422 before it reads the
+/// body. Splitting the same schema into `oneOf` branches keeps `format`,
+/// `pattern` and the numeric bounds on the typed branch, where generators
+/// honour them, and leaves explicit `null` reachable — a body may send it
+/// where a URL may not.
+///
+/// The rewrite is limited to schemas a request body can reach, followed
+/// through `$ref` into `components.schemas`. A response schema is read by a
+/// client, not generated from, and rewriting it would change the published
+/// shape for no benefit; one contract test pins that shape.
+///
+/// The rewrite only touches a schema that carries a constraint worth keeping;
+/// a plain nullable string stays as it is.
+fn normalize_nullable_schemas(spec: &mut serde_json::Value) {
+    use serde_json::{Map, Value};
+    use std::collections::BTreeSet;
+
+    const CONSTRAINTS: [&str; 7] = [
+        "format",
+        "pattern",
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "enum",
+    ];
+
+    fn visit(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                let nullable_multi =
+                    map.get("type")
+                        .and_then(Value::as_array)
+                        .is_some_and(|types| {
+                            types.len() > 1 && types.iter().any(|t| t.as_str() == Some("null"))
+                        });
+                if nullable_multi && CONSTRAINTS.iter().any(|k| map.contains_key(*k)) {
+                    let types = map
+                        .get("type")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let constraints: Vec<(String, Value)> = CONSTRAINTS
+                        .iter()
+                        .filter_map(|k| map.get(*k).map(|v| ((*k).to_string(), v.clone())))
+                        .collect();
+                    let mut branches = Vec::new();
+                    for ty in types.iter().filter(|t| t.as_str() != Some("null")) {
+                        let mut branch = Map::new();
+                        branch.insert("type".into(), ty.clone());
+                        for (k, v) in &constraints {
+                            branch.insert(k.clone(), v.clone());
+                        }
+                        branches.push(Value::Object(branch));
+                    }
+                    branches.push(serde_json::json!({ "type": "null" }));
+                    for k in CONSTRAINTS {
+                        map.remove(k);
+                    }
+                    map.remove("type");
+                    map.insert("oneOf".into(), Value::Array(branches));
+                }
+                for child in map.values_mut() {
+                    visit(child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items.iter_mut() {
+                    visit(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_refs(value: &Value, into: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(reference)) = map.get("$ref") {
+                    if let Some(name) = reference.strip_prefix("#/components/schemas/") {
+                        into.insert(name.to_string());
+                    }
+                }
+                for child in map.values() {
+                    collect_refs(child, into);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_refs(item, into);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_operation(method: &str) -> bool {
+        matches!(
+            method,
+            "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+        )
+    }
+
+    let mut reachable = BTreeSet::new();
+    if let Some(paths) = spec.get("paths").and_then(Value::as_object) {
+        for item in paths.values() {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !is_operation(method) {
+                    continue;
+                }
+                if let Some(body) = operation.get("requestBody") {
+                    collect_refs(body, &mut reachable);
+                }
+            }
+        }
+    }
+
+    // A DTO may reference another schema; follow the edges so both are spelled
+    // the same way.
+    let mut queue: Vec<String> = reachable.iter().cloned().collect();
+    while let Some(name) = queue.pop() {
+        let Some(component) = spec
+            .get("components")
+            .and_then(|c| c.get("schemas"))
+            .and_then(|s| s.get(&name))
+        else {
+            continue;
+        };
+        let mut found = BTreeSet::new();
+        collect_refs(component, &mut found);
+        for nested in found {
+            if reachable.insert(nested.clone()) {
+                queue.push(nested);
+            }
+        }
+    }
+
+    if let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) {
+        for item in paths.values_mut() {
+            let Some(operations) = item.as_object_mut() else {
+                continue;
+            };
+            for (method, operation) in operations.iter_mut() {
+                if !is_operation(method) {
+                    continue;
+                }
+                if let Some(body) = operation.get_mut("requestBody") {
+                    visit(body);
+                }
+            }
+        }
+    }
+
+    if let Some(schemas) = spec
+        .get_mut("components")
+        .and_then(|c| c.get_mut("schemas"))
+        .and_then(Value::as_object_mut)
+    {
+        for name in &reachable {
+            if let Some(schema) = schemas.get_mut(name) {
+                visit(schema);
+            }
+        }
+    }
+}
+
+/// True when the operation declares a request body.
+fn has_request_body(operation: &serde_json::Map<String, serde_json::Value>) -> bool {
+    operation
+        .get("requestBody")
+        .is_some_and(|body| !body.is_null())
+}
+
+/// True when at least one parameter carries a type or a constraint, so a value
+/// exists that the schema admits but the extractor cannot parse.
+/// True when a value exists that the schema admits but the extractor cannot
+/// parse.
+///
+/// A typed or constrained parameter is the obvious case. A path parameter is
+/// the other: its percent-decoded segment must be UTF-8, even when the schema
+/// says only `type: string`, so `%FF` reaches the extractor as a 400.
+fn has_parse_sensitive_parameter(operation: &serde_json::Map<String, serde_json::Value>) -> bool {
+    operation
+        .get("parameters")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|params| {
+            params.iter().any(|parameter| {
+                if parameter.get("in").and_then(serde_json::Value::as_str) == Some("path") {
+                    return true;
+                }
+                let Some(schema) = parameter.get("schema") else {
+                    return false;
+                };
+                let typed = schema
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|ty| ty != "string" && ty != "object");
+                typed
+                    || schema.get("format").is_some()
+                    || schema.get("pattern").is_some()
+                    || schema.get("enum").is_some()
+                    || schema.get("minimum").is_some()
+                    || schema.get("oneOf").is_some()
+            })
+        })
+}
+
+/// True when the request body is declared as JSON.
+///
+/// The 415 this pass documents comes from the `Json` extractor. An operation
+/// that takes raw bytes, a zip or form text has no such rejection to document,
+/// and the shared description would contradict its own media type.
+fn declares_json_body(operation: &serde_json::Map<String, serde_json::Value>) -> bool {
+    operation
+        .get("requestBody")
+        .and_then(|body| body.get("content"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|content| {
+            content.keys().any(|media_type| {
+                let base = media_type.split(';').next().unwrap_or(media_type).trim();
+                base == "application/json" || base.ends_with("+json")
+            })
+        })
+}
+
+/// Documents the statuses a rejected request can carry.
+///
+/// Negative testing sends values the schema forbids — a literal `null` in a
+/// query string, an empty filter, a number past `i64` — and the API is right
+/// to refuse them. What made every refusal a finding was that the document
+/// promised only 200 and 401, so a correct 400 or 422 read as an undocumented
+/// status (`ST103`).
+///
+/// Two statuses, decided from the operation rather than from any handler:
+///
+/// - `422` when the operation takes input at all: a value that parses but
+///   fails a rule is a validation refusal.
+/// - `400` when the operation carries a typed or constrained parameter, or a
+///   body. Where the server draws the line between "could not be read" and
+///   "failed a rule" is its own business; a client handles either, and the
+///   contract should not make one of them a surprise.
+///
+/// An operation that already documents either status keeps its own words.
+fn document_validation_responses(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    let mut documented = 0usize;
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let has_params = operation
+                .get("parameters")
+                .and_then(Value::as_array)
+                .is_some_and(|params| !params.is_empty());
+            let has_body = has_request_body(operation);
+            if !has_params && !has_body {
+                continue;
+            }
+            let parsed_param = has_parse_sensitive_parameter(operation);
+
+            let Some(responses) = operation
+                .get_mut("responses")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            if has_body || has_params {
+                responses.entry("422").or_insert_with(
+                    || json!({ "$ref": "#/components/responses/ValidationFailed" }),
+                );
+            }
+            if has_body || parsed_param {
+                responses.entry("400").or_insert_with(
+                    || json!({ "$ref": "#/components/responses/MalformedRequest" }),
+                );
+            }
+            documented += 1;
+        }
+    }
+
+    if documented == 0 {
+        return;
+    }
+
+    let Some(components) = spec.get_mut("components").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let responses = components.entry("responses").or_insert_with(|| json!({}));
+    if let Some(responses) = responses.as_object_mut() {
+        responses.insert(
+            "MalformedRequest".into(),
+            json!({
+                "description": "The request could not be parsed: a parameter did not \
+                                carry the shape its schema declares. `error.reason` is \
+                                `validation_failed` and `error.code` repeats this status.",
+            }),
+        );
+        responses.insert(
+            "ValidationFailed".into(),
+            json!({
+                "description": "The request parsed but failed a rule: an unknown state, \
+                                an empty filter, an inverted range. `error.message` names \
+                                the rule that refused it, and `error.code` repeats this \
+                                status.",
+            }),
+        );
+    }
+}
+
 /// The document builds ONCE per process, on a dedicated thread with a
 /// generous stack. Utoipa's generated builder recurses per component, and
 /// at roughly a thousand schemas its frames exceed a tokio worker's 2 MiB
@@ -2839,6 +3418,11 @@ fn build_openapi_json() -> serde_json::Value {
         .unwrap_or_else(|_| serde_json::json!({}));
     canonicalize_paths(&mut value);
     apply_machine_surface(&mut value);
+    document_auth_responses(&mut value);
+    document_media_type_rejection(&mut value);
+    normalize_url_parameters(&mut value);
+    normalize_nullable_schemas(&mut value);
+    document_validation_responses(&mut value);
     strip_build_history(&mut value);
     value
 }
@@ -2953,6 +3537,174 @@ mod scope_publication_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn url_parameters_are_never_nullable() {
+        let spec = doc();
+        let mut offenders = Vec::new();
+        for (path, method, operation) in operations(&spec) {
+            let Some(parameters) = operation.get("parameters").and_then(|p| p.as_array()) else {
+                continue;
+            };
+            for parameter in parameters {
+                let location = parameter.get("in").and_then(|i| i.as_str()).unwrap_or("");
+                if !matches!(location, "query" | "path" | "header") {
+                    continue;
+                }
+                let name = parameter.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                let schema = parameter.get("schema").cloned().unwrap_or_default();
+                let text = schema.to_string();
+                if text.contains("\"null\"") || text.contains("\"nullable\":true") {
+                    offenders.push(format!("{method} {path} ?{name}"));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "URL parameters that still admit null: {offenders:#?}"
+        );
+    }
+
+    #[test]
+    fn operations_with_input_document_a_validation_status() {
+        let spec = doc();
+        let mut offenders = Vec::new();
+        for (path, method, operation) in operations(&spec) {
+            let has_params = operation
+                .get("parameters")
+                .and_then(|p| p.as_array())
+                .is_some_and(|p| !p.is_empty());
+            let has_body = operation.get("requestBody").is_some_and(|b| !b.is_null());
+            if !has_params && !has_body {
+                continue;
+            }
+            if operation.pointer("/responses/422").is_none() {
+                offenders.push(format!("{method} {path}"));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "operations that take input without a documented 422: {offenders:#?}"
+        );
+    }
+
+    #[test]
+    fn every_json_body_operation_documents_its_415() {
+        let spec = doc();
+        let mut with_json = 0usize;
+        let mut missing = Vec::new();
+        let mut wrongly_shared = Vec::new();
+        for (path, method, operation) in operations(&spec) {
+            let Some(object) = operation.as_object() else {
+                continue;
+            };
+            if !has_request_body(object) {
+                continue;
+            }
+            let operation_id = object
+                .get("operationId")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let raw_body = RAW_JSON_BODY_OPERATIONS.contains(&operation_id);
+            let documents_415 = operation.pointer("/responses/415").is_some();
+            let shares_the_json_rejection = operation
+                .pointer("/responses/415/$ref")
+                .and_then(serde_json::Value::as_str)
+                == Some("#/components/responses/UnsupportedMediaType");
+            if declares_json_body(object) && !raw_body {
+                with_json += 1;
+                if !documents_415 {
+                    missing.push(format!("{method} {path}"));
+                }
+            } else if shares_the_json_rejection {
+                wrongly_shared.push(format!("{method} {path}"));
+            }
+        }
+        assert!(
+            with_json > 400,
+            "most writes carry a JSON body, saw {with_json}"
+        );
+        assert!(
+            missing.is_empty(),
+            "JSON body operations without a documented 415: {missing:#?}"
+        );
+        assert!(
+            wrongly_shared.is_empty(),
+            "raw-body operations carrying the JSON rejection: {wrongly_shared:#?}"
+        );
+    }
+
+    #[test]
+    fn parseable_input_documents_its_400() {
+        let spec = doc();
+        let mut offenders = Vec::new();
+        for (path, method, operation) in operations(&spec) {
+            let operation = operation.as_object().expect("operation is an object");
+            if !(has_request_body(operation) || has_parse_sensitive_parameter(operation)) {
+                continue;
+            }
+            if operation
+                .get("responses")
+                .and_then(|r| r.get("400"))
+                .is_none()
+            {
+                offenders.push(format!("{method} {path}"));
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "operations whose input can fail to parse without a documented 400: {offenders:#?}"
+        );
+        assert!(
+            spec.pointer("/components/responses/MalformedRequest")
+                .is_some(),
+            "the shared 400 response is published"
+        );
+    }
+
+    #[test]
+    fn a_string_path_parameter_documents_its_400() {
+        let spec = doc();
+        let operation = spec
+            .pointer("/paths/~1api~1v1~1ai~1me~1model-picks~1{surface_key}/delete")
+            .expect("the delete-pick operation is documented");
+        assert!(
+            operation.pointer("/responses/400").is_some(),
+            "a percent-decoded path segment can fail UTF-8 and answer 400"
+        );
+    }
+
+    #[test]
+    fn every_secured_operation_documents_its_401() {
+        let spec = doc();
+        let mut secured = 0usize;
+        let mut missing = Vec::new();
+        for (path, method, operation) in operations(&spec) {
+            let is_secured = operation
+                .get("security")
+                .and_then(|s| s.as_array())
+                .is_some_and(|schemes| !schemes.is_empty());
+            if !is_secured {
+                continue;
+            }
+            secured += 1;
+            if operation.pointer("/responses/401").is_none() {
+                missing.push(format!("{method} {path}"));
+            }
+        }
+        assert!(
+            secured > 900,
+            "the API is mostly authenticated, saw {secured}"
+        );
+        assert!(
+            missing.is_empty(),
+            "secured operations without a documented 401: {missing:#?}"
+        );
+        assert!(
+            spec.pointer("/components/responses/Unauthorized").is_some(),
+            "the shared 401 response is published"
+        );
     }
 
     #[test]

@@ -790,6 +790,7 @@ pub async fn revoke(
     responses(
         (status = 200, body = SignOffConsent),
         (status = 401, description = "missing or invalid credentials"),
+        (status = 404, description = "no consent wording is current for this org"),
         (status = 403, description = "not permitted")
     ))]
 pub async fn current_consent(

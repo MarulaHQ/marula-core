@@ -57,6 +57,10 @@ e2e/.e2e-stack.env
 # measured at 15 GB on one machine; it is never a source file, and an
 # unanchored `git add -A` must never be able to reach it.
 .kilo/target-shared/
+# cargo-mutants cache (scripts/mutants-diff.sh). Same rule as the shared build
+# tree: regenerable, measured in gigabytes, never a source file. The scratch
+# worktree mutation runs in is created under the system temp dir, not here.
+.kilo/target-mutants/
 # Worktree archival output: a lane's patch plus the untracked files it held
 # when it was retired. Per-run local state, like the registry and the logs.
 # A patch of an unmerged lane must never ride an unrelated `git add -A`, so
@@ -204,6 +208,11 @@ apps/web/.harness/in.css
 # Python bytecode (lane tooling imports repo modules by path)
 __pycache__/
 *.pyc
+
+# Schemathesis keeps a per-directory cache beside whatever it was invoked in.
+# `scripts/schemathesis.sh` runs from the repo root, so it lands here; the cache
+# is regenerable and belongs to the tool, not the tree.
+/.schemathesis/
 
 # Next.js writes this package-local agent note on every `next dev`; the
 # binding rules live in the repository's root AGENTS.md, so the generated copy
