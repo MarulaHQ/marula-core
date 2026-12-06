@@ -16,7 +16,8 @@ name: Contract
 #   - schedule 06:00 UTC on the 1st — the monthly full mutation trend on
 #     core-domain and core-billing (money, scheduling, billing rules).
 #   - workflow_dispatch — ask for either by hand; `widen` also runs the
-#     write/stateful Schemathesis stages.
+#     write/stateful Schemathesis stages, and `mutants_full` runs the monthly
+#     mutation scope instead of the diff (a dispatch on `main` has no diff).
 #   - pull_request labelled `run-contract` — the read-only sweep plus the
 #     write/stateful stages, for a change under `crates/core-api/src/routes/`.
 #   - pull_request labelled `run-mutants` — the diff-scoped mutation pass.
@@ -40,6 +41,10 @@ on:
         default: false
       mutants:
         description: "Run the diff-scoped mutation pass too"
+        type: boolean
+        default: false
+      mutants_full:
+        description: "Run the monthly mutation scope instead of the diff (a dispatch on main has no diff)"
         type: boolean
         default: false
   pull_request:
@@ -176,7 +181,8 @@ jobs:
     # those files.
     if: >
       always() && (
-        (github.event_name == 'workflow_dispatch' && inputs.mutants == true) ||
+        (github.event_name == 'workflow_dispatch' &&
+          (inputs.mutants == true || inputs.mutants_full == true)) ||
         (github.event_name == 'schedule' && github.event.schedule == '0 6 1 * *') ||
         (github.event_name == 'pull_request' &&
           !contains(github.event.pull_request.labels.*.name, 'skip-mutants') &&
@@ -193,15 +199,11 @@ jobs:
     timeout-minutes: 240
     env:
       MARULA_EMBEDDING_TIER: minimal
-      # One cache across runs, inside `target/` so rust-cache sees it.
+      # One cache across runs, inside `target/` so rust-cache sees it. It is also
+      # why the pass runs one mutant at a time: cargo-mutants copies the tree per
+      # job but this shared target dir is what the copies build into, so two jobs
+      # could relink a test executable while the other is about to run it.
       MARULA_MUTANTS_TARGET_DIR: ${{ github.workspace }}/target/mutants-build
-      # cargo-mutants defaults to one mutant at a time, so the clock is the sum
-      # of every mutant rather than the slowest batch. Two overlaps one mutant's
-      # tests with another's build; the tool's jobserver still caps compiler
-      # tasks at one per CPU, and its book starts from two and warns against
-      # scaling with cores. On this runner that is at most two linkers plus the
-      # test processes inside 16 GiB.
-      MARULA_MUTANTS_JOBS: "2"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -273,6 +275,11 @@ jobs:
             ./scripts/mutants-diff.sh "origin/${{ github.base_ref }}"
           elif [ "${{ github.event_name }}" = "schedule" ]; then
             # The monthly trend: the decision layer, not the route handlers.
+            ./scripts/mutants-diff.sh --full --package core-domain --package core-billing
+          elif [ "${{ inputs.mutants_full }}" = "true" ]; then
+            # A dispatch on `main` has no diff to mutate, so this is the same
+            # scope the monthly trend runs. It is the on-demand way to put real
+            # mutants through the gate-database boot.
             ./scripts/mutants-diff.sh --full --package core-domain --package core-billing
           else
             ./scripts/mutants-diff.sh

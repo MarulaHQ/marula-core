@@ -4,19 +4,18 @@
 # `cargo-mutants --in-diff` narrows WHICH mutants run, not what gets built, so
 # the build cost is the same as a full run. Three consequences shape this script:
 #
-#   - Mutants run in parallel. MARULA_MUTANTS_JOBS sets `--jobs` (default 2);
-#     cargo-mutants itself defaults to one at a time, which makes the clock the
-#     sum of every mutant instead of the slowest batch. Two jobs overlap one
-#     mutant's tests with another's build and stay inside a 4-vCPU/16 GiB
-#     runner: cargo-mutants' jobserver still caps compiler tasks at one per CPU,
-#     so the second job adds a linker and a test process, not a second toolchain.
-#     Its book calls two a conservative start and warns against scaling with
-#     cores; `MARULA_MUTANTS_JOBS=1` restores the old sequential shape.
-#   - It runs in a throwaway git worktree, never in the caller's tree. Above one
-#     job cargo-mutants copies that tree per job, because `--jobs` conflicts
-#     with `--in-place`; at one job it rewrites the worktree in place. Either
-#     way a lane worktree that also hosts a booted stack is not mutated
-#     underneath it.
+#   - It runs one mutant at a time. `--jobs` is deliberately absent: this script
+#     points every mutant at one shared CARGO_TARGET_DIR (below) and CI gives
+#     every mutant the same MARULA_TEST_DATABASE_URL. Concurrent jobs would copy
+#     the tree per job and then build the same path-package test executable into
+#     the one target dir, so one job can relink while another is about to run
+#     it; suites that reset the schema (connector_conformance drops `public`
+#     CASCADE on bootstrap) would also delete each other's fixtures. Either race
+#     records another mutant's outcome as this mutant's verdict. Parallelism
+#     needs a target dir and a database per job first.
+#   - It runs in a throwaway git worktree with `--in-place`, never in the
+#     caller's tree. cargo-mutants rewrites source under `--in-place`; a lane
+#     worktree that also hosts a booted stack must not be mutated underneath it.
 #   - It points CARGO_TARGET_DIR at one cache shared across runs
 #     (`.kilo/target-mutants` by default, or MARULA_MUTANTS_TARGET_DIR). A cold
 #     workspace build per run is the cost this avoids.
@@ -33,8 +32,6 @@
 #   scripts/mutants-diff.sh origin/main --package core-domain
 #   scripts/mutants-diff.sh --full --package core-domain --package core-billing
 #                                               # the scheduled trend run
-#   MARULA_MUTANTS_JOBS=1 scripts/mutants-diff.sh
-#                                               # one mutant at a time
 #
 # Reports land in design/qa-q4-contract/mutants/<utc-stamp>/ (gitignored).
 set -euo pipefail
@@ -50,32 +47,6 @@ if [ "${1:-}" = "--full" ]; then
 elif [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then
   BASE=$1
   shift
-fi
-
-JOBS=${MARULA_MUTANTS_JOBS:-2}
-case "$JOBS" in
-  '' | *[!0-9]* | 0)
-    echo "[mutants] MARULA_MUTANTS_JOBS must be a positive integer (got '$JOBS')." >&2
-    exit 1
-    ;;
-esac
-
-# A caller who names --jobs owns the number, and `--in-place` is only legal
-# beside a job count of one. Detect their flag rather than passing a second one:
-# cargo-mutants rejects a repeated `--jobs`.
-CALLER_JOBS=0
-for arg in "$@"; do
-  case "$arg" in
-    --jobs | --jobs=* | -j | -[j]*) CALLER_JOBS=1 ;;
-  esac
-done
-JOBS_ARG=""
-if [ "$CALLER_JOBS" = "0" ]; then
-  JOBS_ARG="--jobs $JOBS"
-fi
-IN_PLACE=""
-if [ "$CALLER_JOBS" = "0" ] && [ "$JOBS" = "1" ]; then
-  IN_PLACE="--in-place"
 fi
 
 command -v cargo-mutants >/dev/null 2>&1 || {
@@ -141,27 +112,20 @@ else
   git diff --stat "$BASE...HEAD" | tail -1
 fi
 echo "[mutants] worktree $SCRATCH, target cache $TARGET, evidence $OUT"
-if [ "$CALLER_JOBS" = "1" ]; then
-  echo "[mutants] jobs: caller-supplied --jobs"
-else
-  echo "[mutants] jobs: $JOBS${IN_PLACE:+ (in place)}"
-fi
 
 rc=0
 (
   cd "$SCRATCH"
   if [ "$FULL" = "1" ]; then
-    # shellcheck disable=SC2086 # JOBS_ARG and IN_PLACE are fixed flag words
     CARGO_TARGET_DIR="$TARGET" cargo mutants \
+      --in-place \
       --output "$OUT" \
-      $JOBS_ARG $IN_PLACE \
       "$@"
   else
-    # shellcheck disable=SC2086 # JOBS_ARG and IN_PLACE are fixed flag words
     CARGO_TARGET_DIR="$TARGET" cargo mutants \
       --in-diff "$DIFF" \
+      --in-place \
       --output "$OUT" \
-      $JOBS_ARG $IN_PLACE \
       "$@"
   fi
 ) || rc=$?

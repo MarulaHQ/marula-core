@@ -108,14 +108,18 @@ it from the diff. It answers a different question from the sweep: not "does the
 endpoint work" but "would a test fail if the endpoint changed by one
 expression". The run copies the tree into a throwaway worktree, uses the pull
 request's diff to choose which mutants to run, and reports survivors with a
-file and line. It runs two mutants at a time (`MARULA_MUTANTS_JOBS`), because
-the tool's own default is one and the clock was the sum of every mutant; the
-jobserver still caps compiler tasks at one per CPU. It boots `gate-db.sh`, not
-the demo stack: the tests create their own organization and run the migrations,
-so a migrated Postgres and Valkey are enough, and the release build of core-api
-and the worker is not paid for. Survivors do not fail the job. The monthly
-schedule runs the same tool over the money, scheduling and billing crates
-without a diff, and appends one line per run to a trend file.
+file and line. It runs one mutant at a time: every mutant shares one
+`CARGO_TARGET_DIR` and one test database, so concurrent jobs could relink a test
+executable another job is about to run, and the suites that reset the schema
+(`connector_conformance` drops `public`) would delete each other's fixtures —
+either race records another mutant's verdict. It boots `gate-db.sh`, not the
+demo stack: the tests create their own organization and run the migrations, so a
+migrated Postgres and Valkey are enough, and the release build of core-api and
+the worker is not paid for. Survivors do not fail the job. The monthly schedule
+runs the same tool over the money, scheduling, and billing crates without a
+diff, and appends one line per run to a trend file. A manual dispatch with
+`mutants_full` runs that same scope on demand, which is how the database-only
+path gets exercised without waiting for a money or policy pull request.
 
 `run-mutants` forces the pass on a pull request outside those paths.
 `skip-mutants` is the explicit exception inside them, for a diff that is only
