@@ -2,8 +2,17 @@
 # Diff-scoped mutation pass: which tests would notice a change to this diff?
 #
 # `cargo-mutants --in-diff` narrows WHICH mutants run, not what gets built, so
-# the build cost is the same as a full run. Two consequences shape this script:
+# the build cost is the same as a full run. Three consequences shape this script:
 #
+#   - It runs one mutant at a time. `--jobs` is deliberately absent: this script
+#     points every mutant at one shared CARGO_TARGET_DIR (below) and CI gives
+#     every mutant the same MARULA_TEST_DATABASE_URL. Concurrent jobs would copy
+#     the tree per job and then build the same path-package test executable into
+#     the one target dir, so one job can relink while another is about to run
+#     it; suites that reset the schema (connector_conformance drops `public`
+#     CASCADE on bootstrap) would also delete each other's fixtures. Either race
+#     records another mutant's outcome as this mutant's verdict. Parallelism
+#     needs a target dir and a database per job first.
 #   - It runs in a throwaway git worktree with `--in-place`, never in the
 #     caller's tree. cargo-mutants rewrites source under `--in-place`; a lane
 #     worktree that also hosts a booted stack must not be mutated underneath it.

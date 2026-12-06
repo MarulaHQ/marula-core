@@ -7,8 +7,8 @@ name: Contract
 # serves, then holds the responses to the schema and the HTTP contract.
 # Mutation testing rewrites one expression at a time and asks whether any test
 # fails. Neither belongs on the per-push path: the first needs a booted,
-# disposable stack and deliberately invalid payloads, and the second rebuilds
-# the workspace once per mutant.
+# disposable stack and deliberately invalid payloads, and the second needs a
+# database plus a rebuild of the mutated package per mutant.
 #
 # Triggers, one job each:
 #   - schedule 04:15 UTC — read-only Schemathesis against both tenants. A
@@ -16,7 +16,8 @@ name: Contract
 #   - schedule 06:00 UTC on the 1st — the monthly full mutation trend on
 #     core-domain and core-billing (money, scheduling, billing rules).
 #   - workflow_dispatch — ask for either by hand; `widen` also runs the
-#     write/stateful Schemathesis stages.
+#     write/stateful Schemathesis stages, and `mutants_full` runs the monthly
+#     mutation scope instead of the diff (a dispatch on `main` has no diff).
 #   - pull_request labelled `run-contract` — the read-only sweep plus the
 #     write/stateful stages, for a change under `crates/core-api/src/routes/`.
 #   - pull_request labelled `run-mutants` — the diff-scoped mutation pass.
@@ -40,6 +41,10 @@ on:
         default: false
       mutants:
         description: "Run the diff-scoped mutation pass too"
+        type: boolean
+        default: false
+      mutants_full:
+        description: "Run the monthly mutation scope instead of the diff (a dispatch on main has no diff)"
         type: boolean
         default: false
   pull_request:
@@ -179,7 +184,8 @@ jobs:
     # those files.
     if: >
       always() && (
-        (github.event_name == 'workflow_dispatch' && inputs.mutants == true) ||
+        (github.event_name == 'workflow_dispatch' &&
+          (inputs.mutants == true || inputs.mutants_full == true)) ||
         (github.event_name == 'schedule' && github.event.schedule == '0 6 1 * *') ||
         (github.event_name == 'pull_request' &&
           !contains(github.event.pull_request.labels.*.name, 'skip-mutants') &&
@@ -196,7 +202,10 @@ jobs:
     timeout-minutes: 240
     env:
       MARULA_EMBEDDING_TIER: minimal
-      # One cache across runs, inside `target/` so rust-cache sees it.
+      # One cache across runs, inside `target/` so rust-cache sees it. It is also
+      # why the pass runs one mutant at a time: cargo-mutants copies the tree per
+      # job but this shared target dir is what the copies build into, so two jobs
+      # could relink a test executable while the other is about to run it.
       MARULA_MUTANTS_TARGET_DIR: ${{ github.workspace }}/target/mutants-build
     steps:
       - uses: actions/checkout@v7
@@ -229,20 +238,51 @@ jobs:
             cargo install cargo-mutants --locked
           fi
           cargo mutants --version
-      # core-billing's integration tests read MARULA_TEST_DATABASE_URL, so the
-      # mutation job boots the same disposable stack the sweep uses and exports
-      # its env. core-domain's tests are pure and ignore it.
-      - name: Boot the seeded demo stack (test database for core-billing)
-        run: ./scripts/e2e-stack.sh up
+      # `gate-db.sh` applies the migrations with the `sqlx` binary. Same cache
+      # shape as the `rust` job: `sqlx-cli` installs two binaries, a cache entry
+      # cannot be rewritten, and the key pins the version and the arch.
+      - name: Restore sqlx-cli
+        id: sqlx-cli-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/sqlx
+            ~/.cargo/bin/cargo-sqlx
+          key: sqlx-cli-0.8.6-bins-${{ runner.os }}-${{ runner.arch }}
+      - name: Install sqlx-cli (gate-db applies the migrations)
+        if: steps.sqlx-cli-cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: sqlx-cli@0.8.6
+      # core-billing's integration tests read MARULA_TEST_DATABASE_URL or
+      # DATABASE_URL, create their own org and run the migrations themselves,
+      # so they need a database and nothing else. Booting the demo stack here
+      # built core-api and the worker in release for 24m08s of a 60m03s job
+      # (run 47639484746), and the 10 GB cache limit cannot hold the ~26 GB
+      # target, so that build was cold every time. `gate-db.sh` is the
+      # repository's DB-only mechanism: a migrated Postgres and Valkey, with no
+      # service to build or boot. The Schemathesis job keeps the full stack.
+      - name: Boot the gate database (no API and no worker)
+        run: ./scripts/gate-db.sh up
       - name: Mutation pass
         run: |
           set -a
-          . e2e/.e2e-stack.env
+          . .kilo/gate-db.env
           set +a
+          # gate-db exports DATABASE_URL. The suites try
+          # MARULA_TEST_DATABASE_URL first because that URL is the isolated
+          # database nothing polls; this run has no worker, so both names are
+          # this one URL.
+          export MARULA_TEST_DATABASE_URL="${MARULA_TEST_DATABASE_URL:-$DATABASE_URL}"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             ./scripts/mutants-diff.sh "origin/${{ github.base_ref }}"
           elif [ "${{ github.event_name }}" = "schedule" ]; then
             # The monthly trend: the decision layer, not the route handlers.
+            ./scripts/mutants-diff.sh --full --package core-domain --package core-billing
+          elif [ "${{ inputs.mutants_full }}" = "true" ]; then
+            # A dispatch on `main` has no diff to mutate, so this is the same
+            # scope the monthly trend runs. It is the on-demand way to put real
+            # mutants through the gate-database boot.
             ./scripts/mutants-diff.sh --full --package core-domain --package core-billing
           else
             ./scripts/mutants-diff.sh
@@ -263,19 +303,17 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: contract-mutants
-          path: |
-            design/qa-q4-contract/mutants/
-            .kilo/e2e-logs/
+          path: design/qa-q4-contract/mutants/
           if-no-files-found: ignore
           # Monthly runs are 30 or 31 days apart, so a 30-day artifact expires
           # before the next one exists. 120 days keeps three or four runs
           # available for comparison, which is what makes the trend a trend.
           retention-days: 120
-      - name: Tear the stack down
+      - name: Tear the gate database down
         if: always()
         run: |
-          if [ -f e2e/.e2e-stack.env ]; then
-            ./scripts/e2e-stack.sh down
+          if [ -f .kilo/gate-db.env ]; then
+            ./scripts/gate-db.sh down
           else
-            echo "no e2e/.e2e-stack.env: the stack never recorded a run, nothing to tear down"
+            echo "no .kilo/gate-db.env: the gate database never recorded a run, nothing to tear down"
           fi
