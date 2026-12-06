@@ -54,7 +54,9 @@ pub struct UniformOk {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PasswordResetConfirm {
+    #[schema(min_length = 1, pattern = "\\S")]
     pub token: String,
+    #[schema(min_length = 12)]
     pub new_password: String,
 }
 

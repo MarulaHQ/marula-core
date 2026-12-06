@@ -348,6 +348,7 @@ pub struct DirectoryGroupsListResponse {
 #[derive(Debug, Deserialize, utoipa::IntoParams, ToSchema)]
 pub struct DirectoryGroupsListQuery {
     /// Opaque keyset cursor from a previous page's `next_cursor`.
+    #[param(min_length = 1)]
     pub cursor: Option<String>,
     /// Page size, clamped to [1, 200]. Defaults to 50.
     pub limit: Option<i64>,

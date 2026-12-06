@@ -121,6 +121,9 @@ pub struct DeadWorkPage {
 #[derive(Debug, Deserialize, IntoParams)]
 pub struct DeadWorkQuery {
     /// Restrict to one ledger: `job`, `email`, `webhook` or `event`.
+    #[param(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Jj][Oo][Bb]|[Ee][Mm][Aa][Ii][Ll]|[Ww][Ee][Bb][Hh][Oo][Oo][Kk]|[Ee][Vv][Ee][Nn][Tt])[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub source: Option<String>,
     /// Include rows an operator already cancelled. Off by default: the list
     /// exists to show what still needs a decision.
@@ -284,8 +287,9 @@ pub async fn list(
 #[utoipa::path(operation_id = "dead_work_redrive", post,
     path = "/api/admin/dead-work/{source}/{id}/redrive", tag = "dead_work",
     security(("bearer" = [])),
-    params(("source" = String, Path), ("id" = Uuid, Path)),
-    responses((status = 200, body = RedriveResponse)))]
+    params(("source" = String, Path, pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Jj][Oo][Bb]|[Ee][Mm][Aa][Ii][Ll]|[Ww][Ee][Bb][Hh][Oo][Oo][Kk]|[Ee][Vv][Ee][Nn][Tt])[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"), ("id" = Uuid, Path)),
+    responses((status = 200, body = RedriveResponse),
+              (status = 404, description = "no dead row with that source and id")))]
 pub async fn redrive(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -361,7 +365,7 @@ pub async fn redrive(
 #[utoipa::path(operation_id = "dead_work_cancel", post,
     path = "/api/admin/dead-work/{source}/{id}/cancel", tag = "dead_work",
     security(("bearer" = [])),
-    params(("source" = String, Path), ("id" = Uuid, Path)),
+    params(("source" = String, Path, pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Jj][Oo][Bb]|[Ee][Mm][Aa][Ii][Ll]|[Ww][Ee][Bb][Hh][Oo][Oo][Kk]|[Ee][Vv][Ee][Nn][Tt])[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"), ("id" = Uuid, Path)),
     request_body = CancelDeadWorkRequest,
     responses((status = 200, body = CancelResponse)))]
 pub async fn cancel(

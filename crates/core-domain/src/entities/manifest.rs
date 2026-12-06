@@ -271,9 +271,9 @@ pub struct ManifestAutomationRule {
     pub name: String,
     /// Domain event type from the envelope, e.g. `ticket.created`.
     pub trigger_event: String,
-    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    #[cfg_attr(feature = "openapi", schema(value_type = Value))]
     pub conditions: serde_json::Value,
-    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    #[cfg_attr(feature = "openapi", schema(value_type = Value))]
     pub actions: serde_json::Value,
     pub enabled: bool,
 }

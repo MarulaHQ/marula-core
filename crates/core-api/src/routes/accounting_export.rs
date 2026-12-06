@@ -166,8 +166,10 @@ pub struct ExportReceiptView {
 pub struct RunListQuery {
     pub connection_id: Option<Uuid>,
     /// `in_flight` | `succeeded` | `failed` | `held`.
+    #[param(pattern = "^(in_flight|succeeded|failed|held)$")]
     pub state: Option<String>,
     /// `invoice` | `credit_note`.
+    #[param(pattern = "^(invoice|credit_note|payment)$")]
     pub record_kind: Option<String>,
     pub record_id: Option<Uuid>,
     /// Page size (1–200, default 50).
@@ -2006,9 +2008,7 @@ pub struct AccountingPackageView {
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct PackageQuery {
-    #[param(value_type = String)]
     pub from: NaiveDate,
-    #[param(value_type = String)]
     pub to: NaiveDate,
 }
 
