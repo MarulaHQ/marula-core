@@ -10,14 +10,16 @@ name: E2E
 # asked for on a single pull request without paying for the perf, scale,
 # upgrade and scanner legs that have nothing to do with a diff.
 #
-# Three triggers, one job:
-#   - schedule — daily at 05:30 UTC. Catches what the per-push gates cannot
-#     see: layout, focus order, contrast, a theme pack, a flow that only breaks
-#     with a real stack behind it.
+# Three triggers, two jobs:
+#   - schedule — daily at 05:30 UTC. The flow job catches what the per-push
+#     gates cannot see: layout, focus order, contrast, a theme pack, a flow that
+#     only breaks with a real stack behind it. The interaction gate opens the
+#     same clock, because it clicks every control and needs its own stack.
 #   - workflow_dispatch — ask for it by name.
 #   - pull_request labelled `run-e2e` — a reviewer's lever for a change that
 #     touches a flow, a theme pack or the router. The label is the whole gate:
-#     an unlabelled pull request never pays these minutes.
+#     an unlabelled pull request never pays these minutes. The interaction gate
+#     is not on this trigger: it mutates, so it rides the schedule only.
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
@@ -163,6 +165,83 @@ jobs:
           # contained, so the lookup was always empty and the `[ -n ... ]` guard
           # skipped teardown on every run — the containers survived to the
           # runner's own cleanup.
+          if [ -f e2e/.e2e-stack.env ]; then
+            ./scripts/e2e-stack.sh down
+          else
+            echo "no e2e/.e2e-stack.env: the stack never recorded a run, nothing to tear down"
+          fi
+
+  # The interaction gate: every control on the critical staff surfaces is
+  # clicked once, and a control that stays enabled and changes nothing fails
+  # the run. It mutates, so it boots its own stack — never the read-only
+  # sweep's — and rides the schedule (or a manual dispatch) rather than a pull
+  # request label. `QUALITY_INTERACTIONS_GATE=1` is what makes a finding a
+  # failed step instead of a record; the false-positive rate measured before it
+  # was turned on lives in e2e/README.md.
+  interaction-gate:
+    name: Interaction gate — every critical-surface control does something
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      # Same reason as the e2e job: a 2-core runner is below the `standard`
+      # embedding tier's floor, and the stack inherits this from the job.
+      MARULA_EMBEDDING_TIER: minimal
+      QUALITY_INTERACTIONS: "1"
+      QUALITY_MUTATING_STACK: "1"
+      QUALITY_INTERACTIONS_GATE: "1"
+      # Keep the per-surface records with the rest of the run's artifacts.
+      E2E_EVIDENCE_DIR: e2e/test-results/interactions
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reclaim runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          echo "--- after reclaim ---"
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install the workspace
+        run: pnpm install --frozen-lockfile
+      - name: Cache the Playwright browser
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Chromium for the sweep
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Boot the seeded demo stack (migrate → seed-demo → core-api)
+        run: ./scripts/e2e-stack.sh up
+      # Sources the stack env, so the bundle's NEXT_PUBLIC_API_URL matches the
+      # ports this job's stack actually bound.
+      - name: Build the web app for the sweep
+        run: pnpm e2e:build-web
+      - name: Run the interaction sweep with the gate on
+        run: >-
+          pnpm exec playwright test --config=e2e/playwright.config.ts
+          --project=quality --grep @interactions --workers=1
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: interaction-artifacts
+          path: |
+            e2e/test-results/
+            playwright-report/
+            .kilo/e2e-logs/
+          retention-days: 7
+      - name: Tear the stack down
+        if: always()
+        run: |
           if [ -f e2e/.e2e-stack.env ]; then
             ./scripts/e2e-stack.sh down
           else
