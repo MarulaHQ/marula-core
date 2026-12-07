@@ -60,6 +60,10 @@ function thePlan(): Promise<SweepPlan> {
   return planPromise;
 }
 test.beforeAll(async () => {
+  // Two logins may each have to wait out the durable auth gate (up to 60 s of
+  // backoff) before ~25 list calls resolve the plan. The per-test timeout does
+  // not cover a hook.
+  test.setTimeout(300_000);
   await thePlan();
 });
 
@@ -75,33 +79,40 @@ async function openSurface(
   theme: Theme,
 ): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext({ baseURL: WEB_URL, viewport: { width: 1440, height: 900 } });
-  const page = await ctx.newPage();
+  try {
+    const page = await ctx.newPage();
 
-  if (surface.auth === "portal") {
-    // The portal keeps its tokens in memory and rotates through an httpOnly
-    // cookie, so the context's own request jar is the session. It also has its
-    // own theme (sand/dark), scoped to the portal root and never the staff app.
-    await portalSession(ctx);
-    await page.addInitScript(
-      ([key, value]) => window.localStorage.setItem(key, value),
-      [PORTAL_THEME_KEY, theme === "dark" ? "dark" : "sand"] as unknown as [string, string],
-    );
-  } else if (surface.auth === "staff") {
-    const tokens = await loginContext(ctx);
-    await seedAuth(page, tokens, theme, null);
-    // Tours are per-user state on the server; the demo stack arms them on the
-    // first visit. Suppress them per context instead of writing the shared
-    // user's tours.disabled switch: four workers would race on that one row,
-    // and a per-cell restore could re-arm tours under a peer mid-sweep.
-    await suppressAutoTours(page);
-  } else {
-    await page.addInitScript(
-      ([key, value]) => window.localStorage.setItem(key, value),
-      [THEME_KEY, theme] as unknown as [string, string],
-    );
+    if (surface.auth === "portal") {
+      // The portal keeps its tokens in memory and rotates through an httpOnly
+      // cookie, so the context's own request jar is the session. It also has its
+      // own theme (sand/dark), scoped to the portal root and never the staff app.
+      await portalSession(ctx);
+      await page.addInitScript(
+        ([key, value]) => window.localStorage.setItem(key, value),
+        [PORTAL_THEME_KEY, theme === "dark" ? "dark" : "sand"] as unknown as [string, string],
+      );
+    } else if (surface.auth === "staff") {
+      const tokens = await loginContext(ctx);
+      await seedAuth(page, tokens, theme, null);
+      // Tours are per-user state on the server; the demo stack arms them on the
+      // first visit. Suppress them per context instead of writing the shared
+      // user's tours.disabled switch: four workers would race on that one row,
+      // and a per-cell restore could re-arm tours under a peer mid-sweep.
+      await suppressAutoTours(page);
+    } else {
+      await page.addInitScript(
+        ([key, value]) => window.localStorage.setItem(key, value),
+        [THEME_KEY, theme] as unknown as [string, string],
+      );
+    }
+
+    return { ctx, page };
+  } catch (error) {
+    // A login that fails here would otherwise leak the context: the caller only
+    // takes ownership on success.
+    await ctx.close().catch(() => {});
+    throw error;
   }
-
-  return { ctx, page };
 }
 
 function axeFindings(violations: Awaited<ReturnType<typeof analyzePage>>): Finding[] {
@@ -143,6 +154,11 @@ function recordCell(
   return next;
 }
 
+/** A one-time token must not reach evidence or baseline text. */
+function shownPath(surface: Surface, pathname: string): string {
+  return surface.path.startsWith("/s/") ? surface.path : pathname;
+}
+
 for (const theme of THEMES) {
   for (const surface of TARGETS) {
     test(`[${theme}] ${surface.path}`, async ({ browser }, testInfo) => {
@@ -151,8 +167,14 @@ for (const theme of THEMES) {
         throw new Error("QUALITY_UPDATE_BASELINE=1 needs --workers=1 (one read-modify-write of baseline.json)");
       }
 
-      const target = (await thePlan()).byId.get(surface.id);
-      expect(target, `${surface.id} is in the inventory but not in the resolved plan`).toBeTruthy();
+      const plan = await thePlan();
+      const target = plan.byId.get(surface.id);
+      if (!target) {
+        const failure = plan.failures.find((entry) => entry.id === surface.id);
+        throw new Error(
+          `${surface.path} could not be opened: ${failure?.reason ?? "no resolved target"}`,
+        );
+      }
 
       let baseline = loadBaseline();
       const { ctx, page } = await openSurface(browser, surface, theme);
@@ -164,11 +186,11 @@ for (const theme of THEMES) {
       const navigationFindings: Finding[] = [];
 
       try {
-        await page.goto(target!.path, { waitUntil: "domcontentloaded", timeout: 30_000 });
+        await page.goto(target.path, { waitUntil: "domcontentloaded", timeout: 30_000 });
         await settle(page);
 
         const landed = new URL(page.url()).pathname.replace(/\/$/, "") || "/";
-        const expected = (target!.redirectsTo ?? target!.path).replace(/\/$/, "") || "/";
+        const expected = (target.redirectsTo ?? target.path).replace(/\/$/, "") || "/";
         if (landed !== expected) {
           navigationFindings.push({
             check: "unexpected-redirect",
@@ -177,11 +199,13 @@ for (const theme of THEMES) {
             message:
               surface.auth === "staff" && landed === "/login"
                 ? `${surface.path} rendered the login page (session lost or route broken)`
-                : `${surface.path} landed on ${landed}, expected ${expected}`,
+                : `${surface.path} landed on ${shownPath(surface, landed)}, expected ${
+                    target.redirectsTo ?? surface.path
+                  }`,
           });
         }
 
-        if (target!.redirectsTo) {
+        if (target.redirectsTo) {
           // The route's whole job is the redirect: there is no rendering of its
           // own to measure, and the destination is swept under its own id.
           for (const finding of navigationFindings) {
@@ -269,6 +293,10 @@ for (const theme of THEMES) {
 
 test("resolved plan: every attempted surface has a concrete path", async () => {
   const plan = await thePlan();
+  expect(
+    plan.failures.map((failure) => `${failure.id} (${failure.path}): ${failure.reason}`),
+    "a dynamic route whose record fixture could not be resolved",
+  ).toEqual([]);
   expect(plan.targets.length, "one target per attempted surface").toBe(TARGETS.length);
   const unresolved = plan.targets.filter((target) => target.path.includes("["));
   expect(unresolved.map((target) => target.path), "unsubstituted dynamic segments").toEqual([]);

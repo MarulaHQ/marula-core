@@ -39,7 +39,15 @@ export interface SweepTarget {
 export interface SweepPlan {
   targets: SweepTarget[];
   skipped: SweepSkip[];
+  /** Attempted surfaces whose record fixture could not be resolved. */
+  failures: SweepFailure[];
   byId: Map<string, SweepTarget>;
+}
+
+export interface SweepFailure {
+  id: string;
+  path: string;
+  reason: string;
 }
 
 interface Row {
@@ -82,11 +90,24 @@ export function skipProblems(today = new Date().toISOString().slice(0, 10)): str
     if (skip.owner.trim() === "") problems.push(`${skip.id}: no owner`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(skip.expires)) {
       problems.push(`${skip.id}: expires must be YYYY-MM-DD`);
+    } else if (!isCalendarDate(skip.expires)) {
+      problems.push(`${skip.id}: expires ${skip.expires} is not a real date`);
     } else if (skip.expires < today) {
       problems.push(`${skip.id}: expired ${skip.expires} — fix the gap or renew with a reason`);
     }
   }
   return problems;
+}
+
+/** `2027-99-99` matches the format and sorts after today; it is not a date. */
+function isCalendarDate(value: string): boolean {
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year!, month! - 1, day!));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month! - 1 &&
+    date.getUTCDate() === day
+  );
 }
 
 function firstId(rows: Row[] | undefined, what: string): string {
@@ -112,29 +133,30 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
 
   // Shared records are fetched once per worker, even when several surfaces
   // read the same one (a project has a plan, a timeline and a task page).
-  const memo = new Map<string, Promise<string>>();
-  const once = (key: string, resolve: () => Promise<string>): Promise<string> => {
-    const cached = memo.get(key);
-    if (cached) return cached;
-    const started = resolve();
-    memo.set(key, started);
-    return started;
+  // The returned thunk is lazy: nothing starts until a resolver asks for it, so
+  // a list call fails inside the resolution loop's per-surface error handling.
+  const once = <T>(resolve: () => Promise<T>): (() => Promise<T>) => {
+    let cached: Promise<T> | null = null;
+    return () => {
+      cached ??= resolve();
+      return cached;
+    };
   };
 
-  const clientId = once("client", async () => firstId(await get<Row[]>("/clients"), "client"));
-  const boardId = once("board", async () => firstId(await get<Row[]>("/boards"), "board"));
-  const ticketId = once("ticket", async () =>
+  const clientId = once(async () => firstId(await get<Row[]>("/clients"), "client"));
+  const boardId = once(async () => firstId(await get<Row[]>("/boards"), "board"));
+  const ticketId = once(async () =>
     firstId(await get<Row[]>("/tickets?limit=100"), "ticket"),
   );
-  const invoiceId = once("invoice", async () => firstId(await get<Row[]>("/invoices"), "invoice"));
-  const contractId = once("contract", async () => firstId(await get<Row[]>("/contracts"), "contract"));
-  const documentId = once("document", async () => firstId(await get<Row[]>("/documents"), "document"));
-  const projectId = once("project", async () =>
+  const invoiceId = once(async () => firstId(await get<Row[]>("/invoices"), "invoice"));
+  const contractId = once(async () => firstId(await get<Row[]>("/contracts"), "contract"));
+  const documentId = once(async () => firstId(await get<Row[]>("/documents"), "document"));
+  const projectId = once(async () =>
     firstId(await get<Row[]>("/projects?limit=50"), "project"),
   );
   /** The task page needs a project that HAS a task; any project can render the
    *  plan, timeline and change-order pages, so the pair is resolved together. */
-  const projectTask = once("project-task", async () => {
+  const projectTask = once(async () => {
     const projects = await get<Row[]>("/projects?limit=50");
     for (const project of projects) {
       const tasks = await get<Row[]>(`/projects/${project.id}/tasks`).catch(() => [] as Row[]);
@@ -142,20 +164,20 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     }
     throw new Error("no project in the demo org has a task");
   });
-  const projectTemplateId = once("project-template", async () =>
+  const projectTemplateId = once(async () =>
     firstId(await get<Row[]>("/project-templates"), "project template"),
   );
-  const quoteId = once("quote", async () => firstId(await get<Row[]>("/quotes"), "quote"));
-  const purchaseOrderId = once("purchase-order", async () =>
+  const quoteId = once(async () => firstId(await get<Row[]>("/quotes"), "quote"));
+  const purchaseOrderId = once(async () =>
     firstId(await get<Row[]>("/purchase-orders"), "purchase order"),
   );
-  const stockId = once("stock", async () => firstId(await get<Row[]>("/stock-items"), "stock item"));
-  const assetId = once("asset", async () => firstId(await get<Row[]>("/assets"), "asset"));
-  const secretId = once("secret", async () =>
+  const stockId = once(async () => firstId(await get<Row[]>("/stock-items"), "stock item"));
+  const assetId = once(async () => firstId(await get<Row[]>("/assets"), "asset"));
+  const secretId = once(async () =>
     firstId(await get<Row[]>("/secrets/records"), "vault record"),
   );
 
-  const rackId = once("rack", async () => {
+  const rackId = once(async () => {
     const client = await clientId();
     const rows = await get<Row[]>(`/knowledge/racks?client_id=${client}`);
     if (rows.length > 0) return firstId(rows, "rack");
@@ -165,7 +187,7 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     });
     return firstId([created], "created rack");
   });
-  const networkId = once("network", async () => {
+  const networkId = once(async () => {
     const client = await clientId();
     const rows = await get<Row[]>(`/knowledge/networks?client_id=${client}`);
     if (rows.length > 0) return firstId(rows, "network");
@@ -175,7 +197,7 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     });
     return firstId([created], "created network");
   });
-  const procedureId = once("procedure", async () => {
+  const procedureId = once(async () => {
     const client = await clientId();
     const rows = await get<Row[]>(`/knowledge/procedures?client_id=${client}`);
     if (rows.length > 0) return firstId(rows, "procedure");
@@ -189,7 +211,7 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     });
     return firstId([created], "created procedure");
   });
-  const emailTemplateId = once("email-template", async () => {
+  const emailTemplateId = once(async () => {
     // This list answers `{ templates, vocabulary }`, not a bare array.
     const listed = await get<{ templates?: Array<Row & { kind?: string }> }>("/templates");
     const email = (listed.templates ?? []).filter((row) => row.kind === "email");
@@ -209,7 +231,7 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     });
     return firstId([created], "created email template");
   });
-  const schedulingPath = once("scheduling-link", async () => {
+  const schedulingPath = once(async () => {
     const types = await get<Array<Row & { is_active?: boolean }>>("/meeting-types");
     const active = types.find((type) => type.is_active !== false) ?? types[0];
     if (!active) throw new Error("the demo org has no meeting type to mint a link from");
@@ -229,21 +251,21 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     return created.booking_path;
   });
 
-  const portalInvoiceId = once("portal-invoice", async () =>
+  const portalInvoiceId = once(async () =>
     firstId(await portalGet<Row[]>("/portal/invoices"), "portal invoice"),
   );
-  const portalArticleId = once("portal-article", async () =>
+  const portalArticleId = once(async () =>
     firstId(await portalGet<Row[]>("/portal/kb/articles"), "portal knowledge article"),
   );
-  const portalProjectId = once("portal-project", async () => {
+  const portalProjectId = once(async () => {
     // This one answers `{ projects }`, not a bare array.
     const listed = await portalGet<{ projects?: Row[] }>("/portal/projects");
     return firstId(listed.projects, "portal project");
   });
-  const portalQuoteId = once("portal-quote", async () =>
+  const portalQuoteId = once(async () =>
     firstId(await portalGet<Row[]>("/portal/quotes"), "portal quote"),
   );
-  const portalTicketId = once("portal-ticket", async () =>
+  const portalTicketId = once(async () =>
     firstId(await portalGet<Row[]>("/portal/tickets"), "portal ticket"),
   );
 
@@ -283,7 +305,7 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
   };
 
   const targets: SweepTarget[] = [];
-  const failures: string[] = [];
+  const failures: SweepFailure[] = [];
   for (const surface of attemptedSurfaces()) {
     try {
       const resolve = resolvers[surface.id];
@@ -295,18 +317,17 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
       targets.push(redirect ? { surface, path: resolved, redirectsTo: redirect } : { surface, path: resolved });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      failures.push(`${surface.id} (${surface.path}): ${reason}`);
+      failures.push({ id: surface.id, path: surface.path, reason });
     }
   }
-  if (failures.length > 0) {
-    throw new Error(
-      `sweep targets could not be resolved (${failures.length}):\n${failures.join("\n")}`,
-    );
-  }
 
+  // A failed fixture is one failed surface, not a failed run: returning the
+  // failure lets the other 144 results stand, while the accounting test keeps
+  // the run red and names the collection that was empty.
   return {
     targets,
     skipped: SWEEP_SKIPS,
+    failures,
     byId: new Map(targets.map((target) => [target.surface.id, target])),
   };
 }

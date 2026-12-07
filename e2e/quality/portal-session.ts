@@ -35,7 +35,9 @@ interface LoginResponse {
 
 async function loginWith(attempt: () => Promise<LoginResponse>): Promise<PortalTokens> {
   let last = "";
-  for (let tries = 0; tries < 12; tries += 1) {
+  // Same budget as loginContext/apiLogin (20 × 3 s): the durable gate may hold
+  // a login for its full window, and the portal shares the per-IP limiter.
+  for (let tries = 0; tries < 20; tries += 1) {
     const response = await attempt();
     if (response.ok) return (await response.json()) as PortalTokens;
     last = `${response.status} ${await response.text()}`;
