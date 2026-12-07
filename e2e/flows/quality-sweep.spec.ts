@@ -154,6 +154,11 @@ function recordCell(
   return next;
 }
 
+/** The record's actor label: who the sweep opened the surface as. */
+function actorFor(surface: Surface): "owner" | "portal" | "public" {
+  return surface.auth === "staff" ? "owner" : surface.auth === "portal" ? "portal" : "public";
+}
+
 /** A one-time token must not reach evidence or baseline text. */
 function shownPath(surface: Surface, pathname: string): string {
   return surface.path.startsWith("/s/") ? surface.path : pathname;
@@ -217,7 +222,7 @@ for (const theme of THEMES) {
             // /s/<raw-token> must not land in an evidence file.
             path: surface.path,
             theme,
-            actor: surface.auth === "staff" ? "owner" : "public",
+            actor: actorFor(surface),
             checks: ["redirect"],
             generated: new Date().toISOString(),
             redirectedTo: landed,
@@ -274,7 +279,7 @@ for (const theme of THEMES) {
           // /s/<raw-token> must not land in an evidence file.
           path: surface.path,
           theme,
-          actor: surface.auth === "staff" ? "owner" : surface.auth === "portal" ? "portal" : "public",
+          actor: actorFor(surface),
           checks: ["layout", "console", "axe"],
           generated: new Date().toISOString(),
           viewports: collected,

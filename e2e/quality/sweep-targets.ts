@@ -63,6 +63,9 @@ interface Row {
 const REDIRECTS: Record<string, string> = {
   // apps/web/app/page.tsx has no rendering of its own.
   root: "/today",
+  // apps/web/app/portal/page.tsx renders nothing: an authenticated portal
+  // visitor belongs on the ticket list.
+  portal: "/portal/tickets",
 };
 
 const SKIP_FILE = path.join(__dirname, "sweep-skips.json");
