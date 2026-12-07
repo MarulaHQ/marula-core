@@ -196,6 +196,13 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
   const secretId = once(async () =>
     firstId(await get<Row[]>("/secrets/records"), "vault record"),
   );
+  /** The article reader renders any lifecycle state, but the seed's published
+   *  runbooks are the rows a reader reaches from the ticket documentation
+   *  panel, so resolve one of those. Same list endpoint the articles page
+   *  calls, narrowed to the state that has content. */
+  const articleId = once(async () =>
+    firstId(await get<Row[]>("/kb/articles?status=published"), "published knowledge article"),
+  );
 
   const rackId = once(async () => {
     const client = await clientId();
@@ -297,6 +304,7 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     "clients-id": async () => `/clients/${await clientId()}`,
     "contracts-id": async () => `/contracts/${await contractId()}`,
     "documents-id": async () => `/documents/${await documentId()}`,
+    "kb-articles-id": async () => `/kb/articles/${await articleId()}`,
     "kb-clients-id": async () => `/kb/clients/${await clientId()}`,
     "kb-networks-id": async () => `/kb/networks/${await networkId()}`,
     "kb-procedures-id": async () => `/kb/procedures/${await procedureId()}`,
