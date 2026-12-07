@@ -1,0 +1,11 @@
+{
+  "_note": "Surfaces the breadth sweep deliberately does not open, each with an owner and an expiry. The accounting test fails when an entry expires: renew it with a reason, or close the gap and delete it.",
+  "skips": [
+    {
+      "id": "automations-runs-id",
+      "reason": "The row is written by the worker's event pipeline when an automation rule fires. The sweep opens surfaces; it does not fire rules to manufacture the state a page exists to show. Add a run fixture when the automation surfaces ship one.",
+      "owner": "q1-sweep",
+      "expires": "2027-03-07"
+    }
+  ]
+}
