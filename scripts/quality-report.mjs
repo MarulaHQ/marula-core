@@ -77,6 +77,21 @@ if (!inventory?.surfaces?.length) {
 }
 const surfaces = inventory.surfaces;
 
+// Surfaces the breadth sweep deliberately does not open, from the same registry
+// its accounting test enforces (e2e/quality/sweep-skips.json). Reported beside
+// the visited count so a coverage number is never quoted without what it
+// excludes; each entry names an owner and an expiry there.
+const SKIPS = path.join(REPO, "e2e/quality/sweep-skips.json");
+const skipRegistry = readJson(SKIPS);
+if (skipRegistry !== null && !Array.isArray(skipRegistry?.skips)) {
+  console.error(`quality-report: ${path.relative(REPO, SKIPS)} has no \`skips\` array`);
+  process.exit(1);
+}
+const skips = skipRegistry?.skips ?? [];
+const skipped = skips
+  .map((skip) => ({ skip, surface: surfaces.find((surface) => surface.id === skip.id) }))
+  .filter((entry) => entry.surface !== undefined);
+
 // ── Where the run artifacts live ────────────────────────────────────────────
 // Explicit --run wins; otherwise the newest design/qa-* directory that holds
 // at least one input artifact this report understands. Only inputs count
@@ -285,6 +300,7 @@ const covered = {
   total,
   dynamic: dyn,
   visited: visitedPaths.size,
+  skipped: skipped.length,
   staticNamed: staticPaths.size,
   axe: axePaths.size,
   layout: layoutPaths.size,
@@ -306,6 +322,7 @@ const md = [
   "|---|---|",
   `| Routes total | ${total} (${dyn} dynamic) |`,
   `| Routes visited by a browser test | ${covered.visited} (${pct(covered.visited)}) |`,
+  `| Routes baselined as not visited (owner + expiry) | ${covered.skipped} (${pct(covered.skipped)}) |`,
   `| Routes named by a flow spec (static scan, not a run) | ${covered.staticNamed} (${pct(covered.staticNamed)}) |`,
   `| Routes with an axe scan | ${covered.axe} (${pct(covered.axe)}) |`,
   `| Routes with layout checks | ${covered.layout} (${pct(covered.layout)}) |`,
@@ -315,6 +332,17 @@ const md = [
   `| UI line coverage | ${uiCoverage == null ? "no coverage run" : `${uiCoverage}%`} |`,
   `| Rust line coverage | ${rustLines == null ? "no coverage run" : `${rustLines.toFixed(1)}%`} |`,
   "",
+  ...(skipped.length === 0
+    ? []
+    : [
+        `## Baselined as not visited (${skipped.length})`,
+        "",
+        ...skipped.map(
+          ({ surface, skip }) =>
+            `- \`${surface.path}\` — ${skip.reason} Owner: ${skip.owner}. Expires: ${skip.expires}.`,
+        ),
+        "",
+      ]),
   `## Uncovered routes (${uncovered.length})`,
   "",
   ...[...byArea.entries()]
@@ -337,6 +365,7 @@ if (process.argv.includes("--json")) {
   console.log(`Routes named by a flow spec (static scan): ${covered.staticNamed} (${pct(covered.staticNamed)})`);
   console.log(`Routes with an axe scan: ${covered.axe} (${pct(covered.axe)})`);
   console.log(`Routes with layout checks: ${covered.layout} (${pct(covered.layout)})`);
+  console.log(`Routes baselined as not visited: ${covered.skipped} (${pct(covered.skipped)})`);
   console.log(`Roles covered: ${roles.size ? [...roles].sort().join(", ") : "none recorded"}`);
   console.log(`Viewports covered: ${viewports.size ? [...viewports].sort().join(", ") : "none recorded"}`);
   console.log(`Web line coverage: ${webCoverage == null ? "no coverage run" : `${webCoverage}%`}`);

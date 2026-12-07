@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "updated": "2026-12-05T01:22:32.436Z",
+    "updated": "2026-12-07T09:53:23.865Z",
     "note": "Known sweep findings, each with an owner and an expiry. A new error fails the run; a warn is recorded but does not block. Renew or fix before `expires`."
   },
   "entries": {
@@ -644,6 +644,166 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
+    "clients-id|dark|1440x900|axe-critical|.flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|dark|1440x900|axe-critical|.m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|dark|1440x900|axe-critical|button[data-testid=\"override-sla-sla.policy\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "button[data-testid=\"override-sla-sla.policy\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|dark|1440x900|axe-critical|li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|dark|390x844|axe-critical|.flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|dark|390x844|axe-critical|.m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|dark|390x844|axe-critical|button[data-testid=\"override-sla-sla.policy\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "button[data-testid=\"override-sla-sla.policy\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|dark|390x844|axe-critical|li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|1440x900|axe-critical|.flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|1440x900|axe-critical|.m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|1440x900|axe-critical|button[data-testid=\"override-sla-sla.policy\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "button[data-testid=\"override-sla-sla.policy\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|1440x900|axe-critical|li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|390x844|axe-critical|.flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".flex-wrap.gap-2:nth-child(3) > .flex-wrap.gap-2 > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(1)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|390x844|axe-critical|.m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]:nth-child(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|390x844|axe-critical|button[data-testid=\"override-sla-sla.policy\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "button[data-testid=\"override-sla-sla.policy\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "clients-id|light|390x844|axe-critical|li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "clients-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "li[data-testid=\"override-workflow.intake_board\"] > .flex-wrap.gap-2:nth-child(3) > .m-select-trigger[role=\"combobox\"][aria-autocomplete=\"none\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
     "clients|dark|1024x768|page-overflow-x|html": {
       "check": "page-overflow-x",
       "surface": "clients",
@@ -723,6 +883,86 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
+    },
+    "contracts-id|dark|390x844|element-past-viewport|div[data-testid=\"contract-change-orders\"] > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"contract-change-orders\"] > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "contracts-id|dark|390x844|element-past-viewport|div[data-testid=\"contract-sla-credits\"] > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"contract-sla-credits\"] > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "contracts-id|dark|640x420|element-past-viewport|div[data-testid=\"contract-change-orders\"] > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "dark",
+      "viewport": "640x420",
+      "selector": "div[data-testid=\"contract-change-orders\"] > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "contracts-id|dark|640x420|element-past-viewport|table.m-table > tbody > tr > td:nth-of-type(7) > button.m-btn.m-btn-ghost": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "dark",
+      "viewport": "640x420",
+      "selector": "table.m-table > tbody > tr > td:nth-of-type(7) > button.m-btn.m-btn-ghost",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "contracts-id|light|390x844|element-past-viewport|div[data-testid=\"contract-change-orders\"] > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"contract-change-orders\"] > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "contracts-id|light|390x844|element-past-viewport|div[data-testid=\"contract-sla-credits\"] > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"contract-sla-credits\"] > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "contracts-id|light|640x420|element-past-viewport|div[data-testid=\"contract-change-orders\"] > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "light",
+      "viewport": "640x420",
+      "selector": "div[data-testid=\"contract-change-orders\"] > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "contracts-id|light|640x420|element-past-viewport|table.m-table > tbody > tr > td:nth-of-type(7) > button.m-btn.m-btn-ghost": {
+      "check": "element-past-viewport",
+      "surface": "contracts-id",
+      "theme": "light",
+      "viewport": "640x420",
+      "selector": "table.m-table > tbody > tr > td:nth-of-type(7) > button.m-btn.m-btn-ghost",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
     },
     "dashboards|dark|1280x800|element-past-viewport|a[data-testid=\"widget-drill-time_by_user:self\"]": {
       "check": "element-past-viewport",
@@ -1124,6 +1364,46 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
+    "dev|dark|390x844|element-past-viewport|div.overflow-hidden.rounded-card:nth-of-type(3) > div.flex.flex-wrap > div:nth-of-type(1) > div.flex.items-center > button.m-btn.m-btn-secondary:nth-of-type(2)": {
+      "check": "element-past-viewport",
+      "surface": "dev",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div.overflow-hidden.rounded-card:nth-of-type(3) > div.flex.flex-wrap > div:nth-of-type(1) > div.flex.items-center > button.m-btn.m-btn-secondary:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "dev|light|390x844|element-past-viewport|div.overflow-hidden.rounded-card:nth-of-type(3) > div.flex.flex-wrap > div:nth-of-type(1) > div.flex.items-center > button.m-btn.m-btn-secondary:nth-of-type(2)": {
+      "check": "element-past-viewport",
+      "surface": "dev",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div.overflow-hidden.rounded-card:nth-of-type(3) > div.flex.flex-wrap > div:nth-of-type(1) > div.flex.items-center > button.m-btn.m-btn-secondary:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "documents-id|dark|390x844|element-past-viewport|table[data-testid=\"document-versions\"]": {
+      "check": "element-past-viewport",
+      "surface": "documents-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "table[data-testid=\"document-versions\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "documents-id|light|390x844|element-past-viewport|table[data-testid=\"document-versions\"]": {
+      "check": "element-past-viewport",
+      "surface": "documents-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "table[data-testid=\"document-versions\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
     "inventory|dark|390x844|page-overflow-x|html": {
       "check": "page-overflow-x",
       "surface": "inventory",
@@ -1243,6 +1523,86 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
+    },
+    "kb-networks-id|dark|390x844|element-past-viewport|section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(1) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse": {
+      "check": "element-past-viewport",
+      "surface": "kb-networks-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(1) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "kb-networks-id|dark|390x844|element-past-viewport|section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(2) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse": {
+      "check": "element-past-viewport",
+      "surface": "kb-networks-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(2) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "kb-networks-id|light|390x844|element-past-viewport|section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(1) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse": {
+      "check": "element-past-viewport",
+      "surface": "kb-networks-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(1) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "kb-networks-id|light|390x844|element-past-viewport|section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(2) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse": {
+      "check": "element-past-viewport",
+      "surface": "kb-networks-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "section[data-testid=\"record-content\"] > div.flex.flex-col > section.flex.flex-col:nth-of-type(2) > div.overflow-hidden.rounded-\\[16px\\] > table.w-full.border-collapse",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "kb-secrets-id|dark|1440x900|console-error|console:Failed to load resource: the server responded with a status of 401 (Unauthorized)": {
+      "check": "console-error",
+      "surface": "kb-secrets-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "console:Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "kb-secrets-id|dark|1440x900|forbidden|network:401 GET /api/v1/secrets/records/6d657269-6469-616e-0000-0000000004f6": {
+      "check": "forbidden",
+      "surface": "kb-secrets-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 GET /api/v1/secrets/records/6d657269-6469-616e-0000-0000000004f6",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "kb-secrets-id|light|1440x900|console-error|console:Failed to load resource: the server responded with a status of 401 (Unauthorized)": {
+      "check": "console-error",
+      "surface": "kb-secrets-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "console:Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "kb-secrets-id|light|1440x900|forbidden|network:401 GET /api/v1/secrets/records/6d657269-6469-616e-0000-0000000004f6": {
+      "check": "forbidden",
+      "surface": "kb-secrets-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 GET /api/v1/secrets/records/6d657269-6469-616e-0000-0000000004f6",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
     },
     "kb-secrets|dark|390x844|page-overflow-x|html": {
       "check": "page-overflow-x",
@@ -1844,6 +2204,526 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
+    "portal-csat|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-csat",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-csat|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-csat",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-invoices-id|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-invoices-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-invoices-id|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-invoices-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-invoices|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-invoices",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-invoices|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-invoices",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-kb-articles-id|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-kb-articles-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-kb-articles-id|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-kb-articles-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-kb|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-kb",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-kb|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-kb",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-knowledge|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-knowledge",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-knowledge|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-knowledge",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-projects-id|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-projects-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-projects-id|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-projects-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-projects|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-projects",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-projects|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-projects",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-quotes-id|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-quotes-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-quotes-id|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-quotes-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-quotes|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-quotes",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-quotes|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-quotes",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-schedule|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-schedule",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-schedule|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-schedule",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-tickets-id|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-tickets-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-tickets-id|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-tickets-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-tickets|dark|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-tickets",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "portal-tickets|light|1440x900|forbidden|network:401 POST /api/v1/auth/refresh": {
+      "check": "forbidden",
+      "surface": "portal-tickets",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "network:401 POST /api/v1/auth/refresh",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(3)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(4)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(3)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(4)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|390x844|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|390x844|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|390x844|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(4) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(4) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|640x420|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "640x420",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|dark|640x420|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "dark",
+      "viewport": "640x420",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(3)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|1440x900|axe-critical|div[role=\"rowgroup\"]:nth-child(4)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(3)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(3)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]|aria-required-parent": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4) > div[role=\"rowgroup\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|390x844|axe-critical|div[role=\"rowgroup\"]:nth-child(4)|aria-required-children": {
+      "check": "axe-critical",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[role=\"rowgroup\"]:nth-child(4)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|390x844|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|390x844|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|390x844|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(4) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(4) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|640x420|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "640x420",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(2) > div.relative.grid > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "projects-id|light|640x420|zero-size-control|div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)": {
+      "check": "zero-size-control",
+      "surface": "projects-id",
+      "theme": "light",
+      "viewport": "640x420",
+      "selector": "div[data-testid=\"phase-rail\"] > div:nth-of-type(3) > div.relative.grid:nth-of-type(1) > div.flex.items-center:nth-of-type(2) > button.min-w-0.cursor-pointer:nth-of-type(2)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
     "projects|dark|390x844|page-overflow-x|html": {
       "check": "page-overflow-x",
       "surface": "projects",
@@ -1964,6 +2844,86 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
+    "sales-quotes-id|dark|1440x900|axe-critical|.\\[\\&\\>span\\]\\:truncate|button-name": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".\\[\\&\\>span\\]\\:truncate",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "sales-quotes-id|dark|1440x900|axe-critical|input[value=\"each\"]|label": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "input[value=\"each\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "sales-quotes-id|dark|390x844|axe-critical|.\\[\\&\\>span\\]\\:truncate|button-name": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".\\[\\&\\>span\\]\\:truncate",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "sales-quotes-id|dark|390x844|axe-critical|input[value=\"each\"]|label": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "input[value=\"each\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "sales-quotes-id|light|1440x900|axe-critical|.\\[\\&\\>span\\]\\:truncate|button-name": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".\\[\\&\\>span\\]\\:truncate",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "sales-quotes-id|light|1440x900|axe-critical|input[value=\"each\"]|label": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "input[value=\"each\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "sales-quotes-id|light|390x844|axe-critical|.\\[\\&\\>span\\]\\:truncate|button-name": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".\\[\\&\\>span\\]\\:truncate",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "sales-quotes-id|light|390x844|axe-critical|input[value=\"each\"]|label": {
+      "check": "axe-critical",
+      "surface": "sales-quotes-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "input[value=\"each\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
     "settings-agent-platform|dark|390x844|element-past-viewport|div[data-testid=\"mcp-catalog-families\"] > table.m-table": {
       "check": "element-past-viewport",
       "surface": "settings-agent-platform",
@@ -1984,7 +2944,7 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|dark|1440x900|axe-critical|select": {
+    "settings-ai|dark|1440x900|axe-critical|select|select-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "dark",
@@ -1994,7 +2954,67 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|dark|1440x900|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger": {
+    "settings-ai|dark|1440x900|axe-critical|span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "dark",
@@ -2004,7 +3024,37 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|dark|390x844|axe-critical|select": {
+    "settings-ai|dark|1440x900|axe-critical|tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|1440x900|axe-critical|tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|select|select-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "dark",
@@ -2014,7 +3064,67 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|dark|390x844|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger": {
+    "settings-ai|dark|390x844|axe-critical|span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "dark",
@@ -2023,6 +3133,36 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
+    },
+    "settings-ai|dark|390x844|axe-critical|tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|dark|390x844|axe-critical|tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
     },
     "settings-ai|dark|390x844|element-past-viewport|div.overflow-hidden.rounded-card:nth-of-type(1) > div.grid.gap-3 > div.flex.flex-wrap:nth-of-type(1) > div.flex.flex-1:nth-of-type(2) > button.m-btn.m-btn-ghost:nth-of-type(3)": {
       "check": "element-past-viewport",
@@ -2484,7 +3624,7 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|light|1440x900|axe-critical|select": {
+    "settings-ai|light|1440x900|axe-critical|select|select-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "light",
@@ -2494,7 +3634,67 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|light|1440x900|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger": {
+    "settings-ai|light|1440x900|axe-critical|span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "light",
@@ -2504,7 +3704,37 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|light|390x844|axe-critical|select": {
+    "settings-ai|light|1440x900|axe-critical|tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|1440x900|axe-critical|tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|select|select-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "light",
@@ -2514,7 +3744,67 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-ai|light|390x844|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger": {
+    "settings-ai|light|390x844|axe-critical|span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-data_analysis\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-doc_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-email_drafting\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-general_chat\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-quote_authoring\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "span[data-testid=\"grant-editor-transcription\"] > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|tr:nth-child(1) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
       "check": "axe-critical",
       "surface": "settings-ai",
       "theme": "light",
@@ -2523,6 +3813,36 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
+    },
+    "settings-ai|light|390x844|axe-critical|tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "tr:nth-child(6) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "tr:nth-child(7) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-ai|light|390x844|axe-critical|tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-ai",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "tr:nth-child(8) > td:nth-child(3) > .gap-1.flex-col.flex > .gap-1.flex.items-center > .w-24.h-\\[var\\(--m-density-control\\)\\].m-select-trigger",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
     },
     "settings-ai|light|390x844|element-past-viewport|div.overflow-hidden.rounded-card:nth-of-type(1) > div.grid.gap-3 > div.flex.flex-wrap:nth-of-type(1) > div.flex.flex-1:nth-of-type(2) > button.m-btn.m-btn-ghost:nth-of-type(3)": {
       "check": "element-past-viewport",
@@ -3084,6 +4404,26 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
+    "settings-email-templates|dark|390x844|element-past-viewport|div.grid.gap-6 > div.overflow-hidden.rounded-card > div.flex.flex-col:nth-of-type(2) > div.rounded-md.border > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "settings-email-templates",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "div.grid.gap-6 > div.overflow-hidden.rounded-card > div.flex.flex-col:nth-of-type(2) > div.rounded-md.border > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-email-templates|light|390x844|element-past-viewport|div.grid.gap-6 > div.overflow-hidden.rounded-card > div.flex.flex-col:nth-of-type(2) > div.rounded-md.border > table.m-table": {
+      "check": "element-past-viewport",
+      "surface": "settings-email-templates",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "div.grid.gap-6 > div.overflow-hidden.rounded-card > div.flex.flex-col:nth-of-type(2) > div.rounded-md.border > table.m-table",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
     "settings-email|dark|1024x768|element-past-viewport|div.overflow-hidden.rounded-card:nth-of-type(1) > div.flex.flex-col:nth-of-type(2) > div.grid.gap-4 > div.rounded-md.border:nth-of-type(3) > table.m-table": {
       "check": "element-past-viewport",
       "surface": "settings-email",
@@ -3364,7 +4704,87 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]": {
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
       "check": "axe-critical",
       "surface": "settings-general",
       "theme": "dark",
@@ -3374,7 +4794,97 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]": {
+    "settings-general|dark|1440x900|axe-critical|.gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
       "check": "axe-critical",
       "surface": "settings-general",
       "theme": "dark",
@@ -3384,7 +4894,97 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]": {
+    "settings-general|dark|390x844|axe-critical|.gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
       "check": "axe-critical",
       "surface": "settings-general",
       "theme": "light",
@@ -3394,7 +4994,97 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]": {
+    "settings-general|light|1440x900|axe-critical|.gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": ".gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(10) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(11) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(30) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(35) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(36) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(37) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(38) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(44) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(8) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
       "check": "axe-critical",
       "surface": "settings-general",
       "theme": "light",
@@ -3403,6 +5093,16 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
+    },
+    "settings-general|light|390x844|axe-critical|.gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]|button-name": {
+      "check": "axe-critical",
+      "surface": "settings-general",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": ".gap-1.grid:nth-child(9) > .w-40.m-select-trigger[role=\"combobox\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
     },
     "settings-integrations|dark|390x844|child-escapes-parent|main[data-testid=\"settings-main\"] > div.grid.gap-6 > div.overflow-hidden.rounded-card:nth-of-type(1) > form.p-4.grid > div:nth-of-type(1)": {
       "check": "child-escapes-parent",
@@ -3844,7 +5544,7 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-portal|dark|1440x900|axe-critical|.w-32": {
+    "settings-portal|dark|1440x900|axe-critical|.w-32|button-name": {
       "check": "axe-critical",
       "surface": "settings-portal",
       "theme": "dark",
@@ -3854,7 +5554,7 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-portal|dark|390x844|axe-critical|.w-32": {
+    "settings-portal|dark|390x844|axe-critical|.w-32|button-name": {
       "check": "axe-critical",
       "surface": "settings-portal",
       "theme": "dark",
@@ -3864,7 +5564,7 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-portal|light|1440x900|axe-critical|.w-32": {
+    "settings-portal|light|1440x900|axe-critical|.w-32|button-name": {
       "check": "axe-critical",
       "surface": "settings-portal",
       "theme": "light",
@@ -3874,7 +5574,7 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "settings-portal|light|390x844|axe-critical|.w-32": {
+    "settings-portal|light|390x844|axe-critical|.w-32|button-name": {
       "check": "axe-critical",
       "surface": "settings-portal",
       "theme": "light",
@@ -4383,6 +6083,66 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
+    },
+    "tickets-id|dark|1440x900|console-error|console:Failed to load resource: the server responded with a status of 404 (Not Found)": {
+      "check": "console-error",
+      "surface": "tickets-id",
+      "theme": "dark",
+      "viewport": "1440x900",
+      "selector": "console:Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "tickets-id|dark|390x844|element-past-viewport|button[data-testid=\"detail-tab-notes\"]": {
+      "check": "element-past-viewport",
+      "surface": "tickets-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "button[data-testid=\"detail-tab-notes\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "tickets-id|dark|390x844|element-past-viewport|button[data-testid=\"ticket-status-change\"]": {
+      "check": "element-past-viewport",
+      "surface": "tickets-id",
+      "theme": "dark",
+      "viewport": "390x844",
+      "selector": "button[data-testid=\"ticket-status-change\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "tickets-id|light|1440x900|console-error|console:Failed to load resource: the server responded with a status of 404 (Not Found)": {
+      "check": "console-error",
+      "surface": "tickets-id",
+      "theme": "light",
+      "viewport": "1440x900",
+      "selector": "console:Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "tickets-id|light|390x844|element-past-viewport|button[data-testid=\"detail-tab-notes\"]": {
+      "check": "element-past-viewport",
+      "surface": "tickets-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "button[data-testid=\"detail-tab-notes\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
+    },
+    "tickets-id|light|390x844|element-past-viewport|button[data-testid=\"ticket-status-change\"]": {
+      "check": "element-past-viewport",
+      "surface": "tickets-id",
+      "theme": "light",
+      "viewport": "390x844",
+      "selector": "button[data-testid=\"ticket-status-change\"]",
+      "owner": "q1-sweep",
+      "reason": "first sweep snapshot — review before the gate turns on",
+      "expires": "2027-03-07"
     },
     "verify-email|dark|390x844|child-escapes-parent|html._2XgdMa_variable.NX_Hsq_variable > body > div.entry-root.entry-root--rust:nth-of-type(2) > main.entry-main > div.entry-card-wrap": {
       "check": "child-escapes-parent",
