@@ -29,6 +29,12 @@ import {
   type RoleActor,
 } from "../quality/roles";
 import type { Finding } from "../quality/findings";
+import {
+  AFFORDANCE_BASELINE,
+  SURFACE_ACTIONS,
+  affordanceKey,
+  type ActionLocator,
+} from "../quality/actions";
 
 const DEMO_PASSWORD = "demo-password-123";
 const ROUTES = SURFACES.filter(
@@ -477,6 +483,223 @@ test("portal contact — every static portal route", async ({ browser }) => {
     expect(failures, `portal findings:\n${failures.join("\n")}`).toEqual([]);
   } finally {
     await ctx.close();
+  }
+});
+
+/** Is the mapped control rendered and visible on the settled page? */
+async function controlVisible(page: Page, locator: ActionLocator): Promise<boolean> {
+  const target =
+    "testId" in locator
+      ? page.getByTestId(locator.testId)
+      : page.getByRole(locator.role, { name: locator.name });
+  if ((await target.count().catch(() => 0)) === 0) return false;
+  return target.first().isVisible().catch(() => false);
+}
+
+/** The affordance half of the account matrix.
+ *
+ *  For every mapped mutation control, the actor's own `GET /api/v1/me`
+ *  permissions answer whether the grant exists — the same principal the API
+ *  guard reads — and a deliberately invalid body proves the route still
+ *  requires that grant (403 refused, 422 allowed). A control rendered without
+ *  the grant is a leak. The baseline records the leaks already open; a new
+ *  one, a stale entry, or an expired entry fails the run. */
+test("affordance parity — mapped mutation controls match the enforced permission", async ({ browser }) => {
+  test.setTimeout(600_000);
+  const today = new Date().toISOString().slice(0, 10);
+  const baseline = new Map(
+    AFFORDANCE_BASELINE.map((leak) => [
+      affordanceKey(leak.surface, leak.control, leak.permission, leak.actor),
+      leak,
+    ]),
+  );
+  const unused = new Set(baseline.keys());
+  /** `surface|actor` pairs whose page actually rendered, so a baseline entry
+   *  that stops matching can only be called stale for a page we could read. */
+  const evaluated = new Set<string>();
+  const surfaceKey = (surface: string, actor: string) => `${surface}|${actor}`;
+  const findings: Finding[] = [];
+  const records: Array<Record<string, unknown>> = [];
+
+  // An expiry is checked before any surface is visited, so a date that passes
+  // fails even when the page it names never rendered.
+  for (const leak of AFFORDANCE_BASELINE) {
+    if (leak.expires < today) {
+      findings.push({
+        check: "role-affordance-baseline",
+        severity: "error",
+        selector: affordanceKey(leak.surface, leak.control, leak.permission, leak.actor),
+        message: `${leak.surface} ${leak.control}: baseline expired on ${leak.expires}`,
+      });
+    }
+  }
+
+  for (const actor of ROLE_ACTORS) {
+    const ctx = await browser.newContext({ baseURL: WEB_URL, viewport: { width: 1440, height: 900 } });
+    try {
+      const page = await ctx.newPage();
+      await trackNetwork(page);
+      const email = emailFor(actor);
+      const tokens = await loginContext(ctx, email);
+      await pinRefresh(ctx, "/api/v1/auth/refresh", tokens, () => loginContext(ctx, email));
+      await seedAuth(page, tokens, "light", null);
+      await suppressAutoTours(page);
+
+      // The enforced source: the server computes this from the same principal
+      // `require_permission` reads, not from a role table copied into the test.
+      const meResponse = await ctx.request.get(`${API_URL}/api/v1/me`, {
+        headers: { authorization: `Bearer ${tokens.access_token}` },
+      });
+      expect(meResponse.ok(), `${actor.id} /me`).toBe(true);
+      const me = (await meResponse.json()) as { permissions?: string[] };
+      const granted = new Set(me.permissions ?? []);
+
+      for (const action of SURFACE_ACTIONS) {
+        // A 403 is the permission gate refusing before the handler. A 422
+        // means the gate passed and the deliberately invalid body was rejected
+        // by validation, so nothing is written. Both are asserted exactly.
+        const probe = await ctx.request.fetch(`${API_URL}${action.probe.path}`, {
+          method: action.probe.method,
+          headers: { authorization: `Bearer ${tokens.access_token}` },
+          data: action.probe.body,
+        });
+        const status = probe.status();
+        const allowed = granted.has(action.permission);
+        // Refused: the permission gate stops the request (403). Granted: the
+        // gate passes and the deliberately invalid body is rejected (422).
+        // Anything else is drift, and a 2xx would mean the probe wrote a row.
+        const expected = allowed ? 422 : 403;
+        if (status !== expected) {
+          findings.push({
+            check: "role-affordance-drift",
+            severity: "error",
+            selector: `${action.surface}:${action.control}`,
+            message: `${actor.id}: /me says ${action.permission} is ${allowed ? "granted" : "absent"}, so ${action.probe.method} ${action.probe.path} should answer ${expected}; it answered ${status}`,
+          });
+        }
+
+        const response = await page
+          .goto(action.surface, { waitUntil: "domcontentloaded", timeout: 30_000 })
+          .catch(() => null);
+        await page.locator("main, [role=main]").first().waitFor({ timeout: 6_000 }).catch(() => {});
+        const settled = await page
+          .waitForFunction(READY, { denialSource: null, invoice: false }, { timeout: 15_000, polling: 100 })
+          .then(() => true)
+          .catch(() => false);
+        const main = page.locator("main, [role=main]").first();
+        const hasMain = (await main.count().catch(() => 0)) > 0;
+        const text = hasMain ? await main.innerText().catch(() => "") : "";
+        // A typed refusal, not merely a load failure: a role without the
+        // module read can see "Failed to load the knowledge base." while the
+        // page header still renders. That is the leak this probe measures,
+        // not a denial, so only the refusal copy counts here.
+        const denied =
+          (await page.getByTestId("settings-not-available").count().catch(() => 0)) > 0 ||
+          DENIAL_PATTERN.test(text);
+        const visible = await controlVisible(page, action.locator);
+        // No observation, no verdict: a renamed route, a blank shell or a
+        // request still in flight must fail rather than let an expected leak
+        // pass because the page never rendered.
+        const reached =
+          response !== null &&
+          response.status() < 400 &&
+          hasMain &&
+          (denied || (settled && text.trim().length >= 40));
+        records.push({
+          actor: actor.id,
+          surface: action.surface,
+          control: action.control,
+          permission: action.permission,
+          granted: allowed,
+          api_status: status,
+          visible,
+          denied,
+          reached,
+        });
+        if (!reached) {
+          findings.push({
+            check: "role-http-error",
+            severity: "error",
+            selector: `${action.surface}:${action.control}`,
+            message: `${actor.id}: ${action.surface} did not reach content or a typed refusal (document ${response?.status() ?? 0}, main ${hasMain}, settled ${settled}, ${text.trim().length} chars)`,
+          });
+          continue;
+        }
+        evaluated.add(surfaceKey(action.surface, actor.id));
+
+        if (denied) {
+          if (visible) {
+            findings.push({
+              check: "role-affordance-leak",
+              severity: "error",
+              selector: `${action.surface}:${action.control}`,
+              message: `${actor.id}: a refused surface still renders ${action.control}`,
+            });
+          }
+          continue;
+        }
+        if (visible === allowed) continue;
+        if (!visible) {
+          // A missing control for a role that holds the grant is a usability
+          // gap, not an authorization leak; the evidence record keeps it.
+          continue;
+        }
+        const key = affordanceKey(action.surface, action.control, action.permission, actor.id);
+        const known = baseline.get(key);
+        if (known === undefined) {
+          findings.push({
+            check: "role-affordance-leak",
+            severity: "error",
+            selector: `${action.surface}:${action.control}`,
+            message: `${actor.id} sees ${action.control} but /me does not grant ${action.permission}, and the API refuses it (${status})`,
+          });
+          continue;
+        }
+        unused.delete(key);
+        records[records.length - 1].baseline = known.expires;
+      }
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  for (const key of unused) {
+    // Split the key back so a typo in the control or permission still fails
+    // when that surface and actor rendered. A surface that never rendered
+    // cannot prove a leak was fixed, so it is recorded instead of failing on
+    // a slow or failed list load; the role matrix owns readiness.
+    const [surface, , , actorId] = key.split("|");
+    const rendered = evaluated.has(surfaceKey(surface, actorId));
+    findings.push({
+      check: "role-affordance-baseline",
+      severity: rendered ? "error" : "warn",
+      selector: key,
+      message: rendered
+        ? "baseline entry no longer matches a rendered leak (fixed, re-granted or renamed); remove it"
+        : "baseline entry was not evaluated: the surface or actor did not render on this run",
+    });
+  }
+
+  writeFileSync(
+    path.join(evidenceDir("quality"), "affordance-parity.json"),
+    `${JSON.stringify({ generated: new Date().toISOString(), actions: SURFACE_ACTIONS.length, records, findings }, null, 2)}\n`,
+  );
+
+  const errors = findings.filter((finding) => finding.severity === "error");
+  expect(
+    errors,
+    `affordance findings:\n${errors.map((finding) => `${finding.selector}: ${finding.message}`).join("\n")}`,
+  ).toEqual([]);
+});
+
+test("affordance inventory: every mapped surface is a static staff route", () => {
+  const paths = new Set(
+    SURFACES.filter((surface) => !surface.dynamic && surface.auth === "staff").map(
+      (surface) => surface.path,
+    ),
+  );
+  for (const action of SURFACE_ACTIONS) {
+    expect(paths.has(action.surface), `${action.surface} is not a static staff surface`).toBe(true);
   }
 });
 
