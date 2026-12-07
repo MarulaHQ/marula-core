@@ -538,7 +538,13 @@ test("affordance parity — mapped mutation controls match the enforced permissi
   // A baseline entry must still name an action in the map and an actor in the
   // role list. A removed action or actor would otherwise turn its entries into
   // warnings and let the suite pass with no probe behind them.
-  for (const invalid of validateAffordanceBaseline(AFFORDANCE_BASELINE, SURFACE_ACTIONS, ROLE_ACTORS)) {
+  const invalidReferences = validateAffordanceBaseline(
+    AFFORDANCE_BASELINE,
+    SURFACE_ACTIONS,
+    ROLE_ACTORS,
+  );
+  const invalidKeys = new Set(invalidReferences.map((error) => error.key));
+  for (const invalid of invalidReferences) {
     findings.push({
       check: "role-affordance-baseline",
       severity: "error",
@@ -677,11 +683,12 @@ test("affordance parity — mapped mutation controls match the enforced permissi
   }
 
   for (const key of unused) {
-    // References were validated before navigation, so an unused entry is one
-    // of two things: the surface rendered and the leak did not reproduce, or
-    // the surface failed to load. A load failure is already an error from the
-    // loop above; record the entry as load-failure accounting, not as a stale
-    // reference.
+    // An invalid reference is already a hard error above; do not also call it
+    // a load failure. Every remaining unused entry is one of two things: the
+    // surface rendered and the leak did not reproduce, or the surface failed
+    // to load. A load failure is already an error from the actor loop; record
+    // the entry as load-failure accounting, not as a stale reference.
+    if (invalidKeys.has(key)) continue;
     const [surface, , , actorId] = key.split("|");
     const rendered = evaluated.has(surfaceKey(surface, actorId));
     findings.push({
