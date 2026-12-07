@@ -170,10 +170,26 @@ fi
 echo "[mutants] worktree $SCRATCH, target cache $TARGET, evidence $OUT"
 
 # A cancelled job reaches this script as SIGINT or SIGTERM. Forward it to
-# cargo-mutants (the runner may already have signalled the group, hence the
-# guard) and keep the shell alive long enough to count what was written.
+# cargo-mutants and its subprocess groups, and keep the shell alive long
+# enough to count what was written. A second signal is ignored so the cleanup
+# runs once.
 MUT_PID=""
+MUT_GROUPS=""
 INTERRUPTED=""
+# cargo-mutants runs each subprocess in its own process group
+# (src/process/unix.rs `configure_command`). Signalling only MUT_PID leaves a
+# test process that ignores SIGTERM alive when the parent is force-killed
+# below, and it can then write to the target cache or database the next run
+# uses. The direct children are those group leaders; killing the group covers
+# their rustc/test descendants.
+# shellcheck disable=SC2329 # invoked by the traps below
+signal_groups() {
+  sig=$1
+  # shellcheck disable=SC2086 # newline-separated PIDs, split on purpose
+  for pg in $MUT_GROUPS; do
+    kill -"$sig" -- "-$pg" 2>/dev/null || true
+  done
+}
 # shellcheck disable=SC2329 # invoked by the traps below
 forward_signal() {
   sig=$1
@@ -182,6 +198,8 @@ forward_signal() {
   fi
   INTERRUPTED=$sig
   if [ -n "$MUT_PID" ]; then
+    MUT_GROUPS=$(pgrep -P "$MUT_PID" 2>/dev/null || true)
+    signal_groups "$sig"
     kill -"$sig" "$MUT_PID" 2>/dev/null || true
   fi
 }
@@ -217,6 +235,13 @@ if [ -n "$INTERRUPTED" ]; then
     sleep 1
     n=$((n + 1))
   done
+  # A child spawned during the grace is still a direct descendant now.
+  if [ -n "$MUT_PID" ]; then
+    MUT_GROUPS="$MUT_GROUPS $(pgrep -P "$MUT_PID" 2>/dev/null || true)"
+  fi
+  # Kill the captured groups even if the parent already exited: the point is
+  # the grandchildren that outlived it.
+  signal_groups KILL
   if kill -0 "$MUT_PID" 2>/dev/null; then
     kill -KILL "$MUT_PID" 2>/dev/null || true
   fi
