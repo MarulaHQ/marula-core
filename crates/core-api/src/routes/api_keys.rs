@@ -100,15 +100,20 @@ pub struct ApiKeyList {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateApiKeyRequest {
-    /// Trimmed; 1..=120 characters. The limit applies to the trim, so the
-    /// schema does not publish `maxLength` against the raw string.
+    /// Trimmed; 1..=120 characters. The length applies to the trim, so a
+    /// raw string may exceed 120 by its padding; the schema publishes the
+    /// bound so a generator cannot invent an unbounded name.
     #[schema(
         min_length = 1,
+        max_length = 120,
         pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
     )]
     pub name: String,
-    /// Capability scopes from [`crate::api_scopes`]. Must be empty when the
-    /// key is bound to a service account: the account's own keys decide.
+    /// Capability scopes from [`crate::api_scopes`]. An ordinary key needs
+    /// at least one; a key bound to a service account must send none,
+    /// because the account's own permissions decide. The two rules are
+    /// conditional, so the schema states neither and the operation
+    /// documents the 422 both produce.
     pub scopes: Vec<String>,
     /// Bind the key to a service account, making it that agent.
     #[serde(default)]

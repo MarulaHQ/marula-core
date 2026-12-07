@@ -100,6 +100,11 @@ pub struct TagMutationResponse {
 pub struct CreateTagRequest {
     #[serde(flatten)]
     pub instant: instant::MutationParams,
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     #[serde(default)]
     pub color: Option<String>,

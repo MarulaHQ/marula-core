@@ -4,17 +4,29 @@ use super::*;
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateTemplateRequest {
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     pub description: Option<String>,
     /// Versioned template spec (core-projects `template`, spec_version 1).
     /// Validated eagerly so broken blueprints never persist.
+    #[schema(value_type = Object, nullable = false)]
     pub spec: Value,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct PatchTemplateRequest {
+    /// Trimmed and required when present.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: Option<String>,
     pub description: Option<Option<String>>,
+    #[schema(value_type = Object, nullable = false)]
     pub spec: Option<Value>,
 }
 

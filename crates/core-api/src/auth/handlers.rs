@@ -31,7 +31,9 @@ pub struct RegisterRequest {
     pub org_slug: String,
     /// Ticket number prefix, e.g. "MAR" → MAR-2841. Defaults to "MAR".
     pub ticket_prefix: Option<String>,
-    #[schema(pattern = "^(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
+    /// Must contain `@` and `.`, carry no spaces, and be at least five
+    /// characters — the rule `validate_email` applies.
+    #[schema(pattern = "^(?=[^ ]{5,}$)(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
     pub email: String,
     #[schema(min_length = 12)]
     pub password: String,

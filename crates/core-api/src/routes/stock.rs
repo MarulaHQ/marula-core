@@ -161,6 +161,12 @@ pub struct StockItemListQuery {
 /// POST /api/stock-items.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateStockItemRequest {
+    /// Trimmed; 1..=200 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     pub sku: Option<String>,
     /// Soft catalog link when a catalog line exists; absent = free-form
@@ -168,14 +174,20 @@ pub struct CreateStockItemRequest {
     #[schema(value_type = Option<uuid::Uuid>)]
     pub catalog_item_id: Option<Uuid>,
     pub part_number: Option<String>,
+    /// `consumable` | `serialized`.
     #[serde(default = "default_consumable")]
+    #[schema(pattern = "^(consumable|serialized)$")]
     pub kind: String,
     /// Wave 32 lane 3: flag the item as a tool (serialized-only, eligible
     /// for tool checkout + kit membership).
     #[serde(default)]
     pub is_tool: bool,
+    /// `each` | `box` | `meter`.
     #[serde(default = "default_each")]
+    #[schema(pattern = "^(each|box|meter)$")]
     pub unit: String,
+    /// ISO 4217: three ASCII letters.
+    #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: String,
     /// Optional opening cost reference at create (display only; locked
     /// costs land with receive legs).
@@ -246,6 +258,8 @@ pub struct StockItemView {
     pub kind: String,
     pub is_tool: bool,
     pub unit: String,
+    /// ISO 4217: three ASCII letters.
+    #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: String,
     /// `null` without `financial:read` (RB2).
     #[schema(nullable = true)]
@@ -284,7 +298,15 @@ impl StockItemView {
 /// POST /api/stock-locations.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateStockLocationRequest {
+    /// Trimmed; 1..=200 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
+    /// `warehouse` | `shelf` | `van` | `truck`.
+    #[schema(pattern = "^(warehouse|shelf|van|truck)$")]
     pub kind: String,
     pub code: Option<String>,
     #[schema(value_type = Option<uuid::Uuid>)]
@@ -298,7 +320,15 @@ pub struct CreateStockLocationRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateStockLocationRequest {
+    /// Trimmed; 1..=200 characters when present.
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: Option<String>,
+    /// `warehouse` | `shelf` | `van` | `truck`.
+    #[schema(pattern = "^(warehouse|shelf|van|truck)$")]
     pub kind: Option<String>,
     #[serde(default)]
     pub code: Option<Option<String>>,
@@ -437,6 +467,8 @@ pub struct TransferRequest {
     pub from_location_id: Uuid,
     #[schema(value_type = uuid::Uuid)]
     pub to_location_id: Uuid,
+    /// Positive milli-units moved.
+    #[schema(minimum = 1)]
     pub qty_milli: i64,
     /// Serialized transfer moves ONE unit.
     #[schema(value_type = Option<uuid::Uuid>)]
@@ -2036,6 +2068,7 @@ pub async fn consume(
     request_body = AdjustRequest,
     responses(
         (status = 200, body = MovementMutationResponse),
+        (status = 404, description = "item or location not visible in scope"),
         (status = 409, description = "insufficient stock or serialized item"),
         (status = 422, description = "validation failure (delta must be non-zero)")
     )
@@ -2246,7 +2279,8 @@ pub async fn ship_out(
     tag = "commercial",
     security(("bearer" = [])),
     request_body = ThresholdsRequest,
-    responses((status = 200, body = StockLevelView))
+    responses((status = 200, body = StockLevelView),
+              (status = 404, description = "item or location not visible in scope"))
 )]
 pub async fn set_thresholds_route(
     axum::extract::State(state): axum::extract::State<AppState>,

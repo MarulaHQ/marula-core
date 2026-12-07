@@ -150,9 +150,21 @@ pub struct InviteInfo {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct InviteUserRequest {
+    /// Must contain `@` and `.`, carry no spaces, and be at least five
+    /// characters — the rule `validate_email` applies.
+    #[schema(pattern = "^(?=[^ ]{5,}$)(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
     pub email: String,
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000][\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub display_name: String,
     /// Builtin org role preset: owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only.
+    /// Trimmed and case-tolerant.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Oo][Ww][Nn][Ee][Rr]|[Aa][Dd][Mm][Ii][Nn]|[Dd][Ii][Ss][Pp][Aa][Tt][Cc][Hh][Ee][Rr]|[Ss][Ee][Nn][Ii][Oo][Rr]_[Tt][Ee][Cc][Hh]|[Ss][Ee][Nn][Ii][Oo][Rr]-[Tt][Ee][Cc][Hh]|[Ss][Ee][Nn][Ii][Oo][Rr] [Tt][Ee][Cc][Hh]|[Tt][Ee][Cc][Hh][Nn][Ii][Cc][Ii][Aa][Nn]|[Bb][Oo][Oo][Kk][Kk][Ee][Ee][Pp][Ee][Rr]|[Aa][Uu][Dd][Ii][Tt][Oo][Rr]|[Rr][Ee][Aa][Dd]_[Oo][Nn][Ll][Yy]|[Rr][Ee][Aa][Dd][Oo][Nn][Ll][Yy]|[Rr][Ee][Aa][Dd]-[Oo][Nn][Ll][Yy])[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub role: String,
     #[serde(default)]
     pub timezone: Option<String>,
@@ -702,11 +714,22 @@ pub async fn set_role(
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AcceptInviteRequest {
-    /// The one-time setup token from the invite response.
+    /// The one-time setup token from the invite response. Trimmed and
+    /// required.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000][\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub token: String,
-    /// First password (argon2-hashed server-side).
+    /// First password (argon2-hashed server-side); at least 12 characters.
+    #[schema(min_length = 12)]
     pub password: String,
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        max_length = 64,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub timezone: Option<String>,
     /// What the invitee wants to be called.
     ///

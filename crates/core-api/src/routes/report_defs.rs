@@ -102,6 +102,11 @@ pub struct ReportDefinitionView {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateReportDefinitionRequest {
     /// Org-unique display name (1–200 chars after trimming).
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -125,6 +130,11 @@ pub struct CreateReportDefinitionRequest {
 /// omitted card) clears the card.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct UpdateReportDefinitionRequest {
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -1078,6 +1088,7 @@ pub struct RunSpecRequest {
     pub to: Option<NaiveDate>,
     /// Page size, clamped to [1, 500].
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 500)]
     pub limit: Option<i64>,
     /// Optional card contract: when present, the run is
     /// checked as a CARD and a card that cannot be drawn is a typed 422

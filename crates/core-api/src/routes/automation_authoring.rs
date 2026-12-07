@@ -76,12 +76,21 @@ pub struct AutomationDraftSummaryRequest {
     /// The AI surface the call is admitted on. The web sends `general_chat`,
     /// the native surface. NOT `automation_writing`: that key is a seeded
     /// PLUGIN surface reserved for the premium plugin, and core implements
-    /// only the registry seam.
+    /// only the registry seam. Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub surface_key: String,
     /// The rule's name as typed, when it has one.
     #[serde(default)]
     #[schema(value_type = String, nullable = true)]
     pub name: Option<String>,
+    /// The event that starts the rule. Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub trigger_event: String,
     /// `ticket` or `board`.
     #[serde(default)]
@@ -217,6 +226,7 @@ async fn emit(
     responses(
         (status = 200, description = "SSE stream of summary frames (text/event-stream)"),
         (status = 403, description = "typed refusal: ai_surface_not_granted | ai_surface_disabled | ai_model_not_allowed | ai_no_models_configured | ai_hard_cap_reached | ai_no_credential (the org master switch among them)"),
+        (status = 404, description = "surface_key names no surface this org can see (rls_sparse)"),
         (status = 400, description = "validation")
     )
 )]

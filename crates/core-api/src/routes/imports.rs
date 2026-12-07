@@ -55,11 +55,14 @@ use uuid::Uuid;
 pub struct RowsPayload {
     pub format: RowFormat,
     /// Row objects as a JSON array of flat objects (`format=json`). Nulls
-    /// behave exactly like absent keys.
-    #[schema(value_type = Object)]
+    /// behave exactly like absent keys. Both encodings are declared required
+    /// and non-null so a generator cannot omit the one its `format` needs;
+    /// the field the chosen format does not read is ignored.
+    #[schema(value_type = Vec<Object>, required = true)]
     pub json_rows: Option<serde_json::Value>,
     /// Full CSV text including header row (`format=csv`). UTF-8, BOM
     /// tolerated; RFC 4180 quoting supported.
+    #[schema(value_type = String, required = true)]
     pub csv: Option<String>,
 }
 
@@ -146,23 +149,45 @@ pub struct CreateBatchRequest {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct CreateImportTemplateRequest {
     /// Operator-facing template name (unique per source system + kind).
+    /// Trimmed; 1..=120 characters, no control characters.
+    #[schema(
+        min_length = 1,
+        max_length = 120,
+        pattern = "^(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$"
+    )]
     pub name: String,
     /// Source-system label this template belongs to (e.g. "connectwise").
+    /// Trimmed; 1..=120 characters, no control characters.
+    #[schema(
+        min_length = 1,
+        max_length = 120,
+        pattern = "^(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$"
+    )]
     pub source_system: String,
     pub entity_kind: EntityKind,
     /// Source column → canonical Marula column. Targets are validated
-    /// against the canonical field catalog for the entity kind.
-    #[schema(value_type = Object)]
+    /// against the canonical field catalog for the entity kind, so this map
+    /// may not be empty.
     pub mapping: BTreeMap<String, String>,
 }
 
 /// PUT /api/imports/templates/{id} request — all fields optional.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
+#[schema(as = ImportTemplateUpdateRequest)]
 pub struct UpdateTemplateRequest {
+    #[schema(
+        min_length = 1,
+        max_length = 120,
+        pattern = "^(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$"
+    )]
     pub name: Option<String>,
+    #[schema(
+        min_length = 1,
+        max_length = 120,
+        pattern = "^(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$"
+    )]
     pub source_system: Option<String>,
     pub entity_kind: EntityKind,
-    #[schema(value_type = Object)]
     pub mapping: Option<BTreeMap<String, String>>,
 }
 
@@ -788,7 +813,8 @@ async fn apply_template(
 #[utoipa::path(operation_id = "imports_dry_run", post, path = "/api/imports/dry-run", tag = "imports",
     security(("bearer" = [])),
     request_body = DryRunRequest,
-    responses((status = 200, body = RunReportResponse)))]
+    responses((status = 200, body = RunReportResponse),
+              (status = 404, description = "template_id names no template this org can see")))]
 pub async fn dry_run(
     State(state): State<AppState>,
     extensions: Extensions,

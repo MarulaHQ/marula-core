@@ -72,16 +72,31 @@ pub struct CatalogListQuery {
 /// POST /api/catalog-items body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateCatalogItemRequest {
+    /// Trimmed, 1..=200 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     pub sku: Option<String>,
     pub description: Option<String>,
-    /// Unit of measure the price applies to (default `each`).
+    /// Unit of measure the price applies to (default `each`). Trimmed;
+    /// may not be blank.
     #[serde(default = "default_unit")]
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub unit: String,
+    /// ISO 4217 code: three ASCII letters. Stored uppercased.
+    #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: String,
     #[serde(default)]
+    #[schema(minimum = 0)]
     pub unit_price_minor: i64,
     #[serde(default)]
+    #[schema(minimum = 0)]
     pub cost_minor: i64,
     #[serde(default = "default_true")]
     pub taxable: bool,
@@ -103,15 +118,27 @@ fn default_true() -> bool {
 /// `Some(None)` clears an optional field.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateCatalogItemRequest {
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: Option<String>,
     /// Some → set (null clears); absent → no change.
     #[serde(default)]
     pub sku: Option<Option<String>>,
     #[serde(default)]
     pub description: Option<Option<String>>,
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub unit: Option<String>,
+    #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: Option<String>,
+    #[schema(minimum = 0)]
     pub unit_price_minor: Option<i64>,
+    #[schema(minimum = 0)]
     pub cost_minor: Option<i64>,
     pub taxable: Option<bool>,
     #[serde(default)]

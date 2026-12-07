@@ -516,7 +516,11 @@ pub struct SearchPinList {
 pub struct CreateSearchPinRequest {
     /// The query that produced the result (2..=256 chars — the same bounds
     /// GET /api/search enforces), snapshotted on the pin.
+    #[schema(min_length = 2, max_length = 256)]
     pub query: String,
+    /// One of `ticket`, `comment`, `client`, `site`, `contact`,
+    /// `kb_article`, `document`.
+    #[schema(pattern = "^(ticket|comment|client|site|contact|kb_article|document)$")]
     pub entity_kind: String,
     #[schema(value_type = uuid::Uuid)]
     pub entity_id: Uuid,

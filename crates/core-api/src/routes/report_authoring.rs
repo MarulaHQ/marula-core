@@ -1804,10 +1804,19 @@ pub fn measure_prompt_footprint() -> (usize, usize, usize) {
 pub struct AuthorReportRequest {
     /// The AI surface the call is admitted on (e.g. `general_chat`). The org
     /// grants it like any other; there is no report-specific surface and no new
-    /// admission path.
+    /// admission path. Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub surface_key: String,
     /// The transcript to author from. TEXT ONLY: voice-note capture is its own
     /// lane, and this endpoint has no audio member to send one through.
+    #[schema(
+        min_length = 1,
+        max_length = 8000,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub transcript: String,
     /// The spec of the report being edited. Validated first, so the returned
     /// diff is against a spec the reviewer could have saved.

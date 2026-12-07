@@ -162,8 +162,20 @@ pub struct LabelTemplateMutationResponse {
 /// `size_preset = "custom"`; millimetres are rounded to a tenth.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateLabelTemplateRequest {
+    /// Trimmed; 1..=80 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 80,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
+    /// One of the five print purposes.
+    #[schema(pattern = "^(stock_item|stock_location|serialized_unit|device_asset|tool_kit)$")]
     pub purpose: String,
+    /// A known preset, or `custom` with both dimensions.
+    #[schema(
+        pattern = "^(zebra_2x1|zebra_3x1|zebra_4x6|dymo_address|dymo_multipurpose|dymo_square|custom)$"
+    )]
     pub size_preset: String,
     #[serde(default)]
     pub width_mm: Option<f64>,
@@ -175,7 +187,9 @@ pub struct CreateLabelTemplateRequest {
     pub barcode_token: Option<String>,
     #[serde(default = "default_true")]
     pub include_qr: bool,
+    /// At most six lines; each token must be one this purpose can print.
     #[serde(default)]
+    #[schema(max_items = 6)]
     pub fields: Vec<String>,
     #[serde(default)]
     pub is_default: bool,
@@ -235,7 +249,13 @@ pub struct TemplateListQuery {
 pub struct PreviewLabelRequest {
     #[serde(default)]
     pub name: Option<String>,
+    /// One of the five print purposes.
+    #[schema(pattern = "^(stock_item|stock_location|serialized_unit|device_asset|tool_kit)$")]
     pub purpose: String,
+    /// A known preset, or `custom` with both dimensions.
+    #[schema(
+        pattern = "^(zebra_2x1|zebra_3x1|zebra_4x6|dymo_address|dymo_multipurpose|dymo_square|custom)$"
+    )]
     pub size_preset: String,
     #[serde(default)]
     pub width_mm: Option<f64>,
@@ -247,7 +267,9 @@ pub struct PreviewLabelRequest {
     pub barcode_token: Option<String>,
     #[serde(default = "default_true")]
     pub include_qr: bool,
+    /// At most six lines; each token must be one this purpose can print.
     #[serde(default)]
+    #[schema(max_items = 6)]
     pub fields: Vec<String>,
 }
 

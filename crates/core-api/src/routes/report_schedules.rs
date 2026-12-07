@@ -125,24 +125,39 @@ pub struct ReportScheduleView {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateReportScheduleRequest {
     /// Org-unique display name (1–200 chars after trimming).
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     /// The stored R3 definition this schedule delivers.
     pub report_definition_id: Uuid,
     /// Recipient staff users of this org (1–50).
+    #[schema(min_items = 1, max_items = 50)]
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
     /// `HH:MM` or `HH:MM:SS`, read in `timezone`.
+    #[schema(pattern = "^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$")]
     pub time_of_day: String,
     /// Weekly only: 0 = Monday .. 6 = Sunday.
     #[serde(default)]
+    #[schema(minimum = 0, maximum = 6)]
     pub day_of_week: Option<i16>,
     /// Monthly only: 1..=28.
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 28)]
     pub day_of_month: Option<i16>,
     /// IANA zone the wall clock reads in.
+    #[schema(
+        min_length = 1,
+        max_length = 64,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub timezone: String,
     /// Trailing-day window per run (1..=366); default 30.
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 366)]
     pub window_days: Option<i32>,
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -154,17 +169,32 @@ pub struct CreateReportScheduleRequest {
 /// member is applied and the next-run preview recomputes.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct UpdateReportScheduleRequest {
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     pub report_definition_id: Uuid,
+    #[schema(min_items = 1, max_items = 50)]
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
+    #[schema(pattern = "^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$")]
     pub time_of_day: String,
     #[serde(default)]
+    #[schema(minimum = 0, maximum = 6)]
     pub day_of_week: Option<i16>,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 28)]
     pub day_of_month: Option<i16>,
+    #[schema(
+        min_length = 1,
+        max_length = 64,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub timezone: String,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 366)]
     pub window_days: Option<i32>,
     #[serde(default)]
     pub enabled: Option<bool>,

@@ -3229,6 +3229,162 @@ fn normalize_nullable_schemas(spec: &mut serde_json::Value) {
     }
 }
 
+/// States the request-field rules the derive cannot express.
+///
+/// A free-form JSON object (`Value`) has no field-level `minProperties` in
+/// the derive; a map field has no `propertyNames`; an integer field has no
+/// `enum`; and an array's items cannot carry their own constraints. Each
+/// rule below is one the handler enforces with a 422, applied to the named
+/// component the same way a hand-written body would state it.
+const NON_WS: &str =
+    "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
+
+/// Object fields the handler refuses when empty.
+const NON_EMPTY_OBJECT_FIELDS: [(&str, &str); 3] = [
+    ("ConnectorInstallRequest", "config"),
+    ("CreateImportTemplateRequest", "mapping"),
+    ("ImportTemplateUpdateRequest", "mapping"),
+];
+
+/// String-map fields whose sources must be non-blank. The value vocabulary
+/// (`mapping` targets) depends on `entity_kind`, which one flat schema
+/// cannot state.
+const NON_BLANK_MAP_FIELDS: [(&str, &str); 2] = [
+    ("CreateImportTemplateRequest", "mapping"),
+    ("ImportTemplateUpdateRequest", "mapping"),
+];
+
+/// Integer fields the handler accepts only from a closed set.
+const INTEGER_ENUM_FIELDS: [(&str, &str, [i64; 3]); 2] = [
+    ("CreateLabelTemplateRequest", "dpi", [203, 300, 600]),
+    ("PreviewLabelRequest", "dpi", [203, 300, 600]),
+];
+
+/// Array fields whose items the handler trims before requiring them.
+const NON_BLANK_ITEM_FIELDS: [(&str, &str); 1] = [("CreateProviderRequest", "host_patterns")];
+
+/// Array fields whose handler requires at least one item.
+const MIN_ITEM_FIELDS: [(&str, &str, usize); 1] = [("ReportSpec", "measures", 1)];
+
+/// Integer fields whose handler refuses the zero value.
+const NON_ZERO_INTEGER_FIELDS: [(&str, &str); 1] = [("AdjustRequest", "qty_milli")];
+
+fn refine_request_fields(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    /// The JSON pointer from a schema to the property named `name`. The
+    /// derived schema may nest it beside a flattened sibling (`allOf`) or
+    /// inside a nullable branch (`oneOf`); follow both.
+    fn property_pointer(value: &Value, name: &str) -> Option<String> {
+        let has_it = value
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| properties.contains_key(name));
+        if has_it {
+            return Some(format!("/properties/{name}"));
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = value.get(key).and_then(Value::as_array) {
+                for (index, branch) in branches.iter().enumerate() {
+                    if let Some(inner) = property_pointer(branch, name) {
+                        return Some(format!("/{key}/{index}{inner}"));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The pointer from a property to its branch of `schema_type`; empty
+    /// when the property itself carries that type.
+    fn branch_pointer(value: &Value, schema_type: &str) -> Option<String> {
+        let is_type = value.get("type").is_some_and(|kind| match kind {
+            Value::String(kind) => kind == schema_type,
+            Value::Array(kinds) => kinds.iter().any(|kind| kind.as_str() == Some(schema_type)),
+            _ => false,
+        });
+        if is_type {
+            return Some(String::new());
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(branches) = value.get(key).and_then(Value::as_array) {
+                for (index, branch) in branches.iter().enumerate() {
+                    if branch.get("type").and_then(Value::as_str) == Some(schema_type) {
+                        return Some(format!("/{key}/{index}"));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The full pointer to the named property's `schema_type` branch, or
+    /// `None` when either the component or the branch is absent.
+    fn target(value: &Value, schema: &str, property: &str, schema_type: &str) -> Option<String> {
+        let base = format!("/components/schemas/{schema}");
+        let component = value.pointer(&base)?;
+        let property_path = property_pointer(component, property)?;
+        let branch_path = branch_pointer(component.pointer(&property_path)?, schema_type)?;
+        Some(format!("{base}{property_path}{branch_path}"))
+    }
+
+    for (schema, property) in NON_EMPTY_OBJECT_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "object") {
+            if let Some(object) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                object.entry("minProperties").or_insert(Value::from(1));
+            }
+        }
+    }
+
+    for (schema, property) in NON_BLANK_MAP_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "object") {
+            if let Some(object) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                object.insert("minProperties".into(), Value::from(1));
+                object.insert(
+                    "propertyNames".into(),
+                    json!({ "minLength": 1, "pattern": NON_WS }),
+                );
+            }
+        }
+    }
+
+    for (schema, property, values) in INTEGER_ENUM_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "integer") {
+            if let Some(integer) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                integer.insert("enum".into(), json!(values));
+            }
+        }
+    }
+
+    for (schema, property) in NON_BLANK_ITEM_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "array") {
+            if let Some(items) = spec
+                .pointer_mut(&format!("{pointer}/items"))
+                .and_then(Value::as_object_mut)
+            {
+                items.insert("minLength".into(), Value::from(1));
+                items.insert("pattern".into(), Value::String(NON_WS.to_string()));
+            }
+        }
+    }
+
+    for (schema, property, min_items) in MIN_ITEM_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "array") {
+            if let Some(array) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                array.insert("minItems".into(), Value::from(min_items));
+            }
+        }
+    }
+
+    for (schema, property) in NON_ZERO_INTEGER_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "integer") {
+            if let Some(integer) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                integer.insert("not".into(), json!({ "const": 0 }));
+            }
+        }
+    }
+}
+
 /// True when the operation declares a request body.
 fn has_request_body(operation: &serde_json::Map<String, serde_json::Value>) -> bool {
     operation
@@ -3422,6 +3578,7 @@ fn build_openapi_json() -> serde_json::Value {
     document_media_type_rejection(&mut value);
     normalize_url_parameters(&mut value);
     normalize_nullable_schemas(&mut value);
+    refine_request_fields(&mut value);
     document_validation_responses(&mut value);
     strip_build_history(&mut value);
     value
@@ -4082,5 +4239,340 @@ mod build_history_tests {
     fn clean_text_is_untouched() {
         let text = "A ticket as a client sees it. Status labels are added.";
         assert_eq!(scrub_build_history(text), text);
+    }
+}
+
+/// Contract tests for the request bodies the widened sweep generates.
+///
+/// Each assertion is a handler rule the document used to leave out: an
+/// empty trimmed string the handler answers 422, a list bound, an enum, or
+/// a free-form object the handler refuses when empty. The rule lives in the
+/// handler; these tests keep the document from drifting away from it.
+#[cfg(test)]
+mod write_body_schema_tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn component(name: &str) -> Value {
+        openapi_json()
+            .pointer(&format!("/components/schemas/{name}"))
+            .unwrap_or_else(|| panic!("schema {name} is published"))
+            .clone()
+    }
+
+    /// A property may sit directly on the schema, in a flattened sibling
+    /// (`allOf`), or in a nullable branch (`oneOf`).
+    fn find_property<'a>(schema: &'a Value, name: &str) -> Option<&'a Value> {
+        if let Some(property) = schema.pointer(&format!("/properties/{name}")) {
+            return Some(property);
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if let Some(property) = find_property(branch, name) {
+                        return Some(property);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The string branch of a possibly nullable property.
+    fn string_branch(property: &Value) -> &Value {
+        if property.get("type").and_then(Value::as_str) == Some("string") {
+            return property;
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(branches) = property.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if branch.get("type").and_then(Value::as_str) == Some("string") {
+                        return branch;
+                    }
+                }
+            }
+        }
+        property
+    }
+
+    #[test]
+    fn trimmed_strings_publish_the_trim_rule() {
+        let cases: [(&str, &str, Option<u64>); 21] = [
+            ("CancelDeadWorkRequest", "reason", Some(500)),
+            ("ReleaseQuarantineRequest", "reason", Some(500)),
+            ("AutomationDraftSummaryRequest", "surface_key", None),
+            ("AutomationDraftSummaryRequest", "trigger_event", None),
+            ("BoardGroupCreateRequest", "name", None),
+            ("BoardGroupUpdateRequest", "name", None),
+            ("CreateCatalogItemRequest", "name", Some(200)),
+            ("CreateCatalogItemRequest", "unit", None),
+            ("CreateClientRequest", "name", None),
+            ("OrgReconcileRequest", "source_system", None),
+            ("OrgReconcileRequest", "vendor_org_id", None),
+            ("CreateDirectoryGroupRequest", "name", Some(64)),
+            ("CreateLayoutRequest", "name", None),
+            ("UpdateLayoutRequest", "name", None),
+            ("CreateCategoryRequest", "name", Some(300)),
+            ("UpdateCategoryRequest", "name", Some(300)),
+            ("CreateArticleRequest", "title", Some(300)),
+            ("UpdateArticleRequest", "title", Some(300)),
+            ("CreateLabelTemplateRequest", "name", Some(80)),
+            ("CreateImportTemplateRequest", "name", Some(120)),
+            ("CreateImportTemplateRequest", "source_system", Some(120)),
+        ];
+
+        for (schema, field, max_length) in cases {
+            let schema = component(schema);
+            let property = find_property(&schema, field)
+                .unwrap_or_else(|| panic!("{schema:?} publishes {field}"));
+            let property = string_branch(property);
+            assert_eq!(
+                property.get("minLength").and_then(Value::as_u64),
+                Some(1),
+                "{field} may not be empty"
+            );
+            let pattern = property
+                .get("pattern")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("{field} publishes the trim pattern"));
+            assert!(
+                pattern.contains("u0085"),
+                "{field} spells Rust's White_Space set, not \\S"
+            );
+            if let Some(max_length) = max_length {
+                assert_eq!(
+                    property.get("maxLength").and_then(Value::as_u64),
+                    Some(max_length),
+                    "{field} publishes its upper bound"
+                );
+            }
+        }
+
+        // The idempotency key is not trimmed: the handler refuses only the
+        // empty string, so whitespace is a legal key and no trim pattern is
+        // published for it.
+        let params = component("MutationParams");
+        let key =
+            string_branch(find_property(&params, "idempotency_key").expect("idempotency_key"));
+        assert_eq!(key.get("minLength").and_then(Value::as_u64), Some(1));
+        assert_eq!(key.get("maxLength").and_then(Value::as_u64), Some(200));
+        assert!(
+            key.get("pattern").is_none(),
+            "a whitespace-only idempotency key is accepted"
+        );
+    }
+
+    #[test]
+    fn list_fields_publish_the_handler_bound() {
+        let entries = component("PricingFeedBatchRequest");
+        let entries = find_property(&entries, "entries").expect("entries is published");
+        assert_eq!(entries.get("minItems").and_then(Value::as_u64), Some(1));
+        assert_eq!(entries.get("maxItems").and_then(Value::as_u64), Some(5000));
+
+        let read = component("MarkReadBulkRequest");
+        let ids = find_property(&read, "ids").expect("ids is published");
+        assert_eq!(ids.get("minItems").and_then(Value::as_u64), Some(1));
+        assert_eq!(ids.get("maxItems").and_then(Value::as_u64), Some(500));
+
+        let label = component("CreateLabelTemplateRequest");
+        let fields = find_property(&label, "fields").expect("fields is published");
+        assert_eq!(fields.get("maxItems").and_then(Value::as_u64), Some(6));
+
+        let provider = component("CreateProviderRequest");
+        let hosts = find_property(&provider, "host_patterns").expect("host_patterns is published");
+        assert_eq!(hosts.get("minItems").and_then(Value::as_u64), Some(1));
+
+        let batch = component("EntityBatchRequest");
+        let ids = find_property(&batch, "ids").expect("ids is published");
+        assert_eq!(ids.get("minItems").and_then(Value::as_u64), Some(1));
+    }
+
+    #[test]
+    fn enum_shaped_strings_publish_the_values_the_handler_accepts() {
+        let label = component("CreateLabelTemplateRequest");
+        let purpose = string_branch(find_property(&label, "purpose").expect("purpose"));
+        let purpose = purpose.get("pattern").and_then(Value::as_str).unwrap();
+        for value in [
+            "stock_item",
+            "stock_location",
+            "serialized_unit",
+            "device_asset",
+            "tool_kit",
+        ] {
+            assert!(purpose.contains(value), "purpose names {value}");
+        }
+        let size = string_branch(find_property(&label, "size_preset").expect("size_preset"));
+        let size = size.get("pattern").and_then(Value::as_str).unwrap();
+        assert!(size.contains("custom") && size.contains("zebra_2x1"));
+
+        let preview = component("PreviewLabelRequest");
+        let purpose = string_branch(find_property(&preview, "purpose").expect("purpose"));
+        let purpose = purpose.get("pattern").and_then(Value::as_str).unwrap();
+        assert!(purpose.contains("device_asset") && purpose.contains("tool_kit"));
+
+        let batch = component("EntityBatchRequest");
+        let action = string_branch(find_property(&batch, "action").expect("action"));
+        let action = action.get("pattern").and_then(Value::as_str).unwrap();
+        assert!(action.contains("[Aa][Cc][Cc][Ee][Pp][Tt]"));
+        assert!(action.contains("[Rr][Ee][Jj][Ee][Cc][Tt]"));
+        assert!(action.contains("[Dd][Ee][Ff][Ee][Rr]"));
+
+        let rate = component("RecordRateRequest");
+        let base = string_branch(find_property(&rate, "base_currency").expect("base_currency"));
+        assert_eq!(
+            base.get("pattern").and_then(Value::as_str),
+            Some("^[A-Za-z]{3}$")
+        );
+        let date = string_branch(find_property(&rate, "as_of_date").expect("as_of_date"));
+        assert_eq!(
+            date.get("format").and_then(Value::as_str),
+            Some("date"),
+            "as_of_date is a date, not an unconstrained string"
+        );
+        let decimal = string_branch(find_property(&rate, "rate").expect("rate"));
+        let decimal = decimal.get("pattern").and_then(Value::as_str).unwrap();
+        assert!(decimal.contains("[1-9]"), "the rate is strictly positive");
+
+        let embed = component("ResolveEmbedRequest");
+        let url = string_branch(find_property(&embed, "url").expect("url"));
+        assert!(url
+            .get("pattern")
+            .and_then(Value::as_str)
+            .is_some_and(|pattern| pattern.starts_with("^https://")));
+
+        let provider = component("CreateProviderRequest");
+        let endpoint =
+            string_branch(find_property(&provider, "oembed_endpoint").expect("oembed_endpoint"));
+        assert!(
+            endpoint
+                .get("pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("url") && pattern.starts_with("^https://")),
+            "oembed_endpoint pattern was {endpoint}"
+        );
+    }
+
+    #[test]
+    fn free_form_objects_publish_their_non_empty_rule() {
+        for (schema, field) in NON_EMPTY_OBJECT_FIELDS {
+            let schema = component(schema);
+            let property = find_property(&schema, field)
+                .unwrap_or_else(|| panic!("{schema:?} publishes {field}"));
+            let property = if let Some(branch) = property
+                .get("oneOf")
+                .and_then(Value::as_array)
+                .and_then(|branches| {
+                    branches
+                        .iter()
+                        .find(|branch| branch.get("type").and_then(Value::as_str) == Some("object"))
+                }) {
+                branch
+            } else {
+                property
+            };
+            assert_eq!(
+                property.get("minProperties").and_then(Value::as_u64),
+                Some(1),
+                "{field} may not be an empty object"
+            );
+        }
+    }
+
+    /// The branch of a (possibly nullable) property carrying `schema_type`.
+    fn branch_of<'a>(property: &'a Value, schema_type: &str) -> &'a Value {
+        let is_type = property.get("type").is_some_and(|kind| match kind {
+            Value::String(kind) => kind == schema_type,
+            Value::Array(kinds) => kinds.iter().any(|kind| kind.as_str() == Some(schema_type)),
+            _ => false,
+        });
+        if is_type {
+            return property;
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(branches) = property.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if branch.get("type").and_then(Value::as_str) == Some(schema_type) {
+                        return branch;
+                    }
+                }
+            }
+        }
+        property
+    }
+
+    #[test]
+    fn refined_request_fields_publish_the_handler_rules() {
+        let template = component("CreateImportTemplateRequest");
+        let mapping = find_property(&template, "mapping").expect("mapping is published");
+        let mapping = branch_of(mapping, "object");
+        assert_eq!(
+            mapping.get("minProperties").and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            mapping
+                .pointer("/additionalProperties/type")
+                .and_then(Value::as_str),
+            Some("string"),
+            "a mapping value is a canonical column name"
+        );
+        assert_eq!(
+            mapping
+                .pointer("/propertyNames/minLength")
+                .and_then(Value::as_u64),
+            Some(1),
+            "a mapping source may not be blank"
+        );
+
+        for schema in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
+            let schema = component(schema);
+            let dpi = find_property(&schema, "dpi").expect("dpi is published");
+            let dpi = branch_of(dpi, "integer");
+            assert_eq!(
+                dpi.get("enum"),
+                Some(&serde_json::json!([203, 300, 600])),
+                "dpi accepts only the three print resolutions"
+            );
+        }
+
+        let provider = component("CreateProviderRequest");
+        let hosts = find_property(&provider, "host_patterns").expect("host_patterns is published");
+        let hosts = branch_of(hosts, "array");
+        assert_eq!(
+            hosts.pointer("/items/minLength").and_then(Value::as_u64),
+            Some(1),
+            "a host pattern may not be blank"
+        );
+
+        let spec = component("ReportSpec");
+        let measures = find_property(&spec, "measures").expect("measures is published");
+        assert_eq!(
+            measures.get("minItems").and_then(Value::as_u64),
+            Some(1),
+            "a report needs at least one measure"
+        );
+
+        let adjust = component("AdjustRequest");
+        let delta = find_property(&adjust, "qty_milli").expect("qty_milli is published");
+        assert_eq!(
+            delta.get("not"),
+            Some(&serde_json::json!({ "const": 0 })),
+            "an adjustment of zero is refused"
+        );
+    }
+
+    #[test]
+    fn dry_run_rows_are_an_array_of_objects() {
+        let rows = component("RowsPayload");
+        let property = string_branch(find_property(&rows, "json_rows").expect("json_rows"));
+        assert_eq!(
+            property.get("type").and_then(Value::as_str),
+            Some("array"),
+            "json_rows is an array of row objects, not a bare object"
+        );
+        assert_eq!(
+            property.pointer("/items/type").and_then(Value::as_str),
+            Some("object")
+        );
     }
 }

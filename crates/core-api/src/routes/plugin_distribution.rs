@@ -251,6 +251,8 @@ pub(crate) async fn audit_manifest_refusal(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct StageFromRegistryRequest {
+    /// The marketplace registry entry: an absolute https URL.
+    #[schema(format = "uri", pattern = "^https://[^\\s]+$")]
     pub url: String,
     /// Optional direct artifact URL (marketplace CDN / release asset).
     /// When present the server RE-FETCHES the bytes and verifies their
@@ -263,11 +265,22 @@ pub struct StageFromRegistryRequest {
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct StageFromGithubRequest {
+    /// One GitHub owner component: letters, digits, `-`, `_`, `.`; not a
+    /// leading dot; 1..=128 characters.
+    #[schema(pattern = "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$")]
     pub owner: String,
+    /// One GitHub repo component, same grammar as `owner`.
+    #[schema(pattern = "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$")]
     pub repo: String,
-    /// Pinned git tag — HEAD is refused, never accepted.
+    /// Pinned git tag — HEAD, main, master and latest are refused, never
+    /// accepted. Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub tag: String,
     /// Pinned 40-hex commit the tag resolves to.
+    #[schema(pattern = "^[0-9A-Fa-f]{40}$")]
     pub commit: String,
     /// Optional release-asset URL for B2 cross-digest verification of
     /// the actual artifact bytes (same posture as the registry source).
@@ -281,7 +294,10 @@ pub struct StageSkillRequest {
     /// re-fetched server-side instead).
     pub manifest: Option<serde_json::Value>,
     /// `skill_community` | `manual_upload`.
+    #[schema(pattern = "^(skill_community|manual_upload)$")]
     pub source_kind: String,
+    /// An absolute https URL.
+    #[schema(format = "uri", pattern = "^https://[^\\s]+$")]
     pub source_url: String,
     /// The pinned reference (a version tag / commit for community pulls).
     pub fetched_ref: Option<String>,
@@ -2857,7 +2873,18 @@ fn normalize_publisher(publisher: &str) -> ApiResult<String> {
 pub struct VerifyPublisherRequest {
     /// GitHub `owner/repo` URL or bare path, `registry://slug`, or
     /// a host (zips) — normalized server-side to the publisher identity.
+    /// Trimmed; may not be blank.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub publisher: String,
+    /// Trimmed; 1..=200 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 200,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub display_name: String,
     #[schema(value_type = Option<String>)]
     pub note: Option<String>,

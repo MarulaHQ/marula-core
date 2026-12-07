@@ -156,6 +156,12 @@ fn slug_conflict(e: core_db::DbError, what: &str) -> ApiError {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateCategoryRequest {
+    /// Trimmed; 1..=300 characters. The length applies to the trim.
+    #[schema(
+        min_length = 1,
+        max_length = 300,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     /// Stable per-org handle; derived from the name when omitted.
     #[serde(default)]
@@ -175,7 +181,13 @@ pub struct CreateCategoryRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateCategoryRequest {
+    /// Trimmed; 1..=300 characters when present.
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        max_length = 300,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
@@ -425,6 +437,12 @@ pub async fn delete_category(
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateArticleRequest {
+    /// Trimmed; 1..=300 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 300,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub title: String,
     /// Stable per-org handle; derived from the title when omitted.
     #[serde(default)]
@@ -452,7 +470,13 @@ pub struct CreateArticleRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateArticleRequest {
+    /// Trimmed; 1..=300 characters when present.
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        max_length = 300,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub title: Option<String>,
     #[serde(default)]
     pub body: Option<String>,

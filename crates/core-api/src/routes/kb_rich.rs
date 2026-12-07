@@ -86,15 +86,24 @@ pub struct ProviderMutationResponse {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateProviderRequest {
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     /// Stable per-org handle; derived from the name when omitted.
     #[serde(default)]
     pub slug: Option<String>,
-    /// Exact hosts this provider accepts (e.g. `["loom.com"]`).
+    /// Exact hosts this provider accepts (e.g. `["loom.com"]`). At least
+    /// one non-blank host.
+    #[schema(min_items = 1)]
     pub host_patterns: Vec<String>,
-    /// Regex over the full resource URL (Rust regex syntax).
+    /// Regex over the full resource URL (Rust regex syntax), one line.
+    #[schema(pattern = "^[^\\n\\r]*$")]
     pub url_regex: String,
     /// oEmbed endpoint template; exactly one `{url}` placeholder, https.
+    #[schema(pattern = "^https://[^\\s{}]*\\{url\\}[^\\s{}]*$")]
     pub oembed_endpoint: String,
     #[serde(default)]
     pub enabled: bool,
@@ -420,7 +429,9 @@ pub struct EmbedResolution {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ResolveEmbedRequest {
-    /// The embed URL to validate against the allowlist.
+    /// The embed URL to validate against the allowlist: an absolute https
+    /// URL the registry must also know.
+    #[schema(format = "uri", pattern = "^https://[^\\s]+$")]
     pub url: String,
     /// Fetch the provider's oEmbed HTML now (server-side, https, 10s
     /// budget). Default false: registry-only resolution.

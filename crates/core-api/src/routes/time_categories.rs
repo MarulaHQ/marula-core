@@ -210,7 +210,16 @@ pub struct TimeCategoryListResponse {
 pub struct TimeCategoryCreateRequest {
     #[serde(flatten)]
     pub instant: instant::MutationParams,
+    /// Trimmed, folded to lowercase; 1..=48 characters, lowercase
+    /// snake_case starting with a letter.
+    #[schema(pattern = "^[A-Za-z][A-Za-z0-9_]{0,47}$")]
     pub slug: String,
+    /// Trimmed; 1..=80 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 80,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub label: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -563,7 +572,8 @@ pub async fn delete_category(
 /// ordered id list (settings drag-order).
 #[utoipa::path(operation_id = "time_categories_reorder", post, path = "/api/time-categories/reorder", tag = "time", security(("bearer" = [])),
     request_body = ReorderCategoriesRequest,
-    responses((status = 200, body = TimeCategoryListResponse)))]
+    responses((status = 200, body = TimeCategoryListResponse),
+              (status = 409, description = "idempotency key reused with a different request")))]
 pub async fn reorder_categories(
     State(state): State<AppState>,
     extensions: Extensions,
