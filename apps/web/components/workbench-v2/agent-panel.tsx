@@ -393,7 +393,7 @@ export function WbAgentPanel({ ticket, comments, namesByUser, open, onClose, tak
               <div className="flex flex-wrap items-center gap-2">
                 {articles !== null && articles[0] !== undefined ? (
                   <Link
-                    href={`/kb/${articles[0].id}`}
+                    href={`/kb/articles/${articles[0].id}`}
                     className="m-assistant-link"
                     data-testid="wb-agent-evidence"
                   >
@@ -472,7 +472,7 @@ export function WbAgentPanel({ ticket, comments, namesByUser, open, onClose, tak
           <p className="py-1 text-[11px]" style={{ color: "var(--m-text-muted)" }}>Searching the knowledge base…</p>
         ) : articles.length > 0 ? (
           articles.map((a) => (
-            <Link key={a.id} href={`/kb/${a.id}`} className="m-wb-linkrow flex items-start gap-2 py-1.5">
+            <Link key={a.id} href={`/kb/articles/${a.id}`} className="m-wb-linkrow flex items-start gap-2 py-1.5">
               <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md border" style={{ borderColor: "var(--m-border)", background: "var(--m-surface)", color: "var(--m-text-muted)" }}>
                 <svg aria-hidden width="11" height="11" viewBox="0 0 18 18" fill="none">
                   <path d="M3 4.5c2-1 4-1 6 0v9c-2-1-4-1-6 0v-9Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />

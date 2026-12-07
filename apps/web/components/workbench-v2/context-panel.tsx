@@ -341,7 +341,7 @@ export function WbContextPanel({ clientId, contactId, ticketId, ticketNumber, ti
           <SectionHead label="Documentation" />
           {articles !== null && articles.length > 0 ? (
             articles.map((a) => (
-              <Link key={a.id} href={`/kb/${a.id}`} className="m-wb-linkrow flex items-center gap-1.5 py-1 text-[12px]">
+              <Link key={a.id} href={`/kb/articles/${a.id}`} className="m-wb-linkrow flex items-center gap-1.5 py-1 text-[12px]">
                 <Icon name="book" size={12} className="shrink-0" />
                 <span className="truncate">{a.title}</span>
               </Link>

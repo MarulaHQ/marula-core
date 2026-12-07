@@ -36,6 +36,7 @@
     { "id": "inventory-workbench", "path": "/inventory/workbench", "area": "devices", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "kb", "path": "/kb", "area": "knowledge", "auth": "staff", "dynamic": false, "critical": true },
     { "id": "kb-articles", "path": "/kb/articles", "area": "knowledge", "auth": "staff", "dynamic": false, "critical": false },
+    { "id": "kb-articles-id", "path": "/kb/articles/[id]", "area": "knowledge", "auth": "staff", "dynamic": true, "critical": false },
     { "id": "kb-clients-id", "path": "/kb/clients/[id]", "area": "knowledge", "auth": "staff", "dynamic": true, "critical": false },
     { "id": "kb-domains", "path": "/kb/domains", "area": "knowledge", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "kb-expirations", "path": "/kb/expirations", "area": "knowledge", "auth": "staff", "dynamic": false, "critical": false },
