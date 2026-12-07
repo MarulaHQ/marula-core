@@ -13,11 +13,16 @@
 // loads the file, while ids only exist once the stack answers. Titles therefore
 // come from the inventory, and the plan is built once per worker before the
 // first test body runs.
+//
+// Seeded rows are inputs, not assertions. The demo stack reseeds before every
+// run (e2e/README.md), so a missing collection is a seed regression, and this
+// plan reports it by name and fails only the surface that needed it. It creates
+// a record only where the seed genuinely has none.
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { apiLogin, authedFetch, type TokenPair } from "../helpers/api";
 import { SURFACES, type Surface } from "./surface-inventory";
-import { portalApiLogin } from "./portal-session";
+import { portalApiLogin, type PortalTokens } from "./portal-session";
 
 /** A surface the sweep does not open, and who owns closing the gap. */
 export interface SweepSkip {
@@ -126,10 +131,22 @@ function firstId(rows: Row[] | undefined, what: string): string {
  * that is missing one fixture should say which one, not fail on the first.
  */
 export async function buildSweepPlan(): Promise<SweepPlan> {
-  const staff: TokenPair = await apiLogin();
-  const get = authedFetch(staff.access_token);
-  const portal = await portalApiLogin();
-  const portalGet = authedFetch(portal.access_token);
+  // Sessions are lazy thunks: a failed portal login must not stop public and
+  // staff surfaces from resolving, and a failed staff login must not take the
+  // portal surfaces with it. The rejection is cached, so one failure is one
+  // login attempt, reported against every surface that needed it.
+  let staffToken: Promise<TokenPair> | null = null;
+  let portalToken: Promise<PortalTokens> | null = null;
+  const staff = () => (staffToken ??= apiLogin());
+  const portal = () => (portalToken ??= portalApiLogin());
+  const get = async <T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> => {
+    const call = authedFetch((await staff()).access_token);
+    return call<T>(path, init);
+  };
+  const portalGet = async <T>(path: string): Promise<T> => {
+    const call = authedFetch((await portal()).access_token);
+    return call<T>(path);
+  };
 
   // Shared records are fetched once per worker, even when several surfaces
   // read the same one (a project has a plan, a timeline and a task page).
