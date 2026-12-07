@@ -126,6 +126,17 @@ test.describe("@interactions dead-control sweep", () => {
   }
 });
 
+test("@interactions gate: the gate cannot run disarmed", () => {
+  // A scheduled job that sets the gate but loses one of the two switches would
+  // skip every sweep test and exit green, which is the failure mode the gate
+  // exists to prevent. Report-only runs (no gate) are unaffected.
+  test.skip(!GATE, "report-only run: nothing to arm");
+  expect(
+    ENABLED && OWN_STACK,
+    "QUALITY_INTERACTIONS_GATE=1 needs QUALITY_INTERACTIONS=1 and QUALITY_MUTATING_STACK=1",
+  ).toBe(true);
+});
+
 test("@interactions accounting: the target set is non-empty and static", () => {
   test.skip(!ENABLED, "set QUALITY_INTERACTIONS=1");
   expect(TARGETS.length).toBeGreaterThan(10);

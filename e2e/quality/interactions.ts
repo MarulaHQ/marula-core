@@ -171,7 +171,10 @@ interface Signature {
 }
 
 async function signature(page: Page, controlIndex?: number): Promise<Signature> {
-  return (await page.evaluate(() => ({
+  // `page.evaluate` serialises the callback and runs it in the page: a Node
+  // variable in its body is not there when it runs. The index therefore
+  // travels as the argument, and -1 means "no control" (hash the body).
+  return (await page.evaluate((index) => ({
     // The fragment is part of the URL an anchor can change on its own.
     url: location.pathname + location.search + location.hash,
     nodes: document.querySelectorAll("*").length,
@@ -205,15 +208,15 @@ async function signature(page: Page, controlIndex?: number): Promise<Signature> 
       // would treat a live SLA timer as the effect of every click and hide the
       // dead controls this sweep exists to find.
       const marked =
-        controlIndex === undefined
+        index < 0
           ? null
-          : document.querySelector(`[data-quality-control="${controlIndex}"]`);
+          : document.querySelector(`[data-quality-control="${index}"]`);
       const text = (marked?.parentElement ?? document.body)?.textContent ?? "";
       let hash = 0;
       for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) | 0;
       return hash;
     })(),
-  }))) as Signature;
+  }), controlIndex ?? -1)) as Signature;
 }
 
 /** Click each control once and classify the effect. Leaves the page wherever
