@@ -11,7 +11,7 @@ Docker daemon or a signature database.
 | `installer-lint.yml` | pull request and push to `main` touching `installer/`, `apps/installer/`, `crates/`, `plugins/`, `.cargo/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`, manual dispatch | `installer` | enabled — `ci.yml` excludes the Tauri member because its GTK/WebKit header install is network-bound (42s once, then 589s, 809s, 1135s) for exactly one test. This file is where that clippy and that test still run. It is not a required status check, which is what makes a path-filtered trigger safe: a skipped required check never reports and blocks the pull request forever. The cost is stated rather than hidden: the install still runs on any change in the crate's dependency graph (which is most Rust changes), so the gain is one install per push instead of two, in a job that does not gate the merge and does not sit on the critical path |
 | `nightly.yml.disabled` | schedule 05:30 UTC, manual dispatch | `perf-smoke`, `perf-load-budget`, `perf-scale-100k`, `domain-coverage`, `clamd-live` | parked — the heavy scheduled set, by user direction 2026-10-21: minutes, not doubt |
 | `e2e.yml` | schedule 05:30 UTC, pull request labelled `run-e2e`, manual dispatch | `e2e` | **enabled 2026-11-15** — the Playwright suite owns its triggers. It ran only on the night schedule while it lived in `nightly.yml`, which meant a flow regression waited a day and a reviewer had no way to ask for the suite on the pull request in front of them. The label is the gate: an unlabelled pull request pays nothing |
-| `contract.yml` | schedule 04:15 UTC (read-only sweep), schedule 06:00 UTC on the 1st (mutation trend), pull request touching money or policy (mutation), pull request labelled `run-contract` or `run-mutants`, manual dispatch | `schemathesis`, `mutants`, `mutants-scope` | **enabled 2026-12-05** — Schemathesis holds the served OpenAPI document to the HTTP contract, and mutation testing asks whether any test notices a one-expression change. The sweep needs a booted disposable stack; the mutation job needs only a database and rebuilds the mutated package per mutant. So they run nightly, monthly, on a label or on a path-scoped diff. Neither is a merge gate: the sweep is expected to reach zero findings and stay there, and survivors are published as a trend |
+| `contract.yml` | schedule 04:15 UTC (read-only sweep), schedule 06:00 UTC nightly (one mutation shard; a full sweep takes 12 nights), pull request touching money or policy (mutation), pull request labelled `run-contract` or `run-mutants`, manual dispatch | `schemathesis`, `mutants`, `mutants-scope` | **enabled 2026-12-05** — Schemathesis holds the served OpenAPI document to the HTTP contract, and mutation testing asks whether any test notices a one-expression change. The sweep needs a booted disposable stack; the mutation job needs only a database and rebuilds the mutated package per mutant. So the sweep runs nightly, the mutation trend runs one shard nightly, and either can be asked for on a label or a path-scoped diff. Neither is a merge gate: the sweep is expected to reach zero findings and stay there, and survivors are published as a trend |
 | `native.yml` | pull request touching `native/`, `packages/ui-native/`, `packages/sdk/`, the lockfile or workspace manifests; schedule 05:45 UTC; manual dispatch | `native-checks`, `maestro-ios` | **enabled 2026-12-04** — `native-checks` (typecheck, lint, unit, Expo web export, ubuntu minutes) is back on the pull-request path, path-filtered and not a required check, so a skipped run cannot block a merge. `maestro-ios` keeps its `if: github.event_name != 'pull_request'` guard: the macOS simulator lane runs nightly and at lane close only |
 | `changesets.yml` | push to `main` | `version` | enabled |
 | `release-installer.yml` | `v*.*.*` tag, pull request touching the installer, manual dispatch | `version`, `scripts`, `build` (one leg per platform), `offline` (Linux legs), `publish` | enabled — builds, signs and checksums the release artifacts onto the run; attaching them to a release page is the maintainer's step |
@@ -115,11 +115,18 @@ executable another job is about to run, and the suites that reset the schema
 either race records another mutant's verdict. It boots `gate-db.sh`, not the
 demo stack: the tests create their own organization and run the migrations, so a
 migrated Postgres and Valkey are enough, and the release build of core-api and
-the worker is not paid for. Survivors do not fail the job. The monthly schedule
+the worker is not paid for. Survivors do not fail the job. The nightly schedule
 runs the same tool over the money, scheduling, and billing crates without a
-diff, and appends one line per run to a trend file. A manual dispatch with
-`mutants_full` runs that same scope on demand, which is how the database-only
-path gets exercised without waiting for a money or policy pull request.
+diff, one shard per night: the scope is about 604 mutants at roughly 129 seconds
+each, and a shard of about 50 fits the 240-minute job clock with room for the
+cold baseline build. The shard is picked from the UTC day number, so a full
+sweep takes 12 nights; `mutants_shard` on a manual dispatch re-runs one slice out
+of cycle. Each run appends one line to a trend file, marked `complete` or
+`partial`: a run stopped by its clock still publishes the outcomes it had
+already written, and a signal before the baseline writes no row because there is
+no result to report. A manual dispatch with `mutants_full` runs that same scope
+on demand, which is how the database-only path gets exercised without waiting
+for a money or policy pull request.
 
 `run-mutants` forces the pass on a pull request outside those paths.
 `skip-mutants` is the explicit exception inside them, for a diff that is only

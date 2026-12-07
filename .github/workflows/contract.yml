@@ -13,11 +13,14 @@ name: Contract
 # Triggers, one job each:
 #   - schedule 04:15 UTC — read-only Schemathesis against both tenants. A
 #     finding waits at most a day and never blocks a change.
-#   - schedule 06:00 UTC on the 1st — the monthly full mutation trend on
-#     core-domain and core-billing (money, scheduling, billing rules).
+#   - schedule 06:00 UTC nightly — one shard of the mutation trend on
+#     core-domain and core-billing (money, scheduling, billing rules). The
+#     scope is ~604 mutants at ~129 s each, so one run takes a slice of ~50 and
+#     a full sweep takes 12 nights.
 #   - workflow_dispatch — ask for either by hand; `widen` also runs the
-#     write/stateful Schemathesis stages, and `mutants_full` runs the monthly
-#     mutation scope instead of the diff (a dispatch on `main` has no diff).
+#     write/stateful Schemathesis stages, `mutants_full` runs the trend scope
+#     instead of the diff (a dispatch on `main` has no diff), and
+#     `mutants_shard` overrides which k/N slice that run takes.
 #   - pull_request labelled `run-contract` — the read-only sweep plus the
 #     write/stateful stages, for a change under `crates/core-api/src/routes/`.
 #   - pull_request labelled `run-mutants` — the diff-scoped mutation pass.
@@ -32,7 +35,7 @@ name: Contract
 on:
   schedule:
     - cron: "15 4 * * *" # nightly read-only contract sweep
-    - cron: "0 6 1 * *" # monthly full mutation trend
+    - cron: "0 6 * * *" # nightly mutation shard; a full sweep takes 12 nights
   workflow_dispatch:
     inputs:
       widen:
@@ -44,9 +47,13 @@ on:
         type: boolean
         default: false
       mutants_full:
-        description: "Run the monthly mutation scope instead of the diff (a dispatch on main has no diff)"
+        description: "Run the mutation trend scope instead of the diff (a dispatch on main has no diff)"
         type: boolean
         default: false
+      mutants_shard:
+        description: "Trend shard as k/N (e.g. 3/12) when mutants_full is set; blank picks it from the UTC day number"
+        type: string
+        default: ""
   pull_request:
     # `labeled` keeps the manual overrides. `opened`/`synchronize`/`reopened`
     # let the cheap scope job below decide whether a changed diff touches money
@@ -60,8 +67,8 @@ jobs:
   schemathesis:
     name: Contract — Schemathesis against the served OpenAPI document
     # A `labeled` event fires for every label; only the one this job acts on
-    # may start it. The schedule branch is what keeps the nightly job on the
-    # nightly cron and not the monthly one.
+    # may start it. The schedule branch is what keeps this job on the
+    # Schemathesis cron and not the mutation one.
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && github.event.schedule == '15 4 * * *') ||
@@ -168,7 +175,7 @@ jobs:
           echo "base: $base"
           printf '%s\n' "$changed"
           if printf '%s\n' "$changed" \
-            | grep -Eq '^(crates/core-domain/src/(money|scheduling)\.rs|crates/core-billing/|crates/core-api/src/auth/)'; then
+            | grep -Eq '^(crates/core-domain/src/(money|scheduling)\.rs|crates/core-billing/src/|crates/core-api/src/auth/)'; then
             echo "run=true" >>"$GITHUB_OUTPUT"
           else
             echo "run=false" >>"$GITHUB_OUTPUT"
@@ -186,7 +193,7 @@ jobs:
       always() && (
         (github.event_name == 'workflow_dispatch' &&
           (inputs.mutants == true || inputs.mutants_full == true)) ||
-        (github.event_name == 'schedule' && github.event.schedule == '0 6 1 * *') ||
+        (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
         (github.event_name == 'pull_request' &&
           !contains(github.event.pull_request.labels.*.name, 'skip-mutants') &&
           (github.event.label.name == 'run-mutants' ||
@@ -196,9 +203,10 @@ jobs:
       group: contract-mutants-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    # A cold workspace build is the expensive half of the first mutant; the
-    # monthly full run is the long one. Three cycles of the diff mode fit here
-    # comfortably; the monthly run is allowed the whole clock.
+    # A cold workspace build is the expensive half of the first mutant. The
+    # nightly trend takes one shard of ~50 mutants (~110 min at 129 s each), so
+    # the cold baseline and the shard fit with headroom; the diff mode is
+    # shorter still.
     timeout-minutes: 240
     env:
       MARULA_EMBEDDING_TIER: minimal
@@ -211,7 +219,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # `--in-diff` computes the pull request's diff against its base, and
-          # the monthly run names origin/main; both need history.
+          # the trend run names origin/main; both need history.
           fetch-depth: 0
       - name: Reclaim runner disk
         run: |
@@ -265,6 +273,13 @@ jobs:
       - name: Boot the gate database (no API and no worker)
         run: ./scripts/gate-db.sh up
       - name: Mutation pass
+        # Stop the step before the job clock, counting setup time: a cold run
+        # can spend ~25 minutes before the mutation script starts, so 210
+        # still lands inside the 240-minute job and leaves the job alive to
+        # run the `always()` summary and artifact upload.
+        timeout-minutes: 210
+        env:
+          MUTANTS_SHARD_INPUT: ${{ inputs.mutants_shard }}
         run: |
           set -a
           . .kilo/gate-db.env
@@ -274,18 +289,29 @@ jobs:
           # database nothing polls; this run has no worker, so both names are
           # this one URL.
           export MARULA_TEST_DATABASE_URL="${MARULA_TEST_DATABASE_URL:-$DATABASE_URL}"
+          # `exec` matters: the runner signals the step's top-level process. If
+          # this shell kept waiting on the script as a child, bash would hold
+          # the signal and the script's trap would never write the partial row.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            ./scripts/mutants-diff.sh "origin/${{ github.base_ref }}"
+            exec ./scripts/mutants-diff.sh "origin/${{ github.base_ref }}"
           elif [ "${{ github.event_name }}" = "schedule" ]; then
-            # The monthly trend: the decision layer, not the route handlers.
-            ./scripts/mutants-diff.sh --full --package core-domain --package core-billing
+            # The nightly trend: the decision layer, not the route handlers.
+            # One shard per night, picked from the UTC day number; a full
+            # sweep takes 12 nights. Never split one run across concurrent
+            # jobs: the shared target dir and test database are the race that
+            # removed parallelism.
+            shard=$(./scripts/mutants-shard.sh)
+            echo "mutation shard $shard"
+            exec ./scripts/mutants-diff.sh --full --package core-domain --package core-billing --shard "$shard"
           elif [ "${{ inputs.mutants_full }}" = "true" ]; then
             # A dispatch on `main` has no diff to mutate, so this is the same
-            # scope the monthly trend runs. It is the on-demand way to put real
-            # mutants through the gate-database boot.
-            ./scripts/mutants-diff.sh --full --package core-domain --package core-billing
+            # scope the nightly trend runs. `mutants_shard` re-runs one slice
+            # out of cycle; blank lets the UTC day number choose.
+            shard=$(MARULA_MUTANTS_SHARD="$MUTANTS_SHARD_INPUT" ./scripts/mutants-shard.sh)
+            echo "mutation shard $shard"
+            exec ./scripts/mutants-diff.sh --full --package core-domain --package core-billing --shard "$shard"
           else
-            ./scripts/mutants-diff.sh
+            exec ./scripts/mutants-diff.sh
           fi
       - name: Publish the mutation trend
         if: always()
@@ -305,10 +331,11 @@ jobs:
           name: contract-mutants
           path: design/qa-q4-contract/mutants/
           if-no-files-found: ignore
-          # Monthly runs are 30 or 31 days apart, so a 30-day artifact expires
-          # before the next one exists. 120 days keeps three or four runs
-          # available for comparison, which is what makes the trend a trend.
-          retention-days: 120
+          # A full sweep is 12 nightly runs, so 30 days keeps more than two
+          # complete cycles available for comparison. Each run's artifact
+          # carries the trend row it wrote, including a partial row when the
+          # job was stopped by its clock.
+          retention-days: 30
       - name: Tear the gate database down
         if: always()
         run: |

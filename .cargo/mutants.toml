@@ -8,12 +8,15 @@
 # `core-domain`, billing rules in `core-billing`, and the permission gates in
 # `core-api/src/auth`. Route handlers are too broad to mutate on a clock and
 # are covered by the authorization matrix instead.
+#
+# The core-domain globs name two files, not the crate. `src/**/*.rs` selected
+# 5,000 mutants of every shape the crate carries; the scheduled run only asks
+# about the two modules the scope comment names (243 mutants). `core-billing`
+# and the auth tree keep the recursive glob: every file there is in scope.
 examine_globs = [
-  "crates/core-domain/src/*.rs",
-  "crates/core-domain/src/**/*.rs",
-  "crates/core-billing/src/*.rs",
+  "crates/core-domain/src/money.rs",
+  "crates/core-domain/src/scheduling.rs",
   "crates/core-billing/src/**/*.rs",
-  "crates/core-api/src/auth/*.rs",
   "crates/core-api/src/auth/**/*.rs",
 ]
 
