@@ -134,3 +134,51 @@ export function affordanceKey(
 ): string {
   return `${surface}|${control}|${permission}|${actor}`;
 }
+
+export interface AffordanceBaselineError {
+  key: string;
+  message: string;
+}
+
+/**
+ * A baseline entry only means something while the action it names exists in
+ * the map and the actor it names exists in the role list. Without this check a
+ * removed action or actor turns its entries into warnings, so the suite passes
+ * with stale entries and without that probe.
+ */
+export function validateAffordanceBaseline(
+  leaks: readonly AffordanceLeak[],
+  actions: readonly SurfaceAction[],
+  actors: readonly { id: string }[],
+): AffordanceBaselineError[] {
+  const errors: AffordanceBaselineError[] = [];
+  const actorIds = new Set(actors.map((actor) => actor.id));
+  const seen = new Set<string>();
+  for (const leak of leaks) {
+    const key = affordanceKey(leak.surface, leak.control, leak.permission, leak.actor);
+    if (seen.has(key)) {
+      errors.push({ key, message: "duplicate baseline entry; keep one" });
+      continue;
+    }
+    seen.add(key);
+    const action = actions.find(
+      (candidate) =>
+        candidate.surface === leak.surface &&
+        candidate.control === leak.control &&
+        candidate.permission === leak.permission,
+    );
+    if (action === undefined) {
+      errors.push({
+        key,
+        message: `no mapped action for ${leak.surface} ${leak.control} ${leak.permission}; restore the action or remove the entry`,
+      });
+    }
+    if (!actorIds.has(leak.actor)) {
+      errors.push({
+        key,
+        message: `no role actor ${leak.actor}; restore the actor or remove the entry`,
+      });
+    }
+  }
+  return errors;
+}

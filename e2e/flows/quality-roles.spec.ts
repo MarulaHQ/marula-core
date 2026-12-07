@@ -33,6 +33,7 @@ import {
   AFFORDANCE_BASELINE,
   SURFACE_ACTIONS,
   affordanceKey,
+  validateAffordanceBaseline,
   type ActionLocator,
 } from "../quality/actions";
 
@@ -534,6 +535,18 @@ test("affordance parity — mapped mutation controls match the enforced permissi
     }
   }
 
+  // A baseline entry must still name an action in the map and an actor in the
+  // role list. A removed action or actor would otherwise turn its entries into
+  // warnings and let the suite pass with no probe behind them.
+  for (const invalid of validateAffordanceBaseline(AFFORDANCE_BASELINE, SURFACE_ACTIONS, ROLE_ACTORS)) {
+    findings.push({
+      check: "role-affordance-baseline",
+      severity: "error",
+      selector: invalid.key,
+      message: invalid.message,
+    });
+  }
+
   for (const actor of ROLE_ACTORS) {
     const ctx = await browser.newContext({ baseURL: WEB_URL, viewport: { width: 1440, height: 900 } });
     try {
@@ -664,10 +677,11 @@ test("affordance parity — mapped mutation controls match the enforced permissi
   }
 
   for (const key of unused) {
-    // Split the key back so a typo in the control or permission still fails
-    // when that surface and actor rendered. A surface that never rendered
-    // cannot prove a leak was fixed, so it is recorded instead of failing on
-    // a slow or failed list load; the role matrix owns readiness.
+    // References were validated before navigation, so an unused entry is one
+    // of two things: the surface rendered and the leak did not reproduce, or
+    // the surface failed to load. A load failure is already an error from the
+    // loop above; record the entry as load-failure accounting, not as a stale
+    // reference.
     const [surface, , , actorId] = key.split("|");
     const rendered = evaluated.has(surfaceKey(surface, actorId));
     findings.push({
@@ -676,7 +690,7 @@ test("affordance parity — mapped mutation controls match the enforced permissi
       selector: key,
       message: rendered
         ? "baseline entry no longer matches a rendered leak (fixed, re-granted or renamed); remove it"
-        : "baseline entry was not evaluated: the surface or actor did not render on this run",
+        : "baseline entry not evaluated because the surface failed to load; the load failure is reported separately",
     });
   }
 
@@ -701,6 +715,23 @@ test("affordance inventory: every mapped surface is a static staff route", () =>
   for (const action of SURFACE_ACTIONS) {
     expect(paths.has(action.surface), `${action.surface} is not a static staff surface`).toBe(true);
   }
+});
+
+test("affordance baseline validation rejects a removed action or actor", () => {
+  // Reproduce the failure mode the guard exists for: drop one action and the
+  // five entries that name it, drop one actor and the entry that names it.
+  const withoutClients = SURFACE_ACTIONS.filter((action) => action.surface !== "/clients");
+  const removedAction = validateAffordanceBaseline(AFFORDANCE_BASELINE, withoutClients, ROLE_ACTORS);
+  expect(removedAction).toHaveLength(5);
+  expect(removedAction.every((error) => error.key.startsWith("/clients|"))).toBe(true);
+
+  const withoutTechnician = ROLE_ACTORS.filter((actor) => actor.id !== "technician");
+  const removedActor = validateAffordanceBaseline(AFFORDANCE_BASELINE, SURFACE_ACTIONS, withoutTechnician);
+  expect(removedActor).toHaveLength(1);
+  expect(removedActor[0].key.endsWith("|technician")).toBe(true);
+
+  // The committed baseline is valid against the committed map and role list.
+  expect(validateAffordanceBaseline(AFFORDANCE_BASELINE, SURFACE_ACTIONS, ROLE_ACTORS)).toEqual([]);
 });
 
 test("inventory accounting: every static staff route is covered", () => {
