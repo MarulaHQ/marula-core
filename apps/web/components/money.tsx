@@ -47,6 +47,7 @@ export interface MoneyStatPillProps {
    *  the audit. Named as a family so no hex is written here. */
   tone: "gold" | "bark" | "blush";
   pressed?: boolean;
+  /** Omit for a count: a pill with no handler renders as text, not a button. */
   onClick?: () => void;
   testId?: string;
 }
@@ -65,6 +66,22 @@ export function MoneyStatPill({
   onClick,
   testId,
 }: MoneyStatPillProps): React.JSX.Element {
+  const body = (
+    <>
+      <span className="m-money-stat-dot" style={{ background: STAT_DOT[tone] }} aria-hidden="true" />
+      {label} <span className="m-money-stat-n">{count}</span>
+    </>
+  );
+  // A pill with no handler is a count, not a control. Rendering it as a button
+  // gives a keyboard user a focus stop that does nothing, and the interaction
+  // sweep files it as a dead control — correctly.
+  if (!onClick) {
+    return (
+      <span className="m-money-stat m-money-stat--static" data-testid={testId}>
+        {body}
+      </span>
+    );
+  }
   return (
     <button
       type="button"
@@ -73,8 +90,7 @@ export function MoneyStatPill({
       onClick={onClick}
       data-testid={testId}
     >
-      <span className="m-money-stat-dot" style={{ background: STAT_DOT[tone] }} aria-hidden="true" />
-      {label} <span className="m-money-stat-n">{count}</span>
+      {body}
     </button>
   );
 }
