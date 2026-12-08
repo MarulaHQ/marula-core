@@ -14,6 +14,11 @@
 //! without writing an audit row. Only route-specific seams record refusals
 //! (workflow nodes, connector inbound, plugin manifests). The matrix therefore
 //! asserts no side effect, not an audit entry.
+//!
+//! A witness may name the actor that reads it and a body field to compare,
+//! so a write against a FOREIGN tenant's record proves that record unchanged.
+//! The portal rows use a second client inside the same org: both clients see
+//! the board, and only their own ticket rows are readable.
 #[path = "http_flows/common/mod.rs"]
 mod common;
 
@@ -45,10 +50,21 @@ struct Row {
     witness: Option<Witness>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Witness {
     method: String,
     path: String,
+    /// Actor key whose token reads the witness. Defaults to `owner`, the
+    /// tenant the row runs as. A foreign-write row reads its witness as the
+    /// OTHER tenant's owner, because that is the record an unguarded write
+    /// would corrupt.
+    #[serde(default)]
+    actor: Option<String>,
+    /// Compare this top-level body field instead of the collection length.
+    /// A refused PATCH changes a field without changing how many rows exist,
+    /// so the count witness cannot see it.
+    #[serde(default)]
+    field: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +73,12 @@ struct Tenant {
     board: Uuid,
     project: Uuid,
     ticket: Uuid,
+    /// Records reserved for the foreign-write probe: a row that the probe
+    /// might mutate on an unguarded build must not also carry another row's
+    /// expectation.
+    write_client: Uuid,
+    write_project: Uuid,
+    write_ticket: Uuid,
 }
 
 fn method_of(name: &str) -> Method {
@@ -191,12 +213,54 @@ async fn seed_tenant(app: &axum::Router, token: &str, label: &str) -> Tenant {
     let project = create_project(app, token, &format!("Matrix {label} project"), client).await;
     let board = first_board(app, token).await;
     let ticket = create_ticket(app, token, board, client, &format!("Matrix {label} ticket")).await;
+    let write_client = create_client(app, token, &format!("Matrix {label} write client")).await;
+    let write_project = create_project(
+        app,
+        token,
+        &format!("Matrix {label} write project"),
+        write_client,
+    )
+    .await;
+    let write_ticket = create_ticket(
+        app,
+        token,
+        board,
+        write_client,
+        &format!("Matrix {label} write ticket"),
+    )
+    .await;
     Tenant {
         client,
         board,
         project,
         ticket,
+        write_client,
+        write_project,
+        write_ticket,
     }
+}
+
+/// Expose one board to one client, so a portal read has something to find.
+/// Without this row the portal query refuses every ticket as unexposed, and a
+/// cross-client probe would pass for the wrong reason.
+async fn expose_board(app: &axum::Router, owner: &str, client: Uuid, board: Uuid) {
+    let response = send(
+        app,
+        Method::PUT,
+        &format!("/api/v1/clients/{client}/board-exposures"),
+        Some(owner),
+        Some(json!({
+            "board_id": board,
+            "exposed": true,
+            "visible_status_ids": [],
+        })),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        200,
+        "board exposure for client {client} must succeed"
+    );
 }
 
 async fn portal_token(app: &axum::Router, owner: &str, client: Uuid, email: &str) -> String {
@@ -268,10 +332,40 @@ fn collection_len(value: &Value) -> usize {
     0
 }
 
-async fn witness_count(app: &axum::Router, witness: &Witness, bearer: Option<&str>) -> usize {
-    let response = send(app, method_of(&witness.method), &witness.path, bearer, None).await;
-    assert_eq!(response.status(), 200, "witness read must succeed");
-    collection_len(&body_json(response).await)
+/// Read one dotted body field, or `Null` when any segment is missing.
+fn field_value(body: &Value, field: &str) -> Value {
+    field
+        .split('.')
+        .try_fold(body, |value, part| value.get(part))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// What a witness measures before and after the row: a body field when the
+/// row names one, otherwise the collection length. Both are rendered to a
+/// string so the two reads can be compared without a second type.
+async fn witness_fingerprint(
+    app: &axum::Router,
+    witness: &Witness,
+    actors: &HashMap<&str, Option<String>>,
+) -> String {
+    let actor = witness.actor.as_deref().unwrap_or("owner");
+    let token = actors
+        .get(actor)
+        .unwrap_or_else(|| panic!("witness names unknown actor {actor}"))
+        .as_deref();
+    let response = send(app, method_of(&witness.method), &witness.path, token, None).await;
+    assert_eq!(
+        response.status(),
+        200,
+        "witness read must succeed: {}",
+        witness.path
+    );
+    let body = body_json(response).await;
+    match witness.field.as_deref() {
+        Some(field) => field_value(&body, field).to_string(),
+        None => collection_len(&body).to_string(),
+    }
 }
 
 #[tokio::test]
@@ -301,6 +395,8 @@ async fn authorization_matrix() {
 
     let mut actors: HashMap<&str, Option<String>> = HashMap::new();
     actors.insert("owner", Some(owner_a.clone()));
+    // The second tenant's owner reads the foreign-write witnesses.
+    actors.insert("owner_b", Some(owner_b.clone()));
     actors.insert("anonymous", None);
     for (actor, role) in [
         ("admin", "admin"),
@@ -314,9 +410,28 @@ async fn authorization_matrix() {
         let email = format!("matrix-{actor}-{suffix}@example.test");
         actors.insert(actor, Some(invite(&app, &owner_a, &email, role).await));
     }
+    // A second client in the SAME org, with its own portal user and ticket.
+    // The cross-client probe needs a ticket the other portal identity can
+    // reach through a shared exposed board and still must not read.
+    let other_client = create_client(&app, &owner_a, "Matrix A second portal client").await;
+    let other_ticket = create_ticket(
+        &app,
+        &owner_a,
+        tenant_a.board,
+        other_client,
+        "Matrix A second client ticket",
+    )
+    .await;
+    // Both clients see the board; only their own ticket rows are readable.
+    expose_board(&app, &owner_a, tenant_a.client, tenant_a.board).await;
+    expose_board(&app, &owner_a, other_client, tenant_a.board).await;
+
     let portal_email = format!("matrix-portal-{suffix}@example.test");
     let portal = portal_token(&app, &owner_a, tenant_a.client, &portal_email).await;
     actors.insert("portal_contact", Some(portal));
+    let portal_other_email = format!("matrix-portal-other-{suffix}@example.test");
+    let portal_other = portal_token(&app, &owner_a, other_client, &portal_other_email).await;
+    actors.insert("portal_other", Some(portal_other));
 
     let vars = HashMap::from([
         ("own_client", tenant_a.client.to_string()),
@@ -326,6 +441,11 @@ async fn authorization_matrix() {
         ("foreign_client", tenant_b.client.to_string()),
         ("foreign_project", tenant_b.project.to_string()),
         ("foreign_ticket", tenant_b.ticket.to_string()),
+        ("foreign_write_client", tenant_b.write_client.to_string()),
+        ("foreign_write_project", tenant_b.write_project.to_string()),
+        ("foreign_write_ticket", tenant_b.write_ticket.to_string()),
+        ("other_client", other_client.to_string()),
+        ("other_ticket", other_ticket.to_string()),
         // The report surface is one route with a kind segment.
         ("kind", "client_margin".to_string()),
     ]);
@@ -345,11 +465,22 @@ async fn authorization_matrix() {
             .unwrap_or_else(|| panic!("matrix names unknown actor {}", row.actor));
         let method = method_of(&row.method);
 
-        // Witnesses are DB side-effect probes, not authorization checks: read
-        // them as the tenant owner even when the row's actor cannot read the
-        // collection at all (a bookkeeper cannot list tickets, and should not).
-        let before = match (&row.witness, row.expect_no_side_effect) {
-            (Some(witness), true) => Some(witness_count(&app, witness, Some(&owner_a)).await),
+        // Witnesses are DB side-effect probes, not authorization checks: a
+        // witness defaults to the tenant owner even when the row's actor
+        // cannot read the collection at all (a bookkeeper cannot list tickets,
+        // and should not). A foreign-write witness names the other tenant, and
+        // its path carries the same placeholders as the row.
+        let witness = row.witness.as_ref().map(|witness| Witness {
+            method: witness.method.clone(),
+            path: substitute(&Value::String(witness.path.clone()), &vars)
+                .as_str()
+                .expect("witness path")
+                .to_string(),
+            actor: witness.actor.clone(),
+            field: witness.field.clone(),
+        });
+        let before = match (&witness, row.expect_no_side_effect) {
+            (Some(witness), true) => Some(witness_fingerprint(&app, witness, &actors).await),
             _ => None,
         };
 
@@ -370,8 +501,8 @@ async fn authorization_matrix() {
             continue;
         }
 
-        if let (Some(witness), Some(before)) = (&row.witness, before) {
-            let after = witness_count(&app, witness, Some(&owner_a)).await;
+        if let (Some(witness), Some(before)) = (&witness, before) {
+            let after = witness_fingerprint(&app, witness, &actors).await;
             if after != before {
                 failures.push(format!(
                     "{} {} {} was refused but changed the witness ({} -> {} on {})",

@@ -46,7 +46,11 @@ export type CheckId =
   | "role-http-error"
   | "role-slow-load"
   | "role-rail-drift"
-  | "role-fixture-missing";
+  | "role-fixture-missing"
+  // Affordance parity (e2e/flows/quality-roles.spec.ts, e2e/quality/actions.ts)
+  | "role-affordance-leak"
+  | "role-affordance-drift"
+  | "role-affordance-baseline";
 
 /** The check families each sweep performs. `judge` takes a caller's list so the
  *  other sweep's expiring entries stay out of its stale set: breadth and
