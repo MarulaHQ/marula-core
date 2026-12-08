@@ -17,11 +17,13 @@
 // watches `aria-expanded` with the controlled element's `data-open`, `inert`
 // and height; a navigation-only link to the page already open is not
 // enumerated, and a state-bearing one is clicked so a working fold is measured
-// as state. The active option of a single-choice group (a radio/checked
-// segment or the only pressed button in a role=group) is classified as a
-// by-design no-op, but only that option, so an inactive one with a broken
-// handler still reports a dead control. A row reorder whose visible change
-// lands outside the clicked control's parent still reads as nothing.
+// as state. When that disclosure is open, a click that changes nothing is a
+// dead control, not a nav item. The active option of a single-choice group (a
+// radio/checked segment or the only pressed button in a role=group) is
+// classified as a by-design no-op, but only that option, so an inactive one
+// with a broken handler still reports a dead control. A row reorder whose
+// visible change lands outside the clicked control's parent still reads as
+// nothing.
 import type { Page } from "@playwright/test";
 import type { Finding } from "./findings";
 import { MAX_SELECTOR } from "./findings";
@@ -404,12 +406,11 @@ export async function sweepInteractions(
           return pressed === 1 && options > 1;
         }, control.index)
         .catch(() => false);
-      // A link to the page already open cannot navigate. It was still clicked
-      // (state-bearing current-page links are enumerated), so the effect above
-      // had its chance to register: a fold that works was measured as state. A
-      // silent one is the current-page nav item, the same no-op as an active
-      // tab, not a dead control.
-      const currentPageLink = await page
+      // A current-page link is exempt only when no action is expected: it is a
+      // plain navigation link, or it carries a state affordance whose
+      // disclosure is closed (nothing rendered to fold). With the disclosure
+      // open, a click that changes nothing is a dead control, not a nav item.
+      const currentPageNoAction = await page
         .evaluate((index) => {
           const el = document.querySelector(`[data-quality-control="${index}"]`);
           if (!(el instanceof HTMLAnchorElement)) return false;
@@ -419,18 +420,31 @@ export async function sweepInteractions(
             const url = new URL(href, location.origin);
             const here = location.pathname.replace(/\/+$/, "") || "/";
             const there = url.pathname.replace(/\/+$/, "") || "/";
-            return (
-              url.origin === location.origin &&
-              there === here &&
-              url.search === location.search &&
-              url.hash === ""
-            );
+            if (
+              url.origin !== location.origin ||
+              there !== here ||
+              url.search !== location.search ||
+              url.hash !== ""
+            ) {
+              return false;
+            }
           } catch {
             return false;
           }
+          const stateBearing = [
+            "aria-expanded",
+            "aria-controls",
+            "aria-pressed",
+            "aria-checked",
+            "data-state",
+            "data-section-active",
+            "data-open",
+          ].some((attribute) => el.hasAttribute(attribute));
+          if (!stateBearing) return true;
+          return !el.parentElement?.querySelector('[aria-expanded="true"]');
         }, control.index)
         .catch(() => false);
-      if (stillEnabled && !activeChoice && !currentPageLink) {
+      if (stillEnabled && !activeChoice && !currentPageNoAction) {
         findings.push({
           check: "dead-control",
           severity: "error",

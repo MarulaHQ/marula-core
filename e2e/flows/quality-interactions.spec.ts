@@ -52,6 +52,12 @@ test.describe("@interactions dead-control sweep", () => {
         const page = await ctx.newPage();
         const tokens = await loginContext(ctx);
         await seedAuth(page, tokens, "light", null);
+        // The rail ships icons-only until someone widens it. Its section rows
+        // fold their pages only in the expanded layout: in icons-only there is
+        // no disclosure to act on, so a row click is a no-op by construction.
+        // Seed the expanded layout so the sweep measures the affordance where
+        // it exists. The value is the same key the shell reads to decide.
+        await page.addInitScript(() => window.localStorage.setItem("marula-rail-collapsed", "0"));
         // Suppress tours in this context only; the shared demo account's
         // tours.disabled switch is not this sweep's state to change.
         await suppressAutoTours(page);
