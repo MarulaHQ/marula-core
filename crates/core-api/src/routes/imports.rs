@@ -2459,3 +2459,28 @@ where
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_ignores_a_stray_json_rows_payload() {
+        let payload = RowsPayload {
+            format: RowFormat::Csv,
+            json_rows: Some(serde_json::json!([{"name": {"nested": "value"}}])),
+            csv: Some("name\nAcme".into()),
+        };
+        assert!(payload.decode().is_ok());
+    }
+
+    #[test]
+    fn json_refuses_a_nested_cell() {
+        let payload = RowsPayload {
+            format: RowFormat::Json,
+            json_rows: Some(serde_json::json!([{"name": {"nested": "value"}}])),
+            csv: None,
+        };
+        assert!(payload.decode().is_err());
+    }
+}

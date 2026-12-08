@@ -446,6 +446,9 @@ mod tests {
         // multiplication is the runtime edge behind that bound.
         assert!(FxRate::new(cc("USD"), cc("ZAR"), &"9".repeat(12)).is_ok());
         assert!(FxRate::new(cc("USD"), cc("ZAR"), &"9".repeat(27)).is_err());
+        // Leading zeroes are not significant: 13 digits with 12 zeroes is 1.
+        let leading = FxRate::new(cc("USD"), cc("ZAR"), "0000000000001").unwrap();
+        assert_eq!(leading.db_text(), "1.000000000000");
     }
 
     proptest::proptest! {

@@ -3392,19 +3392,28 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
                 }
             ]),
         );
-        // `parse_json_chunk` reads scalar cells and refuses nested values, so
-        // a row object admits strings, numbers, booleans and null only.
-        if let Some(items) = rows
-            .get_mut("properties")
+        // `parse_json_chunk` reads scalar cells and refuses nested values.
+        // The rule belongs to the JSON branch only: with `format=csv` the
+        // handler ignores `json_rows`, so a stray one may be any shape.
+        if let Some(json_branch) = rows
+            .get_mut("oneOf")
+            .and_then(Value::as_array_mut)
+            .and_then(|branches| branches.first_mut())
             .and_then(Value::as_object_mut)
-            .and_then(|properties| properties.get_mut("json_rows"))
-            .and_then(Value::as_object_mut)
-            .and_then(|json_rows| json_rows.get_mut("items"))
+            .and_then(|branch| branch.get_mut("properties"))
             .and_then(Value::as_object_mut)
         {
-            items.insert(
-                "additionalProperties".into(),
-                json!({ "type": ["string", "number", "boolean", "null"] }),
+            json_branch.insert(
+                "json_rows".into(),
+                json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": ["string", "number", "boolean", "null"]
+                        }
+                    }
+                }),
             );
         }
     }
@@ -4649,10 +4658,14 @@ mod write_body_schema_tests {
         assert_eq!(required(&branches[0]), vec!["format", "json_rows"]);
         assert_eq!(required(&branches[1]), vec!["format", "csv"]);
 
-        let cells = property
-            .pointer("/items/additionalProperties/type")
+        assert!(
+            property.pointer("/items/additionalProperties").is_none(),
+            "the base row schema leaves the cell shape to the format branch"
+        );
+        let cells = branches[0]
+            .pointer("/properties/json_rows/items/additionalProperties/type")
             .and_then(Value::as_array)
-            .expect("a row cell is a scalar");
+            .expect("a JSON row cell is a scalar");
         for scalar in ["string", "number", "boolean", "null"] {
             assert!(
                 cells.iter().any(|kind| kind.as_str() == Some(scalar)),

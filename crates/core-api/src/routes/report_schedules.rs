@@ -136,8 +136,11 @@ pub struct CreateReportScheduleRequest {
     #[schema(min_items = 1, max_items = 50)]
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
-    /// `HH:MM` or `HH:MM:SS`, read in `timezone`.
-    #[schema(pattern = "^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$")]
+    /// `H:MM`, `HH:MM` or `HH:MM:SS`, read in `timezone`, surrounding
+    /// whitespace allowed.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub time_of_day: String,
     /// Weekly only: 0 = Monday .. 6 = Sunday.
     #[serde(default)]
@@ -176,7 +179,9 @@ pub struct UpdateReportScheduleRequest {
     #[schema(min_items = 1, max_items = 50)]
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
-    #[schema(pattern = "^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$")]
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub time_of_day: String,
     #[serde(default)]
     #[schema(minimum = 0, maximum = 6)]
@@ -963,6 +968,18 @@ fn encode_cursor(name: &str, id: Uuid) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_of_day_accepts_padding() {
+        assert!(parse_time("09:00").is_ok());
+        assert!(parse_time(" 09:00 ").is_ok());
+        assert!(parse_time("09:00:30").is_ok());
+        assert!(parse_time("24:00").is_err());
+        assert!(
+            parse_time("9:00").is_ok(),
+            "the handler accepts a one-digit hour"
+        );
+    }
 
     #[test]
     fn bound_counts_characters() {
