@@ -13,15 +13,15 @@
 // What it cannot do: prove a control does the RIGHT thing. Flow tests and page
 // tests own that.
 //
-// Known blind spots, measured on the critical staff surfaces: the signature is
-// count-, text- and attribute-based. It now watches `aria-expanded` with the
-// controlled element's `data-open`, `inert` and height, and a link that resolves
-// to the page already open is not enumerated at all. Two classes still need a
-// human: a row reorder whose visible change lands outside the clicked control's
-// parent, and the active option of a single-choice group, which is a no-op by
-// design. The active-segment instances are recorded in baseline.json rather than
-// fixed. Triage a finding against these classes before treating it as a dead
-// control.
+// Known blind spots: the signature is count-, text- and attribute-based. It
+// watches `aria-expanded` with the controlled element's `data-open`, `inert`
+// and height; a navigation-only link to the page already open is not
+// enumerated, and a state-bearing one is clicked so a working fold is measured
+// as state. The active option of a single-choice group (a radio/checked
+// segment or the only pressed button in a role=group) is classified as a
+// by-design no-op, but only that option, so an inactive one with a broken
+// handler still reports a dead control. A row reorder whose visible change
+// lands outside the clicked control's parent still reads as nothing.
 import type { Page } from "@playwright/test";
 import type { Finding } from "./findings";
 import { MAX_SELECTOR } from "./findings";
@@ -114,6 +114,19 @@ export async function enumerateControls(page: Page, limit = 40): Promise<Control
         return r.width >= 2 && r.height >= 2;
       }
 
+      /** A link whose only effect can be navigation: no state it can toggle. */
+      function navigationOnly(el: Element): boolean {
+        return (
+          !el.hasAttribute("aria-expanded") &&
+          !el.hasAttribute("aria-controls") &&
+          !el.hasAttribute("aria-pressed") &&
+          !el.hasAttribute("aria-checked") &&
+          !el.hasAttribute("data-state") &&
+          !el.hasAttribute("data-section-active") &&
+          !el.hasAttribute("data-open")
+        );
+      }
+
       for (const el of Array.from(document.querySelectorAll(selector))) {
         if (out.length >= limit) break;
         if (!(el instanceof HTMLElement)) continue;
@@ -151,15 +164,18 @@ export async function enumerateControls(page: Page, limit = 40): Promise<Control
           }
         }
         // A link that resolves to the page already open is a current-page nav
-        // item: clicking it cannot navigate, and calling the silence dead is
-        // the same false positive as an active tab. A query or fragment
-        // variant still changes the URL, so it stays eligible.
+        // item, and a navigation-only one cannot do anything when clicked. It
+        // is exempt. A current-page link that also carries state (the rail's
+        // section row folds a disclosure) stays enumerated, so the click and
+        // the fold signature decide instead of the href. A query or fragment
+        // variant always stays eligible, because it changes the URL.
         if (href) {
           try {
             const url = new URL(href, location.origin);
             const here = location.pathname.replace(/\/+$/, "") || "/";
             const there = url.pathname.replace(/\/+$/, "") || "/";
-            if (there === here && url.search === location.search && url.hash === "") continue;
+            const samePage = there === here && url.search === location.search && url.hash === "";
+            if (samePage && navigationOnly(el)) continue;
           } catch {
             // An unparseable href was refused by the origin check above.
           }
@@ -367,7 +383,54 @@ export async function sweepInteractions(
         .first()
         .isEnabled()
         .catch(() => false);
-      if (stillEnabled) {
+      // The active option of a single-choice group cannot be deselected, so
+      // clicking it is a no-op by design. Two shapes carry that meaning here:
+      // a radio/`data-state=on` segment, and a pressed button that is the only
+      // pressed one in a `role=group` (the calendar's view switch is this
+      // shape). Only the active option is exempt: an inactive one whose
+      // handler is broken still reports a dead control.
+      const activeChoice = await page
+        .evaluate((index) => {
+          const el = document.querySelector(`[data-quality-control="${index}"]`);
+          if (!(el instanceof HTMLElement)) return false;
+          const segment = el.closest('[role="radiogroup"],[data-slot="segmented"]');
+          if (segment) {
+            return el.getAttribute("aria-checked") === "true" || el.getAttribute("data-state") === "on";
+          }
+          const group = el.closest('[role="group"]');
+          if (!group || el.getAttribute("aria-pressed") !== "true") return false;
+          const pressed = group.querySelectorAll('[aria-pressed="true"]').length;
+          const options = group.querySelectorAll('button,[role="button"]').length;
+          return pressed === 1 && options > 1;
+        }, control.index)
+        .catch(() => false);
+      // A link to the page already open cannot navigate. It was still clicked
+      // (state-bearing current-page links are enumerated), so the effect above
+      // had its chance to register: a fold that works was measured as state. A
+      // silent one is the current-page nav item, the same no-op as an active
+      // tab, not a dead control.
+      const currentPageLink = await page
+        .evaluate((index) => {
+          const el = document.querySelector(`[data-quality-control="${index}"]`);
+          if (!(el instanceof HTMLAnchorElement)) return false;
+          const href = el.getAttribute("href");
+          if (!href) return false;
+          try {
+            const url = new URL(href, location.origin);
+            const here = location.pathname.replace(/\/+$/, "") || "/";
+            const there = url.pathname.replace(/\/+$/, "") || "/";
+            return (
+              url.origin === location.origin &&
+              there === here &&
+              url.search === location.search &&
+              url.hash === ""
+            );
+          } catch {
+            return false;
+          }
+        }, control.index)
+        .catch(() => false);
+      if (stillEnabled && !activeChoice && !currentPageLink) {
         findings.push({
           check: "dead-control",
           severity: "error",

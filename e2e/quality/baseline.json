@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "updated": "2026-12-08T17:07:47.419Z",
+    "updated": "2026-12-07T09:53:23.865Z",
     "note": "Known sweep findings, each with an owner and an expiry. A new error fails the run; a warn is recorded but does not block. Renew or fix before `expires`."
   },
   "entries": {
@@ -464,16 +464,6 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "automations|light|1440x900|dead-control|div[data-testid=\"surface-header-actions\"] > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)": {
-      "check": "dead-control",
-      "surface": "automations",
-      "theme": "light",
-      "viewport": "1440x900",
-      "selector": "div[data-testid=\"surface-header-actions\"] > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)",
-      "owner": "interaction-gate",
-      "reason": "active single-choice segment: clicking the already-selected option is a no-op by design",
-      "expires": "2027-03-08"
-    },
     "billing-credit-notes|dark|390x844|page-overflow-x|html": {
       "check": "page-overflow-x",
       "surface": "billing-credit-notes",
@@ -633,16 +623,6 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
-    },
-    "calendar|light|1440x900|dead-control|div.mx-auto.grid > header.flex.flex-wrap > div.flex.flex-wrap:nth-of-type(2) > div.flex.overflow-hidden > button.px-3.py-1.5:nth-of-type(1)": {
-      "check": "dead-control",
-      "surface": "calendar",
-      "theme": "light",
-      "viewport": "1440x900",
-      "selector": "div.mx-auto.grid > header.flex.flex-wrap > div.flex.flex-wrap:nth-of-type(2) > div.flex.overflow-hidden > button.px-3.py-1.5:nth-of-type(1)",
-      "owner": "interaction-gate",
-      "reason": "active single-choice segment: clicking the already-selected option is a no-op by design",
-      "expires": "2027-03-08"
     },
     "calendar|light|1440x900|forbidden|network:401 GET /api/v1/calendar-sync": {
       "check": "forbidden",
@@ -873,16 +853,6 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
-    },
-    "clients|light|1440x900|dead-control|div.m-data-toolbar > div.m-data-toolbar-main > div.m-data-toolbar-views:nth-of-type(1) > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)": {
-      "check": "dead-control",
-      "surface": "clients",
-      "theme": "light",
-      "viewport": "1440x900",
-      "selector": "div.m-data-toolbar > div.m-data-toolbar-main > div.m-data-toolbar-views:nth-of-type(1) > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)",
-      "owner": "interaction-gate",
-      "reason": "active single-choice segment: clicking the already-selected option is a no-op by design",
-      "expires": "2027-03-08"
     },
     "clients|light|390x844|page-overflow-x|html": {
       "check": "page-overflow-x",
@@ -6054,16 +6024,6 @@
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-05"
     },
-    "stock|light|1440x900|dead-control|div.m-data-toolbar:nth-of-type(1) > div.m-data-toolbar-main > div.m-data-toolbar-views:nth-of-type(1) > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)": {
-      "check": "dead-control",
-      "surface": "stock",
-      "theme": "light",
-      "viewport": "1440x900",
-      "selector": "div.m-data-toolbar:nth-of-type(1) > div.m-data-toolbar-main > div.m-data-toolbar-views:nth-of-type(1) > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)",
-      "owner": "interaction-gate",
-      "reason": "active single-choice segment: clicking the already-selected option is a no-op by design",
-      "expires": "2027-03-08"
-    },
     "stock|light|390x844|page-overflow-x|html": {
       "check": "page-overflow-x",
       "surface": "stock",
@@ -6183,16 +6143,6 @@
       "owner": "q1-sweep",
       "reason": "first sweep snapshot — review before the gate turns on",
       "expires": "2027-03-07"
-    },
-    "tickets|light|1440x900|dead-control|div.m-data-toolbar:nth-of-type(2) > div.m-data-toolbar-main > div.m-data-toolbar-views:nth-of-type(1) > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)": {
-      "check": "dead-control",
-      "surface": "tickets",
-      "theme": "light",
-      "viewport": "1440x900",
-      "selector": "div.m-data-toolbar:nth-of-type(2) > div.m-data-toolbar-main > div.m-data-toolbar-views:nth-of-type(1) > div.flex.w-fit > button.inline-flex.min-h-[32px]:nth-of-type(1)",
-      "owner": "interaction-gate",
-      "reason": "active single-choice segment: clicking the already-selected option is a no-op by design",
-      "expires": "2027-03-08"
     },
     "verify-email|dark|390x844|child-escapes-parent|html._2XgdMa_variable.NX_Hsq_variable > body > div.entry-root.entry-root--rust:nth-of-type(2) > main.entry-main > div.entry-card-wrap": {
       "check": "child-escapes-parent",

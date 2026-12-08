@@ -240,6 +240,7 @@ jobs:
           name: interaction-artifacts
           path: |
             e2e/test-results/
+            test-results/
             playwright-report/
             .kilo/e2e-logs/
           retention-days: 7
