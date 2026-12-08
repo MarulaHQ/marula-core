@@ -88,8 +88,8 @@ pub struct CreateCatalogItemRequest {
         pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
     )]
     pub unit: String,
-    /// ISO 4217 code: three ASCII letters. The validator accepts either
-    /// case and stores the value as sent, so send the uppercase form.
+    /// ISO 4217 code: three ASCII letters, stored uppercase. Either case is
+    /// accepted and normalized before the write.
     #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: String,
     #[serde(default)]
@@ -338,11 +338,14 @@ pub async fn create(
     let item = CatalogItem {
         id: Uuid::now_v7(),
         org_id,
-        name: req.name.clone(),
+        name: req.name.trim().to_string(),
         sku: req.sku.clone(),
         description: req.description.clone(),
         unit: req.unit.clone(),
-        currency: req.currency.clone(),
+        currency: core_domain::money::CurrencyCode::new(&req.currency)
+            .map_err(ApiError::from)?
+            .as_str()
+            .to_string(),
         unit_price_minor: req.unit_price_minor,
         cost_minor: req.cost_minor,
         taxable: req.taxable,
@@ -494,7 +497,7 @@ pub async fn update(
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let mut item = before.clone();
         if let Some(name) = &req.name {
-            item.name = name.clone();
+            item.name = name.trim().to_string();
         }
         if let Some(sku) = &req.sku {
             item.sku = sku.clone();
@@ -506,7 +509,10 @@ pub async fn update(
             item.unit = unit.clone();
         }
         if let Some(currency) = &req.currency {
-            item.currency = currency.clone();
+            item.currency = core_domain::money::CurrencyCode::new(currency)
+                .map_err(ApiError::from)?
+                .as_str()
+                .to_string();
         }
         if let Some(unit_price_minor) = req.unit_price_minor {
             item.unit_price_minor = unit_price_minor;

@@ -327,7 +327,7 @@ pub async fn create_stage(
     let stage = PipelineStage {
         id: Uuid::now_v7(),
         org_id,
-        name: req.name.clone(),
+        name: req.name.trim().to_string(),
         position: req.position.unwrap_or_default(),
         stage_type,
         active: true,
@@ -465,7 +465,7 @@ pub async fn update_stage(
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let mut stage = before.clone();
         if let Some(name) = &req.name {
-            stage.name = name.clone();
+            stage.name = name.trim().to_string();
         }
         if let Some(position) = req.position {
             stage.position = position;

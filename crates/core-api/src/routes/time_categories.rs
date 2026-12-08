@@ -1150,6 +1150,7 @@ mod tests {
     #[test]
     fn bound_counts_characters() {
         assert!(validate_label(&"é".repeat(80)).is_ok());
+        assert!(validate_label(&format!("  {}  ", "é".repeat(80))).is_ok());
         assert!(validate_label(&"é".repeat(81)).is_err());
     }
 }

@@ -122,7 +122,7 @@ impl PipelineStage {
                 "pipeline stage name is required".into(),
             ));
         }
-        if self.name.chars().count() > 100 {
+        if self.name.trim().chars().count() > 100 {
             return Err(DomainError::Validation(
                 "pipeline stage name must be at most 100 characters".into(),
             ));
@@ -259,6 +259,11 @@ mod tests {
             updated_at: chrono::Utc::now(),
         };
         assert!(stage.validate().is_ok());
+        stage.name = format!("  {}  ", "é".repeat(100));
+        assert!(
+            stage.validate().is_ok(),
+            "padding is trimmed before counting"
+        );
         stage.name = "é".repeat(101);
         assert!(stage.validate().is_err());
     }

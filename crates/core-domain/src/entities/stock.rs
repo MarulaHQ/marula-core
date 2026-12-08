@@ -96,7 +96,7 @@ impl StockItem {
                 "stock item name is required".into(),
             ));
         }
-        if self.name.chars().count() > 200 {
+        if self.name.trim().chars().count() > 200 {
             return Err(DomainError::Validation(
                 "stock item name must be at most 200 characters".into(),
             ));
@@ -149,7 +149,7 @@ impl StockLocation {
         if self.name.trim().is_empty() {
             return Err(DomainError::Validation("location name is required".into()));
         }
-        if self.name.chars().count() > 200 {
+        if self.name.trim().chars().count() > 200 {
             return Err(DomainError::Validation(
                 "location name must be at most 200 characters".into(),
             ));
@@ -952,6 +952,8 @@ mod tests {
         let mut it = item();
         it.name = "é".repeat(200);
         assert!(it.validate().is_ok());
+        it.name = format!("  {}  ", "é".repeat(200));
+        assert!(it.validate().is_ok(), "padding is trimmed before counting");
         it.name = "é".repeat(201);
         assert!(it.validate().is_err());
 
@@ -969,6 +971,11 @@ mod tests {
             updated_at: Utc::now(),
         };
         assert!(location.validate().is_ok());
+        location.name = format!("  {}  ", "é".repeat(200));
+        assert!(
+            location.validate().is_ok(),
+            "padding is trimmed before counting"
+        );
         location.name = "é".repeat(201);
         assert!(location.validate().is_err());
     }

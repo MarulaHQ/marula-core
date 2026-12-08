@@ -49,7 +49,7 @@ impl CatalogItem {
                 "catalog item name is required".into(),
             ));
         }
-        if self.name.chars().count() > 200 {
+        if self.name.trim().chars().count() > 200 {
             return Err(DomainError::Validation(
                 "catalog item name must be at most 200 characters".into(),
             ));
@@ -125,6 +125,8 @@ mod tests {
         let mut it = item();
         it.name = "é".repeat(200);
         assert!(it.validate().is_ok());
+        it.name = format!("  {}  ", "é".repeat(200));
+        assert!(it.validate().is_ok(), "padding is trimmed before counting");
         it.name = "é".repeat(201);
         assert!(it.validate().is_err());
     }

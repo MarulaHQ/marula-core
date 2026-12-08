@@ -752,7 +752,7 @@ pub async fn create_location(
     let location = StockLocation {
         id: Uuid::now_v7(),
         org_id,
-        name: req.name.clone(),
+        name: req.name.trim().to_string(),
         kind: req.kind.clone(),
         code: req.code.clone(),
         parent_id: req.parent_id,
@@ -884,7 +884,7 @@ pub async fn update_location(
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let mut location = before.clone();
         if let Some(name) = &req.name {
-            location.name = name.clone();
+            location.name = name.trim().to_string();
         }
         if let Some(kind) = &req.kind {
             location.kind = kind.clone();
@@ -1136,7 +1136,7 @@ pub async fn create_item(
     let item = StockItem {
         id: Uuid::now_v7(),
         org_id,
-        name: req.name.clone(),
+        name: req.name.trim().to_string(),
         sku: req.sku.clone(),
         catalog_item_id: req.catalog_item_id,
         part_number: req.part_number.clone(),
@@ -1287,7 +1287,7 @@ pub async fn update_item(
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let mut item = before.clone();
         if let Some(name) = &req.name {
-            item.name = name.clone();
+            item.name = name.trim().to_string();
         }
         if let Some(sku) = &req.sku {
             item.sku = sku.clone();

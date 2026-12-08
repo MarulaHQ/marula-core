@@ -3496,6 +3496,9 @@ mod tests {
     #[test]
     fn publisher_display_name_bound_counts_characters() {
         assert!(super::validate_publisher_display_name(&"é".repeat(200)).is_ok());
+        assert!(
+            super::validate_publisher_display_name(&format!("  {}  ", "é".repeat(200))).is_ok()
+        );
         assert!(super::validate_publisher_display_name(&"é".repeat(201)).is_err());
         assert!(super::validate_publisher_display_name("   ").is_err());
     }

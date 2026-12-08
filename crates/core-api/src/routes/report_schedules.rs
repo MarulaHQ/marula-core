@@ -967,6 +967,7 @@ mod tests {
     #[test]
     fn bound_counts_characters() {
         assert!(validate_name(&"é".repeat(200)).is_ok());
+        assert!(validate_name(&format!("  {}  ", "é".repeat(200))).is_ok());
         assert!(validate_name(&"é".repeat(201)).is_err());
     }
 }

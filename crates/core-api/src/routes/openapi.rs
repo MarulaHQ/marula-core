@@ -3392,6 +3392,21 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
                 }
             ]),
         );
+        // `parse_json_chunk` reads scalar cells and refuses nested values, so
+        // a row object admits strings, numbers, booleans and null only.
+        if let Some(items) = rows
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .and_then(|properties| properties.get_mut("json_rows"))
+            .and_then(Value::as_object_mut)
+            .and_then(|json_rows| json_rows.get_mut("items"))
+            .and_then(Value::as_object_mut)
+        {
+            items.insert(
+                "additionalProperties".into(),
+                json!({ "type": ["string", "number", "boolean", "null"] }),
+            );
+        }
     }
 
     for (schema, property, min_items) in MIN_ITEM_FIELDS {
@@ -4633,5 +4648,17 @@ mod write_body_schema_tests {
         };
         assert_eq!(required(&branches[0]), vec!["format", "json_rows"]);
         assert_eq!(required(&branches[1]), vec!["format", "csv"]);
+
+        let cells = property
+            .pointer("/items/additionalProperties/type")
+            .and_then(Value::as_array)
+            .expect("a row cell is a scalar");
+        for scalar in ["string", "number", "boolean", "null"] {
+            assert!(
+                cells.iter().any(|kind| kind.as_str() == Some(scalar)),
+                "a row cell may be {scalar}"
+            );
+        }
+        assert!(!cells.iter().any(|kind| kind.as_str() == Some("object")));
     }
 }

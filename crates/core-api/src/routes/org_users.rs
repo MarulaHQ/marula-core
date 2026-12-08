@@ -716,7 +716,8 @@ pub async fn set_role(
 /// Same rule the profile PATCH applies: a non-empty zone name of at most 64
 /// characters.
 fn validate_timezone(tz: &str) -> ApiResult<()> {
-    if tz.trim().is_empty() || tz.chars().count() > 64 {
+    let tz = tz.trim();
+    if tz.is_empty() || tz.chars().count() > 64 {
         return Err(ApiError::Validation(
             "timezone must be a non-empty IANA zone name of at most 64 characters".into(),
         ));
@@ -936,7 +937,9 @@ mod tests {
     #[test]
     fn timezone_bound_counts_characters() {
         assert!(validate_timezone(&"é".repeat(64)).is_ok());
+        assert!(validate_timezone(&format!("  {}  ", "é".repeat(64))).is_ok());
         assert!(validate_timezone(&"é".repeat(65)).is_err());
+        assert!(validate_timezone(&format!("  {}  ", "é".repeat(65))).is_err());
         assert!(validate_timezone("   ").is_err());
     }
 }

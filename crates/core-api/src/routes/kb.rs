@@ -327,7 +327,7 @@ pub async fn update_category(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, kb(Action::Edit))?;
     if let Some(name) = &req.name {
-        core_kb::validate_title(name)?;
+        core_kb::validate_title(name.trim())?;
     }
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
@@ -739,7 +739,7 @@ pub async fn update_article(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, kb(Action::Edit))?;
     if let Some(title) = &req.title {
-        core_kb::validate_title(title)?;
+        core_kb::validate_title(title.trim())?;
     }
     if let Some(body) = &req.body {
         core_kb::validate_body(body)?;
