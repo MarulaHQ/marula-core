@@ -297,65 +297,75 @@ function SurfacesMatrixCard({
           Per-surface access, deny-by-default. Grant a surface to a role or a user; nothing listed
           means nobody can call it. Decision surfaces configure below in the harness section.
         </p>
-        <Table className="mt-3">
-          <thead>
-            <tr>
-              <Th>Surface</Th>
-              <Th>Kind</Th>
-              <Th>Grants</Th>
-              <Th>Actions</Th>
-            </tr>
-          </thead>
-          <tbody data-testid="surface-matrix-rows">
-            {surfaces.map((s) => {
-              const rowGrants = matrix.grants.filter((g) => g.surface_key === s.key);
-              const dec = editableByKey.get(s.key);
-              return (
-                <Tr key={s.id}>
-                  <Td>
-                    <div className="flex flex-col">
-                      <span className="text-[13px] font-medium">{s.label}</span>
-                      <span className="text-[12px]" style={{ color: "var(--m-text-muted)" }}>
-                        {s.key}
-                      </span>
-                    </div>
-                  </Td>
-                  <Td>
-                    <Badge>{s.kind}</Badge>
-                  </Td>
-                  <Td>
-                    <GrantEditor
-                      surfaceKey={s.key}
-                      grants={rowGrants}
-                      roles={roles as unknown as RoleRow[]}
-                      users={users as unknown as UserRow[]}
-                      onChanged={onMatrixRefresh}
-                    />
-                  </Td>
-                  <Td>
-                    <span className="flex items-center gap-2">
-                      {dec != null && (
-                        <span
-                          className="inline-flex h-[18px] items-center rounded-full px-2 text-[9px] font-bold tracking-wide"
-                          style={
-                            dec.enabled
-                              ? { background: "var(--m-status-success-bg)", color: "var(--m-status-success-fg)" }
-                              : { background: "var(--m-status-neutral-bg)", color: "var(--m-status-neutral-fg)" }
-                          }
-                        >
-                          {dec.enabled ? dec.mode.toUpperCase() : "OFF"}
+        {/* The grant matrix keeps every column and scrolls sideways below
+            768px (docs/theme.md). The container is its own tab stop, and its
+            focus ring is inset because the card clips an outward one. */}
+        <div
+          className="mt-3 overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          tabIndex={0}
+          role="region"
+          aria-label="AI surface access"
+        >
+          <Table>
+            <thead>
+              <tr>
+                <Th>Surface</Th>
+                <Th>Kind</Th>
+                <Th>Grants</Th>
+                <Th>Actions</Th>
+              </tr>
+            </thead>
+            <tbody data-testid="surface-matrix-rows">
+              {surfaces.map((s) => {
+                const rowGrants = matrix.grants.filter((g) => g.surface_key === s.key);
+                const dec = editableByKey.get(s.key);
+                return (
+                  <Tr key={s.id}>
+                    <Td>
+                      <div className="flex flex-col">
+                        <span className="text-[13px] font-medium">{s.label}</span>
+                        <span className="text-[12px]" style={{ color: "var(--m-text-muted)" }}>
+                          {s.key}
                         </span>
-                      )}
-                      <Button size="sm" variant="ghost" onClick={() => onFocusSurface(s.key)}>
-                        Configure
-                      </Button>
-                    </span>
-                  </Td>
-                </Tr>
-              );
-            })}
-          </tbody>
-        </Table>
+                      </div>
+                    </Td>
+                    <Td>
+                      <Badge>{s.kind}</Badge>
+                    </Td>
+                    <Td>
+                      <GrantEditor
+                        surfaceKey={s.key}
+                        grants={rowGrants}
+                        roles={roles as unknown as RoleRow[]}
+                        users={users as unknown as UserRow[]}
+                        onChanged={onMatrixRefresh}
+                      />
+                    </Td>
+                    <Td>
+                      <span className="flex items-center gap-2">
+                        {dec != null && (
+                          <span
+                            className="inline-flex h-[18px] items-center rounded-full px-2 text-[9px] font-bold tracking-wide"
+                            style={
+                              dec.enabled
+                                ? { background: "var(--m-status-success-bg)", color: "var(--m-status-success-fg)" }
+                                : { background: "var(--m-status-neutral-bg)", color: "var(--m-status-neutral-fg)" }
+                            }
+                          >
+                            {dec.enabled ? dec.mode.toUpperCase() : "OFF"}
+                          </span>
+                        )}
+                        <Button size="sm" variant="ghost" onClick={() => onFocusSurface(s.key)}>
+                          Configure
+                        </Button>
+                      </span>
+                    </Td>
+                  </Tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        </div>
       </div>
     </Card>
   );
@@ -619,36 +629,46 @@ function TerminalCredentialCard({ matrix, users }: { matrix: AiMatrixResponse | 
           </p>
         )}
         {(orgCreds.length > 0) && (
-          <Table className="mt-3">
-            <thead>
-              <tr><Th>Provider</Th><Th>Kind</Th><Th>Label</Th><Th>Owner</Th><Th /></tr>
-            </thead>
-            <tbody data-testid="credential-rows">
-              {orgCreds.map((c) => (
-                <Tr key={c.id}>
-                  <Td className="text-[12px]">{c.provider}</Td>
-                  <Td className="text-[12px]">{c.kind}</Td>
-                  <Td className="text-[12px]">{c.label == null ? "—" : c.label}</Td>
-                  <Td className="text-[12px]">
-                    {c.owner_user_id != null ? users.find((u) => u.id === c.owner_user_id)?.name ?? "—" : "Org"}
-                  </Td>
-                  <Td>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={async () => {
-                        await api.api.DELETE("/api/v1/settings/ai/credentials/{credential_id}", {
-                          params: { path: { credential_id: c.id } },
-                        });
-                      }}
-                    >
-                      Remove
-                    </Button>
-                  </Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
+          // The credential list keeps every column and scrolls sideways below
+          // 768px (docs/theme.md); the container is its own tab stop and the
+          // focus ring is inset because the card clips an outward one.
+          <div
+            className="mt-3 overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            tabIndex={0}
+            role="region"
+            aria-label="AI credentials"
+          >
+            <Table>
+              <thead>
+                <tr><Th>Provider</Th><Th>Kind</Th><Th>Label</Th><Th>Owner</Th><Th /></tr>
+              </thead>
+              <tbody data-testid="credential-rows">
+                {orgCreds.map((c) => (
+                  <Tr key={c.id}>
+                    <Td className="text-[12px]">{c.provider}</Td>
+                    <Td className="text-[12px]">{c.kind}</Td>
+                    <Td className="text-[12px]">{c.label == null ? "—" : c.label}</Td>
+                    <Td className="text-[12px]">
+                      {c.owner_user_id != null ? users.find((u) => u.id === c.owner_user_id)?.name ?? "—" : "Org"}
+                    </Td>
+                    <Td>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={async () => {
+                          await api.api.DELETE("/api/v1/settings/ai/credentials/{credential_id}", {
+                            params: { path: { credential_id: c.id } },
+                          });
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
         )}
       </div>
     </Card>

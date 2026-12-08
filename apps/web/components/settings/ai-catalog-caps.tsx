@@ -180,52 +180,62 @@ export function CatalogCard({ onChanged }: { onChanged: () => void }) {
             {error}
           </p>
         )}
-        <Table className="mt-3">
-          <thead>
-            <tr>
-              <Th>Model</Th>
-              <Th>Edges</Th>
-              <Th>Enabled</Th>
-              <Th />
-            </tr>
-          </thead>
-          <tbody data-testid="catalog-rows">
-            {(catalog ?? []).map((e) => (
-              <Tr key={e.id}>
-                <Td>
-                  <div className="flex flex-col">
-                    <span className="text-[13px] font-medium">{e.label}</span>
-                    <span className="text-[11px]" style={{ color: "var(--m-text-muted)" }}>
-                      {e.provider}/{e.model} · weight {e.cost_weight}
+        {/* The catalog keeps every column and scrolls sideways below 768px
+            (docs/theme.md). The container is its own tab stop and the focus
+            ring is inset because the card clips an outward one. */}
+        <div
+          className="mt-3 overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          tabIndex={0}
+          role="region"
+          aria-label="AI model catalog"
+        >
+          <Table>
+            <thead>
+              <tr>
+                <Th>Model</Th>
+                <Th>Edges</Th>
+                <Th>Enabled</Th>
+                <Th />
+              </tr>
+            </thead>
+            <tbody data-testid="catalog-rows">
+              {(catalog ?? []).map((e) => (
+                <Tr key={e.id}>
+                  <Td>
+                    <div className="flex flex-col">
+                      <span className="text-[13px] font-medium">{e.label}</span>
+                      <span className="text-[11px]" style={{ color: "var(--m-text-muted)" }}>
+                        {e.provider}/{e.model} · weight {e.cost_weight}
+                      </span>
+                    </div>
+                  </Td>
+                  <Td>
+                    <span className="flex flex-wrap gap-1">
+                      {((e.capabilities ?? []) as string[]).sort().map((tag: string) => (
+                        <Badge key={tag}>{tag}</Badge>
+                      ))}
                     </span>
-                  </div>
-                </Td>
-                <Td>
-                  <span className="flex flex-wrap gap-1">
-                    {((e.capabilities ?? []) as string[]).sort().map((tag: string) => (
-                      <Badge key={tag}>{tag}</Badge>
-                    ))}
-                  </span>
-                </Td>
-                <Td>
-                  <input
-                    type="checkbox"
-                    checked={e.enabled}
-                    onChange={(ev) => void toggle(e, ev.target.checked)}
-                    className="mr-2"
-                    style={{ accentColor: "var(--m-primary)" }}
-                    aria-label={`${e.model} enabled`}
-                  />
-                </Td>
-                <Td>
-                  <Button size="sm" variant="ghost" onClick={() => void removeEntry(e.id)}>
-                    Remove
-                  </Button>
-                </Td>
-              </Tr>
-            ))}
-          </tbody>
-        </Table>
+                  </Td>
+                  <Td>
+                    <input
+                      type="checkbox"
+                      checked={e.enabled}
+                      onChange={(ev) => void toggle(e, ev.target.checked)}
+                      className="mr-2"
+                      style={{ accentColor: "var(--m-primary)" }}
+                      aria-label={`${e.model} enabled`}
+                    />
+                  </Td>
+                  <Td>
+                    <Button size="sm" variant="ghost" onClick={() => void removeEntry(e.id)}>
+                      Remove
+                    </Button>
+                  </Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
       </div>
     </Card>
   );
@@ -369,30 +379,40 @@ export function CapsCard({ caps, users, onChanged }: CapEditorProps) {
           </p>
         )}
         {caps.length > 0 && (
-          <Table className="mt-3">
-            <thead>
-              <tr><Th>Scope</Th><Th>Period</Th><Th>Soft</Th><Th>Hard</Th><Th /></tr>
-            </thead>
-            <tbody data-testid="cap-rows">
-              {caps.map((c) => (
-                <Tr key={c.id}>
-                  <Td className="text-[12px]">
-                    {c.user_id === null
-                      ? "Org-wide"
-                      : users.find((u) => u.id === c.user_id)?.name ?? "user"}
-                  </Td>
-                  <Td className="text-[12px]">{c.period}</Td>
-                  <Td className="text-[12px]">{c.soft_token_limit}</Td>
-                  <Td className="text-[12px]">{c.hard_token_limit}</Td>
-                  <Td>
-                    <Button size="sm" variant="ghost" onClick={() => void removeCap(c.id)}>
-                      Remove
-                    </Button>
-                  </Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
+          // The caps list keeps every column and scrolls sideways below 768px
+          // (docs/theme.md). The container is its own tab stop and the focus
+          // ring is inset because the card clips an outward one.
+          <div
+            className="mt-3 overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            tabIndex={0}
+            role="region"
+            aria-label="AI token caps"
+          >
+            <Table>
+              <thead>
+                <tr><Th>Scope</Th><Th>Period</Th><Th>Soft</Th><Th>Hard</Th><Th /></tr>
+              </thead>
+              <tbody data-testid="cap-rows">
+                {caps.map((c) => (
+                  <Tr key={c.id}>
+                    <Td className="text-[12px]">
+                      {c.user_id === null
+                        ? "Org-wide"
+                        : users.find((u) => u.id === c.user_id)?.name ?? "user"}
+                    </Td>
+                    <Td className="text-[12px]">{c.period}</Td>
+                    <Td className="text-[12px]">{c.soft_token_limit}</Td>
+                    <Td className="text-[12px]">{c.hard_token_limit}</Td>
+                    <Td>
+                      <Button size="sm" variant="ghost" onClick={() => void removeCap(c.id)}>
+                        Remove
+                      </Button>
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
         )}
       </div>
     </Card>
