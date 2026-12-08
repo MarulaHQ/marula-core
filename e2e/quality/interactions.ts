@@ -35,12 +35,19 @@ const DESTRUCTIVE =
 const CONTROL_SELECTOR =
   "a[href],button,[role=button],[role=tab],summary,label[for],[data-quality-control]";
 
+/** Controls one enumeration may return. The sweep declares its own cap here. */
+export const CONTROL_LIMIT = 40;
+
 export interface ControlDescriptor {
   index: number;
   selector: string;
   label: string;
   tag: string;
   href: string;
+  /** True when the control lives inside the page's main landmark. */
+  fromMain: boolean;
+  /** True when the control lives inside the navigation rail. */
+  fromRail: boolean;
 }
 
 export interface ControlResult {
@@ -58,11 +65,19 @@ export interface InteractionReport {
 }
 
 /** Mark and return the clickable, non-destructive controls on this page. */
-export async function enumerateControls(page: Page, limit = 40): Promise<ControlDescriptor[]> {
+export async function enumerateControls(page: Page, limit = CONTROL_LIMIT): Promise<ControlDescriptor[]> {
   return (await page.evaluate(
     ({ selector, destructiveSource, limit }) => {
       const destructive = new RegExp(destructiveSource, "i");
-      const out: { index: number; selector: string; label: string; tag: string; href: string }[] = [];
+      const out: {
+        index: number;
+        selector: string;
+        label: string;
+        tag: string;
+        href: string;
+        fromMain: boolean;
+        fromRail: boolean;
+      }[] = [];
 
       function labelOf(el: Element): string {
         const aria = el.getAttribute("aria-label");
@@ -110,10 +125,24 @@ export async function enumerateControls(page: Page, limit = 40): Promise<Control
       function visible(el: Element): boolean {
         if (el.closest("[data-quality-ignore]")) return false;
         if (el.closest("[aria-hidden='true'],[hidden]")) return false;
+        // A closed rail section keeps its pages mounted so the fold can animate.
+        // They sit under `inert`, so they are not focusable, not in the a11y
+        // tree, and not controls a user can act on.
+        if (el.closest("[inert]")) return false;
         const s = getComputedStyle(el);
         if (s.display === "none" || s.visibility === "hidden" || parseFloat(s.opacity || "1") === 0) return false;
         const r = el.getBoundingClientRect();
-        return r.width >= 2 && r.height >= 2;
+        if (r.width < 2 || r.height < 2) return false;
+        // A control clipped out of a scroll container is not clickable either.
+        // The rail's closed page list is the case that matters: it keeps its
+        // children mounted at full size inside a zero-height overflow clip.
+        for (let node = el.parentElement; node; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (!/(hidden|auto|scroll|clip)/.test(`${style.overflow}${style.overflowX}${style.overflowY}`)) continue;
+          const box = node.getBoundingClientRect();
+          if (r.bottom <= box.top || r.top >= box.bottom || r.right <= box.left || r.left >= box.right) return false;
+        }
+        return true;
       }
 
       /** A link whose only effect can be navigation: no state it can toggle. */
@@ -129,7 +158,28 @@ export async function enumerateControls(page: Page, limit = 40): Promise<Control
         );
       }
 
-      for (const el of Array.from(document.querySelectorAll(selector))) {
+      // The rail precedes `main` in the DOM and, expanded, can spend the whole
+      // limit on navigation before a single page control is reached. Keep a
+      // fixed rail share, then every page control, then the rest of the rail.
+      // A capped rail can no longer starve the page, and the page's own volume
+      // cannot hide the rail's disclosures either.
+      const RAIL_RESERVE = 20;
+      const main = document.querySelector("main, [role=main]");
+      const rail = document.querySelector('[data-testid="nav-rail"], nav[aria-label="Main"]');
+      const inMain = (el: Element) => main !== null && main.contains(el);
+      const inRail = (el: Element) => rail !== null && rail.contains(el);
+      const candidates = Array.from(document.querySelectorAll(selector));
+      const railControls = candidates.filter(inRail);
+      const mainControls = candidates.filter(inMain);
+      const other = candidates.filter((el) => !inRail(el) && !inMain(el));
+      const ordered = [
+        ...railControls.slice(0, RAIL_RESERVE),
+        ...mainControls,
+        ...other,
+        ...railControls.slice(RAIL_RESERVE),
+      ];
+
+      for (const el of ordered) {
         if (out.length >= limit) break;
         if (!(el instanceof HTMLElement)) continue;
         if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") continue;
@@ -184,7 +234,15 @@ export async function enumerateControls(page: Page, limit = 40): Promise<Control
         }
         const index = out.length;
         el.setAttribute("data-quality-control", String(index));
-        out.push({ index, selector: pathOf(el).slice(0, 180), label, tag: el.tagName.toLowerCase(), href });
+        out.push({
+          index,
+          selector: pathOf(el).slice(0, 180),
+          label,
+          tag: el.tagName.toLowerCase(),
+          href,
+          fromMain: inMain(el),
+          fromRail: inRail(el),
+        });
       }
       return out;
     },

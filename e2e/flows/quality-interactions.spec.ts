@@ -21,7 +21,7 @@ import { loginContext, seedAuth } from "../helpers/harness";
 import { suppressAutoTours } from "../helpers/tours";
 import { evidenceDir } from "../helpers/evidence";
 import { CRITICAL_SURFACES } from "../quality/surface-inventory";
-import { enumerateControls, sweepInteractions, type InteractionReport } from "../quality/interactions";
+import { CONTROL_LIMIT, enumerateControls, sweepInteractions, type InteractionReport } from "../quality/interactions";
 import { judge, loadBaseline, record, saveBaseline } from "../quality/baseline";
 import { INTERACTION_CHECKS, type Finding } from "../quality/findings";
 
@@ -87,16 +87,41 @@ test.describe("@interactions dead-control sweep", () => {
                 },
               ];
 
+        const enumerated = redirects.length > 0 ? [] : await enumerateControls(page);
+        // Same class as the zero-control failure: a capped enumeration that
+        // never reached main means the page was not swept at all. A surface
+        // with fewer controls than the limit and none in main has nothing to
+        // starve (the search surface is an input, not a button), so the guard
+        // is about the cap being spent before main, not about page emptiness.
+        const mainCount = enumerated.filter((control) => control.fromMain).length;
+        const railCount = enumerated.filter((control) => control.fromRail).length;
+        if (enumerated.length > 0 && mainCount === 0 && enumerated.length >= CONTROL_LIMIT) {
+          throw new Error(
+            `${surface.path}: enumerated ${enumerated.length} controls (the limit) and none came from main — the rail consumed the budget`,
+          );
+        }
         const report: InteractionReport =
           redirects.length > 0
             ? { controls: [], findings: redirects }
-            : await sweepInteractions(page, surface.path, await enumerateControls(page));
+            : await sweepInteractions(page, surface.path, enumerated);
 
         const dir = evidenceDir("quality");
         writeFileSync(
           path.join(dir, `interactions-${surface.id}.json`),
           `${JSON.stringify(
-            { surface: surface.id, path: surface.path, generated: new Date().toISOString(), controls: report.controls, findings: report.findings },
+            {
+              surface: surface.id,
+              path: surface.path,
+              generated: new Date().toISOString(),
+              landmarks: {
+                total: enumerated.length,
+                main: mainCount,
+                rail: railCount,
+                other: enumerated.length - mainCount - railCount,
+              },
+              controls: report.controls,
+              findings: report.findings,
+            },
             null,
             2,
           )}\n`,
