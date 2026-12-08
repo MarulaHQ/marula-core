@@ -14,12 +14,14 @@
 // tests own that.
 //
 // Known blind spots, measured on the critical staff surfaces: the signature is
-// count-, text- and attribute-based, so a working control that only flips
-// `aria-expanded`/`data-open` (the rail's section disclosures), a current
-// section link or the active segment of a single-choice group that is a no-op
-// by design, and a row reorder whose visible change lands outside the control's
-// parent can all read as `nothing`. Triage a finding against these classes
-// before treating it as a dead control.
+// count-, text- and attribute-based. It now watches `aria-expanded` with the
+// controlled element's `data-open`, `inert` and height, and a link that resolves
+// to the page already open is not enumerated at all. Two classes still need a
+// human: a row reorder whose visible change lands outside the clicked control's
+// parent, and the active option of a single-choice group, which is a no-op by
+// design. The active-segment instances are recorded in baseline.json rather than
+// fixed. Triage a finding against these classes before treating it as a dead
+// control.
 import type { Page } from "@playwright/test";
 import type { Finding } from "./findings";
 import { MAX_SELECTOR } from "./findings";
@@ -148,6 +150,20 @@ export async function enumerateControls(page: Page, limit = 40): Promise<Control
             continue;
           }
         }
+        // A link that resolves to the page already open is a current-page nav
+        // item: clicking it cannot navigate, and calling the silence dead is
+        // the same false positive as an active tab. A query or fragment
+        // variant still changes the URL, so it stays eligible.
+        if (href) {
+          try {
+            const url = new URL(href, location.origin);
+            const here = location.pathname.replace(/\/+$/, "") || "/";
+            const there = url.pathname.replace(/\/+$/, "") || "/";
+            if (there === here && url.search === location.search && url.hash === "") continue;
+          } catch {
+            // An unparseable href was refused by the origin check above.
+          }
+        }
         const index = out.length;
         el.setAttribute("data-quality-control", String(index));
         out.push({ index, selector: pathOf(el).slice(0, 180), label, tag: el.tagName.toLowerCase(), href });
@@ -172,6 +188,11 @@ interface Signature {
   open: number;
   /** Hash of input/select/textarea values. A stepper changes only this. */
   values: number;
+  /** Expand/collapse state: every `aria-expanded` control, the element it
+   *  controls, and that element's rendered height. A disclosure whose page
+   *  children stay mounted folds by CSS only, so the count, the text and the
+   *  URL are all unchanged while the block visibly opens or closes. */
+  folds: string;
   /** Hash of the page's text. A label that flips from "Expand" to "Collapse"
    *  keeps the node count identical, and a one- or two-node change is below
    *  any reliable count threshold. */
@@ -203,6 +224,20 @@ async function signature(page: Page, controlIndex?: number): Promise<Signature> 
       .join("|")
       .slice(0, 2000),
     open: document.querySelectorAll("details[open]").length,
+    folds: Array.from(document.querySelectorAll("[aria-expanded]"))
+      .map((el) => {
+        const controls = el.getAttribute("aria-controls");
+        const target = controls ? document.getElementById(controls) : null;
+        return [
+          controls ?? el.id ?? "",
+          el.getAttribute("aria-expanded"),
+          target?.getAttribute("data-open") ?? "",
+          target?.hasAttribute("inert") ? "1" : "0",
+          Math.round(target?.getBoundingClientRect().height ?? 0),
+        ].join(":");
+      })
+      .join("|")
+      .slice(0, 2000),
     values: (() => {
       let hash = 0;
       for (const field of Array.from(document.querySelectorAll("input,select,textarea"))) {
@@ -300,7 +335,8 @@ export async function sweepInteractions(
     else if (
       after.selected !== before.selected ||
       after.values !== before.values ||
-      after.open !== before.open
+      after.open !== before.open ||
+      after.folds !== before.folds
     ) {
       effect = "state";
     }
