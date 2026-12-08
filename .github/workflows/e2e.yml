@@ -227,9 +227,12 @@ jobs:
       - name: Build the web app for the sweep
         run: pnpm e2e:build-web
       - name: Run the interaction sweep with the gate on
+        # No retries: the global CI policy retries a failed test within the flake
+        # budget, and a gate that turns a dead control green on the second
+        # attempt is not a gate. This step is the verdict.
         run: >-
           pnpm exec playwright test --config=e2e/playwright.config.ts
-          --project=quality --grep @interactions --workers=1
+          --project=quality --grep @interactions --workers=1 --retries=0
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v7

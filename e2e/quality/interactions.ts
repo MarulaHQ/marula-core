@@ -12,6 +12,14 @@
 //
 // What it cannot do: prove a control does the RIGHT thing. Flow tests and page
 // tests own that.
+//
+// Known blind spots, measured on the critical staff surfaces: the signature is
+// count-, text- and attribute-based, so a working control that only flips
+// `aria-expanded`/`data-open` (the rail's section disclosures), a current
+// section link or the active segment of a single-choice group that is a no-op
+// by design, and a row reorder whose visible change lands outside the control's
+// parent can all read as `nothing`. Triage a finding against these classes
+// before treating it as a dead control.
 import type { Page } from "@playwright/test";
 import type { Finding } from "./findings";
 import { MAX_SELECTOR } from "./findings";
