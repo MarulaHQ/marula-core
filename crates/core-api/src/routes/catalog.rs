@@ -72,11 +72,10 @@ pub struct CatalogListQuery {
 /// POST /api/catalog-items body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateCatalogItemRequest {
-    /// Trimmed, 1..=200 characters.
+    /// Trimmed. The handler bounds 200 BYTES; the pattern bounds 200 characters.
     #[schema(
         min_length = 1,
-        max_length = 200,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub name: String,
     pub sku: Option<String>,
@@ -89,7 +88,8 @@ pub struct CreateCatalogItemRequest {
         pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
     )]
     pub unit: String,
-    /// ISO 4217 code: three ASCII letters. Stored uppercased.
+    /// ISO 4217 code: three ASCII letters. The validator accepts either
+    /// case and stores the value as sent, so send the uppercase form.
     #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: String,
     #[serde(default)]
@@ -120,8 +120,7 @@ fn default_true() -> bool {
 pub struct UpdateCatalogItemRequest {
     #[schema(
         min_length = 1,
-        max_length = 200,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub name: Option<String>,
     /// Some → set (null clears); absent → no change.

@@ -170,12 +170,11 @@ pub struct QuarantineQuery {
 pub struct ReleaseQuarantineRequest {
     /// Why these bytes are being admitted despite the scanner's verdict.
     /// Recorded verbatim on the row and in the audit trail. Trimmed;
-    /// 1..=500 characters — the length applies to the trim, so the schema
-    /// publishes the bound but a raw string may exceed it by its padding.
+    /// 1..=500 characters. The pattern permits surrounding whitespace and
+    /// bounds the trimmed content.
     #[schema(
         min_length = 1,
-        max_length = 500,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,498}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub reason: String,
 }

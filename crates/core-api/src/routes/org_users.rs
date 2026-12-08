@@ -150,9 +150,10 @@ pub struct InviteInfo {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct InviteUserRequest {
-    /// Must contain `@` and `.`, carry no spaces, and be at least five
-    /// characters — the rule `validate_email` applies.
-    #[schema(pattern = "^(?=[^ ]{5,}$)(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
+    /// Must contain `@` and `.`, carry no spaces, and carry at least five
+    /// BYTES (`validate_email` counts bytes, so a short multibyte address
+    /// stays valid). JSON Schema cannot express a byte minimum.
+    #[schema(pattern = "^(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
     pub email: String,
     /// Trimmed and required.
     #[schema(
@@ -724,11 +725,12 @@ pub struct AcceptInviteRequest {
     /// First password (argon2-hashed server-side); at least 12 characters.
     #[schema(min_length = 12)]
     pub password: String,
+    /// IANA zone, trimmed. The handler refuses more than 64 BYTES; the
+    /// pattern bounds characters, a documented approximation.
     #[serde(default)]
     #[schema(
         min_length = 1,
-        max_length = 64,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,62}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub timezone: Option<String>,
     /// What the invitee wants to be called.

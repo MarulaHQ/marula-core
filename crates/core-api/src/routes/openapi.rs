@@ -3358,14 +3358,40 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
 
     for (schema, property) in NON_BLANK_ITEM_FIELDS {
         if let Some(pointer) = target(spec, schema, property, "array") {
-            if let Some(items) = spec
-                .pointer_mut(&format!("{pointer}/items"))
-                .and_then(Value::as_object_mut)
-            {
-                items.insert("minLength".into(), Value::from(1));
-                items.insert("pattern".into(), Value::String(NON_WS.to_string()));
+            if let Some(array) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                // The handler refuses only a list whose items are ALL blank;
+                // `contains` states exactly that and leaves a mixed list valid.
+                array.insert(
+                    "contains".into(),
+                    json!({ "type": "string", "pattern": NON_WS }),
+                );
             }
         }
+    }
+
+    // The import payload's row encoding is chosen by `format`; each branch
+    // requires the field that format reads and leaves the other optional.
+    if let Some(rows) = spec
+        .pointer_mut("/components/schemas/RowsPayload")
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(required) = rows.get_mut("required").and_then(Value::as_array_mut) {
+            required
+                .retain(|name| name.as_str() != Some("json_rows") && name.as_str() != Some("csv"));
+        }
+        rows.insert(
+            "oneOf".into(),
+            json!([
+                {
+                    "properties": { "format": { "const": "json" } },
+                    "required": ["format", "json_rows"]
+                },
+                {
+                    "properties": { "format": { "const": "csv" } },
+                    "required": ["format", "csv"]
+                }
+            ]),
+        );
     }
 
     for (schema, property, min_items) in MIN_ITEM_FIELDS {
@@ -4342,8 +4368,12 @@ mod write_body_schema_tests {
             if let Some(max_length) = max_length {
                 assert_eq!(
                     property.get("maxLength").and_then(Value::as_u64),
-                    Some(max_length),
-                    "{field} publishes its upper bound"
+                    None,
+                    "{field} bounds the trimmed content in the pattern, not the raw string"
+                );
+                assert!(
+                    pattern.contains(&format!("{{0,{}}}", max_length - 2)),
+                    "{field} encodes its trimmed upper bound in the pattern: {pattern}"
                 );
             }
         }
@@ -4540,8 +4570,15 @@ mod write_body_schema_tests {
         let hosts = branch_of(hosts, "array");
         assert_eq!(
             hosts.pointer("/items/minLength").and_then(Value::as_u64),
-            Some(1),
-            "a host pattern may not be blank"
+            None,
+            "a mixed list may keep a blank item"
+        );
+        assert!(
+            hosts
+                .pointer("/contains/pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("u0085")),
+            "at least one host must be non-blank"
         );
 
         let spec = component("ReportSpec");
@@ -4574,5 +4611,27 @@ mod write_body_schema_tests {
             property.pointer("/items/type").and_then(Value::as_str),
             Some("object")
         );
+
+        let rows = component("RowsPayload");
+        let branches = rows
+            .get("oneOf")
+            .and_then(Value::as_array)
+            .expect("RowsPayload states the per-format requirement");
+        assert_eq!(branches.len(), 2);
+        let required = |branch: &Value| -> Vec<String> {
+            branch
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(required(&branches[0]), vec!["format", "json_rows"]);
+        assert_eq!(required(&branches[1]), vec!["format", "csv"]);
     }
 }

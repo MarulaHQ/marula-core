@@ -267,20 +267,30 @@ pub struct StageFromRegistryRequest {
 pub struct StageFromGithubRequest {
     /// One GitHub owner component: letters, digits, `-`, `_`, `.`; not a
     /// leading dot; 1..=128 characters.
-    #[schema(pattern = "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$")]
+    /// The handler trims first and measures the component in BYTES (max
+    /// 128); the pattern allows padding and bounds characters.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub owner: String,
     /// One GitHub repo component, same grammar as `owner`.
-    #[schema(pattern = "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$")]
+    /// Same grammar and byte bound as `owner`, with padding allowed.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub repo: String,
     /// Pinned git tag — HEAD, main, master and latest are refused, never
-    /// accepted. Trimmed and required.
+    /// accepted. Trimmed and required; the reserved names are refused
+    /// case-insensitively.
     #[schema(
-        min_length = 1,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^(?!(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)(?:[Hh][Ee][Aa][Dd]|[Mm][Aa][Ii][Nn]|[Mm][Aa][Ss][Tt][Ee][Rr]|[Ll][Aa][Tt][Ee][Ss][Tt])(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$)^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,2046}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub tag: String,
-    /// Pinned 40-hex commit the tag resolves to.
-    #[schema(pattern = "^[0-9A-Fa-f]{40}$")]
+    /// Pinned 40-hex commit the tag resolves to. Trimmed; padding is
+    /// allowed.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[0-9A-Fa-f]{40}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub commit: String,
     /// Optional release-asset URL for B2 cross-digest verification of
     /// the actual artifact bytes (same posture as the registry source).
@@ -296,8 +306,14 @@ pub struct StageSkillRequest {
     /// `skill_community` | `manual_upload`.
     #[schema(pattern = "^(skill_community|manual_upload)$")]
     pub source_kind: String,
-    /// An absolute https URL.
-    #[schema(format = "uri", pattern = "^https://[^\\s]+$")]
+    /// Where the skill came from. A `skill_community` source is fetched, so
+    /// the egress guard requires https there. A `manual_upload` source is an
+    /// origin label stored as sent (`upload://member/skill.json`), so no
+    /// scheme is required by the schema. Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,2046}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub source_url: String,
     /// The pinned reference (a version tag / commit for community pulls).
     pub fetched_ref: Option<String>,
@@ -2879,11 +2895,10 @@ pub struct VerifyPublisherRequest {
         pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
     )]
     pub publisher: String,
-    /// Trimmed; 1..=200 characters.
+    /// Trimmed. The handler bounds 200 BYTES; the pattern bounds 200 characters.
     #[schema(
         min_length = 1,
-        max_length = 200,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub display_name: String,
     #[schema(value_type = Option<String>)]

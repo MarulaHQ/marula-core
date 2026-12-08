@@ -100,13 +100,11 @@ pub struct ApiKeyList {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateApiKeyRequest {
-    /// Trimmed; 1..=120 characters. The length applies to the trim, so a
-    /// raw string may exceed 120 by its padding; the schema publishes the
-    /// bound so a generator cannot invent an unbounded name.
+    /// Trimmed; 1..=120 characters. The pattern permits surrounding
+    /// whitespace and bounds the trimmed content.
     #[schema(
         min_length = 1,
-        max_length = 120,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,118}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub name: String,
     /// Capability scopes from [`crate::api_scopes`]. An ordinary key needs

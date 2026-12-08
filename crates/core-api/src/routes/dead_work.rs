@@ -140,12 +140,11 @@ pub struct DeadWorkQuery {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CancelDeadWorkRequest {
     /// The reason the operator gave up on this work. Trimmed; 1..=500
-    /// characters. The length applies to the trim, so the schema publishes
-    /// the bound but a raw string may exceed it by its padding.
+    /// characters. The pattern permits surrounding whitespace and bounds
+    /// the trimmed content.
     #[schema(
         min_length = 1,
-        max_length = 500,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,498}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub reason: String,
 }

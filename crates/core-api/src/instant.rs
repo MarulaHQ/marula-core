@@ -60,8 +60,10 @@ pub struct MutationParams {
     /// Idempotency key: the same key with the same payload replays the
     /// SAME stored result (never double-applies); the same key with a
     /// different payload is a typed 409. Generate one per user edit
-    /// debounce/retry episode (UUID works). The key may not be empty and
-    /// is at most 200 bytes.
+    /// debounce/retry episode (UUID works). The key may not be empty. The
+    /// server refuses more than 200 BYTES; the published `maxLength` counts
+    /// characters, so a multibyte key near the bound is a documented
+    /// approximation the handler can still refuse.
     #[serde(default)]
     #[schema(min_length = 1, max_length = 200)]
     pub idempotency_key: Option<String>,

@@ -101,11 +101,10 @@ pub struct ReportDefinitionView {
 /// POST /api/report-definitions body.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateReportDefinitionRequest {
-    /// Org-unique display name (1–200 chars after trimming).
+    /// Org-unique display name, 1..=200 BYTES after trimming (the pattern bounds characters).
     #[schema(
         min_length = 1,
-        max_length = 200,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub name: String,
     #[serde(default)]
@@ -132,8 +131,7 @@ pub struct CreateReportDefinitionRequest {
 pub struct UpdateReportDefinitionRequest {
     #[schema(
         min_length = 1,
-        max_length = 200,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub name: String,
     #[serde(default)]
@@ -1086,9 +1084,10 @@ pub struct RunSpecRequest {
     /// Inclusive window end (UTC day). Max span with `from`: 366 days.
     #[serde(default)]
     pub to: Option<NaiveDate>,
-    /// Page size, clamped to [1, 500].
+    /// Page size. A value above 500 is clamped to 500; only zero and below
+    /// are refused.
     #[serde(default)]
-    #[schema(minimum = 1, maximum = 500)]
+    #[schema(minimum = 1)]
     pub limit: Option<i64>,
     /// Optional card contract: when present, the run is
     /// checked as a CARD and a card that cannot be drawn is a typed 422

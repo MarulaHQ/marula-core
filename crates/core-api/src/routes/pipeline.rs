@@ -81,11 +81,10 @@ pub struct StageListQuery {
 /// POST /api/pipeline/stages body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateStageRequest {
-    /// Trimmed; 1..=100 characters.
+    /// Trimmed. The handler bounds 100 BYTES; the pattern bounds 100 characters.
     #[schema(
         min_length = 1,
-        max_length = 100,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,98}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub name: String,
     pub position: Option<i32>,
@@ -98,11 +97,10 @@ pub struct CreateStageRequest {
 /// PATCH /api/pipeline/stages/{id} body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateStageRequest {
-    /// Trimmed; 1..=100 characters when present.
+    /// Trimmed. The handler bounds 100 BYTES when present; the pattern bounds 100 characters.
     #[schema(
         min_length = 1,
-        max_length = 100,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,98}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub name: Option<String>,
     pub position: Option<i32>,
