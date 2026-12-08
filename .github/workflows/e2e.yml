@@ -176,8 +176,9 @@ jobs:
   # the run. It mutates, so it boots its own stack — never the read-only
   # sweep's — and rides the schedule (or a manual dispatch) rather than a pull
   # request label. `QUALITY_INTERACTIONS_GATE=1` is what makes a finding a
-  # failed step instead of a record; the false-positive rate measured before it
-  # was turned on lives in e2e/README.md.
+  # failed step instead of a record; it is armed only after the instrument
+  # stopped throwing before the first click, because a sweep that cannot measure
+  # has nothing worth gating on.
   interaction-gate:
     name: Interaction gate — every critical-surface control does something
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

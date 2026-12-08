@@ -5,8 +5,8 @@
 // that stays enabled and changes nothing (no navigation, no dialog, no DOM
 // change, no request, no focus move) is a dead-control finding.
 //
-// This layer mutates. It is report-only until its false-positive rate is
-// measured, and it belongs on its own stack run, never the read-only sweep's.
+// This layer mutates. It is report-only unless QUALITY_INTERACTIONS_GATE=1 is
+// set, and it belongs on its own stack run, never the read-only sweep's.
 // The runner enforces the second half with QUALITY_INTERACTIONS=1 plus
 // QUALITY_MUTATING_STACK=1; the spec refuses to run otherwise.
 //

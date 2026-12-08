@@ -8,8 +8,9 @@
 //     --project=quality --grep @interactions --workers=1
 //
 // Report-only by default: findings are written to the evidence directory and
-// the run stays green. `QUALITY_INTERACTIONS_GATE=1` turns them into failures
-// once the false-positive rate has been measured against the baseline.
+// the run stays green. `QUALITY_INTERACTIONS_GATE=1` fails the run on any
+// finding the baseline does not cover; a false positive fails it exactly like a
+// dead control, so the instrument has to be trusted before the switch is set.
 // `QUALITY_UPDATE_BASELINE=1` records the current findings, with an owner and
 // an expiry, exactly like the read-only sweep.
 import { test, expect } from "@playwright/test";
