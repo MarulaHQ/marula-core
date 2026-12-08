@@ -1103,7 +1103,7 @@ jobs:
       # bundled Trivy version as a `main` commit, so this pin follows `main` and
       # the comment names the Trivy version it carries, not an action tag.
       - name: Trivy config scan (deploy/ — Dockerfile misconfiguration)
-        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # trivy 0.76.2 (main, 2026-11-05)
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # trivy 0.77.0 (main, 2026-12-01)
         with:
           scan-type: config
           scan-ref: deploy/
