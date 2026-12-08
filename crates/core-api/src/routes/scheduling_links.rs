@@ -187,11 +187,7 @@ pub struct CreateGroupRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateGroupRequest {
-    /// Trimmed and required when present.
-    #[schema(
-        min_length = 1,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
-    )]
+    /// Trimmed; a blank value keeps the stored name.
     pub name: Option<String>,
     pub description: Option<String>,
     /// Instant-first autosave parameters (IF1/IF2).

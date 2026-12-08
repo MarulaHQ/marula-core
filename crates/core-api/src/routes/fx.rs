@@ -242,7 +242,7 @@ pub struct RecordRateRequest {
     #[schema(value_type = String, format = "date")]
     pub as_of_date: NaiveDate,
     /// Positive decimal, max 12 fractional digits ("17.85").
-    #[schema(pattern = "^(?:[0-9]*[1-9][0-9]*\\.?|[0-9]*\\.[0-9]*[1-9][0-9]*)$")]
+    #[schema(pattern = "^(?:[0-9]*[1-9][0-9]*(?:\\.[0-9]{0,12})?|[0-9]*\\.[0-9]*[1-9][0-9]*)$")]
     pub rate: String,
     #[serde(flatten, default)]
     pub instant: instant::MutationParams,

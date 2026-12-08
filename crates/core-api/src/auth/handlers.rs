@@ -31,9 +31,10 @@ pub struct RegisterRequest {
     pub org_slug: String,
     /// Ticket number prefix, e.g. "MAR" → MAR-2841. Defaults to "MAR".
     pub ticket_prefix: Option<String>,
-    /// Must contain `@` and `.`, carry no spaces, and be at least five
-    /// characters — the rule `validate_email` applies.
-    #[schema(pattern = "^(?=[^ ]{5,}$)(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
+    /// Must contain `@` and `.`, carry no spaces, and carry at least five
+    /// BYTES (`validate_email` counts bytes, so a short multibyte address
+    /// stays valid). JSON Schema cannot express a byte minimum.
+    #[schema(pattern = "^(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
     pub email: String,
     #[schema(min_length = 12)]
     pub password: String,

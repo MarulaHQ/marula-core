@@ -26,7 +26,7 @@ pub struct PatchTemplateRequest {
     )]
     pub name: Option<String>,
     pub description: Option<Option<String>>,
-    #[schema(value_type = Object, nullable = false)]
+    #[schema(value_type = Object, nullable = true)]
     pub spec: Option<Value>,
 }
 

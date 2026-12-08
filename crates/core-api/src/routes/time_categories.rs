@@ -212,7 +212,9 @@ pub struct TimeCategoryCreateRequest {
     pub instant: instant::MutationParams,
     /// Trimmed, folded to lowercase; 1..=48 characters, lowercase
     /// snake_case starting with a letter.
-    #[schema(pattern = "^[A-Za-z][A-Za-z0-9_]{0,47}$")]
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[A-Za-z][A-Za-z0-9_]{0,47}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub slug: String,
     /// Trimmed; 1..=80 characters.
     #[schema(
