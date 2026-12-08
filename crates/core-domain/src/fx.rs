@@ -442,6 +442,10 @@ mod tests {
         assert!(FxRate::new(cc("USD"), cc("ZAR"), "abc").is_err());
         assert!(FxRate::new(cc("USD"), cc("USD"), "1").is_err());
         assert!(FxRate::new(cc("USD"), cc("ZAR"), "17.85").is_ok());
+        // The schema bounds 12 integer digits; the parser's checked i128
+        // multiplication is the runtime edge behind that bound.
+        assert!(FxRate::new(cc("USD"), cc("ZAR"), &"9".repeat(12)).is_ok());
+        assert!(FxRate::new(cc("USD"), cc("ZAR"), &"9".repeat(27)).is_err());
     }
 
     proptest::proptest! {
