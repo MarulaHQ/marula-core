@@ -123,7 +123,7 @@ fn validate_slug(slug: &str) -> ApiResult<String> {
 
 fn validate_label(label: &str) -> ApiResult<String> {
     let label = label.trim();
-    if label.is_empty() || label.len() > LABEL_MAX {
+    if label.is_empty() || label.chars().count() > LABEL_MAX {
         return Err(ApiError::Validation(format!(
             "label must be 1..{LABEL_MAX} characters"
         )));
@@ -216,7 +216,7 @@ pub struct TimeCategoryCreateRequest {
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[A-Za-z][A-Za-z0-9_]{0,47}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub slug: String,
-    /// Trimmed. The handler bounds 80 BYTES; the pattern bounds 80 characters.
+    /// Trimmed; at most 80 characters, the unit the pattern bounds.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,78}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
@@ -1141,4 +1141,15 @@ async fn finish_category_mutation(
             mutation,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bound_counts_characters() {
+        assert!(validate_label(&"é".repeat(80)).is_ok());
+        assert!(validate_label(&"é".repeat(81)).is_err());
+    }
 }

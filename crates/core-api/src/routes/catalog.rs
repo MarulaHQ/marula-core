@@ -72,7 +72,7 @@ pub struct CatalogListQuery {
 /// POST /api/catalog-items body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateCatalogItemRequest {
-    /// Trimmed. The handler bounds 200 BYTES; the pattern bounds 200 characters.
+    /// Trimmed; at most 200 characters, the unit the pattern bounds.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"

@@ -60,10 +60,8 @@ pub struct MutationParams {
     /// Idempotency key: the same key with the same payload replays the
     /// SAME stored result (never double-applies); the same key with a
     /// different payload is a typed 409. Generate one per user edit
-    /// debounce/retry episode (UUID works). The key may not be empty. The
-    /// server refuses more than 200 BYTES; the published `maxLength` counts
-    /// characters, so a multibyte key near the bound is a documented
-    /// approximation the handler can still refuse.
+    /// debounce/retry episode (UUID works). The key may not be empty and
+    /// is at most 200 characters, the same unit the schema publishes.
     #[serde(default)]
     #[schema(min_length = 1, max_length = 200)]
     pub idempotency_key: Option<String>,
@@ -242,7 +240,7 @@ fn validate_key(key: &str) -> ApiResult<()> {
             "idempotency_key must not be empty".into(),
         ));
     }
-    if key.len() > 200 {
+    if key.chars().count() > 200 {
         return Err(ApiError::Validation(
             "idempotency_key must be at most 200 characters".into(),
         ));
@@ -522,5 +520,12 @@ mod tests {
         }))
         .expect("deserialize");
         assert_eq!(emb.instant.idempotency_key.as_deref(), Some("KEY2"));
+    }
+
+    #[test]
+    fn the_idempotency_key_bound_counts_characters() {
+        assert!(super::validate_key(&"é".repeat(200)).is_ok());
+        assert!(super::validate_key(&"é".repeat(201)).is_err());
+        assert!(super::validate_key("").is_err());
     }
 }

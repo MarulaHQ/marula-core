@@ -713,6 +713,17 @@ pub async fn set_role(
     Ok(Json(outcome.into_response()?))
 }
 
+/// Same rule the profile PATCH applies: a non-empty zone name of at most 64
+/// characters.
+fn validate_timezone(tz: &str) -> ApiResult<()> {
+    if tz.trim().is_empty() || tz.chars().count() > 64 {
+        return Err(ApiError::Validation(
+            "timezone must be a non-empty IANA zone name of at most 64 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AcceptInviteRequest {
     /// The one-time setup token from the invite response. Trimmed and
@@ -725,8 +736,8 @@ pub struct AcceptInviteRequest {
     /// First password (argon2-hashed server-side); at least 12 characters.
     #[schema(min_length = 12)]
     pub password: String,
-    /// IANA zone, trimmed. The handler refuses more than 64 BYTES; the
-    /// pattern bounds characters, a documented approximation.
+    /// IANA zone, trimmed; at most 64 characters, the unit the pattern
+    /// bounds.
     #[serde(default)]
     #[schema(
         min_length = 1,
@@ -765,11 +776,7 @@ pub async fn accept_invite(
     // Same rules the profile PATCH applies (auth/handlers.rs patch_me), so
     // the two writers of `users.timezone` cannot disagree on what is valid.
     if let Some(tz) = req.timezone.as_deref() {
-        if tz.trim().is_empty() || tz.len() > 64 {
-            return Err(ApiError::Validation(
-                "timezone must be a non-empty IANA zone name of at most 64 characters".into(),
-            ));
-        }
+        validate_timezone(tz)?;
     }
     let token_hash = hash_token(token);
 
@@ -920,4 +927,16 @@ pub async fn set_email_verified(
         id,
         email_verified: req.verified,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timezone_bound_counts_characters() {
+        assert!(validate_timezone(&"é".repeat(64)).is_ok());
+        assert!(validate_timezone(&"é".repeat(65)).is_err());
+        assert!(validate_timezone("   ").is_err());
+    }
 }

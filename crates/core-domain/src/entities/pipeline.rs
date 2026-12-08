@@ -122,7 +122,7 @@ impl PipelineStage {
                 "pipeline stage name is required".into(),
             ));
         }
-        if self.name.len() > 100 {
+        if self.name.chars().count() > 100 {
             return Err(DomainError::Validation(
                 "pipeline stage name must be at most 100 characters".into(),
             ));
@@ -244,5 +244,22 @@ mod tests {
         deal.amount_minor = 0;
         deal.currency = "doubloons".into();
         assert!(deal.validate().is_err());
+    }
+
+    #[test]
+    fn stage_name_bound_counts_characters() {
+        let mut stage = PipelineStage {
+            id: uuid::Uuid::now_v7(),
+            org_id: uuid::Uuid::now_v7(),
+            name: "é".repeat(100),
+            position: 0,
+            stage_type: StageType::Open,
+            active: true,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        assert!(stage.validate().is_ok());
+        stage.name = "é".repeat(101);
+        assert!(stage.validate().is_err());
     }
 }

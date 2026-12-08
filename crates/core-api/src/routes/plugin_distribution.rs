@@ -2831,6 +2831,18 @@ pub async fn mint_identity_bundle_credential(
 
 // --- Marketplace v2: verified publishers + ratings ------------------------
 
+/// A publisher identity needs a visible display name, trimmed, 1..=200
+/// characters.
+fn validate_publisher_display_name(name: &str) -> ApiResult<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(ApiError::Validation(
+            "display_name is required (max 200 chars)".into(),
+        ));
+    }
+    Ok(name)
+}
+
 /// Normalizes a publisher source identity: `registry://slug` verbatim;
 /// `github.com/{owner}/{repo}` collapses to `github.com/{owner}` (the
 /// publisher is the owner, not one repo); any bare URL collapses to its
@@ -2895,7 +2907,7 @@ pub struct VerifyPublisherRequest {
         pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
     )]
     pub publisher: String,
-    /// Trimmed. The handler bounds 200 BYTES; the pattern bounds 200 characters.
+    /// Trimmed; 1..=200 characters, the unit the pattern bounds.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
@@ -2968,12 +2980,7 @@ pub async fn verify_publisher(
     let actor = authed.principal.user.id;
     let org_id = authed.principal.user.org_id;
     let publisher = normalize_publisher(&req.publisher)?;
-    let display_name = req.display_name.trim().to_string();
-    if display_name.is_empty() || display_name.len() > 200 {
-        return Err(ApiError::Validation(
-            "display_name is required (max 200 chars)".into(),
-        ));
-    }
+    let display_name = validate_publisher_display_name(&req.display_name)?;
     let now = chrono::Utc::now();
     let row = org_tx::with_org_tx(&state, org_id, actor, |mut tx| async move {
         let created = match core_db::plugin_distribution::get_publisher_by_identity(
@@ -3484,5 +3491,12 @@ mod tests {
                 "{scope} is not in KNOWN_SCOPES, so no org can mint it"
             );
         }
+    }
+
+    #[test]
+    fn publisher_display_name_bound_counts_characters() {
+        assert!(super::validate_publisher_display_name(&"é".repeat(200)).is_ok());
+        assert!(super::validate_publisher_display_name(&"é".repeat(201)).is_err());
+        assert!(super::validate_publisher_display_name("   ").is_err());
     }
 }

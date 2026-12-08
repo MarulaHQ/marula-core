@@ -161,7 +161,7 @@ pub struct StockItemListQuery {
 /// POST /api/stock-items.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateStockItemRequest {
-    /// Trimmed. The handler bounds 200 BYTES; the pattern bounds 200 characters.
+    /// Trimmed; at most 200 characters, the unit the pattern bounds.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
@@ -297,7 +297,7 @@ impl StockItemView {
 /// POST /api/stock-locations.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateStockLocationRequest {
-    /// Trimmed. The handler bounds 200 BYTES; the pattern bounds 200 characters.
+    /// Trimmed; at most 200 characters, the unit the pattern bounds.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
@@ -318,7 +318,7 @@ pub struct CreateStockLocationRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateStockLocationRequest {
-    /// Trimmed. The handler bounds 200 BYTES when present; the pattern bounds 200 characters.
+    /// Trimmed; at most 200 characters when present, the unit the pattern bounds.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"

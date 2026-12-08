@@ -101,7 +101,7 @@ pub struct ReportDefinitionView {
 /// POST /api/report-definitions body.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateReportDefinitionRequest {
-    /// Org-unique display name, 1..=200 BYTES after trimming (the pattern bounds characters).
+    /// Org-unique display name, 1..=200 characters after trimming.
     #[schema(
         min_length = 1,
         pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
@@ -746,7 +746,7 @@ fn validate_name(raw: &str) -> ApiResult<String> {
     if trimmed.is_empty() {
         return Err(ApiError::Validation("name is required".into()));
     }
-    if trimmed.len() > 200 {
+    if trimmed.chars().count() > 200 {
         return Err(ApiError::Validation(
             "name must be at most 200 characters".into(),
         ));
@@ -1458,5 +1458,16 @@ mod card_window_tests {
             (Some(from), Some(to)),
             "both caller bounds win outright"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bound_counts_characters() {
+        assert!(validate_name(&"é".repeat(200)).is_ok());
+        assert!(validate_name(&"é".repeat(201)).is_err());
     }
 }

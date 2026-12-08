@@ -96,7 +96,7 @@ impl StockItem {
                 "stock item name is required".into(),
             ));
         }
-        if self.name.len() > 200 {
+        if self.name.chars().count() > 200 {
             return Err(DomainError::Validation(
                 "stock item name must be at most 200 characters".into(),
             ));
@@ -149,7 +149,7 @@ impl StockLocation {
         if self.name.trim().is_empty() {
             return Err(DomainError::Validation("location name is required".into()));
         }
-        if self.name.len() > 200 {
+        if self.name.chars().count() > 200 {
             return Err(DomainError::Validation(
                 "location name must be at most 200 characters".into(),
             ));
@@ -945,5 +945,31 @@ mod tests {
             m.validate().is_err(),
             "no lot ledger exists yet, so no lot movement is accepted"
         );
+    }
+
+    #[test]
+    fn name_bounds_count_characters() {
+        let mut it = item();
+        it.name = "é".repeat(200);
+        assert!(it.validate().is_ok());
+        it.name = "é".repeat(201);
+        assert!(it.validate().is_err());
+
+        let mut location = StockLocation {
+            id: Uuid::now_v7(),
+            org_id: Uuid::now_v7(),
+            name: "é".repeat(200),
+            kind: "shelf".into(),
+            code: None,
+            parent_id: None,
+            assigned_user_id: None,
+            active: true,
+            created_by: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        assert!(location.validate().is_ok());
+        location.name = "é".repeat(201);
+        assert!(location.validate().is_err());
     }
 }
