@@ -44,8 +44,27 @@ export function RailItem({ icon, label, badge, current, href = "#", className, a
     </>
   )
   if (asChild && React.isValidElement(children)) {
+    // The chain is Tooltip -> TooltipTrigger asChild -> RailItem asChild -> the
+    // child link. Radix's Slot clones RailItem with the tooltip's handlers in
+    // `props`, and spreading them over the child used to replace the child's
+    // own handler: a rail row with its own onClick (the section fold) lost it,
+    // while its separate disclosure button kept working. Compose instead, so
+    // both run. Incoming first, then the child, whichever component they came
+    // from.
+    const childProps = children.props as Record<string, unknown>
+    const merged: Record<string, unknown> = { ...props }
+    for (const key of Object.keys(merged)) {
+      if (!key.startsWith("on")) continue
+      const incoming = merged[key]
+      const existing = childProps[key]
+      if (typeof incoming !== "function" || typeof existing !== "function") continue
+      merged[key] = (...args: unknown[]) => {
+        ;(incoming as (...a: unknown[]) => void)(...args)
+        ;(existing as (...a: unknown[]) => void)(...args)
+      }
+    }
     return React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
-      ...props,
+      ...merged,
       href,
       "data-slot": "rail-item",
       "aria-current": current ? "page" : undefined,
