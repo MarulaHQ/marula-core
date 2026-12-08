@@ -101,6 +101,16 @@ pub(crate) fn validate_password(pw: &str) -> ApiResult<()> {
     Ok(())
 }
 
+pub(crate) fn validate_timezone(tz: &str) -> ApiResult<()> {
+    let tz = tz.trim();
+    if tz.is_empty() || tz.chars().count() > 64 {
+        return Err(ApiError::Validation(
+            "timezone must be 1-64 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_email(email: &str) -> ApiResult<()> {
     let ok = email.contains('@') && email.contains('.') && !email.contains(' ') && email.len() >= 5;
     if ok {
@@ -1129,7 +1139,7 @@ pub async fn patch_me(
     if req
         .display_name
         .as_deref()
-        .map(|n| n.trim().len() > 120)
+        .map(|n| n.trim().chars().count() > 120)
         .unwrap_or(false)
     {
         return Err(ApiError::Validation(
@@ -1137,11 +1147,7 @@ pub async fn patch_me(
         ));
     }
     if let Some(tz) = &req.timezone {
-        if tz.trim().is_empty() || tz.len() > 64 {
-            return Err(ApiError::Validation(
-                "timezone must be 1–64 characters".into(),
-            ));
-        }
+        validate_timezone(tz)?;
     }
     crate::org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         core_db::users::update_profile(

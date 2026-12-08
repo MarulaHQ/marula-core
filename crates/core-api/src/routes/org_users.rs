@@ -13,7 +13,7 @@
 //! single-use, and expiring, resolved through the 0047 SECURITY DEFINER
 //! bridge on the raw pool.
 
-use crate::auth::handlers::{issue_tokens, validate_email, validate_password};
+use crate::auth::handlers::{issue_tokens, validate_email, validate_password, validate_timezone};
 use crate::auth::middleware::{authed, require_permission};
 use crate::error::{ApiError, ApiResult};
 use crate::instant::{self, InstantClaim, MutationOutcome};
@@ -711,18 +711,6 @@ pub async fn set_role(
     .await?;
 
     Ok(Json(outcome.into_response()?))
-}
-
-/// Same rule the profile PATCH applies: a non-empty zone name of at most 64
-/// characters.
-fn validate_timezone(tz: &str) -> ApiResult<()> {
-    let tz = tz.trim();
-    if tz.is_empty() || tz.chars().count() > 64 {
-        return Err(ApiError::Validation(
-            "timezone must be a non-empty IANA zone name of at most 64 characters".into(),
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
