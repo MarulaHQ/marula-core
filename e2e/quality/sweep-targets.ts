@@ -196,40 +196,70 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
   const secretId = once(async () =>
     firstId(await get<Row[]>("/secrets/records"), "vault record"),
   );
+  /** The article reader renders any lifecycle state, but the seed's published
+   *  runbooks are the rows a reader reaches from the ticket documentation
+   *  panel, so resolve one of those. Same list endpoint the articles page
+   *  calls, narrowed to the state that has content. */
+  const articleId = once(async () =>
+    firstId(await get<Row[]>("/kb/articles?status=published"), "published knowledge article"),
+  );
+
+  /**
+   * Create the fixture a surface needs, or adopt the row a parallel worker
+   * created first. Four quality workers build their plans at once on a fresh
+   * org, and the org+name unique index lets exactly one create win; the losers
+   * see a 409 and must read the winner's row instead of failing the surface.
+   * A unique violation only returns after the winning transaction commits, so
+   * the immediate re-list sees it.
+   */
+  const createOrReuse = async (
+    listPath: string,
+    createPath: string,
+    body: unknown,
+    what: string,
+  ): Promise<string> => {
+    const existing = await get<Row[]>(listPath);
+    if (existing.length > 0) return firstId(existing, what);
+    try {
+      const created = await get<Row>(createPath, { method: "POST", body });
+      return firstId([created], `created ${what}`);
+    } catch (error) {
+      const raced = await get<Row[]>(listPath).catch(() => [] as Row[]);
+      if (raced.length > 0) return firstId(raced, what);
+      throw error;
+    }
+  };
 
   const rackId = once(async () => {
     const client = await clientId();
-    const rows = await get<Row[]>(`/knowledge/racks?client_id=${client}`);
-    if (rows.length > 0) return firstId(rows, "rack");
-    const created = await get<Row>("/knowledge/racks", {
-      method: "POST",
-      body: { client_id: client, name: "Sweep fixture rack", units: 42 },
-    });
-    return firstId([created], "created rack");
+    return createOrReuse(
+      `/knowledge/racks?client_id=${client}`,
+      "/knowledge/racks",
+      { client_id: client, name: "Sweep fixture rack", units: 42 },
+      "rack",
+    );
   });
   const networkId = once(async () => {
     const client = await clientId();
-    const rows = await get<Row[]>(`/knowledge/networks?client_id=${client}`);
-    if (rows.length > 0) return firstId(rows, "network");
-    const created = await get<Row>("/knowledge/networks", {
-      method: "POST",
-      body: { client_id: client, name: "Sweep fixture network", kind: "lan" },
-    });
-    return firstId([created], "created network");
+    return createOrReuse(
+      `/knowledge/networks?client_id=${client}`,
+      "/knowledge/networks",
+      { client_id: client, name: "Sweep fixture network", kind: "lan" },
+      "network",
+    );
   });
   const procedureId = once(async () => {
     const client = await clientId();
-    const rows = await get<Row[]>(`/knowledge/procedures?client_id=${client}`);
-    if (rows.length > 0) return firstId(rows, "procedure");
-    const created = await get<Row>("/knowledge/procedures", {
-      method: "POST",
-      body: {
+    return createOrReuse(
+      `/knowledge/procedures?client_id=${client}`,
+      "/knowledge/procedures",
+      {
         client_id: client,
         title: "Sweep fixture procedure",
         body: "Created by the breadth sweep so the procedure surface has a record to open.",
       },
-    });
-    return firstId([created], "created procedure");
+      "procedure",
+    );
   });
   const emailTemplateId = once(async () => {
     // This list answers `{ templates, vocabulary }`, not a bare array.
@@ -297,6 +327,7 @@ export async function buildSweepPlan(): Promise<SweepPlan> {
     "clients-id": async () => `/clients/${await clientId()}`,
     "contracts-id": async () => `/contracts/${await contractId()}`,
     "documents-id": async () => `/documents/${await documentId()}`,
+    "kb-articles-id": async () => `/kb/articles/${await articleId()}`,
     "kb-clients-id": async () => `/kb/clients/${await clientId()}`,
     "kb-networks-id": async () => `/kb/networks/${await networkId()}`,
     "kb-procedures-id": async () => `/kb/procedures/${await procedureId()}`,
