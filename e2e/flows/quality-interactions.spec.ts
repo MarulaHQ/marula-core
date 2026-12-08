@@ -118,6 +118,7 @@ test.describe("@interactions dead-control sweep", () => {
                 main: mainCount,
                 rail: railCount,
                 other: enumerated.length - mainCount - railCount,
+                revealed: enumerated.filter((control) => control.revealed).length,
               },
               controls: report.controls,
               findings: report.findings,

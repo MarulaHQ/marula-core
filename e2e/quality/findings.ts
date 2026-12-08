@@ -36,6 +36,7 @@ export type CheckId =
   // Interaction sweep (e2e/quality/interactions.ts)
   | "dead-control"
   | "control-crashed"
+  | "background-error"
   // Account matrix (e2e/flows/quality-roles.spec.ts)
   | "role-blank-surface"
   | "role-server-error"
