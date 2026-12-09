@@ -19,7 +19,7 @@ Every change lands as a reviewed pull request. Contributions follow
 
 - The SDK's generated types now match the API document the package ships, so response shapes and optional fields line up with what the server returns.
 - The API reference now lists the 401 every authenticated route can return, the 415 a non-JSON body gets, and the real bounds and allowed values on query parameters, so code generated from the document sees the statuses it will actually receive.
-- The limits on the profile, catalog, stock, pipeline, time-category, report and publisher forms this release touched now count characters rather than bytes, so an accented name is not treated as longer than it is. Role names still count bytes and are unchanged here.
+- The limits on passwords and on the name and label fields of the profile, catalog, stock, pipeline, time-category, report and publisher forms this release touched now count characters rather than bytes, so an accented value is not treated as longer than it is. Role names still count bytes and are unchanged here.
 - A declined payment now keeps the HTTP status in `error.code` and reports the typed decline under `error.decline_code`, so a client that branches on the status no longer sees "card_declined" where it expected 409.
 - The stock, purchasing and sales boards now tell a role without access that it cannot open them, instead of suggesting a reload — and the stock locations page no longer crashes for roles without commercial access.
 - The e-waste ledger scrolls sideways on narrow screens so the right-hand columns stay reachable instead of running off the page.
