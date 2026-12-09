@@ -265,6 +265,7 @@ export function TimerDock() {
           type="button"
           onClick={() => router.push("/today")}
           aria-label="Switch ticket (opens Today)"
+          data-nav-href="/today"
           className="m-workbar-ghost flex h-[var(--m-density-control)] w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border-0"
         >
           <Icon name="refresh" size={12} />

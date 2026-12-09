@@ -267,12 +267,14 @@ export default function CalendarPage() {
           </FieldHint>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant={mode === "personal" ? "primary" : "secondary"} onClick={() => setMode("personal")}>
-            Personal
-          </Button>
-          <Button variant={mode === "team" ? "primary" : "secondary"} onClick={() => setMode("team")}>
-            Team
-          </Button>
+          <span role="group" aria-label="Calendar mode" className="flex items-center gap-2">
+            <Button variant={mode === "personal" ? "primary" : "secondary"} aria-pressed={mode === "personal"} onClick={() => setMode("personal")}>
+              Personal
+            </Button>
+            <Button variant={mode === "team" ? "primary" : "secondary"} aria-pressed={mode === "team"} onClick={() => setMode("team")}>
+              Team
+            </Button>
+          </span>
           <span className="mx-1 h-5 w-px" style={{ background: "var(--m-border)" }} />
           <div
             className="flex overflow-hidden rounded-[var(--m-radius-control)] border"

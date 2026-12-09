@@ -1,0 +1,96 @@
+{
+  "_note": "Known rendered-control mismatches: the control is visible although the API refuses the action for that actor. The list is the public suite's expected-failure set. A mismatch not listed here fails the probe, and so does an entry that no longer matches or whose expiry has passed.",
+  "leaks": [
+    {
+      "surface": "/clients",
+      "control": "new-record",
+      "permission": "clients:create",
+      "actor": "technician",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/clients",
+      "control": "new-record",
+      "permission": "clients:create",
+      "actor": "senior_tech",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/clients",
+      "control": "new-record",
+      "permission": "clients:create",
+      "actor": "bookkeeper",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/clients",
+      "control": "new-record",
+      "permission": "clients:create",
+      "actor": "auditor",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/clients",
+      "control": "new-record",
+      "permission": "clients:create",
+      "actor": "read_only",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/stock",
+      "control": "stock-new-item",
+      "permission": "commercial:create",
+      "actor": "dispatcher",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/stock",
+      "control": "stock-new-item",
+      "permission": "commercial:create",
+      "actor": "bookkeeper",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/stock",
+      "control": "stock-new-item",
+      "permission": "commercial:create",
+      "actor": "auditor",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/stock",
+      "control": "stock-new-item",
+      "permission": "commercial:create",
+      "actor": "read_only",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/kb/articles",
+      "control": "kb-new-article",
+      "permission": "kb:create",
+      "actor": "dispatcher",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/kb/articles",
+      "control": "kb-new-article",
+      "permission": "kb:create",
+      "actor": "bookkeeper",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/kb/articles",
+      "control": "kb-new-article",
+      "permission": "kb:create",
+      "actor": "auditor",
+      "expires": "2027-06-07"
+    },
+    {
+      "surface": "/kb/articles",
+      "control": "kb-new-article",
+      "permission": "kb:create",
+      "actor": "read_only",
+      "expires": "2027-06-07"
+    }
+  ]
+}

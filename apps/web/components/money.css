@@ -65,6 +65,16 @@
   background: var(--m-surface-hover);
 }
 
+/* A pill with no handler: the same count, as text. No pointer, no hover — it
+   is not something a click can change. */
+.m-money-stat--static {
+  cursor: default;
+}
+
+.m-money-stat--static:hover {
+  background: transparent;
+}
+
 .m-money-stat[aria-pressed="true"] {
   background: var(--m-accent);
   color: var(--m-on-accent);
