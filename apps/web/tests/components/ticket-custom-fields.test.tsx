@@ -63,6 +63,39 @@ describe("TicketCustomFields board switch", () => {
     expect(mock.callsTo("GET", "/api/v1/boards/board-b/fields")).toHaveLength(1);
   });
 
+  it("finishes loading with no fields and no error when the board answers an empty list", async () => {
+    const mock = new MockApi();
+    let releaseRead: (() => void) | null = null;
+    mock.on("GET", "/api/v1/boards/board-b/fields", () => {
+      return new Promise((resolve) => {
+        releaseRead = () => resolve({ json: [] });
+      });
+    });
+    mock.install();
+
+    const { container } = render(
+      <TicketCustomFields
+        ticketId="ticket-1"
+        boardId="board-b"
+        values={[]}
+        onChanged={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(releaseRead).not.toBeNull();
+    });
+    expect(screen.getByRole("status")).toBeInTheDocument();
+
+    await act(async () => {
+      releaseRead?.();
+    });
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+    expect(mock.callsTo("GET", "/api/v1/boards/board-b/fields")).toHaveLength(1);
+  });
+
   it("ignores an earlier visit's response when the board returns to the same id", async () => {
     const DEF_STALE = {
       ...DEF_A,
