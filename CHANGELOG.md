@@ -13,6 +13,24 @@ Every change lands as a reviewed pull request. Contributions follow
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-09
+
+### Fixed
+
+- The SDK's generated types now match the API document the package ships, so response shapes and optional fields line up with what the server returns.
+- The API reference now lists the 401 every authenticated route can return, the 415 a non-JSON body gets, and the real bounds and allowed values on query parameters, so code generated from the document sees the statuses it will actually receive.
+- The limits on passwords and on the name and label fields of the profile, catalog, stock, pipeline, time-category, report and publisher forms this release touched now count characters rather than bytes, so an accented value is not treated as longer than it is. Role names still count bytes and are unchanged here.
+- A declined payment now keeps the HTTP status in `error.code` and reports the typed decline under `error.decline_code`, so a client that branches on the status no longer sees "card_declined" where it expected 409.
+- The stock, purchasing and sales boards now tell a role without access that it cannot open them, instead of suggesting a reload — and the stock locations page no longer crashes for roles without commercial access.
+- The e-waste ledger scrolls sideways on narrow screens so the right-hand columns stay reachable instead of running off the page.
+- Counts in page headers that filter nothing no longer appear as buttons: they read as status, so a keyboard user does not stop on a control that does nothing.
+- Re-clicking the section you are already on in the navigation rail folds its pages again, the way the disclosure beside it does.
+- The calendar's Personal/Team switch now tells assistive technology which mode is selected.
+- Runbooks linked from a ticket open in the knowledge base instead of a missing page.
+- The API reference now states the input rules the server enforces on write bodies: a required name or reason may not be blank, list fields carry their real bounds, and label, import, FX and connector fields name the values or shapes the server accepts.
+- The AI settings tables scroll sideways on a narrow screen instead of spilling past the card edge.
+- The quick-log work-type picker loads on the first visit after signing in, instead of showing "couldn't load time categories".
+
 ## [0.7.1] - 2026-12-01
 
 ### Fixed
@@ -449,7 +467,8 @@ Stage 2, the daily driver: the open-core PSA an MSP runs on.
 - Dispatch with SLA awareness and scheduling.
 - The client portal with tickets, invoices, and the knowledge base.
 
-[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/MarulaHQ/marula-core/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/MarulaHQ/marula-core/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/MarulaHQ/marula-core/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/MarulaHQ/marula-core/compare/v0.6.2...v0.6.3
