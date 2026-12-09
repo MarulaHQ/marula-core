@@ -228,7 +228,7 @@ function MembersPanel({ boardId }: { boardId: string }) {
       setHidden(true);
       return;
     }
-    if (res.error !== undefined) return;
+    if (res.error !== undefined || res.data === undefined) return;
     setMembers(res.data);
   }, [boardId]);
 

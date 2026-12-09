@@ -133,10 +133,10 @@ export default function ProvenancePage() {
             field:
               withEntity && fieldClause !== undefined && fieldClause.value !== ""
                 ? fieldClause.value
-                : null,
+                : undefined,
             entity:
-              entityClause !== undefined && entityClause.value !== "" ? entityClause.value : null,
-            cursor: opts.cursor,
+              entityClause !== undefined && entityClause.value !== "" ? entityClause.value : undefined,
+            cursor: opts.cursor ?? undefined,
             limit: 50,
           },
         },

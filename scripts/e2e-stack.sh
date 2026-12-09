@@ -279,6 +279,15 @@ new_run_id() {
 }
 
 # ---------- port allocation: find a free high port ----------
+# A probe, not a reservation: the socket closes before the caller can hand the
+# port to its service, so another lane booting at the same moment can take it.
+# That window is minutes wide here (the probe runs before the cargo build), and
+# two lanes that both probed before either bound is exactly how a run attached
+# to another lane's core-api and then died with ECONNREFUSED when it lost the
+# bind (issue #260). Nothing can reserve a port across a process boundary, so
+# every service this script starts is launched through a retry that takes a
+# fresh port when its bind loses, and never treats an answer from a foreign
+# process as its own health (see `port_collision_in_log`, `docker_run_retry`).
 free_port() {
   python3 - "$1" <<'PY'
 import socket, sys
@@ -292,6 +301,58 @@ for p in range(lo, lo + 2000):
         continue
 sys.exit(1)
 PY
+}
+
+# True when a service's log says its bind lost the port. macOS reports `os
+# error 48`, Linux `os error 98`; the worker's context line names the cause in
+# words. Only a lost port is retried — any other boot failure stays fatal, with
+# the log the operator needs.
+port_collision_in_log() { # port_collision_in_log <log>
+  grep -qiE 'address already in use|os error (48|98)|EADDRINUSE|already hold the port' "$1" 2>/dev/null
+}
+
+# Start a per-run container whose host port was only probed. Docker's bind is
+# atomic, so a lost port makes `docker run` fail loudly; the boot then takes a
+# fresh port and tries again instead of dying. The args carry the placeholder
+# `__PORT__` where the host port belongs (`-p __PORT__:5432`), so each caller
+# keeps its own mapping. The container is removed between attempts because a
+# failed bind leaves the created container behind under its run-keyed name.
+# Sets RUN_PORT to the port Docker actually accepted.
+docker_run_retry() { # docker_run_retry <label> <first-port> <base-port> <container-name> <docker-run-args...>
+  local label="$1" port="$2" base="$3" name="$4"; shift 4
+  local tries=0 max_attempts=5 out a
+  local -a args
+  # CI runs one stack on a dedicated runner with no sibling lane to lose a port
+  # to; keep its failure behaviour exactly as it was.
+  [ -n "${CI:-}" ] && max_attempts=1
+  while :; do
+    tries=$((tries + 1))
+    args=()
+    for a in "$@"; do args+=("${a//__PORT__/$port}"); done
+    container_remove "$name"
+    if out="$("$DOCKER" run -d "${args[@]}" 2>&1)"; then
+      RUN_PORT="$port"
+      printf '%s\n' "$out"
+      return 0
+    fi
+    case "$out" in
+      *"port is already allocated"*|*"address already in use"*|*"Bind for"*) ;;
+      *)
+        printf '%s\n' "$out" >&2
+        return 1
+        ;;
+    esac
+    if [ "$tries" -ge "$max_attempts" ]; then
+      printf '%s\n' "$out" >&2
+      echo "[e2e-stack] FAIL: $label could not bind any of $tries probed ports" >&2
+      return 1
+    fi
+    echo "[e2e-stack] $label: port $port was taken between the probe and the bind — taking a fresh one" >&2
+    port="$(free_port "$base")" || {
+      echo "[e2e-stack] FAIL: no free port for $label near $base" >&2
+      return 1
+    }
+  done
 }
 
 # ---------- registry (read by dev-status.sh) ----------
@@ -796,7 +857,18 @@ else
   RUN_ID="$(new_run_id)"
   PG_PORT="$(free_port 25432)"
   API_PORT="$(free_port 28480)"
-  WEB_PORT="${E2E_WEB_PORT:-$(free_port 3000)}"
+  # Playwright starts the web bundle, so this script never binds the web port
+  # and cannot reserve it. Searching from 3000 (the historical fallback) made
+  # every concurrent lane claim 3000 at once, which is how a focused run once
+  # measured another checkout's build. A random offset inside the dev range
+  # spreads concurrent lanes; the Playwright config still refuses a foreign
+  # listener on whatever port this run records. CI keeps the old start because
+  # one runner has no sibling lane, and the env file carries the value anyway.
+  if [ -n "${CI:-}" ]; then
+    WEB_PORT="${E2E_WEB_PORT:-$(free_port 3000)}"
+  else
+    WEB_PORT="${E2E_WEB_PORT:-$(free_port $((3000 + RANDOM % 1000)))}"
+  fi
   DB_NAME="marula_e2e_${RUN_ID//[^a-z0-9]/_}"
   DB_NAME="${DB_NAME:0:63}"
   export JWT_SECRET="$(openssl rand -hex 32 2>/dev/null || true)"
@@ -879,11 +951,14 @@ pg_ready() { # pg_ready <server-url>
 if [ "${MODE:-}" = "isolated" ]; then
   ########## scratch Postgres: per-run container + per-run DB ##########
   # The migrate/seed half and every DB suite dial this URL; only the two booted
-  # services use the pooled one below, when the pooler profile is on.
-  export DATABASE_URL="postgres://postgres:postgres@localhost:${PG_PORT}/${DB_NAME}"
-  DIRECT_DATABASE_URL="$DATABASE_URL"
-  docker rm -f "marula-e2e-pg-$RUN_ID" >/dev/null 2>&1 || true
+  # services use the pooled one below, when the pooler profile is on. The URL is
+  # (re)written AFTER the container binds, because a lost port makes the boot
+  # take a fresh one.
   NETWORK_ARGS=()
+  # Remove this run's container BEFORE the network is touched: a leftover
+  # container still attached to the run's network would make `network rm` fail
+  # and the `network create` below then die (pooler profile, reused run id).
+  container_remove "marula-e2e-pg-$RUN_ID"
   if [ "$DB_PROFILE" = "pooler" ]; then
     # A per-run network, so PgBouncer resolves the Postgres container by name.
     # The default bridge has no DNS; the run id in the name keeps it this run's.
@@ -921,12 +996,16 @@ if [ "${MODE:-}" = "isolated" ]; then
     PG_SERVER_ARGS[1]="shared_preload_libraries=pg_stat_statements,auto_explain,pg_cron,vchord"
     PG_SERVER_ARGS+=(-c "cron.database_name=$DB_NAME")
   fi
-  docker run -d --name "marula-e2e-pg-$RUN_ID" \
+  docker_run_retry "scratch Postgres" "$PG_PORT" 25432 "marula-e2e-pg-$RUN_ID" \
+    --name "marula-e2e-pg-$RUN_ID" \
     ${NETWORK_ARGS[@]+"${NETWORK_ARGS[@]}"} \
     -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=marula_test \
-    -p "$PG_PORT:5432" "$PG_IMAGE" \
+    -p "__PORT__:5432" "$PG_IMAGE" \
     "${PG_SERVER_ARGS[@]}" >/dev/null \
     || die "could not start scratch Postgres (docker down?)"
+  PG_PORT="$RUN_PORT"
+  export DATABASE_URL="postgres://postgres:postgres@localhost:${PG_PORT}/${DB_NAME}"
+  DIRECT_DATABASE_URL="$DATABASE_URL"
   # `pg_isready` reports the SERVER, not the database: a connection to a DB that
   # does not exist still returns "accepting connections" (it logs a FATAL and
   # moves on). So wait on `postgres` here, then create the per-run DB loudly —
@@ -977,13 +1056,15 @@ if [ "${MODE:-}" = "isolated" ]; then
       || die "could not render the PgBouncer auth file (deploy/pooler/render-userlist.sh)"
     docker rm -f "marula-e2e-pgbouncer-$RUN_ID" >/dev/null 2>&1 || true
     echo "[e2e-stack] starting PgBouncer marula-e2e-pgbouncer-$RUN_ID on 127.0.0.1:$POOLER_PORT (fronting marula-e2e-pg-$RUN_ID)"
-    docker run -d --name "marula-e2e-pgbouncer-$RUN_ID" \
+    docker_run_retry "PgBouncer" "$POOLER_PORT" 26432 "marula-e2e-pgbouncer-$RUN_ID" \
+      --name "marula-e2e-pgbouncer-$RUN_ID" \
       --network "marula-e2e-net-$RUN_ID" \
-      -p "127.0.0.1:${POOLER_PORT}:6432" \
+      -p "127.0.0.1:__PORT__:6432" \
       -v "$POOLER_DIR/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro" \
       -v "$POOLER_DIR/userlist.txt:/auth/userlist.txt:ro" \
       dhi.io/pgbouncer:1.26@sha256:17157120154cd111541281b39e9ad846e567e7fc1ea2e964abdc8c4bf4547fff \
       >/dev/null || die "could not start PgBouncer (docker down, or the pinned image is unavailable)"
+    POOLER_PORT="$RUN_PORT"
     POOLED_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${POOLER_PORT}/${DB_NAME}"
     # Wait for the pooler's own listener, not for the database: a pooler that
     # has not started would otherwise be reported by the services as a database
@@ -1008,12 +1089,14 @@ PY
   fi
 
   ########## scratch Valkey (redis name kept — REDIS_URL contract) ##########
-  docker rm -f "marula-e2e-redis-$RUN_ID" >/dev/null 2>&1 || true
   echo "[e2e-stack] starting scratch Valkey marula-e2e-redis-$RUN_ID on port $REDIS_PORT"
-  docker run -d --name "marula-e2e-redis-$RUN_ID" \
-    -p "$REDIS_PORT:6379" valkey/valkey:8-alpine \
+  docker_run_retry "scratch Valkey" "$REDIS_PORT" 26379 "marula-e2e-redis-$RUN_ID" \
+    --name "marula-e2e-redis-$RUN_ID" \
+    -p "__PORT__:6379" valkey/valkey:8-alpine \
     valkey-server --maxmemory 128mb --maxmemory-policy noeviction >/dev/null \
     || die "could not start scratch Valkey"
+  REDIS_PORT="$RUN_PORT"
+  export REDIS_URL="redis://localhost:${REDIS_PORT}/0"
 
   ########## failed-boot hygiene (Wave 47 lane A17) ##########
   # The registry entry is written only AFTER core-api answers its health check,
@@ -1197,35 +1280,69 @@ run_stage "build marula-plugin-worker (${API_PROFILE})" \
 # `setsid` binary, so the portable form asks python to do it.
 detach_service() {
   local log="$1"; shift
-  if command -v setsid >/dev/null 2>&1; then
-    setsid "$@" >"$log" 2>&1 </dev/null &
-  elif command -v python3 >/dev/null 2>&1; then
+  # python first: it calls setsid() and execvp() in ONE process, so `$!` is the
+  # service's own pid. `setsid(1)` forks when it is a process-group leader (it
+  # is, under a shell with job control) and then `$!` names a parent that has
+  # already exited, which would make the health checks below read a live
+  # service as dead. python3 is already a hard dependency here (`free_port`).
+  if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
       "$@" >"$log" 2>&1 </dev/null &
+  elif command -v setsid >/dev/null 2>&1; then
+    setsid "$@" >"$log" 2>&1 </dev/null &
   else
     nohup "$@" >"$log" 2>&1 </dev/null &
   fi
   echo $!
 }
 
-echo "[e2e-stack] boot core-api on ${BIND_ADDR}"
-API_PID=$(detach_service "$LOG_DIR/core-api.log" "$BIN")
-disown "$API_PID" 2>/dev/null || true
-# The core-api release binary is now built from THIS tree's sources: claim the
-# shared dir so the next lane's guard sees whose artifacts these are.
-if [ "${MARULA_LANE_GUARD:-1}" != "0" ]; then
-  run_stage "mark the shared target (${API_PROFILE} provenance)" \
-    "python3 scripts/lane-target-guard.py mark --profile ${API_PROFILE} --note e2e-stack:core-api"
-fi
+# Boot core-api, and retry on a fresh port when its bind lost one. The health
+# probe only counts while THIS process is alive: another lane's core-api can
+# answer on the port this run probed, and treating that answer as ours is how a
+# suite once ran against another checkout's stack (issue #260). The retry is
+# isolated-mode only and off in CI: hosted mode names a fixed address the host
+# owns, and a runner has no sibling lane to lose it to.
+API_PID=""
+API_HOST=""
+api_attempt=1
+api_max_attempts=1
+[ -z "${CI:-}" ] && [ "${MODE:-}" = "isolated" ] && api_max_attempts=5
+while :; do
+  API_HOST="$(echo "$BIND_ADDR" | sed 's/^[0-9]*://; s/^0\.0\.0\.0/localhost/')"
+  echo "[e2e-stack] boot core-api on ${BIND_ADDR}"
+  API_PID=$(detach_service "$LOG_DIR/core-api.log" "$BIN")
+  disown "$API_PID" 2>/dev/null || true
+  # The core-api release binary is now built from THIS tree's sources: claim the
+  # shared dir so the next lane's guard sees whose artifacts these are.
+  if [ "${MARULA_LANE_GUARD:-1}" != "0" ]; then
+    run_stage "mark the shared target (${API_PROFILE} provenance)" \
+      "python3 scripts/lane-target-guard.py mark --profile ${API_PROFILE} --note e2e-stack:core-api"
+  fi
 
-API_HOST="$(echo "$BIND_ADDR" | sed 's/^[0-9]*://; s/^0\.0\.0\.0/localhost/')"
-echo "[e2e-stack] waiting for core-api health on ${API_HOST} (up to 60s) …"
-for _ in $(seq 1 60); do
-  curl -fsS "http://${API_HOST}/api/v1/health" >/dev/null 2>&1 && break
-  sleep 1
+  echo "[e2e-stack] waiting for core-api health on ${API_HOST} (up to 60s) …"
+  api_healthy=0
+  for _ in $(seq 1 60); do
+    if kill -0 "$API_PID" 2>/dev/null \
+        && curl -fsS "http://${API_HOST}/api/v1/health" >/dev/null 2>&1; then
+      api_healthy=1
+      break
+    fi
+    # A dead process cannot become healthy; stop waiting and read its log.
+    kill -0 "$API_PID" 2>/dev/null || break
+    sleep 1
+  done
+  if [ "$api_healthy" -eq 1 ]; then break; fi
+  if [ "$api_attempt" -ge "$api_max_attempts" ] || ! port_collision_in_log "$LOG_DIR/core-api.log"; then
+    die "core-api never became healthy on ${API_HOST} — see $LOG_DIR/core-api.log"
+  fi
+  echo "[e2e-stack] core-api lost port ${API_PORT} to another process — retrying on a fresh port" >&2
+  kill "$API_PID" 2>/dev/null || true
+  api_attempt=$((api_attempt + 1))
+  API_PORT="$(free_port 28480)" || die "could not find a free port for core-api"
+  export BIND_ADDR="0.0.0.0:${API_PORT}"
+  export CORS_ORIGIN="http://localhost:${WEB_PORT}"
+  export WEB_BASE_URL="http://localhost:${WEB_PORT}"
 done
-curl -fsS "http://${API_HOST}/api/v1/health" >/dev/null \
-  || die "core-api never became healthy on ${API_HOST} — see $LOG_DIR/core-api.log"
 echo "[e2e-stack] core-api healthy — demo env ready (owner@demo.local / demo-password-123)"
 
 ########## worker ##########
@@ -1243,24 +1360,45 @@ fi
 run_stage "build worker (release)" 'cargo build -p worker --release'
 WORKER_BIN="$(cargo metadata -q --no-deps --format-version 1 | python3 -c \
   'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/worker"
-echo "[e2e-stack] boot worker on 0.0.0.0:${WORKER_PORT}"
-# BOTH URLs point at this run's core-api. `CORE_API_URL` feeds the email and
-# time loops; `INTERNAL_API_URL` is the seam the WORKFLOW executor posts node
-# effects through (worker/effects.rs), so a stale default of 127.0.0.1:8080
-# would make every node unreachable on a per-run port.
-WORKER_PID=$(detach_service "$LOG_DIR/worker.log" \
-  env CORE_API_URL="http://${API_HOST}" \
-      INTERNAL_API_URL="http://${API_HOST}" \
-      BIND_ADDR="0.0.0.0:${WORKER_PORT}" \
-      "$WORKER_BIN")
-disown "$WORKER_PID" 2>/dev/null || true
-echo "[e2e-stack] waiting for worker health on 0.0.0.0:${WORKER_PORT} (up to 30s) …"
-for _ in $(seq 1 30); do
-  curl -fsS "http://localhost:${WORKER_PORT}/healthz" >/dev/null 2>&1 && break
-  sleep 1
+# Same retry contract as core-api: the health answer counts only while this
+# run's worker is alive, so a foreign process on the probed port can never be
+# mistaken for this run's service. Isolated mode only, like above.
+WORKER_PID=""
+worker_attempt=1
+worker_max_attempts=1
+[ -z "${CI:-}" ] && [ "${MODE:-}" = "isolated" ] && worker_max_attempts=5
+while :; do
+  echo "[e2e-stack] boot worker on 0.0.0.0:${WORKER_PORT}"
+  # BOTH URLs point at this run's core-api. `CORE_API_URL` feeds the email and
+  # time loops; `INTERNAL_API_URL` is the seam the WORKFLOW executor posts node
+  # effects through (worker/effects.rs), so a stale default of 127.0.0.1:8080
+  # would make every node unreachable on a per-run port.
+  WORKER_PID=$(detach_service "$LOG_DIR/worker.log" \
+    env CORE_API_URL="http://${API_HOST}" \
+        INTERNAL_API_URL="http://${API_HOST}" \
+        BIND_ADDR="0.0.0.0:${WORKER_PORT}" \
+        "$WORKER_BIN")
+  disown "$WORKER_PID" 2>/dev/null || true
+  echo "[e2e-stack] waiting for worker health on 0.0.0.0:${WORKER_PORT} (up to 30s) …"
+  worker_healthy=0
+  for _ in $(seq 1 30); do
+    if kill -0 "$WORKER_PID" 2>/dev/null \
+        && curl -fsS "http://localhost:${WORKER_PORT}/healthz" >/dev/null 2>&1; then
+      worker_healthy=1
+      break
+    fi
+    kill -0 "$WORKER_PID" 2>/dev/null || break
+    sleep 1
+  done
+  if [ "$worker_healthy" -eq 1 ]; then break; fi
+  if [ "$worker_attempt" -ge "$worker_max_attempts" ] || ! port_collision_in_log "$LOG_DIR/worker.log"; then
+    die "worker never became healthy on :${WORKER_PORT} — see $LOG_DIR/worker.log"
+  fi
+  echo "[e2e-stack] worker lost port ${WORKER_PORT} to another process — retrying on a fresh port" >&2
+  kill "$WORKER_PID" 2>/dev/null || true
+  worker_attempt=$((worker_attempt + 1))
+  WORKER_PORT="$(free_port 28882)" || die "could not find a free port for the worker"
 done
-curl -fsS "http://localhost:${WORKER_PORT}/healthz" >/dev/null \
-  || die "worker never became healthy on :${WORKER_PORT} — see $LOG_DIR/worker.log"
 echo "[e2e-stack] worker healthy — workflows can trigger and execute on this stack"
 
 # ########## env file for Playwright (kills NEXT_PUBLIC_API_URL drift) ##########

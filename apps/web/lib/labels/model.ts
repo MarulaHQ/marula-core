@@ -49,7 +49,7 @@ export const SIZE_PRESETS: { id: string; label: string; widthMm?: number; height
   { id: "custom", label: "Custom size" },
 ];
 
-export const DPI_OPTIONS = [203, 300, 600];
+export const DPI_OPTIONS = [203, 300, 600] as const;
 
 /** Allowed tokens per purpose — mirrors `core_domain::entities::allowed_tokens`. */
 export const ALLOWED_TOKENS: Record<string, string[]> = {

@@ -260,7 +260,7 @@ export default function IntegrationsSettingsPage() {
         const res = await api.api.POST("/api/v1/webhooks/{id}/test", {
           params: { path: { id } },
         });
-        if (res.error) throw new Error("test fire failed");
+        if (res.error || res.data === undefined) throw new Error("test fire failed");
         setFiredEventIds((prev) => new Map(prev).set(id, res.data.event_id));
         // Give the pipeline a beat, then pull the fresh first page.
         setTimeout(() => void reloadLog(id), 1500);
