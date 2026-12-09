@@ -595,9 +595,9 @@ export default function ContractsPage(): ReactNode {
                   dot="var(--m-blush)"
                   onToggle={() => setView(view === "renewing" ? "all" : "renewing")}
                 />
-                <StatPill label="draft" count={posture.draft} active={false} dot="var(--m-input)" onToggle={() => undefined} />
+                <StatPill label="draft" count={posture.draft} dot="var(--m-input)" />
                 {posture.elapsed > 0 ? (
-                  <StatPill label="term elapsed" count={posture.elapsed} active={false} dot="var(--m-danger)" onToggle={() => undefined} />
+                  <StatPill label="term elapsed" count={posture.elapsed} dot="var(--m-danger)" />
                 ) : null}
               </div>
             }
@@ -1126,36 +1126,57 @@ function ContractNotes({
   );
 }
 
-/** Header stat pill, as on the clients and projects ledgers. */
+/** Header stat pill, as on the clients and projects ledgers. A pill with no
+ * handler is an informational count, so it renders as text rather than a
+ * button that does nothing. */
 function StatPill({
   label,
   count,
-  active,
+  active = false,
   dot,
   onToggle,
 }: {
   label: string;
   count: number;
-  active: boolean;
+  active?: boolean;
   dot: string;
-  onToggle: () => void;
+  onToggle?: () => void;
 }): ReactNode {
+  const className =
+    "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[13px] font-semibold";
+  const style = {
+    background: active ? "var(--m-accent)" : "transparent",
+    color: active ? "var(--m-on-accent)" : "var(--m-text)",
+    borderColor: active ? "transparent" : "var(--m-border)",
+  };
+  const body = (
+    <>
+      <span className="h-2 w-2 rounded-full" style={{ background: dot }} aria-hidden="true" />
+      {label}
+      <span className="tabular-nums">{count}</span>
+    </>
+  );
+  if (!onToggle) {
+    return (
+      <span
+        className={`${className} cursor-default`}
+        style={style}
+        data-testid={`contracts-stat-${label.replaceAll(" ", "-")}`}
+      >
+        {body}
+      </span>
+    );
+  }
   return (
     <button
       type="button"
       aria-pressed={active}
       onClick={onToggle}
       data-testid={`contracts-stat-${label.replaceAll(" ", "-")}`}
-      className="inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-[13px] font-semibold"
-      style={{
-        background: active ? "var(--m-accent)" : "transparent",
-        color: active ? "var(--m-on-accent)" : "var(--m-text)",
-        borderColor: active ? "transparent" : "var(--m-border)",
-      }}
+      className={`${className} cursor-pointer`}
+      style={style}
     >
-      <span className="h-2 w-2 rounded-full" style={{ background: dot }} aria-hidden="true" />
-      {label}
-      <span className="tabular-nums">{count}</span>
+      {body}
     </button>
   );
 }
