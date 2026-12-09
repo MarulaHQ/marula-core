@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 
 **Marula Core API 0.7.1** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**800 paths · 1061 operations · 1673 schemas.**
+**800 paths · 1061 operations · 1676 schemas.**
 
 ## accounting
 
@@ -166,7 +166,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `POST` | `/api/v1/auth/email-verification/confirm` <a id="auth_email_verification_confirm"></a> | POST /api/auth/email-verification/confirm — marks the email verified (single-use, audited). | [TokenRequest](#schema-tokenrequest) |
 | `POST` | `/api/v1/auth/email-verification/request` <a id="auth_email_verification_request"></a> | POST /api/auth/email-verification/request — resend (public, THROTTLED; admin override rides POST /api/org/users/{id}/email-verified). | [EmailVerifyRequest](#schema-emailverifyrequest) |
 | `POST` | `/api/v1/auth/login` <a id="handlers_login"></a> | POST /api/auth/login — resolves the org by email (SECURITY DEFINER bridge), verifies the argon2 hash under RLS scope. When any second factor is enrolled, returns a short-lived `mfa_pending` bridge instead of tokens; POST /api/auth/mfa/verify completes it. | [LoginRequest](#schema-loginrequest) |
-| `POST` | `/api/v1/auth/logout` <a id="handlers_logout"></a> | POST /api/auth/logout — revokes the refresh session and audits the event. | [RefreshRequest](#schema-refreshrequest) |
+| `POST` | `/api/v1/auth/logout` <a id="handlers_logout"></a> | POST /api/auth/logout — revokes the refresh session and audits the event. | object |
 | `POST` | `/api/v1/auth/magic-link/confirm` <a id="auth_magic_link_confirm"></a> | POST /api/auth/magic-link/confirm — consumes the link and issues a full session through the SAME machinery as password login. STAFF family only (the portal is NOT included — see the threat model). An account with an enrolled second factor answers a typed `mfa_required` refusal — the link proves the mailbox, not the factor. | [MagicLinkConfirm](#schema-magiclinkconfirm) |
 | `POST` | `/api/v1/auth/magic-link/request` <a id="auth_magic_link_request"></a> | POST /api/auth/magic-link/request — deny-by-default per org (`orgs.magic_link_sign_in`, 0088): unknown emails AND disabled orgs collapse into the SAME uniform answer. | [EmailVerifyRequest](#schema-emailverifyrequest) |
 | `POST` | `/api/v1/auth/mfa/recovery-codes/regenerate` <a id="mfa_recovery_regenerate"></a> | POST /api/auth/mfa/recovery-codes/regenerate — invalidates all previous codes, issues a new batch (revealed once). | [RegenerateRecoveryRequest](#schema-regeneraterecoveryrequest) |
@@ -191,7 +191,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `GET` | `/api/v1/auth/oidc/providers/public` <a id="oidc_providers_public"></a> | GET /api/auth/oidc/providers/public — drives config-driven SSO buttons on the login screen. No configuration detail beyond names. | — |
 | `POST` | `/api/v1/auth/password-reset/confirm` <a id="auth_password_reset_confirm"></a> | POST /api/auth/password-reset/confirm — consumes the token, sets the new password, and revokes ALL of the user's live sessions (the reset's security payload: a stolen session cannot outlive it). | [PasswordResetConfirm](#schema-passwordresetconfirm) |
 | `POST` | `/api/v1/auth/password-reset/request` <a id="auth_password_reset_request"></a> | POST /api/auth/password-reset/request — issues a single-use token + mail when the account exists; ALWAYS the uniform answer. | [PasswordResetRequest](#schema-passwordresetrequest) |
-| `POST` | `/api/v1/auth/refresh` <a id="handlers_refresh"></a> | POST /api/auth/refresh — rotates the refresh secret as a NEW chain node. Presenting an already-consumed (rotated/revoked/expired) token proves replay: the WHOLE chain is revoked and the event is audited. | [RefreshRequest](#schema-refreshrequest) |
+| `POST` | `/api/v1/auth/refresh` <a id="handlers_refresh"></a> | POST /api/auth/refresh — rotates the refresh secret as a NEW chain node. Presenting an already-consumed (rotated/revoked/expired) token proves replay: the WHOLE chain is revoked and the event is audited. | object |
 | `POST` | `/api/v1/auth/register` <a id="handlers_register"></a> | POST /api/auth/register — creates the org, its default roles/board/SLA policy, and the first user as Owner. One transaction: a half-created org can never exist. | [RegisterRequest](#schema-registerrequest) |
 | `GET` | `/api/v1/auth/sessions` <a id="auth_sessions_list"></a> | GET /api/auth/sessions — the caller's live refresh sessions (security settings page). | — |
 | `POST` | `/api/v1/auth/sessions/{id}/revoke` <a id="auth_session_revoke"></a> | POST /api/auth/sessions/{id}/revoke — kills one of the caller's own sessions (sign-out-everywhere-else primitive). | — |
@@ -233,9 +233,9 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | Method | Path | Operation | Request body |
 |---|---|---|---|
 | `GET` | `/api/v1/board-groups` <a id="board_groups_list"></a> | GET /api/board-groups — the org's groups in nav order (any member may read; rendering input for the tree). | — |
-| `POST` | `/api/v1/board-groups` <a id="board_groups_create"></a> | POST /api/board-groups — creates a nav group (ManageBoards gated); emits `board.group_created`. | [CreateGroupRequest](#schema-creategrouprequest) |
+| `POST` | `/api/v1/board-groups` <a id="board_groups_create"></a> | POST /api/board-groups — creates a nav group (ManageBoards gated); emits `board.group_created`. | [BoardGroupCreateRequest](#schema-boardgroupcreaterequest) |
 | `DELETE` | `/api/v1/board-groups/{id}` <a id="board_groups_delete"></a> | DELETE /api/board-groups/{id} — removes a group; member boards become ungrouped, never deleted. ManageBoards OR the group's owner; emits `board.group_removed`. | — |
-| `PATCH` | `/api/v1/board-groups/{id}` <a id="board_groups_update"></a> | PATCH /api/board-groups/{id} — renames/reorders a group. ManageBoards OR the group's owner may do this; emits `board.group_updated`. | [UpdateGroupRequest](#schema-updategrouprequest) |
+| `PATCH` | `/api/v1/board-groups/{id}` <a id="board_groups_update"></a> | PATCH /api/board-groups/{id} — renames/reorders a group. ManageBoards OR the group's owner may do this; emits `board.group_updated`. | [BoardGroupUpdateRequest](#schema-boardgroupupdaterequest) |
 
 ## boards
 
@@ -646,7 +646,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `POST` | `/api/v1/imports/templates` <a id="imports_create_template"></a> | POST /api/imports/templates — saves one reusable source→canonical column mapping. Targets are validated against the canonical field catalog for the entity kind; duplicates per (org, source system, kind, name) are a typed 409. | [CreateImportTemplateRequest](#schema-createimporttemplaterequest) |
 | `DELETE` | `/api/v1/imports/templates/{template_id}` <a id="imports_delete_template"></a> | DELETE /api/imports/templates/{id} | — |
 | `GET` | `/api/v1/imports/templates/{template_id}` <a id="imports_get_template"></a> | GET /api/imports/templates/{id} | — |
-| `PUT` | `/api/v1/imports/templates/{template_id}` <a id="imports_update_template"></a> | PUT /api/imports/templates/{id} — content update; uniqueness conflicts (renaming onto an existing sibling) surface as typed 409s. | [UpdateTemplateRequest](#schema-updatetemplaterequest) |
+| `PUT` | `/api/v1/imports/templates/{template_id}` <a id="imports_update_template"></a> | PUT /api/imports/templates/{id} — content update; uniqueness conflicts (renaming onto an existing sibling) surface as typed 409s. | [ImportTemplateUpdateRequest](#schema-importtemplateupdaterequest) |
 
 ## internal
 
@@ -1851,6 +1851,8 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-boardaddressresponse"></a>`BoardAddressResponse` | object |  |
 | <a id="schema-boardexposureview"></a>`BoardExposureView` | object |  |
 | <a id="schema-boardgroup"></a>`BoardGroup` | object | A named, ordered nav grouping of boards within one org. Groups are organization-wide; `owner_id` records who controls the group. |
+| <a id="schema-boardgroupcreaterequest"></a>`BoardGroupCreateRequest` | object |  |
+| <a id="schema-boardgroupupdaterequest"></a>`BoardGroupUpdateRequest` | object |  |
 | <a id="schema-boardidentityview"></a>`BoardIdentityView` | object |  |
 | <a id="schema-boardmember"></a>`BoardMember` | object | An explicit per-user membership on one board carrying a board-level role tier (§6 board-level RBAC). Rows NARROW org grants; absence of a row leaves org-level governance untouched. |
 | <a id="schema-boardmemberview"></a>`BoardMemberView` | object |  |
@@ -2381,6 +2383,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-heldmessagesview"></a>`HeldMessagesView` | object |  |
 | <a id="schema-heldmessageview"></a>`HeldMessageView` | object | One held message as the triage queue renders it. |
 | <a id="schema-identitybundleinstall"></a>`IdentityBundleInstall` | object | An installed identity bundle: the adopted artifact plus the provenance chain that survives it. Mirrors `theme_packs` — the row is the byproduct of an APPROVED staged import, so `provenance_digest` is the pinned artifact digest and never a caller-supplied value. |
+| <a id="schema-importtemplateupdaterequest"></a>`ImportTemplateUpdateRequest` | object | PUT /api/imports/templates/{id} request — all fields optional. |
 | <a id="schema-inboundsettingsresponse"></a>`InboundSettingsResponse` | object |  |
 | <a id="schema-incidentview"></a>`IncidentView` | object | The storm group behind an incident ticket. |
 | <a id="schema-ingestalertrequest"></a>`IngestAlertRequest` | object |  |
@@ -3305,7 +3308,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-updatestocklocationrequest"></a>`UpdateStockLocationRequest` | composite |  |
 | <a id="schema-updatetagrequest"></a>`UpdateTagRequest` | composite |  |
 | <a id="schema-updatetaxonomynoderequest"></a>`UpdateTaxonomyNodeRequest` | composite |  |
-| <a id="schema-updatetemplaterequest"></a>`UpdateTemplateRequest` | object | PUT /api/imports/templates/{id} request — all fields optional. |
+| <a id="schema-updatetemplaterequest"></a>`UpdateTemplateRequest` | composite |  |
 | <a id="schema-updatetimesettingsrequest"></a>`UpdateTimeSettingsRequest` | object |  |
 | <a id="schema-updatevendorrequest"></a>`UpdateVendorRequest` | composite |  |
 | <a id="schema-updatewebhookrequest"></a>`UpdateWebhookRequest` | object |  |
@@ -3383,4 +3386,4 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 34 operation groups; schema count 1673 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 34 operation groups; schema count 1676 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
