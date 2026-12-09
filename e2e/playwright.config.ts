@@ -11,6 +11,7 @@
 // Local run (compose stack up + demo seeded):
 //   pnpm exec playwright test --config=e2e/playwright.config.ts
 import { defineConfig, devices } from "@playwright/test";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { MAX_RETRIES } from "./helpers/budget";
@@ -46,6 +47,59 @@ const API_URL = STACK_ENV.E2E_API_URL ?? process.env.E2E_API_URL ?? "http://loca
 const WEB_PORT = STACK_ENV.E2E_WEB_PORT ?? process.env.E2E_WEB_PORT ?? "3000";
 const WEB_URL = STACK_ENV.E2E_WEB_URL ?? process.env.E2E_WEB_URL ?? `http://localhost:${WEB_PORT}`;
 const CI = Boolean(process.env.CI);
+
+// Adopting a server that is already listening is OPT-IN (issue #260). Before
+// this, `reuseExistingServer: !CI` made it the default, so a local run adopted
+// whatever answered on `WEB_URL` — including another checkout's standalone
+// build — and could pass while measuring a tree without the change. With the
+// historical `:3000` fallback (no `e2e/.e2e-stack.env`), that neighbour is
+// usually the frame every checkout's dev server wants.
+//
+// `E2E_ALLOW_REUSE=1` is the deliberate escape hatch, for a harness that
+// started the bundle itself (scripts/p47-fidelity-audit.sh does). CI never
+// reuses, as before: the runner owns its ports and adopting anything there
+// would hide a broken boot.
+const ALLOW_REUSE = process.env.E2E_ALLOW_REUSE === "1";
+
+// True when a TCP listener accepts a connection on the URL's host:port. This
+// has to run while the config module loads, because Playwright's webServer
+// plugin (which answers "is this URL already used?") is set up BEFORE
+// `globalSetup` — a later check would never explain the refusal. `net` has no
+// synchronous form, so a one-shot child process does the probe; it needs no
+// external tool, and it is skipped entirely when reuse is already allowed.
+function urlAnswers(url: string): boolean {
+  const probe = `
+const net = require("node:net");
+let u;
+try { u = new URL(process.argv[1]); } catch { process.exit(1); }
+const port = u.port ? Number(u.port) : (u.protocol === "https:" ? 443 : 80);
+const sock = net.connect({ host: u.hostname, port });
+sock.setTimeout(1000);
+sock.once("connect", () => { sock.destroy(); process.exit(0); });
+sock.once("timeout", () => { sock.destroy(); process.exit(1); });
+sock.once("error", () => process.exit(1));
+`;
+  const res = spawnSync(process.execPath, ["-e", probe, url], { timeout: 3_000 });
+  return res.status === 0;
+}
+
+// Playwright evaluates this file again inside each test WORKER, after its own
+// webServer plugin has started the bundle for this run. Refusing there would
+// reject the server Playwright just launched, so the probe runs only in the
+// launching process. The worker entry sets TEST_WORKER_INDEX; the launcher and
+// `--list` never do.
+const IN_WORKER = process.env.TEST_WORKER_INDEX !== undefined;
+
+if (!CI && !IN_WORKER && !ALLOW_REUSE && urlAnswers(WEB_URL)) {
+  throw new Error(
+    `[e2e] ${WEB_URL} already answers, and this run refuses to adopt a server it did not start.\n` +
+      `      A green run against another checkout's build measures the wrong tree, so this is\n` +
+      `      a failure rather than a pass. Either stop that process, or set E2E_ALLOW_REUSE=1\n` +
+      `      to reuse it deliberately (a harness that started the bundle itself must set it).\n` +
+      `      If this tree has no booted stack, run scripts/e2e-stack.sh up first so the env\n` +
+      `      file names this run's own ports.`,
+  );
+}
 
 export default defineConfig({
   testDir: "./flows",
@@ -164,7 +218,7 @@ export default defineConfig({
   webServer: {
     command: `sh -c 'cd "${process.cwd()}/apps/web" && HOSTNAME=127.0.0.1 PORT=${WEB_PORT} node .next/standalone/apps/web/server.js'`,
     url: WEB_URL,
-    reuseExistingServer: !CI,
+    reuseExistingServer: !CI && ALLOW_REUSE,
     timeout: 120_000,
     env: { NEXT_PUBLIC_API_URL: API_URL },
   },
