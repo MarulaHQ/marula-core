@@ -109,4 +109,87 @@ describe("/search integration", () => {
     expectNoAiAffordance();
     cleanup();
   });
+
+  it("drops the previous results when the next query fails, so nothing stale is pin-able", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    let searches = 0;
+    mock.on("GET", "/api/v1/search", () => {
+      searches += 1;
+      if (searches === 1) {
+        return { json: { query: "vpn", results: [HIT], total: 1, next_cursor: null } };
+      }
+      return { status: 500, bodyless: true };
+    });
+    mock.on("GET", "/api/v1/search/pins", () => ({ json: { pins: [] } }));
+    mock.install();
+
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <SearchPage />
+      </AuthProvider>,
+    );
+    const box = await screen.findByLabelText("Search");
+    await user.type(box, "vpn");
+    await screen.findByText(HIT.title);
+    const pinTestId = `search-pin-${HIT.entity_kind}-${HIT.entity_id}`;
+    expect(screen.getByTestId(pinTestId)).toBeInTheDocument();
+
+    await user.type(box, "x");
+    await waitFor(() => {
+      expect(screen.queryByText(HIT.title)).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId(pinTestId)).not.toBeInTheDocument();
+    expect(mock.callsTo("POST", "/api/v1/search/pins")).toHaveLength(0);
+    cleanup();
+  });
+
+  it("pins under the query that produced the row, not a newer input", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    let releaseNext: (() => void) | null = null;
+    let searches = 0;
+    mock.on("GET", "/api/v1/search", () => {
+      searches += 1;
+      if (searches === 1) {
+        return { json: { query: "vpn", results: [HIT], total: 1, next_cursor: null } };
+      }
+      // Hold the read for the newer input, so the first query's rows stay
+      // on screen while the box already reads "vpnx".
+      return new Promise((resolve) => {
+        releaseNext = () => resolve({ status: 500, bodyless: true });
+      });
+    });
+    mock.on("GET", "/api/v1/search/pins", () => ({ json: { pins: [] } }));
+    mock.on("POST", "/api/v1/search/pins", () => ({ json: { id: "pin-1" } }));
+    mock.install();
+
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <SearchPage />
+      </AuthProvider>,
+    );
+    const box = await screen.findByLabelText("Search");
+    await user.type(box, "vpn");
+    await screen.findByText(HIT.title);
+
+    await user.type(box, "x");
+    // The debounced input has moved on (the held read proves it), while the
+    // first query's rows are still on screen.
+    await waitFor(() => {
+      expect(searches).toBe(2);
+    });
+    await user.click(screen.getByTestId(`search-pin-${HIT.entity_kind}-${HIT.entity_id}`));
+
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/search/pins")).toHaveLength(1);
+    });
+    expect(mock.lastBody<{ query: string }>("POST", "/api/v1/search/pins")).toMatchObject({
+      query: "vpn",
+    });
+    if (releaseNext !== null) (releaseNext as () => void)();
+    cleanup();
+  });
 });

@@ -123,6 +123,10 @@ export default function SearchPage() {
   const auth = useRequireAuth();
   const [rawQuery, setRawQuery] = useState("");
   const [response, setResponse] = useState<SearchResponse | null>(null);
+  // The query that produced `response`. The input can move on (debounced and
+  // in flight) while these rows are on screen, so a pin must name this query,
+  // never the one currently in the box.
+  const [responseQuery, setResponseQuery] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // Keyset walk state (Wave 52 lane P5 follow-up): `next_cursor` is the opaque
   // anchor the API hands back when a page is full. It is null on the fused
@@ -145,6 +149,7 @@ export default function SearchPage() {
   const runSearch = useCallback(async (q: string, seq: number) => {
     if (q.length < 2) {
       setResponse(null);
+      setResponseQuery(null);
       setNextCursor(null);
       setLoading(false);
       setError(null);
@@ -154,13 +159,19 @@ export default function SearchPage() {
       const { data, error: apiError } = await api.api.GET("/api/v1/search", {
         params: { query: { q, limit: 50 } },
       });
-      if (apiError !== undefined) throw new Error("search failed");
+      if (apiError !== undefined || data === undefined) throw new Error("search failed");
       if (seq !== seqRef.current) return;
       setResponse(data);
+      setResponseQuery(q);
       setNextCursor(data.next_cursor ?? null);
       setError(null);
     } catch (err) {
       if (seq !== seqRef.current) return;
+      // A failed read must not leave the previous query's rows pin-able under
+      // the new query: drop them with the error.
+      setResponse(null);
+      setResponseQuery(null);
+      setNextCursor(null);
       setError(friendlyMutationText(err, "The search did not run."));
     } finally {
       if (seq === seqRef.current) setLoading(false);
@@ -184,7 +195,7 @@ export default function SearchPage() {
       const { data, error: apiError } = await api.api.GET("/api/v1/search", {
         params: { query: { q: query, limit: 50, cursor: nextCursor } },
       });
-      if (apiError !== undefined) throw new Error("search failed");
+      if (apiError !== undefined || data === undefined) throw new Error("search failed");
       if (seq !== seqRef.current) return;
       setResponse((current) => {
         if (current === null) return data;
@@ -567,7 +578,9 @@ export default function SearchPage() {
                         data-testid={`search-pin-${hit.entity_kind}-${hit.entity_id}`}
                         className="shrink-0 text-[12px] underline-offset-2 hover:underline"
                         style={{ color: "var(--m-text-muted)" }}
-                        onClick={() => void handlePin(hit, query)}
+                        onClick={() => {
+                          if (responseQuery !== null) void handlePin(hit, responseQuery);
+                        }}
                       >
                         Pin
                       </button>

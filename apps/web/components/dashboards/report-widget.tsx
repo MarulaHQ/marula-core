@@ -126,7 +126,7 @@ export function ReportWidget({
     void (async () => {
       try {
         const page = await fetchReport(def.kind, {
-          user_id: def.lens === "self" ? meUserId : null,
+          user_id: def.lens === "self" ? meUserId : undefined,
         });
         if (!cancelled) setState({ status: "ready", page });
       } catch (e) {
@@ -143,7 +143,7 @@ export function ReportWidget({
   const exportCsv = () => {
     void downloadReportCsv(
       def.kind,
-      { user_id: def.lens === "self" ? meUserId : null },
+      { user_id: def.lens === "self" ? meUserId : undefined },
       `${def.kind}.csv`,
     ).catch(() => {});
   };

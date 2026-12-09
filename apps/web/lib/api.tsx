@@ -226,13 +226,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
       }
-      const { data, error } = await api.api.GET("/api/v1/me");
+      const { data, error, response } = await api.api.GET("/api/v1/me");
       if (cancelled) return;
-      if (error !== undefined) {
+      // openapi-fetch reports neither data nor error for a body-less reply
+      // (content-length: 0). A 401/403 there is still a sign-out: clear the
+      // tokens and the outbox binding for this user, as a typed error does.
+      const unauthorized =
+        error !== undefined || response.status === 401 || response.status === 403;
+      if (unauthorized) {
         clearTokens();
         setSessionUser(null);
         setStatus("anonymous");
         notifyAuthSettled();
+        return;
+      }
+      if (data === undefined) {
+        // A body-less 2xx is a contract violation, not a sign-out: leave the
+        // session and its durable outbox alone and let the next mount retry.
         return;
       }
       setSessionUser(data.user_id);

@@ -121,7 +121,7 @@ export default function VendorRentalsPage(): React.ReactNode {
       // operator changed the filter must refresh what they are looking at.
       const status = filterRef.current;
       const res = await api.api.GET("/api/v1/vendor-rentals", {
-        params: { query: { status: status === "all" ? null : status } },
+        params: { query: { status: status === "all" ? undefined : status } },
       });
       if (seq !== requestSeq.current) return; // a newer filter owns the screen
       if (res.data === undefined) {
