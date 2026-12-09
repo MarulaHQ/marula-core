@@ -26,12 +26,12 @@ export interface ReportPage {
 }
 
 export type ReportQuery = {
-  from?: string | null;
-  to?: string | null;
-  user_id?: string | null;
-  billable?: boolean | null;
-  policy_id?: string | null;
-  as_of?: string | null;
+  from?: string;
+  to?: string;
+  user_id?: string;
+  billable?: boolean;
+  policy_id?: string;
+  as_of?: string;
 };
 
 function num(value: unknown): number {

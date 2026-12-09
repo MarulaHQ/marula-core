@@ -193,7 +193,7 @@ export default function AlertsPage() {
     const { data, error } = await api.api.GET("/api/v1/alerts", {
       params: {
         query: {
-          status: filterStatus === "all" ? null : filterStatus,
+          status: filterStatus === "all" ? undefined : filterStatus,
           limit: 100,
         },
       },

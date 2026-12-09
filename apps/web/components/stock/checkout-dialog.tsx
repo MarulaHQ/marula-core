@@ -129,7 +129,7 @@ export function CheckoutDialog({
         const { data } = await api.api.GET("/api/v1/stock-items/{id}/serials", {
           params: {
             path: { id: initialItemId ?? "" },
-            query: { status: "in_stock", location_id: null, limit: 100 },
+            query: { status: "in_stock", location_id: undefined, limit: 100 },
           },
         });
         const options = data ?? [];
@@ -167,7 +167,10 @@ export function CheckoutDialog({
     let cancelled = false;
     void (async () => {
       const { data } = await api.api.GET("/api/v1/tool-kits/{id}/availability", {
-        params: { path: { id: kitId }, query: { location_id: fromLocationId === "" ? null : fromLocationId } },
+        params: {
+          path: { id: kitId },
+          query: { location_id: fromLocationId === "" ? undefined : fromLocationId },
+        },
       });
       if (cancelled) return;
       if (data === undefined) {
@@ -195,7 +198,7 @@ export function CheckoutDialog({
           path: { id: row.itemId },
           query: {
             status: "in_stock",
-            location_id: fromLocationId === "" ? null : fromLocationId,
+            location_id: fromLocationId === "" ? undefined : fromLocationId,
             limit: 100,
           },
         },

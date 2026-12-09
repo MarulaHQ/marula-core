@@ -23,6 +23,26 @@ run it again with `E2E_FOLLOW=1`, which streams those logs instead of returning
 under the shared root (the main checkout), so `scripts/dev-status.sh` lists every
 lane's stack no matter where it is invoked.
 
+## A run starts its own web bundle, never a neighbour's
+
+Playwright starts the web bundle from this tree and waits for it. Adoption of a
+server that is already answering is opt-in: without `E2E_ALLOW_REUSE=1`, the
+config probes the resolved web URL while it loads and fails with that URL and
+the flag in the message. The check exists because a local run used to adopt
+whatever answered on the port, often another checkout's build on the `:3000`
+fallback, and then passed while measuring a tree without the change (issue
+#260). Set the flag only when the harness started that server itself;
+`scripts/p47-fidelity-audit.sh` does, and sets it for its Playwright step. CI
+never reuses.
+
+The same rule covers the ports `scripts/e2e-stack.sh` hands to its services.
+`free_port` probes and closes, so another lane can take the port before the
+service binds. The boot now retries a lost bind on a fresh port and counts a
+health answer only while this run's own process is alive. The web port is not
+bound by the script at all, because Playwright starts that bundle. Its search
+now begins at a random offset instead of always at 3000, so two concurrent
+lanes no longer both claim 3000.
+
 ## Deterministic demo state is mechanical, not tribal
 
 The stack script reseeds (`seed-demo --force`), truncates `auth_lockouts` /

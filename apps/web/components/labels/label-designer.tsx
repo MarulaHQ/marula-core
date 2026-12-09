@@ -42,6 +42,12 @@ import { loadPrinterAddress, printLabelViaBrowser, savePrinterAddress, sendZpl }
 import { LabelPreview } from "./label-preview";
 
 type PreviewLabelRequest = components["schemas"]["PreviewLabelRequest"];
+type Dpi = (typeof DPI_OPTIONS)[number];
+
+/** The API accepts these three resolutions and nothing else. */
+function toDpi(value: number): Dpi {
+  return DPI_OPTIONS.find((dpi) => dpi === value) ?? 203;
+}
 
 /** Pulls the server's validation sentence out of an openapi-fetch error. */
 function errorMessage(error: unknown, fallback: string): string {
@@ -59,7 +65,7 @@ interface Draft {
   size_preset: string;
   widthMm: string;
   heightMm: string;
-  dpi: number;
+  dpi: Dpi;
   barcodeToken: string; // "" = none
   includeQr: boolean;
   fields: string[];
@@ -87,7 +93,7 @@ function draftFrom(template: LabelTemplate | null): Draft {
     size_preset: template.size_preset,
     widthMm: String(template.width_mm),
     heightMm: String(template.height_mm),
-    dpi: template.dpi,
+    dpi: toDpi(template.dpi),
     barcodeToken: template.barcode_token ?? "",
     includeQr: template.include_qr,
     fields: template.fields,
@@ -326,7 +332,7 @@ export function LabelDesigner({
             <Label htmlFor="lt-dpi">Printer resolution</Label>
             <Select
               value={String(draft.dpi)}
-              onValueChange={(dpi) => setDraft({ ...draft, dpi: Number(dpi) })}
+              onValueChange={(dpi) => setDraft({ ...draft, dpi: toDpi(Number(dpi)) })}
             >
               <SelectTrigger id="lt-dpi" className="w-full min-w-0 overflow-hidden [&>span]:truncate">
                 <SelectValue />

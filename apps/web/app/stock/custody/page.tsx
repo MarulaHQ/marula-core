@@ -92,7 +92,7 @@ export default function CustodyPage(): React.ReactNode {
       const [classRes, ledgerRes] = await Promise.all([
         api.api.GET("/api/v1/inventory/custody"),
         api.api.GET("/api/v1/inventory/class-movements", {
-          params: { query: { unit_kind: unitKind === "all" ? null : unitKind, limit: 100 } },
+          params: { query: { unit_kind: unitKind === "all" ? undefined : unitKind, limit: 100 } },
         }),
       ]);
       if (seq !== requestSeq.current) return;
