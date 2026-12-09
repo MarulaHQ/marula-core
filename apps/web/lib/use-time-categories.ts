@@ -12,9 +12,9 @@
 // CRUD UI here (the settings surface reads the same endpoints).
 "use client";
 
-import { api } from "./api";
+import { api, authReady, loadTokens } from "./api";
 import type { components } from "@marula-core/sdk";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export type TimeCategory = components["schemas"]["TimeCategory"];
 export type CaptureDefaults = components["schemas"]["CaptureDefaultsResponse"];
@@ -28,32 +28,84 @@ export interface CategoryPick {
 }
 
 /** The org's non-retired categories in picker order. */
-/** The org's non-retired categories in picker order. */
+const CAPTURE_DEFAULTS_PATH = "/api/v1/time-categories/capture-defaults";
+/** One beat before the single 401 retry — long enough for an in-flight token
+ *  rotation to land, short enough that a real failure still shows promptly. */
+const UNAUTHORIZED_RETRY_MS = 400;
+
 export function useTimeCategories() {
   const [categories, setCategories] = useState<CategoryPick[] | null>(null);
   const [map, setMap] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  // A navigation can unmount this hook while a request (or its retry delay) is
+  // still in flight; the late answer must not touch the unmounted component.
+  const aliveRef = useRef(true);
+  // `refresh` is exposed, so overlapping loads are possible (a caller can
+  // retrigger it while a retry is pending). Only the newest may commit.
+  const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
+    const isCurrent = () => aliveRef.current && requestId === requestIdRef.current;
+
     try {
-      const { data, error } = await api.api.GET("/api/v1/time-categories/capture-defaults");
-      if (error !== undefined || data === undefined) throw new Error("could not load categories");
-      setCategories(
-        data.categories.map((c) => ({
-          slug: c.slug,
-          label: c.label,
-          description: c.description ?? null,
-          defaultBillable: c.default_billable,
-          requiresUnbillableReason: c.requires_unbillable_reason,
-        })),
-      );
-      const m: Record<string, string> = {};
-      for (const row of data.work_type_map) {
-        m[row.legacy_value.toLowerCase()] = row.category_slug;
+      // Hydration race (issue 261): on a full page load AuthProvider's
+      // cookie-driven restore may not have landed the access token yet, so
+      // this request would go out bearer-less and the API would answer 401.
+      // Wait for the first restore to settle, the same gate the lib's
+      // raw-fetch reads use.
+      if (loadTokens() === null) await authReady();
+
+      let result = await api.api.GET(CAPTURE_DEFAULTS_PATH);
+      // One last-resort retry when a token the provider thought was live comes
+      // back rejected. A 403 is a permission answer, not a hydration race, so
+      // it is never retried.
+      if (result.response.status === 401) {
+        if (!isCurrent()) return;
+        await new Promise((resolve) => setTimeout(resolve, UNAUTHORIZED_RETRY_MS));
+        result = await api.api.GET(CAPTURE_DEFAULTS_PATH);
       }
-      setMap(m);
+
+      const status = result.response.status;
+      const { data, error: apiError } = result;
+      if (apiError !== undefined || data === undefined) {
+        // A superseded load is not the user's failure to see.
+        if (!isCurrent()) return;
+        // Observable once per failed load, instead of a silent `catch {}`: the
+        // endpoint and status are what a report needs.
+        console.warn(
+          `[time-categories] GET ${CAPTURE_DEFAULTS_PATH} failed with status ${status}`,
+        );
+        setError("couldn't load time categories");
+        return;
+      }
+
+      const nextCategories = data.categories.map((c) => ({
+        slug: c.slug,
+        label: c.label,
+        description: c.description ?? null,
+        defaultBillable: c.default_billable,
+        requiresUnbillableReason: c.requires_unbillable_reason,
+      }));
+      const nextMap: Record<string, string> = {};
+      for (const row of data.work_type_map) {
+        nextMap[row.legacy_value.toLowerCase()] = row.category_slug;
+      }
+      if (!isCurrent()) return;
+      setCategories(nextCategories);
+      setMap(nextMap);
       setError(null);
-    } catch {
+    } catch (cause) {
+      if (!isCurrent()) return;
+      // No HTTP status to name — the request never completed.
+      console.warn(`[time-categories] GET ${CAPTURE_DEFAULTS_PATH} failed`, cause);
       setError("couldn't load time categories");
     }
   }, []);
