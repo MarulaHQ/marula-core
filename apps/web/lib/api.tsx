@@ -228,11 +228,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       const { data, error } = await api.api.GET("/api/v1/me");
       if (cancelled) return;
-      if (error !== undefined || data === undefined) {
+      if (error !== undefined) {
         clearTokens();
         setSessionUser(null);
         setStatus("anonymous");
         notifyAuthSettled();
+        return;
+      }
+      if (data === undefined) {
+        // A body-less 200 is a contract violation, not a sign-out: leave the
+        // session and its durable outbox alone and let the next mount retry.
         return;
       }
       setSessionUser(data.user_id);
