@@ -308,6 +308,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: ./scripts/check-sdk-types.sh
       - run: pnpm turbo run lint typecheck test
 
   # The sweep, split across runners. `core-api` alone declares 115 integration

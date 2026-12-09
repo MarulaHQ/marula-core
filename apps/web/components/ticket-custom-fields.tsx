@@ -53,7 +53,7 @@ export function TicketCustomFields({
     const res = await api.api.GET("/api/v1/boards/{id}/fields", {
       params: { path: { id: boardId } },
     });
-    if (res.error !== undefined) {
+    if (res.error !== undefined || res.data === undefined) {
       setError("Could not load this board's custom fields.");
       return;
     }

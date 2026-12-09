@@ -16791,10 +16791,7 @@ export interface components {
         };
         /** @description POST /api/tool-kits/{id}/members. */
         AddKitMemberRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: int64
-             * @description Whole units of the member tool (defaults to one unit = 1000 milli).
-             */
+            /** @description Whole units of the member tool (defaults to one unit = 1000 milli). */
             qty_milli?: number | null;
             /** Format: uuid */
             stock_item_id: string;
@@ -17502,31 +17499,21 @@ export interface components {
         AssetLifecycleInput: {
             /** @description none | straight_line | declining_balance */
             depreciation_method?: string | null;
-            /**
-             * Format: int32
-             * @description basis points for declining_balance (1..9999)
-             */
+            /** @description basis points for declining_balance (1..9999) */
             depreciation_rate_bps?: number | null;
             /** @description owned | leased | rented */
             ownership?: string | null;
-            /** Format: int64 */
             purchase_cost_minor?: number | null;
             purchase_currency?: string | null;
-            /** Format: date */
             purchase_date?: string | null;
-            /** Format: int64 */
             rental_cost_minor?: number | null;
             rental_currency?: string | null;
             /** @description monthly | quarterly | annual */
             rental_cycle?: string | null;
-            /** Format: date */
             rental_end?: string | null;
-            /** Format: date */
             rental_start?: string | null;
             rental_vendor?: string | null;
-            /** Format: int64 */
             salvage_value_minor?: number | null;
-            /** Format: int32 */
             useful_life_months?: number | null;
         };
         /**
@@ -17537,10 +17524,7 @@ export interface components {
             mutation: components["schemas"]["MutationMeta"];
         };
         AssignGroupRequest: {
-            /**
-             * Format: uuid
-             * @description `Some(group)` moves the board into that group; `None` ungroups it.
-             */
+            /** @description `Some(group)` moves the board into that group; `None` ungroups it. */
             group_id?: string | null;
         };
         AssignRequest: {
@@ -17711,10 +17695,7 @@ export interface components {
             resolution: string;
         };
         AuthorMoneyRequest: {
-            /**
-             * Format: uuid
-             * @description A client the person picked in the panel, so the draft never guesses.
-             */
+            /** @description A client the person picked in the panel, so the draft never guesses. */
             client_id?: string | null;
             /** @description An optional steer, such as "ignore the part about printers". */
             instruction?: string | null;
@@ -17754,7 +17735,6 @@ export interface components {
         };
         AuthorReportRequest: {
             card?: components["schemas"]["CardSpec"] | null;
-            /** Format: int32 */
             max_steps?: number | null;
             model?: string | null;
             /**
@@ -17828,7 +17808,6 @@ export interface components {
              *     first, so the returned diff is against a real document.
              */
             document: Record<string, never> | null;
-            /** Format: int32 */
             max_steps?: number | null;
             model?: string | null;
             /** @description The plain-English description of the workflow to author. */
@@ -18187,9 +18166,7 @@ export interface components {
             /** @description Ticket expenses to bill. */
             expense_ids?: string[];
             notes?: string | null;
-            /** Format: date */
             period_from?: string | null;
-            /** Format: date */
             period_to?: string | null;
         };
         BillMutationResponse: {
@@ -18411,12 +18388,8 @@ export interface components {
         };
         /** @description Prepaid-block spec (A): an hour bank sold up front. */
         BlockSpec: {
-            /**
-             * Format: int64
-             * @description Optional discounted draw-down rate, minor units per hour.
-             */
+            /** @description Optional discounted draw-down rate, minor units per hour. */
             block_rate_minor?: number | null;
-            /** Format: date */
             expires_on?: string | null;
             label: string;
             /** @description `expire|rollover|none`. */
@@ -18668,10 +18641,7 @@ export interface components {
             record_id?: string | null;
         };
         BulkSecretIngestRequest: {
-            /**
-             * Format: uuid
-             * @description NULL = org-scope records.
-             */
+            /** @description NULL = org-scope records. */
             client_id?: string | null;
             /** Format: uuid */
             folder_id: string;
@@ -18699,7 +18669,6 @@ export interface components {
             rows_per_sec_ceiling: number;
         };
         BulkSecretRecord: {
-            /** Format: date-time */
             expires_at?: string | null;
             /** @description Material fields — sealed with coordinate AAD before persistence. */
             fields?: components["schemas"]["SecretFieldValue"][];
@@ -18766,15 +18735,9 @@ export interface components {
         CadenceSpec: {
             /** @description "daily" | "weekly" | "monthly" */
             cadence: string;
-            /**
-             * Format: int32
-             * @description 1–28; monthly only.
-             */
+            /** @description 1–28; monthly only. */
             day_of_month?: number | null;
-            /**
-             * Format: int32
-             * @description 0 = Monday .. 6 = Sunday; weekly only.
-             */
+            /** @description 0 = Monday .. 6 = Sunday; weekly only. */
             day_of_week?: number | null;
             /** @description Local wall-clock fire time in `timezone` (HH:MM:SS). */
             time_of_day: string;
@@ -19022,7 +18985,6 @@ export interface components {
         CapSpec: {
             /** Format: int64 */
             cap_minor: number;
-            /** Format: int64 */
             overage_rate_minor?: number | null;
             /** @description `stop|warn|overage_billable`. */
             reached_behavior: components["schemas"]["CapReachedBehavior"];
@@ -19037,10 +18999,7 @@ export interface components {
              * @description The connection that becomes this capability's primary.
              */
             connection_id: string;
-            /**
-             * Format: uuid
-             * @description Absent is the org default; present overrides it for one client.
-             */
+            /** @description Absent is the org default; present overrides it for one client. */
             scope_client_id?: string | null;
         };
         CapabilityDefaultView: {
@@ -19444,10 +19403,7 @@ export interface components {
             /** @description Lines to return; empty/absent = every outstanding unit. */
             lines?: components["schemas"]["CheckinLineRequest"][];
             notes?: string | null;
-            /**
-             * Format: uuid
-             * @description Where the tools land; absent = the checkout's own location.
-             */
+            /** @description Where the tools land; absent = the checkout's own location. */
             to_location_id?: string | null;
         };
         /**
@@ -19553,7 +19509,6 @@ export interface components {
             template?: components["schemas"]["ChecklistTemplate"] | null;
         };
         CheckoutItemRequest: {
-            /** Format: uuid */
             serial_id?: string | null;
             /** Format: uuid */
             stock_item_id: string;
@@ -19572,10 +19527,7 @@ export interface components {
         };
         /** @description POST /imports/batches/{id}/chunks request body. */
         ChunkRequest: components["schemas"]["RowsPayload"] & {
-            /**
-             * Format: uuid
-             * @description Optional saved field-mapping template applied before validation.
-             */
+            /** @description Optional saved field-mapping template applied before validation. */
             template_id?: string | null;
         };
         /**
@@ -19688,7 +19640,6 @@ export interface components {
             updated_at: string;
         };
         CiMergeRequest: components["schemas"]["MutationParams"] & {
-            /** Format: uuid */
             candidate_id?: string | null;
             /**
              * Format: uuid
@@ -19922,7 +19873,6 @@ export interface components {
             updated_at: string;
         };
         ClientSettingsRequest: {
-            /** Format: uuid */
             owner_user_id?: string | null;
             pinned_document_ids?: string[];
             review_note?: string | null;
@@ -20038,10 +19988,7 @@ export interface components {
         ConflictCheckRequest: {
             /** Format: date-time */
             ends_at: string;
-            /**
-             * Format: uuid
-             * @description Appointment excluded from the check (its own id when rescheduling).
-             */
+            /** @description Appointment excluded from the check (its own id when rescheduling). */
             exclude_appointment_id?: string | null;
             /** Format: date-time */
             starts_at: string;
@@ -20165,10 +20112,7 @@ export interface components {
              *     install differ by label, so this is required.
              */
             label: string;
-            /**
-             * Format: uuid
-             * @description The client this connection serves. Absent is the org-wide connection.
-             */
+            /** @description The client this connection serves. Absent is the org-wide connection. */
             scope_client_id?: string | null;
             /**
              * @description Credential values, keyed by the schema's `writeOnly` fields. Write-only:
@@ -20341,10 +20285,7 @@ export interface components {
         ConnectorUpdateConnectionRequest: {
             audience_roles?: string[] | null;
             label?: string | null;
-            /**
-             * Format: uuid
-             * @description `null` moves the connection back to org-wide; absent leaves it alone.
-             */
+            /** @description `null` moves the connection back to org-wide; absent leaves it alone. */
             scope_client_id?: string | null;
             /**
              * @description Merged into the sealed credential document, with the same three rules.
@@ -20415,15 +20356,9 @@ export interface components {
              * @description MILLI to consume (positive; the ledger stores it negative).
              */
             qty_milli: number;
-            /**
-             * Format: uuid
-             * @description Serialized consumption moves ONE unit.
-             */
+            /** @description Serialized consumption moves ONE unit. */
             serial_id?: string | null;
-            /**
-             * Format: uuid
-             * @description The on-site job consuming the parts (traceability anchor).
-             */
+            /** @description The on-site job consuming the parts (traceability anchor). */
             ticket_id?: string | null;
         };
         Contact: {
@@ -20755,7 +20690,6 @@ export interface components {
              *     titles, never model-written sentences.
              */
             clauses?: string[];
-            /** Format: uuid */
             client_id?: string | null;
             client_name?: string | null;
             contract_type: string;
@@ -20764,10 +20698,8 @@ export interface components {
             name: string;
             notes?: string | null;
             pricing?: components["schemas"]["ContractPriceLine"][];
-            /** Format: int64 */
             term_months?: number | null;
             understanding?: components["schemas"]["Understanding"] | null;
-            /** Format: int64 */
             value_minor?: number | null;
         };
         /**
@@ -21012,7 +20944,6 @@ export interface components {
              *     class.
              */
             reporting_class?: string | null;
-            /** Format: uuid */
             vendor_id?: string | null;
             /** @description The vendor's own invoice number. */
             vendor_reference?: string | null;
@@ -21023,15 +20954,9 @@ export interface components {
              * @description Board incident tickets land on.
              */
             board_id: string;
-            /**
-             * Format: uuid
-             * @description Optional client context stamped onto created incident tickets.
-             */
+            /** @description Optional client context stamped onto created incident tickets. */
             client_id?: string | null;
-            /**
-             * Format: int32
-             * @description Storm window in seconds (10..=86400; default 900).
-             */
+            /** @description Storm window in seconds (10..=86400; default 900). */
             correlation_window_secs?: number | null;
             /**
              * @description When set, this source is a generic M2M webhook receiver that emits
@@ -21053,30 +20978,28 @@ export interface components {
             source_ref?: string | null;
         };
         CreateApiKeyRequest: {
+            /**
+             * @description Trimmed; 1..=120 characters. The limit applies to the trim, so the
+             *     schema does not publish `maxLength` against the raw string.
+             */
             name: string;
             /**
              * @description Capability scopes from [`crate::api_scopes`]. Must be empty when the
              *     key is bound to a service account: the account's own keys decide.
              */
             scopes: string[];
-            /**
-             * Format: uuid
-             * @description Bind the key to a service account, making it that agent.
-             */
+            /** @description Bind the key to a service account, making it that agent. */
             service_account_id?: string | null;
         };
         CreateAppointmentRequest: {
-            /** Format: uuid */
             client_id?: string | null;
             /** Format: date-time */
             ends_at: string;
             kind?: components["schemas"]["AppointmentKind"] | null;
             notes?: string | null;
-            /** Format: uuid */
             site_id?: string | null;
             /** Format: date-time */
             starts_at: string;
-            /** Format: uuid */
             ticket_id?: string | null;
             title: string;
             /**
@@ -21085,7 +21008,6 @@ export interface components {
              */
             travel_minutes?: number;
             /**
-             * Format: uuid
              * @description Assignee whose calendar holds the slot. Defaults to the caller;
              *     booking for someone else requires owner/admin.
              */
@@ -21093,7 +21015,6 @@ export interface components {
         };
         CreateArticleRequest: components["schemas"]["MutationParams"] & {
             body?: string | null;
-            /** Format: uuid */
             category_id?: string | null;
             /**
              * @description Portal v2 gate: effective client visibility additionally requires a
@@ -21119,10 +21040,7 @@ export interface components {
             to_kind: string;
         };
         CreateAssetRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description Required for client-scoped assets; absent for internal-org ones.
-             */
+            /** @description Required for client-scoped assets; absent for internal-org ones. */
             client_id?: string | null;
             fields?: unknown;
             /**
@@ -21130,10 +21048,7 @@ export interface components {
              *     `layout_id`).
              */
             kind?: string;
-            /**
-             * Format: uuid
-             * @description Typed layout; when set, `fields` is validated against its schema.
-             */
+            /** @description Typed layout; when set, `fields` is validated against its schema. */
             layout_id?: string | null;
             lifecycle?: components["schemas"]["AssetLifecycleInput"] | null;
             name: string;
@@ -21143,7 +21058,6 @@ export interface components {
              *     carry no client, never a fake one.
              */
             scope?: string | null;
-            /** Format: uuid */
             site_id?: string | null;
             status?: string;
             /** @description Human asset tag, e.g. "EXCH-01". */
@@ -21168,7 +21082,6 @@ export interface components {
             /** @description IANA timezone the wall-clock bounds live in. */
             timezone: string;
             /**
-             * Format: uuid
              * @description Whose calendar. Defaults to the caller; another user requires
              *     owner/admin.
              */
@@ -21254,7 +21167,6 @@ export interface components {
             client_visible?: boolean;
             description?: string | null;
             name: string;
-            /** Format: int32 */
             position?: number | null;
             /** @description Stable per-org handle; derived from the name when omitted. */
             slug?: string | null;
@@ -21280,10 +21192,7 @@ export interface components {
              *     unit at the checkout location.
              */
             items?: components["schemas"]["CheckoutItemRequest"][];
-            /**
-             * Format: uuid
-             * @description Set for a whole-kit (toolbox) checkout; `items` must then be empty.
-             */
+            /** @description Set for a whole-kit (toolbox) checkout; `items` must then be empty. */
             kit_id?: string | null;
             notes?: string | null;
         };
@@ -21300,7 +21209,6 @@ export interface components {
             /** @description Provider discriminator; 'ical' is the only one today. */
             provider?: string;
             /**
-             * Format: uuid
              * @description Whose calendar. Defaults to the caller; another user requires
              *     owner/admin.
              */
@@ -21317,15 +21225,9 @@ export interface components {
             title?: string | null;
         };
         CreateContractRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: int64
-             * @description Per-period price (recurring/retainer), minor units.
-             */
+            /** @description Per-period price (recurring/retainer), minor units. */
             amount_minor?: number | null;
-            /**
-             * Format: date
-             * @description Required for recurring/retainer; first billing period's start.
-             */
+            /** @description Required for recurring/retainer; first billing period's start. */
             billing_anchor?: string | null;
             billing_frequency?: components["schemas"]["BillingFrequency"] | null;
             /** @description Prepaid hour banks (only valid on T&M and retainer contracts). */
@@ -21339,40 +21241,24 @@ export interface components {
             currency: string;
             /** Format: date */
             effective_from: string;
-            /** Format: date */
             effective_until?: string | null;
             escalator?: components["schemas"]["EscalatorSpec"] | null;
             /** @description Fee schedule (only valid on fixed_fee contracts). */
             fees?: components["schemas"]["FeeSpec"][];
-            /**
-             * Format: int64
-             * @description T&M default hourly rate, minor units.
-             */
+            /** @description T&M default hourly rate, minor units. */
             hourly_rate_minor?: number | null;
-            /**
-             * Format: int64
-             * @description Per-incident (D): fixed price per closed ticket.
-             */
+            /** @description Per-incident (D): fixed price per closed ticket. */
             incident_price_minor?: number | null;
             /** @description Per-incident (D): `any` or `p1`..`p4`. */
             incident_priority?: string | null;
-            /**
-             * Format: int32
-             * @description Retainer included minutes per period.
-             */
+            /** @description Retainer included minutes per period. */
             included_minutes?: number | null;
-            /**
-             * Format: int64
-             * @description Minimum commitment per period (E); `None` = none.
-             */
+            /** @description Minimum commitment per period (E); `None` = none. */
             minimum_commitment_minor?: number | null;
             name: string;
             notes?: string | null;
             number: string;
-            /**
-             * Format: int64
-             * @description Retainer hourly overage rate, minor units.
-             */
+            /** @description Retainer hourly overage rate, minor units. */
             overage_rate_minor?: number | null;
             /** @description Client PO reference printed on produced invoices (F). */
             po_number?: string | null;
@@ -21380,10 +21266,7 @@ export interface components {
             rates?: components["schemas"]["RateSpec"][];
             status?: components["schemas"]["ContractStatus"] | null;
             unit_basis?: components["schemas"]["UnitBasis"] | null;
-            /**
-             * Format: int64
-             * @description Per-unit recurring (C): price per unit per period.
-             */
+            /** @description Per-unit recurring (C): price per unit per period. */
             unit_price_minor?: number | null;
         };
         CreateCostLineRequest: components["schemas"]["MutationParams"] & {
@@ -21403,16 +21286,11 @@ export interface components {
             /** Format: uuid */
             client_id: string;
             currency: string;
-            /** Format: date */
             expected_close_on?: string | null;
             name: string;
             notes?: string | null;
-            /** Format: uuid */
             owner_user_id?: string | null;
-            /**
-             * Format: uuid
-             * @description Optional originating quote (same client).
-             */
+            /** @description Optional originating quote (same client). */
             quote_id?: string | null;
             /** Format: uuid */
             stage_id: string;
@@ -21431,16 +21309,10 @@ export interface components {
         CreateDocumentRequest: components["schemas"]["MutationParams"] & {
             body?: string | null;
             change_summary?: string | null;
-            /**
-             * Format: uuid
-             * @description NULL = org-global (docs-platform v1).
-             */
+            /** @description NULL = org-global (docs-platform v1). */
             client_id?: string | null;
             fields?: unknown;
-            /**
-             * Format: uuid
-             * @description Typed layout; when set, `fields` is validated against its schema.
-             */
+            /** @description Typed layout; when set, `fields` is validated against its schema. */
             layout_id?: string | null;
             title: string;
         };
@@ -21472,7 +21344,6 @@ export interface components {
             reason?: string | null;
             /** Format: date-time */
             starts_at: string;
-            /** Format: uuid */
             user_id?: string | null;
         };
         CreateExpenseRequest: components["schemas"]["MutationParams"] & {
@@ -21484,7 +21355,6 @@ export interface components {
         };
         CreateExternalDocumentRequest: components["schemas"]["MutationParams"] & {
             /**
-             * Format: uuid
              * @description Optional attachment to one KB article. When attached, the row
              *     rides that article's client-facing gate for portal reads.
              */
@@ -21505,10 +21375,7 @@ export interface components {
             carrier?: string | null;
             kind: components["schemas"]["ExternalLinkKind"];
             label?: string | null;
-            /**
-             * Format: uuid
-             * @description PO-line links only: the line inside the route's order.
-             */
+            /** @description PO-line links only: the line inside the route's order. */
             line_id?: string | null;
             url: string;
         };
@@ -21530,12 +21397,9 @@ export interface components {
             assignee_map?: {
                 [key: string]: string;
             };
-            /** Format: uuid */
             client_id?: string | null;
-            /** Format: date */
             due_date?: string | null;
             name: string;
-            /** Format: date */
             start_date?: string | null;
         };
         CreateGroupRequest: {
@@ -21569,14 +21433,9 @@ export interface components {
             received_at?: string | null;
             received_by_name: string;
             reference?: string | null;
-            /**
-             * Format: uuid
-             * @description The signed intake sheet held in the documents platform.
-             */
+            /** @description The signed intake sheet held in the documents platform. */
             signature_document_id?: string | null;
-            /** Format: uuid */
             site_id?: string | null;
-            /** Format: uuid */
             ticket_id?: string | null;
         };
         CreateInterfaceRequest: {
@@ -21588,10 +21447,7 @@ export interface components {
             vlans?: string[];
         };
         CreateInvoiceRunRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description Restrict the run to one client's billable contracts.
-             */
+            /** @description Restrict the run to one client's billable contracts. */
             client_id?: string | null;
             /**
              * @description Restrict the run to one currency. A run is single-currency by
@@ -21600,10 +21456,7 @@ export interface components {
              *     regular contracts happen to share it.
              */
             currency?: string | null;
-            /**
-             * Format: int32
-             * @description Payment terms for the issued invoices, in days (default 30).
-             */
+            /** @description Payment terms for the issued invoices, in days (default 30). */
             due_in_days?: number | null;
             /**
              * Format: date
@@ -21623,7 +21476,6 @@ export interface components {
             note?: string | null;
         };
         CreateKnowledgeLinkRequest: {
-            /** Format: uuid */
             client_id?: string | null;
             /** Format: uuid */
             from_id: string;
@@ -21635,7 +21487,6 @@ export interface components {
         };
         CreateKnowledgeTemplateRequest: {
             body?: string;
-            /** Format: uuid */
             client_id?: string | null;
             description?: string | null;
             fields?: unknown;
@@ -21648,17 +21499,14 @@ export interface components {
          */
         CreateLabelTemplateRequest: components["schemas"]["MutationParams"] & {
             barcode_token?: string | null;
-            /** Format: int32 */
             dpi?: number | null;
             fields?: string[];
-            /** Format: double */
             height_mm?: number | null;
             include_qr?: boolean;
             is_default?: boolean;
             name: string;
             purpose: string;
             size_preset: string;
-            /** Format: double */
             width_mm?: number | null;
         };
         CreateLayoutRequest: components["schemas"]["MutationParams"] & {
@@ -21673,7 +21521,6 @@ export interface components {
             evidence?: unknown;
             kind: string;
             message: string;
-            /** Format: uuid */
             project_id?: string | null;
         };
         CreateLinkRequest: {
@@ -21690,13 +21537,11 @@ export interface components {
             notes?: string | null;
             /** Format: date-time */
             starts_at: string;
-            /** Format: uuid */
             user_id?: string | null;
         };
         CreateOrderRequest: components["schemas"]["MutationParams"] & {
             acquired_for?: components["schemas"]["AcquiredFor"] | null;
             /**
-             * Format: uuid
              * @description The client the purchase is made for. Required for a client purchase and
              *     refused for anything else; derived from the ticket when a ticket is given
              *     and the client omitted.
@@ -21705,36 +21550,26 @@ export interface components {
             /** @description Absent → the vendor's default currency. */
             currency?: string | null;
             delivery_mode?: components["schemas"]["DeliveryMode"] | null;
-            /** Format: date */
             expected_at?: string | null;
             lines?: components["schemas"]["OrderLineInput"][];
             notes?: string | null;
             /** @description Absent → generated `PO-NNNNNN` from the org sequence. */
             number?: string | null;
             ownership?: components["schemas"]["Ownership"] | null;
-            /** Format: uuid */
             project_id?: string | null;
             recharge_rule?: components["schemas"]["RechargeRule"] | null;
-            /** Format: uuid */
             ticket_id?: string | null;
             /** Format: uuid */
             vendor_id: string;
             vendor_reference?: string | null;
         };
         CreatePasswordRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description NULL = org-level vault entry.
-             */
+            /** @description NULL = org-level vault entry. */
             client_id?: string | null;
-            /** Format: date-time */
             expires_at?: string | null;
             /** @description Encrypted at rest; returned only through the reveal endpoint. */
             notes?: string | null;
-            /**
-             * Format: date-time
-             * @description Rotation schedule: absent/null = never remide.
-             */
+            /** @description Rotation schedule: absent/null = never remide. */
             rotate_at?: string | null;
             secret: string;
             title: string;
@@ -21744,27 +21579,22 @@ export interface components {
         CreatePhaseRequest: components["schemas"]["MutationParams"] & {
             budget_currency?: string | null;
             /**
-             * Format: int64
              * @description The phase's billing budget and/or the
              *     fixed fee a COMPLETED non-milestone phase releases. Milestone
              *     phases keep using `milestone_amount_*`.
              */
             budget_minor?: number | null;
             description?: string | null;
-            /** Format: date */
             end_date?: string | null;
             fee_currency?: string | null;
-            /** Format: int64 */
             fee_minor?: number | null;
             is_milestone?: boolean;
-            /** Format: int64 */
             milestone_amount_minor?: number | null;
             milestone_currency?: string | null;
             name: string;
             /** Format: int32 */
             sort_order?: number;
             /**
-             * Format: date
              * @description The planned window. Both ends
              *     optional: a phase created without dates lands in the ordered list,
              *     NOT on the Gantt, and the UI says which it is. Supplying only one
@@ -21775,7 +21605,6 @@ export interface components {
         };
         CreatePickRequest: components["schemas"]["MutationParams"] & {
             note?: string | null;
-            /** Format: int64 */
             qty_milli?: number | null;
             /** Format: uuid */
             stock_item_id: string;
@@ -21793,7 +21622,6 @@ export interface components {
             role: components["schemas"]["PortalRole"];
         };
         CreateProjectChangeOrderRequest: {
-            /** Format: int64 */
             amount_minor?: number | null;
             client_ack_required?: boolean;
             client_summary?: string | null;
@@ -21809,23 +21637,18 @@ export interface components {
         };
         CreateProjectRequest: components["schemas"]["MutationParams"] & {
             /**
-             * Format: uuid
              * @description The contract this project bills through. Its rate card/blocks/caps price the project's T&M entries and
              *     its runs carry the project's released milestones. Validated to
              *     belong to the same client.
              */
             billing_contract_id?: string | null;
             billing_method?: components["schemas"]["BillingMethod"];
-            /** Format: int64 */
             budget_minor?: number | null;
-            /** Format: uuid */
             client_id?: string | null;
             currency?: string | null;
             description?: string | null;
-            /** Format: date */
             due_date?: string | null;
             name: string;
-            /** Format: date */
             start_date?: string | null;
         };
         /** @description POST /api/agent-proposals body. */
@@ -21844,13 +21667,13 @@ export interface components {
             /** @description Write capability this change belongs to (must be granted). */
             capability?: string | null;
             classification?: components["schemas"]["ProposalClassification"];
-            entity: string;
-            /** Format: uuid */
-            entity_id?: string | null;
             /**
-             * Format: uuid
-             * @description The user the agent acted on behalf of.
+             * @description Trimmed; 1..=64 characters. The limit applies to the trim, so the
+             *     schema does not publish `maxLength` against the raw string.
              */
+            entity: string;
+            entity_id?: string | null;
+            /** @description The user the agent acted on behalf of. */
             for_user?: string | null;
             op: string;
             proposed_value: Record<string, never>;
@@ -21859,7 +21682,6 @@ export interface components {
             rule_set_hash?: string | null;
             session_id?: string | null;
             skill_slug?: string | null;
-            /** Format: int32 */
             skill_version?: number | null;
             tool?: string | null;
         };
@@ -21893,10 +21715,7 @@ export interface components {
             /** Format: uuid */
             client_id: string;
             currency: string;
-            /**
-             * Format: date
-             * @description Issuance date (defaults to today).
-             */
+            /** @description Issuance date (defaults to today). */
             issued_on?: string | null;
             lines: components["schemas"]["QuoteLineInput"][];
             notes?: string | null;
@@ -21914,21 +21733,16 @@ export interface components {
             client_id: string;
             code?: string | null;
             cooling?: string | null;
-            /** Format: int32 */
             depth_mm?: number | null;
             fields?: unknown;
             location_note?: string | null;
             name: string;
             notes?: string | null;
-            /** Format: double */
             power_capacity_kw?: number | null;
-            /** Format: double */
             power_used_kw?: number | null;
-            /** Format: uuid */
             site_id?: string | null;
             /** Format: int32 */
             units?: number;
-            /** Format: int32 */
             width_mm?: number | null;
         };
         CreateReplySnippetRequest: components["schemas"]["MutationParams"] & {
@@ -21949,15 +21763,9 @@ export interface components {
         /** @description POST /api/report-schedules body. */
         CreateReportScheduleRequest: components["schemas"]["MutationParams"] & {
             cadence: components["schemas"]["ScheduleCadence"];
-            /**
-             * Format: int32
-             * @description Monthly only: 1..=28.
-             */
+            /** @description Monthly only: 1..=28. */
             day_of_month?: number | null;
-            /**
-             * Format: int32
-             * @description Weekly only: 0 = Monday .. 6 = Sunday.
-             */
+            /** @description Weekly only: 0 = Monday .. 6 = Sunday. */
             day_of_week?: number | null;
             enabled?: boolean | null;
             /** @description Org-unique display name (1–200 chars after trimming). */
@@ -21973,16 +21781,12 @@ export interface components {
             time_of_day: string;
             /** @description IANA zone the wall clock reads in. */
             timezone: string;
-            /**
-             * Format: int32
-             * @description Trailing-day window per run (1..=366); default 30.
-             */
+            /** @description Trailing-day window per run (1..=366); default 30. */
             window_days?: number | null;
         };
         CreateRuleRequest: {
             /** @description Action documents (see AutomationAction schema). */
             actions: unknown;
-            /** Format: uuid */
             board_id?: string | null;
             /** @description Condition documents (see AutomationCondition schema). */
             conditions: unknown;
@@ -21996,23 +21800,19 @@ export interface components {
             trigger_event: string;
         };
         CreateScheduleRequest: components["schemas"]["MutationParams"] & components["schemas"]["CadenceSpec"] & {
-            /** Format: uuid */
             assignee_id?: string | null;
             /** Format: uuid */
             board_id: string;
             body?: string | null;
-            /** Format: uuid */
             client_id?: string | null;
             name: string;
             /** @description "p1" | "p2" | "p3" | "p4" (defaults p3) */
             priority?: string;
-            /** Format: uuid */
             site_id?: string | null;
             title: string;
         };
         CreateSchedulingLinkRequest: components["schemas"]["MutationParams"] & {
             /**
-             * Format: date-time
              * @description Absolute expiry (lifecycle signal); absent = stays valid until
              *     used or revoked.
              */
@@ -22020,10 +21820,7 @@ export interface components {
             label?: string | null;
             /** Format: uuid */
             meeting_type_id: string;
-            /**
-             * Format: uuid
-             * @description Bookings made through this link land back on this ticket.
-             */
+            /** @description Bookings made through this link land back on this ticket. */
             ticket_id?: string | null;
         };
         CreateSearchPinRequest: {
@@ -22037,29 +21834,20 @@ export interface components {
             query: string;
         };
         CreateSecretFolderRequest: {
-            /**
-             * Format: uuid
-             * @description NULL = org scope.
-             */
+            /** @description NULL = org scope. */
             client_id?: string | null;
             kind: components["schemas"]["SecretFolderKind"];
             label: string;
-            /** Format: uuid */
             parent_id?: string | null;
             restricted?: boolean;
             slug: string;
         };
         CreateSecretRecordRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description NULL = org-scope record.
-             */
+            /** @description NULL = org-scope record. */
             client_id?: string | null;
-            /** Format: date-time */
             expires_at?: string | null;
             /** @description Material fields — sealed with coordinate AAD before persistence. */
             fields?: components["schemas"]["SecretFieldValue"][];
-            /** Format: int64 */
             file_bytes?: number | null;
             file_sha256?: string | null;
             /** Format: uuid */
@@ -22068,7 +21856,6 @@ export interface components {
             /** @description Document-kind ciphertext-file pointer + hash (object storage). */
             object_key?: string | null;
             /**
-             * Format: date-time
              * @description Rotation schedule: the worker sweep reminds once
              *     past this instant (at-most-once per schedule).
              */
@@ -22095,10 +21882,7 @@ export interface components {
             cert_fingerprint: string;
             /** @description Optional display-only subject DN. */
             cert_subject?: string | null;
-            /**
-             * Format: date-time
-             * @description Optional expiry; must be in the future when provided.
-             */
+            /** @description Optional expiry; must be in the future when provided. */
             expires_at?: string | null;
             name: string;
             /** @description Permission-grant keys (validated against the policy matrix). */
@@ -22112,7 +21896,6 @@ export interface components {
              */
             captured_at: string;
             /**
-             * Format: uuid
              * @description Optional explicit consent id — pins the exact wording row when the
              *     pad fetched it before a concurrent revision landed.
              */
@@ -22132,19 +21915,14 @@ export interface components {
             signer_kind?: string | null;
             /** @description Who signed, as they typed it on the pad. */
             signer_name: string;
-            /**
-             * Format: uuid
-             * @description Set only when this capture corrects an earlier sign-off.
-             */
+            /** @description Set only when this capture corrects an earlier sign-off. */
             supersedes_sign_off_id?: string | null;
         };
         CreateSiteRequest: {
             address?: string | null;
             city?: string | null;
             country?: string | null;
-            /** Format: double */
             latitude?: number | null;
-            /** Format: double */
             longitude?: number | null;
             name: string;
             postal_code?: string | null;
@@ -22163,13 +21941,11 @@ export interface components {
              *     the failure mode the ledger refuses.
              */
             reason: string;
-            /** Format: uuid */
             ticket_id?: string | null;
         };
         /** @description POST /api/pipeline/stages body. */
         CreateStageRequest: components["schemas"]["MutationParams"] & {
             name: string;
-            /** Format: int32 */
             position?: number | null;
             stage_type?: components["schemas"]["StageType"] | null;
         };
@@ -22184,7 +21960,6 @@ export interface components {
             /** Format: int32 */
             sort_order: number;
             /**
-             * Format: int32
              * @description Optional per-column WIP cap (0089). 1..=1000 — the DB CHECK is the
              *     backstop; this route validates before the write.
              */
@@ -22193,7 +21968,6 @@ export interface components {
         /** @description POST /api/stock-items. */
         CreateStockItemRequest: components["schemas"]["MutationParams"] & {
             /**
-             * Format: uuid
              * @description Soft catalog link when a catalog line exists; absent = free-form
              *     part (name/part_number carry the identity).
              */
@@ -22206,7 +21980,6 @@ export interface components {
             is_tool?: boolean;
             kind?: string;
             /**
-             * Format: int64
              * @description Optional opening cost reference at create (display only; locked
              *     costs land with receive legs).
              */
@@ -22218,15 +21991,11 @@ export interface components {
         };
         /** @description POST /api/stock-locations. */
         CreateStockLocationRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description Whose van/truck (optional).
-             */
+            /** @description Whose van/truck (optional). */
             assigned_user_id?: string | null;
             code?: string | null;
             kind: string;
             name: string;
-            /** Format: uuid */
             parent_id?: string | null;
         };
         CreateTagRequest: components["schemas"]["MutationParams"] & {
@@ -22234,9 +22003,7 @@ export interface components {
             name: string;
         };
         CreateTaskRequest: components["schemas"]["MutationParams"] & {
-            /** Format: uuid */
             assignee_id?: string | null;
-            /** Format: uuid */
             calendar_pin?: string | null;
             /**
              * @description Finish-to-start dependencies to create with the task; every id must
@@ -22246,22 +22013,16 @@ export interface components {
              */
             depends_on?: string[];
             description?: string | null;
-            /** Format: date-time */
             due_at?: string | null;
-            /** Format: int32 */
             duration_minutes?: number | null;
-            /** Format: int32 */
             effort_estimate_minutes?: number | null;
-            /** Format: int32 */
             effort_remaining_minutes?: number | null;
             /** @description Set when somebody outside the company owns the step. */
             external_owner?: string | null;
             is_critical?: boolean;
             is_milestone?: boolean;
-            /** Format: int64 */
             milestone_amount_minor?: number | null;
             milestone_currency?: string | null;
-            /** Format: uuid */
             phase_id?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             required_skills?: string[];
@@ -22270,7 +22031,6 @@ export interface components {
             /** Format: int32 */
             sort_order?: number;
             /**
-             * Format: date-time
              * @description When the work starts. Both-or-neither with `duration_minutes`: a start
              *     with no length is not a bar on a timeline, a length with no start has
              *     nowhere to sit. Absent means undated, which is drawn as undated.
@@ -22283,7 +22043,6 @@ export interface components {
             description?: string | null;
             name: string;
             /**
-             * Format: uuid
              * @description Subcategory parent (categories only): must be a ROOT category of
              *     this org — the tree is exactly two levels deep.
              */
@@ -22305,7 +22064,6 @@ export interface components {
             date: string;
             line_key: string;
             note?: string | null;
-            /** Format: uuid */
             ticket_id?: string | null;
         };
         CreateTicketLinkRequest: components["schemas"]["MutationParams"] & {
@@ -22314,24 +22072,19 @@ export interface components {
             to_ticket_id: string;
         };
         CreateTicketRequest: components["schemas"]["MutationParams"] & {
-            /** Format: uuid */
             assignee_id?: string | null;
             /** Format: uuid */
             board_id: string;
             body?: string | null;
-            /** Format: uuid */
             client_id?: string | null;
-            /** Format: uuid */
             contact_id?: string | null;
             /**
              * @description Initial custom-field values; each is validated against its
              *     definition. REQUIRED definitions must all be present.
              */
             custom_fields?: components["schemas"]["TicketFieldInput"][];
-            /** Format: date-time */
             due_at?: string | null;
             priority: components["schemas"]["Priority"];
-            /** Format: uuid */
             site_id?: string | null;
             title: string;
         };
@@ -22340,15 +22093,11 @@ export interface components {
             /** Format: date-time */
             ended_at: string;
             notes?: string | null;
-            /**
-             * Format: uuid
-             * @description Project-scoped variant (exactly one of ticket_id / phase_id).
-             */
+            /** @description Project-scoped variant (exactly one of ticket_id / phase_id). */
             phase_id?: string | null;
             /** Format: date-time */
             started_at: string;
             /**
-             * Format: uuid
              * @description The ticket this entry bills through. `None` ONLY for project-scoped
              *     entries: supply `phase_id` instead and
              *     the entry bills through the phase project's linked contract.
@@ -22362,7 +22111,6 @@ export interface components {
         /** @description POST /api/dispatch/travel-drafts body. */
         CreateTravelDraftRequest: components["schemas"]["MutationParams"] & {
             /**
-             * Format: uuid
              * @description The planned appointment this trip reconciles
              *     against (optional — ad-hoc travel against a ticket stays legal).
              */
@@ -22380,7 +22128,6 @@ export interface components {
             /** Format: uuid */
             ticket_id: string;
             /**
-             * Format: uuid
              * @description Whose work this is; defaults to the caller. Only owner/admin may
              *     file on someone else's behalf.
              */
@@ -22388,10 +22135,7 @@ export interface components {
             vehicle: string;
         };
         CreateTravelExpenseRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: int64
-             * @description Overrides the computed reimbursement amount when present.
-             */
+            /** @description Overrides the computed reimbursement amount when present. */
             amount_minor?: number | null;
             /** @description Overrides the description when present. */
             description?: string | null;
@@ -22408,17 +22152,12 @@ export interface components {
             /** @description monthly | quarterly | annual. */
             cycle: string;
             deposit_currency?: string | null;
-            /** Format: int64 */
             deposit_minor?: number | null;
-            /**
-             * Format: uuid
-             * @description An asset the procurement receipt already created as `rental_in`.
-             */
+            /** @description An asset the procurement receipt already created as `rental_in`. */
             device_asset_id?: string | null;
             end_on?: string | null;
             notes?: string | null;
             start_on: string;
-            /** Format: uuid */
             vendor_id?: string | null;
             /** @description The vendor's name when they are not in the directory. */
             vendor_name?: string | null;
@@ -22438,10 +22177,7 @@ export interface components {
         CreateViewRequest: {
             is_default?: boolean;
             name: string;
-            /**
-             * Format: uuid
-             * @description `None` = org-wide view (spans every project).
-             */
+            /** @description `None` = org-wide view (spans every project). */
             project_id?: string | null;
             /**
              * @description Versioned, additive-only view spec (filter/group/sort). Consumers
@@ -22538,7 +22274,6 @@ export interface components {
              *     credit is (the document is the sign).
              */
             amount_minor: number;
-            /** Format: int64 */
             base_amount_minor?: number | null;
             description: string;
             /**
@@ -22547,10 +22282,7 @@ export interface components {
              *     `physical`, refused when not.
              */
             disposition?: string | null;
-            /**
-             * Format: uuid
-             * @description The invoice line this credit corrects, when the caller knows it.
-             */
+            /** @description The invoice line this credit corrects, when the caller knows it. */
             invoice_line_id?: string | null;
             /** @description Whether this correction gives a physical unit back. */
             physical?: boolean;
@@ -23105,10 +22837,7 @@ export interface components {
             decision: string;
             /** @description Recorded with the decision in place of the hold reason. */
             reason?: string | null;
-            /**
-             * Format: uuid
-             * @description Required for `accept` unless routing already resolved a ticket.
-             */
+            /** @description Required for `accept` unless routing already resolved a ticket. */
             ticket_id?: string | null;
         };
         DecideHeldResponse: {
@@ -23419,10 +23148,7 @@ export interface components {
             confidence_threshold: number;
             enabled: boolean;
             entity_kinds: string[];
-            /**
-             * Format: int32
-             * @description Scheduled cadence in hours (None = manual runs only).
-             */
+            /** @description Scheduled cadence in hours (None = manual runs only). */
             interval_hours?: number | null;
             /** @description report_only | auto_merge */
             mode: string;
@@ -24149,7 +23875,6 @@ export interface components {
             updated_at: string;
         };
         DomainRequest: {
-            /** Format: uuid */
             client_id?: string | null;
             dns_provider?: string | null;
             domain: string;
@@ -24160,9 +23885,7 @@ export interface components {
             monitoring?: boolean;
             notes?: string | null;
             registrar?: string | null;
-            /** Format: date */
             registrar_expiry?: string | null;
-            /** Format: date */
             ssl_expiry?: string | null;
             ssl_issuer?: string | null;
             status_url?: string | null;
@@ -24215,9 +23938,7 @@ export interface components {
              *     draft never invents a promise.
              */
             closing?: string | null;
-            /** Format: date */
             period_end?: string | null;
-            /** Format: date */
             period_start?: string | null;
         };
         /**
@@ -24251,7 +23972,6 @@ export interface components {
             /** @description Free-form run label recorded with the dry-run history entry. */
             label?: string | null;
             /**
-             * Format: uuid
              * @description Optional saved field-mapping template: source headers are renamed to
              *     the template's canonical columns before validation (D2 remainder).
              */
@@ -24319,15 +24039,11 @@ export interface components {
         EffectsRequest: {
             /** @description AutomationAction documents, parsed and validated via core-domain. */
             actions: unknown;
-            /**
-             * Format: uuid
-             * @description The board a ticket-less subject is scoped to.
-             */
+            /** @description The board a ticket-less subject is scoped to. */
             board_id?: string | null;
             /** Format: uuid */
             org_id: string;
             /**
-             * Format: uuid
              * @description The rule whose effects these are. Required in practice: the rule's
              *     recorded author is the principal the batch runs as, so a call that names no rule is refused. Optional
              *     in the wire shape so "no rule" is expressible and refusable rather than
@@ -24335,7 +24051,6 @@ export interface components {
              */
             rule_id?: string | null;
             /**
-             * Format: uuid
              * @description The ticket the subject resolved to. `None` on a board-subject match
              *      — there is no ticket to act on.
              */
@@ -24704,7 +24419,6 @@ export interface components {
              */
             action: string;
             /**
-             * Format: int64
              * @description `adjust_minutes` only: the NEW effective minutes for the entry
              *     (0..=current effective). The signed delta is derived here.
              */
@@ -24805,7 +24519,6 @@ export interface components {
          */
         EscalatorSpec: {
             /**
-             * Format: date
              * @description First anniversary the uplift applies from (`None` = the anchor's
              *     first full period).
              */
@@ -26160,7 +25873,6 @@ export interface components {
             record: string;
         };
         ExtractRequest: {
-            /** Format: uuid */
             client_id?: string | null;
             sources?: components["schemas"]["AuthorSource"][];
             transcript?: string;
@@ -26202,7 +25914,6 @@ export interface components {
             external_id: string;
             /** @description CI3 deterministic identity signals (source GUID, serial, MACs, ...). */
             identity_keys?: unknown;
-            /** Format: uuid */
             layout_id?: string | null;
             name: string;
             /** @description CI5 observed tier: feed-written, churns with its source. */
@@ -26320,7 +26031,6 @@ export interface components {
              */
             description?: string | null;
             /**
-             * Format: int32
              * @description Whole minutes to take off the END of the entry's window, not a new
              *     total and not a delta on the duration. An overlap is a fact about when
              *     the work happened, so the fix shortens the window and the duration
@@ -26629,10 +26339,7 @@ export interface components {
             /** @description Provider's per-event identity. REQUIRED: this is the replay gate. */
             dedup_key: string;
             description?: string | null;
-            /**
-             * Format: date-time
-             * @description When the condition started (defaults to receipt time).
-             */
+            /** @description When the condition started (defaults to receipt time). */
             occurred_at?: string | null;
             severity: components["schemas"]["AlertSeverity"];
             title: string;
@@ -26783,12 +26490,9 @@ export interface components {
             assignee_map?: {
                 [key: string]: string;
             };
-            /** Format: uuid */
             client_id?: string | null;
-            /** Format: date */
             due_date?: string | null;
             name: string;
-            /** Format: date */
             start_date?: string | null;
         };
         /** @description One intake with everything that answers "where did it go". */
@@ -26809,10 +26513,7 @@ export interface components {
         IntakeLineRequest: {
             category: string;
             data_bearing?: boolean;
-            /**
-             * Format: uuid
-             * @description The client's asset this unit is, when it is in their fleet.
-             */
+            /** @description The client's asset this unit is, when it is in their fleet. */
             device_asset_id?: string | null;
             /**
              * @description serial: a unit with a stock serial, quantity one. lot: a quantity of
@@ -26822,7 +26523,6 @@ export interface components {
             lot_label?: string | null;
             /** Format: int32 */
             quantity?: number;
-            /** Format: uuid */
             serial_id?: string | null;
             /**
              * Format: int64
@@ -27213,7 +26913,6 @@ export interface components {
              */
             currency?: string | null;
             /**
-             * Format: uuid
              * @description The invoice the credit is raised against (issuing context). When
              *     set, the credit's currency is the invoice's.
              */
@@ -27236,10 +26935,7 @@ export interface components {
             agreement_ref?: string | null;
             /** Format: uuid */
             client_id: string;
-            /**
-             * Format: uuid
-             * @description Agreement anchor where a contract row exists.
-             */
+            /** @description Agreement anchor where a contract row exists. */
             contract_id?: string | null;
             expected_return_at: string;
             /**
@@ -27248,7 +26944,6 @@ export interface components {
              */
             is_lease?: boolean;
             items: components["schemas"]["LoanItemRequest"][];
-            /** Format: int64 */
             lease_cost_minor?: number | null;
             lease_currency?: string | null;
             /** @description monthly | quarterly | annual. */
@@ -27915,11 +27610,8 @@ export interface components {
          *     existing fleet asset.
          */
         LoanItemRequest: {
-            /** Format: uuid */
             device_asset_id?: string | null;
-            /** Format: uuid */
             serial_id?: string | null;
-            /** Format: uuid */
             stock_item_id?: string | null;
         };
         LoanListQuery: {
@@ -27934,7 +27626,6 @@ export interface components {
         };
         LoanReturnLineRequest: {
             /**
-             * Format: int64
              * @description A damage charge raised with this return. Leases only: the charge bills
              *     through the next ordinary run under the agreement's contract.
              */
@@ -28026,13 +27717,13 @@ export interface components {
         };
         /** @description One event-triggered automation rule. */
         ManifestAutomationRule: {
-            actions: Record<string, never>;
+            actions: unknown;
             /**
              * Format: uuid
              * @description Board the rule is scoped to; null = every board in the org.
              */
             board_id: string | null;
-            conditions: Record<string, never>;
+            conditions: unknown;
             enabled: boolean;
             /** Format: uuid */
             id: string;
@@ -28451,10 +28142,8 @@ export interface components {
             updated_at: string;
         };
         MeetingTypeBody: components["schemas"]["MutationParams"] & {
-            /** Format: uuid */
             assignee_group_id?: string | null;
             assignee_scope: components["schemas"]["MeetingAssigneeScope"];
-            /** Format: uuid */
             assignee_user_id?: string | null;
             auto_email_body?: string | null;
             auto_email_enabled?: boolean;
@@ -28638,7 +28327,6 @@ export interface components {
              */
             reset_sla?: boolean;
             /**
-             * Format: uuid
              * @description Pin the target status explicitly (the retry path after a
              *     `board_move_status_conflict`). Must be a status of the target
              *     board; omitted = remap through the semantic categories.
@@ -28720,7 +28408,6 @@ export interface components {
              */
             idempotency_key?: string | null;
             /**
-             * Format: int64
              * @description If-Match-style version: the entity `version` the caller last saw
              *     (the `mutation.version` of the previous response). A mismatch
              *     rejects the write with a typed 409 `version_conflict` carrying
@@ -28815,7 +28502,6 @@ export interface components {
             vlan_zone?: string | null;
         };
         NetworkRequest: {
-            /** Format: uuid */
             client_id?: string | null;
             dns?: string | null;
             fields?: unknown;
@@ -28823,7 +28509,6 @@ export interface components {
             kind?: string;
             name: string;
             notes?: string | null;
-            /** Format: uuid */
             site_id?: string | null;
             vlan_zone?: string | null;
         };
@@ -29091,38 +28776,29 @@ export interface components {
         };
         OnboardingTriggerRequest: {
             /**
-             * Format: uuid
              * @description The member whose first-run flow is re-triggered (admin calls);
              *     omitted means re-run the CALLER's own user onboarding.
              */
             user_id?: string | null;
         };
         OrderLineInput: {
-            /**
-             * Format: uuid
-             * @description The asset layout a receipt for this line should instantiate.
-             */
+            /** @description The asset layout a receipt for this line should instantiate. */
             asset_layout_id?: string | null;
             /** @description Absent → true when the line lands in client custody. */
             billable?: boolean | null;
-            /** Format: uuid */
             catalog_item_id?: string | null;
             description: string;
             destination_class?: components["schemas"]["CustodyClass"] | null;
             line_kind?: components["schemas"]["LineKind"] | null;
-            /** Format: int32 */
             position?: number | null;
             /** Format: int64 */
             qty_ordered_milli: number;
-            /** Format: int64 */
             sell_price_minor?: number | null;
             /** @description Absent → true for a `serialized_unit` line, false otherwise. */
             serial_expected?: boolean | null;
-            /** Format: uuid */
             stock_item_id?: string | null;
             /** Format: int64 */
             unit_cost_minor: number;
-            /** Format: int32 */
             weight_g?: number | null;
         };
         /**
@@ -29136,26 +28812,18 @@ export interface components {
          *     share a key.
          */
         OrderLinePatch: {
-            /** Format: uuid */
             asset_layout_id?: string | null;
             billable?: boolean | null;
-            /** Format: uuid */
             catalog_item_id?: string | null;
             description?: string | null;
             destination_class?: components["schemas"]["CustodyClass"] | null;
             line_kind?: components["schemas"]["LineKind"] | null;
-            /** Format: int32 */
             position?: number | null;
-            /** Format: int64 */
             qty_ordered_milli?: number | null;
-            /** Format: int64 */
             sell_price_minor?: number | null;
             serial_expected?: boolean | null;
-            /** Format: uuid */
             stock_item_id?: string | null;
-            /** Format: int64 */
             unit_cost_minor?: number | null;
-            /** Format: int32 */
             weight_g?: number | null;
         };
         OrderMutationResponse: components["schemas"]["PurchaseOrderDetail"] & {
@@ -29605,17 +29273,14 @@ export interface components {
             title: string;
         };
         PatchAlertSourceRequest: components["schemas"]["MutationParams"] & {
-            /** Format: uuid */
             board_id?: string | null;
             /**
-             * Format: uuid
              * @description `Some(None)` clears; `Some(Some(v))` sets; `None` = no change.
              *     `deserialize_with` is what keeps the first two apart: serde's own
              *     `Option` layer reads a JSON `null` as `None`, which is the absent
              *     shape, so without it a demotion was indistinguishable from a rename.
              */
             client_id?: string | null;
-            /** Format: int32 */
             correlation_window_secs?: number | null;
             enabled?: boolean | null;
             /**
@@ -29632,14 +29297,11 @@ export interface components {
             kind?: components["schemas"]["AppointmentKind"] | null;
             notes?: string | null;
             status?: components["schemas"]["AppointmentStatus"] | null;
-            /** Format: uuid */
             ticket_id?: string | null;
             title?: string | null;
-            /** Format: int32 */
             travel_minutes?: number | null;
         };
         PatchChangeOrderRequest: {
-            /** Format: int64 */
             amount_minor?: number | null;
             client_ack_required?: boolean | null;
             client_summary?: string | null;
@@ -29653,9 +29315,7 @@ export interface components {
             title?: string | null;
         };
         PatchContractRequest: components["schemas"]["MutationParams"] & {
-            /** Format: int64 */
             amount_minor?: number | null;
-            /** Format: date */
             billing_anchor?: string | null;
             billing_frequency?: components["schemas"]["BillingFrequency"] | null;
             /** @description When present, replaces the whole prepaid-block set. */
@@ -29669,40 +29329,29 @@ export interface components {
              *     a minimum sends `clear_minimum: true`.
              */
             clear_minimum?: boolean | null;
-            /** Format: uuid */
             client_id?: string | null;
             contract_type?: components["schemas"]["ContractType"] | null;
             currency?: string | null;
-            /** Format: date */
             effective_from?: string | null;
-            /** Format: date */
             effective_until?: string | null;
             escalator?: components["schemas"]["EscalatorSpec"] | null;
             /** @description When present, replaces the whole fee schedule. */
             fees?: components["schemas"]["FeeSpec"][] | null;
-            /** Format: int64 */
             hourly_rate_minor?: number | null;
-            /** Format: int64 */
             incident_price_minor?: number | null;
             incident_priority?: string | null;
-            /** Format: int32 */
             included_minutes?: number | null;
-            /**
-             * Format: int64
-             * @description When present, sets/clears the minimum commitment (`None` clears).
-             */
+            /** @description When present, sets/clears the minimum commitment (`None` clears). */
             minimum_commitment_minor?: number | null;
             name?: string | null;
             notes?: string | null;
             number?: string | null;
-            /** Format: int64 */
             overage_rate_minor?: number | null;
             po_number?: string | null;
             /** @description When present, replaces the whole rate card. */
             rates?: components["schemas"]["RateSpec"][] | null;
             status?: components["schemas"]["ContractStatus"] | null;
             unit_basis?: components["schemas"]["UnitBasis"] | null;
-            /** Format: int64 */
             unit_price_minor?: number | null;
         };
         PatchMeRequest: {
@@ -29716,7 +29365,6 @@ export interface components {
              */
             base_currency?: string | null;
             /**
-             * Format: int64
              * @description Fallback labour cost rate the client-margin report uses when a user
              *     has none. Same tri-state as `PATCH /api/org/users/{id}/cost-rate`:
              *     absent = leave unchanged, `null` = clear (cost unknown), integer =
@@ -29729,7 +29377,6 @@ export interface components {
         PatchPhaseRequest: components["schemas"]["MutationParams"] & {
             budget_currency?: string | null;
             /**
-             * Format: int64
              * @description Tri-state budget/fee updates on the phase's
              *     billing record (`Some(Some(v))` sets, `Some(None)` clears,
              *     `None` = no change; `clear_*` drops the whole record when both
@@ -29737,20 +29384,15 @@ export interface components {
              */
             budget_minor?: number | null;
             description?: string | null;
-            /** Format: date */
             end_date?: string | null;
             fee_currency?: string | null;
-            /** Format: int64 */
             fee_minor?: number | null;
             is_milestone?: boolean | null;
-            /** Format: int64 */
             milestone_amount_minor?: number | null;
             milestone_currency?: string | null;
             name?: string | null;
-            /** Format: int32 */
             sort_order?: number | null;
             /**
-             * Format: date
              * @description Tri-state, matching the budget fields below: `Some(Some(d))` sets a
              *     date, `Some(None)` takes the phase off the Gantt, and an absent field
              *     leaves it alone. Without the distinction, renaming a phase would
@@ -29768,13 +29410,11 @@ export interface components {
         };
         PatchProjectRequest: components["schemas"]["MutationParams"] & {
             /**
-             * Format: uuid
              * @description `Some(Some(v))` links the contract; `Some(None)` unlinks;
              *     `None` = no change.
              */
             billing_contract_id?: string | null;
             billing_method?: components["schemas"]["BillingMethod"] | null;
-            /** Format: int64 */
             budget_minor?: number | null;
             /**
              * @description The reason the CLIENT is given while the project is on hold, in the
@@ -29785,15 +29425,12 @@ export interface components {
              *     resuming the project.
              */
             client_hold_reason?: string | null;
-            /** Format: uuid */
             client_id?: string | null;
             currency?: string | null;
             /** @description `Some(Some(v))` sets; `Some(None)` clears; `None` = no change. */
             description?: string | null;
-            /** Format: date */
             due_date?: string | null;
             name?: string | null;
-            /** Format: date */
             start_date?: string | null;
             status?: components["schemas"]["ProjectStatus"] | null;
         };
@@ -29801,33 +29438,23 @@ export interface components {
             active: boolean;
         };
         PatchTaskRequest: components["schemas"]["MutationParams"] & {
-            /** Format: uuid */
             assignee_id?: string | null;
-            /** Format: uuid */
             calendar_pin?: string | null;
             description?: string | null;
-            /** Format: date-time */
             due_at?: string | null;
-            /** Format: int32 */
             duration_minutes?: number | null;
-            /** Format: int32 */
             effort_estimate_minutes?: number | null;
-            /** Format: int32 */
             effort_remaining_minutes?: number | null;
             external_owner?: string | null;
             is_critical?: boolean | null;
             is_milestone?: boolean | null;
-            /** Format: int64 */
             milestone_amount_minor?: number | null;
             milestone_currency?: string | null;
-            /** Format: uuid */
             phase_id?: string | null;
             priority?: components["schemas"]["Priority"] | null;
             required_skills?: string[] | null;
             role_key?: string | null;
-            /** Format: int32 */
             sort_order?: number | null;
-            /** Format: date-time */
             start_at?: string | null;
             status?: components["schemas"]["TaskStatus"] | null;
             title?: string | null;
@@ -29839,31 +29466,22 @@ export interface components {
             spec?: unknown;
         };
         PatchTicketRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description `Some(Some(id))` assigns; `Some(None)` unassigns; `None` = no change.
-             */
+            /** @description `Some(Some(id))` assigns; `Some(None)` unassigns; `None` = no change. */
             assignee_id?: string | null;
             body?: string | null;
-            /** Format: uuid */
             category_id?: string | null;
-            /** Format: uuid */
             client_id?: string | null;
-            /** Format: uuid */
             contact_id?: string | null;
             /**
              * @description Custom-field values to upsert. Partial semantics: only listed fields
              *     change, each validated against its definition.
              */
             custom_fields?: components["schemas"]["TicketFieldInput"][] | null;
-            /** Format: date-time */
             due_at?: string | null;
             priority?: components["schemas"]["Priority"] | null;
-            /** Format: uuid */
             site_id?: string | null;
             title?: string | null;
             /**
-             * Format: uuid
              * @description Classification: `"type_id": null` clears,
              *     an id sets (the node must exist in this org and not be retired),
              *     an absent member leaves it untouched. Purely descriptive: behavior
@@ -29877,23 +29495,17 @@ export interface components {
          */
         PatchTravelDraftRequest: components["schemas"]["MutationParams"] & {
             billable?: boolean | null;
-            /** Format: double */
             distance?: number | null;
             distance_unit?: string | null;
-            /** Format: date-time */
             ended_at?: string | null;
             notes?: string | null;
-            /** Format: date-time */
             started_at?: string | null;
-            /** Format: uuid */
             ticket_id?: string | null;
-            /** Format: uuid */
             user_id?: string | null;
             vehicle?: string | null;
         };
         PatchUserCostRateRequest: {
             /**
-             * Format: int64
              * @description `{"cost_rate_minor": 4500}` sets; `{"cost_rate_minor": null}` clears
              *     (fall back to the org's default). Omitting the field is refused with
              *     422 — this route patches one field, so absence is a client bug.
@@ -29916,10 +29528,7 @@ export interface components {
         PauseTimerRequest: {
             /** @description Optional reason, preserved on the segment forever. */
             reason?: string | null;
-            /**
-             * Format: uuid
-             * @description Omit to act on the caller's active timer.
-             */
+            /** @description Omit to act on the caller's active timer. */
             session_id?: string | null;
         };
         /**
@@ -29937,7 +29546,6 @@ export interface components {
             allocations: components["schemas"]["PhaseAllocationView"][];
         };
         PhaseAllocationMutation: {
-            /** Format: date */
             end_date?: string | null;
             note?: string | null;
             /** Format: uuid */
@@ -29949,7 +29557,6 @@ export interface components {
              *     bound is enforced in the schema rather than only in this handler.
              */
             share_percent: number;
-            /** Format: date */
             start_date?: string | null;
             /** Format: uuid */
             user_id: string;
@@ -30644,13 +30251,9 @@ export interface components {
             /** @description good | fair | damaged. */
             condition_grade: string;
             data_wipe_ref?: string | null;
-            /** Format: uuid */
             device_asset_id?: string | null;
             note?: string | null;
-            /**
-             * Format: uuid
-             * @description One projection of the unit; exactly one of the two ids.
-             */
+            /** @description One projection of the unit; exactly one of the two ids. */
             serial_id?: string | null;
             /**
              * @description Whether the device stores data. The caller must answer: an omitted value
@@ -31029,7 +30632,6 @@ export interface components {
         };
         PortalRefreshRequest: {
             refresh_token?: string | null;
-            /** Format: uuid */
             session_id?: string | null;
         };
         PortalReplyRequest: {
@@ -31265,16 +30867,13 @@ export interface components {
          */
         PreviewLabelRequest: {
             barcode_token?: string | null;
-            /** Format: int32 */
             dpi?: number | null;
             fields?: string[];
-            /** Format: double */
             height_mm?: number | null;
             include_qr?: boolean;
             name?: string | null;
             purpose: string;
             size_preset: string;
-            /** Format: double */
             width_mm?: number | null;
         };
         PreviewPhase: {
@@ -31386,12 +30985,10 @@ export interface components {
         };
         ProcedureRequest: {
             body?: string;
-            /** Format: uuid */
             client_id?: string | null;
             client_visible?: boolean;
             fields?: unknown;
             is_checklist?: boolean;
-            /** Format: uuid */
             owner_user_id?: string | null;
             steps?: components["schemas"]["ProcedureStepInput"][];
             summary?: string | null;
@@ -31783,7 +31380,6 @@ export interface components {
             weekdays: number;
         };
         PromoteRequest: {
-            /** Format: uuid */
             board_id?: string | null;
             /** @description `p1`..`p4`; defaults to the task's own priority, then `p3`. */
             priority?: string | null;
@@ -32467,10 +32063,7 @@ export interface components {
         /** @description POST /api/dispatch-connector/appointments/{id}/status body. */
         PushStatusRequest: components["schemas"]["MutationParams"] & {
             note?: string | null;
-            /**
-             * Format: date-time
-             * @description When the status was observed; defaults to now (server clock).
-             */
+            /** @description When the status was observed; defaults to now (server clock). */
             occurred_at?: string | null;
             /**
              * @description Field-service status: en_route | arrived | in_progress | completed
@@ -32491,14 +32084,11 @@ export interface components {
             status: string;
         };
         PutAiCapRequest: components["schemas"]["MutationParams"] & {
-            /** Format: int64 */
             hard_token_limit?: number | null;
             period?: string;
             /** @description `org` | `user`. */
             scope: string;
-            /** Format: int64 */
             soft_token_limit?: number | null;
-            /** Format: uuid */
             user_id?: string | null;
         };
         PutAiCatalogRequest: components["schemas"]["MutationParams"] & {
@@ -32527,10 +32117,8 @@ export interface components {
         PutAiGrantRequest: components["schemas"]["MutationParams"] & {
             /** @description `role` | `user`. */
             grantee_kind: string;
-            /** Format: uuid */
             role_id?: string | null;
             surface_key: string;
-            /** Format: uuid */
             user_id?: string | null;
         };
         PutAiPickRequest: components["schemas"]["MutationParams"] & {
@@ -32662,7 +32250,6 @@ export interface components {
              */
             signature_policy?: string | null;
             smtp_host?: string | null;
-            /** Format: int64 */
             smtp_port?: number | null;
             smtp_username?: string | null;
             transport?: string | null;
@@ -32951,7 +32538,6 @@ export interface components {
         QuoteDraft: {
             assumptions?: string[];
             /**
-             * Format: int64
              * @description The budget the notes mentioned, when they mentioned one. The client
              *     compares it against the computed total; the server never adjusts a
              *     price to fit it.
@@ -32959,7 +32545,6 @@ export interface components {
             budget_minor?: number | null;
             /** @description The "things to check" summary the draft editor lists. */
             checks?: string[];
-            /** Format: uuid */
             client_id?: string | null;
             client_name?: string | null;
             currency: string;
@@ -32967,7 +32552,6 @@ export interface components {
             notes?: string | null;
             title: string;
             understanding?: components["schemas"]["Understanding"] | null;
-            /** Format: int64 */
             valid_for_days?: number | null;
         };
         /**
@@ -33006,10 +32590,7 @@ export interface components {
             unit_amount_minor: number;
         };
         QuoteLineDraft: {
-            /**
-             * Format: uuid
-             * @description Present when the line's name matched a catalogue item.
-             */
+            /** @description Present when the line's name matched a catalogue item. */
             catalog_item_id?: string | null;
             description: string;
             /** @description An optional extra: priced and shown, not counted in the total. */
@@ -33045,7 +32626,6 @@ export interface components {
          *     their own.
          */
         QuoteLineInput: {
-            /** Format: uuid */
             catalog_item_id?: string | null;
             /** @description Required when no catalog item backs the line. */
             description?: string | null;
@@ -33063,7 +32643,6 @@ export interface components {
             /** @description Defaults to the catalog item's unit or `each`. */
             unit?: string | null;
             /**
-             * Format: int64
              * @description Per-unit price, minor units; required when no catalog item backs
              *     the line.
              */
@@ -33118,7 +32697,6 @@ export interface components {
             updated_at: string;
         };
         RackDeviceRequest: {
-            /** Format: uuid */
             asset_id?: string | null;
             device_type: string;
             face: string;
@@ -33613,14 +33191,12 @@ export interface components {
             /** @description Serialized receives carry one entry per physical unit. */
             serial_numbers?: string[] | null;
             /**
-             * Format: uuid
              * @description Optional ticket anchor. A return/restock of parts from a job carries
              *     the ticket so the movement lands on that ticket's timeline instead of
              *     forcing a detour through the stock surfaces.
              */
             ticket_id?: string | null;
             /**
-             * Format: int64
              * @description Unit cost in the item's cost currency (locked at receipt on the
              *     ledger row; ADR 0002 inventory-receipt lock moment).
              */
@@ -33642,13 +33218,9 @@ export interface components {
          */
         RechargeRule: {
             currency?: string | null;
-            /** Format: int64 */
             fixed_minor?: number | null;
             kind: components["schemas"]["RechargeRuleKind"];
-            /**
-             * Format: int32
-             * @description `markup_bps` only: 2000 = 20% above cost. 0 means at cost.
-             */
+            /** @description `markup_bps` only: 2000 = 20% above cost. 0 means at cost. */
             markup_bps?: number | null;
         };
         /** @enum {string} */
@@ -33715,10 +33287,7 @@ export interface components {
             totals: components["schemas"]["ReconciliationRow"];
         };
         RecordBillRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: int64
-             * @description Absent → the received total from the PO lines.
-             */
+            /** @description Absent → the received total from the PO lines. */
             amount_minor?: number | null;
             bill_number?: string | null;
             currency?: string | null;
@@ -33731,7 +33300,6 @@ export interface components {
              */
             certificate_reference?: string | null;
             disposed_at: string;
-            /** Format: uuid */
             document_id?: string | null;
             /** Format: uuid */
             line_id: string;
@@ -33755,7 +33323,6 @@ export interface components {
              *     the records that produce them.
              */
             event_kind: string;
-            /** Format: uuid */
             line_id?: string | null;
             location_note?: string | null;
             notes?: string | null;
@@ -33830,7 +33397,6 @@ export interface components {
              *     sending both fields exactly as before.
              */
             refresh_token?: string | null;
-            /** Format: uuid */
             session_id?: string | null;
         };
         /** @description POST /api/credit-notes/{id}/refund body. */
@@ -33904,7 +33470,6 @@ export interface components {
         };
         RenderTemplateRequest: {
             /**
-             * Format: uuid
              * @description The entity the variables resolve from: a ticket id for
              *     ticket/note/email/workflow kinds, a project id for `project`, a
              *     quote id for `quote_invoice`. `null` (or omitted) for `kb`.
@@ -33987,7 +33552,6 @@ export interface components {
          *     group when `phase_id` is null.
          */
         ReorderTaskGroup: {
-            /** Format: uuid */
             phase_id?: string | null;
             task_ids: string[];
         };
@@ -34292,7 +33856,6 @@ export interface components {
         };
         ReservationRequest: {
             address: string;
-            /** Format: uuid */
             asset_id?: string | null;
             hostname?: string | null;
             notes?: string | null;
@@ -34325,7 +33888,8 @@ export interface components {
             url: string;
         };
         ResolveRateQuery: {
-            as_of: string;
+            /** Format: date */
+            as_of?: string | null;
             from: string;
             to: string;
         };
@@ -34431,10 +33995,7 @@ export interface components {
             /** @description Lines to return; empty/absent = every outstanding device. */
             lines?: components["schemas"]["LoanReturnLineRequest"][];
             notes?: string | null;
-            /**
-             * Format: uuid
-             * @description Required when any returned device came from stock.
-             */
+            /** @description Required when any returned device came from stock. */
             to_location_id?: string | null;
         };
         /** @description POST /api/acquisition-costs/{id}/reverse. */
@@ -34762,22 +34323,13 @@ export interface components {
          */
         RunSpecRequest: {
             card?: components["schemas"]["CardSpec"] | null;
-            /**
-             * Format: date
-             * @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days.
-             */
+            /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days. */
             from?: string | null;
-            /**
-             * Format: int64
-             * @description Page size, clamped to [1, 500].
-             */
+            /** @description Page size, clamped to [1, 500]. */
             limit?: number | null;
             /** @description The registry-validated report spec. */
             spec: components["schemas"]["ReportSpec"];
-            /**
-             * Format: date
-             * @description Inclusive window end (UTC day). Max span with `from`: 366 days.
-             */
+            /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
             to?: string | null;
         };
         /** @description Query for one run's step trace. */
@@ -35014,9 +34566,7 @@ export interface components {
          *     length alone"; `Some(None)` clears it together with the start.
          */
         ScheduleMove: {
-            /** Format: int32 */
             duration_minutes?: number | null;
-            /** Format: date-time */
             start_at?: string | null;
             /** Format: uuid */
             task_id: string;
@@ -35042,9 +34592,7 @@ export interface components {
             critical_path: string[];
         };
         ScheduleRestore: {
-            /** Format: int32 */
             duration_minutes?: number | null;
-            /** Format: date-time */
             start_at?: string | null;
             /** Format: uuid */
             task_id: string;
@@ -35058,14 +34606,12 @@ export interface components {
              * @description Multiplier applied to every dated task in range.
              */
             factor: number;
-            /** Format: date-time */
             from_start_at?: string | null;
             /**
              * @description Scale durations without moving anything, or also reschedule the plan
              *     from the earliest changed task.
              */
             reschedule?: boolean;
-            /** Format: date-time */
             to_start_at?: string | null;
         };
         /**
@@ -35713,7 +35259,6 @@ export interface components {
             /** @description `client`, `task`, `vendor`, `access`, `parts` or `other`. */
             kind: string;
             note?: string | null;
-            /** Format: uuid */
             owner_id?: string | null;
         };
         SetChecklistItemRequest: components["schemas"]["MutationParams"] & {
@@ -35767,10 +35312,7 @@ export interface components {
         };
         /** @description POST /api/ewaste/intakes/{id}/lines/{line_id}/destruction. */
         SetDestructionRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description The destruction certificate, when there is one to attach.
-             */
+            /** @description The destruction certificate, when there is one to attach. */
             document_id?: string | null;
             /** @description pending | completed | not_required. */
             status: string;
@@ -35786,13 +35328,9 @@ export interface components {
             /** @description `home` | `office` | `site` | `address`. */
             kind: string;
             label?: string | null;
-            /** Format: double */
             latitude?: number | null;
-            /** Format: double */
             longitude?: number | null;
-            /** Format: uuid */
             site_id?: string | null;
-            /** Format: uuid */
             user_id?: string | null;
         };
         SetProjectCalendarRequest: {
@@ -35830,7 +35368,6 @@ export interface components {
         };
         SetSuspensionRequest: {
             /**
-             * Format: int64
              * @description Whole seconds after the flag is set before the notice starts showing.
              *     Omitted or `null` = due immediately.
              */
@@ -35949,10 +35486,7 @@ export interface components {
         ShipOutRequest: components["schemas"]["MutationParams"] & {
             /** @description Optional carrier + tracking ref (deeplinked by later lanes). */
             carrier?: string | null;
-            /**
-             * Format: uuid
-             * @description Ship-to client (fleet/loan delivery anchor).
-             */
+            /** @description Ship-to client (fleet/loan delivery anchor). */
             client_id?: string | null;
             /** Format: uuid */
             item_id: string;
@@ -35961,15 +35495,9 @@ export interface components {
             note?: string | null;
             /** Format: int64 */
             qty_milli: number;
-            /**
-             * Format: uuid
-             * @description Serialized shipment moves ONE unit.
-             */
+            /** @description Serialized shipment moves ONE unit. */
             serial_id?: string | null;
-            /**
-             * Format: uuid
-             * @description The on-site job the shipment belongs to.
-             */
+            /** @description The on-site job the shipment belongs to. */
             ticket_id?: string | null;
             tracking_ref?: string | null;
         };
@@ -36229,10 +35757,7 @@ export interface components {
         };
         /** @description One entry of a skill replacement set. */
         SkillInput: {
-            /**
-             * Format: date-time
-             * @description Certification expiry; must be in the future when present.
-             */
+            /** @description Certification expiry; must be in the future when present. */
             expires_at?: string | null;
             /** @description Org skill vocabulary, 1..=80 chars after trimming. */
             skill: string;
@@ -36240,7 +35765,8 @@ export interface components {
         SkillListQuery: {
             /**
              * @description When present, every version of this slug (newest first) instead of
-             *     the latest version of each slug.
+             *     the latest version of each slug. The query is not trimmed before
+             *     validation, so the pattern allows no surrounding space.
              */
             slug?: string | null;
         };
@@ -36393,7 +35919,6 @@ export interface components {
          */
         StageChunkRequest: components["schemas"]["RowsPayload"] & {
             /**
-             * Format: uuid
              * @description Optional saved field-mapping template applied at STAGE time, so the
              *     stored chunk is already in canonical columns.
              */
@@ -36660,10 +36185,7 @@ export interface components {
             billable?: boolean | null;
             notes?: string | null;
             reason?: string | null;
-            /**
-             * Format: uuid
-             * @description Omit to stop the caller's active timer.
-             */
+            /** @description Omit to stop the caller's active timer. */
             session_id?: string | null;
             /**
              * @description Typed unbillable reason — required by validation
@@ -36717,7 +36239,6 @@ export interface components {
             name?: string | null;
             notes?: string | null;
             used_for?: string | null;
-            /** Format: int32 */
             vlan_id?: number | null;
         };
         SuggestionAnswer: {
@@ -37223,11 +36744,8 @@ export interface components {
         };
         TemplateMetaRequest: {
             category?: string | null;
-            /** Format: int32 */
             effort_max_minutes?: number | null;
-            /** Format: int32 */
             effort_min_minutes?: number | null;
-            /** Format: int32 */
             typical_days?: number | null;
         };
         TemplateMutationResponse: components["schemas"]["ProjectTemplate"];
@@ -37427,11 +36945,8 @@ export interface components {
             item_id: string;
             /** Format: uuid */
             location_id: string;
-            /** Format: int64 */
             max_qty_milli?: number | null;
-            /** Format: int64 */
             min_qty_milli?: number | null;
-            /** Format: int64 */
             reorder_point_milli?: number | null;
         };
         TickMutationResponse: {
@@ -37939,7 +37454,6 @@ export interface components {
             default_billable?: boolean;
             description?: string | null;
             label: string;
-            /** Format: int32 */
             position?: number | null;
             rate_card_affinity?: boolean;
             requires_unbillable_reason?: boolean;
@@ -38448,10 +37962,7 @@ export interface components {
             note?: string | null;
             /** Format: int64 */
             qty_milli: number;
-            /**
-             * Format: uuid
-             * @description Serialized transfer moves ONE unit.
-             */
+            /** @description Serialized transfer moves ONE unit. */
             serial_id?: string | null;
             /** Format: uuid */
             to_location_id: string;
@@ -38715,10 +38226,7 @@ export interface components {
         };
         UpdateArticleRequest: components["schemas"]["MutationParams"] & {
             body?: string | null;
-            /**
-             * Format: uuid
-             * @description `null` clears the category; omit to leave it untouched.
-             */
+            /** @description `null` clears the category; omit to leave it untouched. */
             category_id?: string | null;
             client_visible?: boolean | null;
             /**
@@ -38732,11 +38240,9 @@ export interface components {
         };
         UpdateAssetRequest: components["schemas"]["MutationParams"] & {
             fields?: unknown;
-            /** Format: uuid */
             layout_id?: string | null;
             lifecycle?: components["schemas"]["AssetLifecycleInput"] | null;
             name?: string | null;
-            /** Format: uuid */
             site_id?: string | null;
             status?: string | null;
         };
@@ -38762,7 +38268,6 @@ export interface components {
             /** @description Reactivating an archived item is a plain update. */
             active?: boolean | null;
             category?: string | null;
-            /** Format: int64 */
             cost_minor?: number | null;
             currency?: string | null;
             description?: string | null;
@@ -38772,14 +38277,12 @@ export interface components {
             sku?: string | null;
             taxable?: boolean | null;
             unit?: string | null;
-            /** Format: int64 */
             unit_price_minor?: number | null;
         };
         UpdateCategoryRequest: components["schemas"]["MutationParams"] & {
             client_visible?: boolean | null;
             description?: string | null;
             name?: string | null;
-            /** Format: int32 */
             position?: number | null;
         };
         UpdateConnectionRequest: {
@@ -38793,9 +38296,7 @@ export interface components {
         UpdateCostLineRequest: components["schemas"]["MutationParams"] & {
             billable?: boolean | null;
             description?: string | null;
-            /** Format: double */
             quantity?: number | null;
-            /** Format: int64 */
             unit_cost_minor?: number | null;
         };
         /**
@@ -38803,18 +38304,13 @@ export interface components {
          *     moves via the /stage leg.
          */
         UpdateDealRequest: components["schemas"]["MutationParams"] & {
-            /** Format: int64 */
             amount_minor?: number | null;
-            /** Format: uuid */
             client_id?: string | null;
             currency?: string | null;
-            /** Format: date */
             expected_close_on?: string | null;
             name?: string | null;
             notes?: string | null;
-            /** Format: uuid */
             owner_user_id?: string | null;
-            /** Format: uuid */
             quote_id?: string | null;
         };
         UpdateDirectoryGroupRequest: components["schemas"]["MutationParams"] & {
@@ -38834,31 +38330,21 @@ export interface components {
         UpdateDocumentRequest: components["schemas"]["MutationParams"] & {
             body?: string | null;
             change_summary?: string | null;
-            /**
-             * Format: uuid
-             * @description Absent = keep the current scope; explicit null moves to global.
-             */
+            /** @description Absent = keep the current scope; explicit null moves to global. */
             client_id?: string | null;
             /** @description Absent = keep; present = validated against the (current) layout. */
             fields?: unknown;
-            /**
-             * Format: uuid
-             * @description Absent = keep; explicit null = untyped.
-             */
+            /** @description Absent = keep; explicit null = untyped. */
             layout_id?: string | null;
             title?: string | null;
         };
         UpdateExpenseRequest: components["schemas"]["MutationParams"] & {
-            /** Format: int64 */
             amount_minor?: number | null;
             billable?: boolean | null;
             description?: string | null;
         };
         UpdateExternalDocumentRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: uuid
-             * @description `null` detaches the article; omit to leave it untouched.
-             */
+            /** @description `null` detaches the article; omit to leave it untouched. */
             article_id?: string | null;
             permission_note?: string | null;
             title?: string | null;
@@ -38869,7 +38355,6 @@ export interface components {
             /** @description Replaces the option set for choice kinds. */
             options?: string[] | null;
             required?: boolean | null;
-            /** Format: int32 */
             sort_order?: number | null;
             /**
              * @description §4.6: `Some(None)` clears the plugin validator; `Some(Some(key))`
@@ -38922,17 +38407,14 @@ export interface components {
             active?: boolean | null;
             /** @description Absent keeps the current token; `null` clears it (no barcode). */
             barcode_token?: string | null;
-            /** Format: int32 */
             dpi?: number | null;
             fields?: string[] | null;
-            /** Format: double */
             height_mm?: number | null;
             include_qr?: boolean | null;
             is_default?: boolean | null;
             name?: string | null;
             purpose?: string | null;
             size_preset?: string | null;
-            /** Format: double */
             width_mm?: number | null;
         };
         UpdateLayoutRequest: components["schemas"]["MutationParams"] & {
@@ -38954,17 +38436,13 @@ export interface components {
          */
         UpdateOrderRequest: components["schemas"]["MutationParams"] & {
             acquired_for?: components["schemas"]["AcquiredFor"] | null;
-            /** Format: uuid */
             client_id?: string | null;
             delivery_mode?: components["schemas"]["DeliveryMode"] | null;
-            /** Format: date */
             expected_at?: string | null;
             notes?: string | null;
             ownership?: components["schemas"]["Ownership"] | null;
-            /** Format: uuid */
             project_id?: string | null;
             recharge_rule?: components["schemas"]["RechargeRule"] | null;
-            /** Format: uuid */
             ticket_id?: string | null;
             vendor_reference?: string | null;
         };
@@ -38984,15 +38462,11 @@ export interface components {
             timezone?: string | null;
         };
         UpdatePasswordRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: date-time
-             * @description absent = keep; null = clear; value = set.
-             */
+            /** @description absent = keep; null = clear; value = set. */
             expires_at?: string | null;
             /** @description absent = keep; null = clear; string = replace (encrypted at rest). */
             notes?: string | null;
             /**
-             * Format: date-time
              * @description Rotation schedule: absent = keep; null = clear;
              *     instant = set (stamps last_rotated_at in the same write).
              */
@@ -39054,30 +38528,23 @@ export interface components {
         UpdateQuoteRequest: components["schemas"]["MutationParams"] & {
             lines?: components["schemas"]["QuoteLineInput"][] | null;
             notes?: string | null;
-            /** Format: int32 */
             tax_rate_bps?: number | null;
             terms?: string | null;
-            /** Format: date */
             valid_until?: string | null;
         };
         UpdateRackRequest: {
             code?: string | null;
             cooling?: string | null;
-            /** Format: int32 */
             depth_mm?: number | null;
             fields?: unknown;
             location_note?: string | null;
             name: string;
             notes?: string | null;
-            /** Format: double */
             power_capacity_kw?: number | null;
-            /** Format: double */
             power_used_kw?: number | null;
-            /** Format: uuid */
             site_id?: string | null;
             /** Format: int32 */
             units?: number;
-            /** Format: int32 */
             width_mm?: number | null;
         };
         UpdateReplySnippetRequest: components["schemas"]["MutationParams"] & {
@@ -39103,9 +38570,7 @@ export interface components {
          */
         UpdateReportScheduleRequest: components["schemas"]["MutationParams"] & {
             cadence: components["schemas"]["ScheduleCadence"];
-            /** Format: int32 */
             day_of_month?: number | null;
-            /** Format: int32 */
             day_of_week?: number | null;
             enabled?: boolean | null;
             name: string;
@@ -39114,7 +38579,6 @@ export interface components {
             report_definition_id: string;
             time_of_day: string;
             timezone: string;
-            /** Format: int32 */
             window_days?: number | null;
         };
         UpdateRoleRequest: components["schemas"]["MutationParams"] & {
@@ -39123,10 +38587,7 @@ export interface components {
         };
         UpdateRuleRequest: {
             actions?: unknown;
-            /**
-             * Format: uuid
-             * @description `Some(Some(id))` scopes; `Some(None)` clears to all boards.
-             */
+            /** @description `Some(Some(id))` scopes; `Some(None)` clears to all boards. */
             board_id?: string | null;
             conditions?: unknown;
             enabled?: boolean | null;
@@ -39136,17 +38597,14 @@ export interface components {
             trigger_event?: string | null;
         };
         UpdateScheduleRequest: components["schemas"]["MutationParams"] & {
-            /** Format: uuid */
             assignee_id?: string | null;
             /** @description Some → set (null clears); absent → no change. */
             body?: string | null;
             cadence?: components["schemas"]["CadenceSpec"] | null;
-            /** Format: uuid */
             client_id?: string | null;
             enabled?: boolean | null;
             name?: string | null;
             priority?: string | null;
-            /** Format: uuid */
             site_id?: string | null;
             title?: string | null;
         };
@@ -39163,15 +38621,11 @@ export interface components {
             slug?: string | null;
         };
         UpdateSecretRecordRequest: components["schemas"]["MutationParams"] & {
-            /**
-             * Format: date-time
-             * @description absent = keep; null = clear; value = set.
-             */
+            /** @description absent = keep; null = clear; value = set. */
             expires_at?: string | null;
             /** @description Matching keys rotate (sealed); `value: null` clears (A5). */
             fields?: components["schemas"]["SecretFieldValuePatch"][];
             /**
-             * Format: date-time
              * @description Rotation schedule: absent = keep; null = clear;
              *     instant = set (stamps last_rotated_at in the same write).
              */
@@ -39179,10 +38633,7 @@ export interface components {
             title: string;
         };
         UpdateServiceAccountRequest: {
-            /**
-             * Format: date-time
-             * @description Replacement expiry (null ⇒ never expires). Omitted ⇒ keep current.
-             */
+            /** @description Replacement expiry (null ⇒ never expires). Omitted ⇒ keep current. */
             expires_at?: string | null;
             /** @description Replacement grant set. Omitted ⇒ keep current grants. */
             scopes?: string[] | null;
@@ -39205,7 +38656,6 @@ export interface components {
         UpdateStageRequest: components["schemas"]["MutationParams"] & {
             active?: boolean | null;
             name?: string | null;
-            /** Format: int32 */
             position?: number | null;
             stage_type?: components["schemas"]["StageType"] | null;
         };
@@ -39218,7 +38668,6 @@ export interface components {
             client_visible?: boolean | null;
             is_entry?: boolean | null;
             name?: string | null;
-            /** Format: int32 */
             sort_order?: number | null;
             /**
              * @description WIP cap (0089): absent = unchanged; JSON `null` = CLEAR the cap; a
@@ -39233,7 +38682,6 @@ export interface components {
         UpdateStockItemRequest: components["schemas"]["MutationParams"] & {
             /** @description Reactivating an archived item is a plain update. */
             active?: boolean | null;
-            /** Format: uuid */
             catalog_item_id?: string | null;
             /** @description Flag/unflag the item as a tool (it must be serialized to flag). */
             is_tool?: boolean | null;
@@ -39245,7 +38693,6 @@ export interface components {
         };
         UpdateStockLocationRequest: components["schemas"]["MutationParams"] & {
             active?: boolean | null;
-            /** Format: uuid */
             assigned_user_id?: string | null;
             code?: string | null;
             kind?: string | null;
@@ -39327,7 +38774,6 @@ export interface components {
         };
         UpsertPrecedenceRequest: {
             field_key: string;
-            /** Format: uuid */
             layout_id?: string | null;
             /** Format: int32 */
             priority: number;
@@ -39536,9 +38982,7 @@ export interface components {
             rental: components["schemas"]["VendorRentalView"];
         };
         VendorRentalReturnRequest: components["schemas"]["MutationParams"] & {
-            /** Format: int64 */
             damage_minor?: number | null;
-            /** Format: int64 */
             loss_minor?: number | null;
             lost?: boolean;
             notes?: string | null;
@@ -39813,7 +39257,6 @@ export interface components {
             /** Format: date-time */
             occurred_at: string;
             summary?: string | null;
-            /** Format: uuid */
             ticket_id?: string | null;
         };
         VoipCallLogResponse: {
@@ -40099,7 +39542,36 @@ export interface components {
          */
         WorkflowStepStatus: "running" | "waiting" | "succeeded" | "failed" | "abandoned" | "skipped";
     };
-    responses: never;
+    responses: {
+        /** @description The request could not be parsed: a parameter did not carry the shape its schema declares. `error.reason` is `validation_failed` and `error.code` repeats this status. */
+        MalformedRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description The request carried no credentials, or credentials that could not be verified. `error.reason` says which, and `error.code` repeats this status. */
+        Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description The request body was not JSON, so it was rejected before the handler ran. `error.reason` is `validation_failed` and `error.code` repeats this status. */
+        UnsupportedMediaType: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description The request parsed but failed a rule: an unknown state, an empty filter, an inverted range. `error.message` names the rule that refused it, and `error.code` repeats this status. */
+        ValidationFailed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+    };
     parameters: never;
     requestBodies: never;
     headers: never;
@@ -40124,6 +39596,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClassAccountView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     accounting_class_accounts_set: {
@@ -40147,6 +39620,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClassAccountView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description class or account is empty */
             422: {
                 headers: {
@@ -40175,6 +39651,8 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description connection not visible in scope */
             404: {
                 headers: {
@@ -40182,6 +39660,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
             /** @description the vendor could not be read */
             503: {
                 headers: {
@@ -40194,14 +39673,14 @@ export interface operations {
     accounting_export_runs_list: {
         parameters: {
             query?: {
-                connection_id?: string | null;
+                connection_id?: string;
                 /** @description `in_flight` | `succeeded` | `failed` | `held`. */
-                state?: string | null;
+                state?: string;
                 /** @description `invoice` | `credit_note`. */
-                record_kind?: string | null;
-                record_id?: string | null;
+                record_kind?: string;
+                record_id?: string;
                 /** @description Page size (1–200, default 50). */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -40217,6 +39696,9 @@ export interface operations {
                     "application/json": components["schemas"]["ExportRunView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     accounting_export_runs_get: {
@@ -40238,6 +39720,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExportRunView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -40245,6 +39729,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     accounting_package: {
@@ -40267,6 +39752,8 @@ export interface operations {
                     "application/json": components["schemas"]["AccountingPackageView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description a reporting class in the period has no account mapped */
             409: {
                 headers: {
@@ -40303,6 +39790,8 @@ export interface operations {
                     "text/csv": string;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description a reporting class in the period has no account mapped */
             409: {
                 headers: {
@@ -40322,7 +39811,7 @@ export interface operations {
     accounting_tax_mappings_list: {
         parameters: {
             query?: {
-                connection_id?: string | null;
+                connection_id?: string;
             };
             header?: never;
             path?: never;
@@ -40338,6 +39827,9 @@ export interface operations {
                     "application/json": components["schemas"]["TaxMappingView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     accounting_tax_mappings_upsert: {
@@ -40361,6 +39853,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxMappingView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description connection not visible in scope */
             404: {
                 headers: {
@@ -40368,6 +39862,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the vendor code is not in the connection's books */
             422: {
                 headers: {
@@ -40402,6 +39897,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -40409,16 +39906,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     acquisition_costs_class_rollup: {
         parameters: {
             query?: {
-                purchase_order_id?: string | null;
-                project_id?: string | null;
-                ticket_id?: string | null;
-                from?: string | null;
-                to?: string | null;
+                purchase_order_id?: string;
+                project_id?: string;
+                ticket_id?: string;
+                from?: string;
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -40434,6 +39932,8 @@ export interface operations {
                     "application/json": components["schemas"]["CostClassTotal"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the date window is inverted */
             422: {
                 headers: {
@@ -40462,6 +39962,8 @@ export interface operations {
                     "application/json": components["schemas"]["AcquisitionCostDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description layer not visible in scope */
             404: {
                 headers: {
@@ -40469,6 +39971,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     acquisition_costs_reverse: {
@@ -40494,6 +39997,8 @@ export interface operations {
                     "application/json": components["schemas"]["AcquisitionCostMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description layer not visible in scope */
             404: {
                 headers: {
@@ -40508,6 +40013,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the correcting document was refused */
             422: {
                 headers: {
@@ -40521,16 +40027,16 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Restrict to one ledger: `job`, `email`, `webhook` or `event`. */
-                source?: string | null;
+                source?: string;
                 /**
                  * @description Include rows an operator already cancelled. Off by default: the list
                  *     exists to show what still needs a decision.
                  */
-                include_cancelled?: boolean | null;
+                include_cancelled?: boolean;
                 /** @description Page size, clamped to 1..=200. */
-                limit?: number | null;
+                limit?: number;
                 /** @description Rows to skip, from a previous page's `next_offset`. */
-                offset?: number | null;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -40546,13 +40052,16 @@ export interface operations {
                     "application/json": components["schemas"]["DeadWorkPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dead_work_destinations: {
         parameters: {
             query?: {
                 /** @description Only destinations that are currently paused. */
-                paused_only?: boolean | null;
+                paused_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -40568,6 +40077,9 @@ export interface operations {
                     "application/json": components["schemas"]["DestinationView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dead_work_resume_destination: {
@@ -40587,6 +40099,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dead_work_cancel: {
@@ -40613,6 +40128,10 @@ export interface operations {
                     "application/json": components["schemas"]["CancelResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dead_work_redrive: {
@@ -40635,22 +40154,32 @@ export interface operations {
                     "application/json": components["schemas"]["RedriveResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description no dead row with that source and id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     object_integrity_findings: {
         parameters: {
             query?: {
                 /** @description Restrict to one direction: `orphan_deleted` or `bytes_missing`. */
-                kind?: string | null;
+                kind?: string;
                 /**
                  * @description Include findings a later pass resolved. Off by default: the list exists
                  *     to show what is still broken.
                  */
-                include_resolved?: boolean | null;
+                include_resolved?: boolean;
                 /** @description Page size, clamped to 1..=200. */
-                limit?: number | null;
+                limit?: number;
                 /** @description Rows to skip, from a previous page's `next_offset`. */
-                offset?: number | null;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -40666,15 +40195,18 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrityFindingPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quarantine_admin_list: {
         parameters: {
             query?: {
                 /** @description Page size. Clamped to 1..=200. */
-                limit?: number | null;
+                limit?: number;
                 /** @description Rows to skip, from a previous page's `next_offset`. */
-                offset?: number | null;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -40690,6 +40222,9 @@ export interface operations {
                     "application/json": components["schemas"]["QuarantinePage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quarantine_admin_get: {
@@ -40711,6 +40246,16 @@ export interface operations {
                     "application/json": components["schemas"]["QuarantineItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description no quarantined object with that digest */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quarantine_admin_delete: {
@@ -40720,7 +40265,7 @@ export interface operations {
                  * @description Optional note for the audit trail. The default sentence names the
                  *     action when the operator does not add one.
                  */
-                reason?: string | null;
+                reason?: string;
             };
             header?: never;
             path: {
@@ -40736,6 +40281,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description no quarantined object with that digest */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quarantine_admin_release: {
@@ -40761,17 +40316,28 @@ export interface operations {
                     "application/json": components["schemas"]["QuarantineItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description no quarantined object with that digest */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     agent_proposals_list: {
         parameters: {
             query?: {
                 /** @description Filter by lifecycle state. */
-                status?: string | null;
+                status?: string;
                 /** @description Opaque keyset cursor from a previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
                 /** @description Page size, clamped to [1, 200]. */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -40787,6 +40353,9 @@ export interface operations {
                     "application/json": components["schemas"]["AgentProposalPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     agent_proposals_create: {
@@ -40810,6 +40379,8 @@ export interface operations {
                     "application/json": components["schemas"]["CreateProposalResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description capability not granted (deny-by-default) */
             403: {
                 headers: {
@@ -40817,6 +40388,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -40845,12 +40417,15 @@ export interface operations {
                     "application/json": components["schemas"]["AgentProposalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     agent_proposals_approve: {
@@ -40876,6 +40451,8 @@ export interface operations {
                     "application/json": components["schemas"]["AgentProposalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not a permitted approver */
             403: {
                 headers: {
@@ -40897,6 +40474,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     agent_proposals_decline: {
@@ -40922,6 +40501,8 @@ export interface operations {
                     "application/json": components["schemas"]["AgentProposalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not a permitted approver */
             403: {
                 headers: {
@@ -40943,6 +40524,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     agent_proposals_withdraw: {
@@ -40964,6 +40547,8 @@ export interface operations {
                     "application/json": components["schemas"]["AgentProposalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description only the proposing agent or an admin may withdraw */
             403: {
                 headers: {
@@ -40985,6 +40570,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     agent_skills_list: {
@@ -40992,9 +40578,10 @@ export interface operations {
             query?: {
                 /**
                  * @description When present, every version of this slug (newest first) instead of
-                 *     the latest version of each slug.
+                 *     the latest version of each slug. The query is not trimmed before
+                 *     validation, so the pattern allows no surrounding space.
                  */
-                slug?: string | null;
+                slug?: string;
             };
             header?: never;
             path?: never;
@@ -41010,6 +40597,9 @@ export interface operations {
                     "application/json": components["schemas"]["AgentSkillList"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     agent_skills_publish: {
@@ -41033,6 +40623,8 @@ export interface operations {
                     "application/json": components["schemas"]["AgentSkillView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description owner/admin surface */
             403: {
                 headers: {
@@ -41040,6 +40632,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid slug or manifest */
             422: {
                 headers: {
@@ -41068,12 +40661,15 @@ export interface operations {
                     "application/json": components["schemas"]["AgentSkillView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     chat_runner_turn_post: {
@@ -41105,6 +40701,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             /** @description typed refusal: ai_surface_not_granted | ai_surface_disabled | ai_surface_internal | ai_model_not_allowed | ai_no_models_configured | ai_hard_cap_reached | ai_no_credential | ai_agent_capability_not_granted */
             403: {
                 headers: {
@@ -41112,6 +40709,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             /** @description chat turn rate limit */
             429: {
                 headers: {
@@ -41142,6 +40741,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiAuthorizeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description typed refusal: ai_surface_not_granted | ai_surface_disabled | ai_surface_internal | ai_model_not_allowed | ai_model_not_capable | ai_no_models_configured | ai_hard_cap_reached | ai_no_credential */
             403: {
                 headers: {
@@ -41156,6 +40757,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ai_my_credentials_get: {
@@ -41175,6 +40778,7 @@ export interface operations {
                     "application/json": components["schemas"]["AiCredentialDto"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     ai_my_credential_put: {
@@ -41198,6 +40802,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiCredentialMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description personal credentials disabled by policy */
             403: {
                 headers: {
@@ -41205,6 +40811,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -41232,6 +40839,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiCredentialMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -41245,6 +40854,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ai_my_pick_put: {
@@ -41270,6 +40880,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiPickMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -41283,6 +40895,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description model not in the admin allowlist */
             422: {
                 headers: {
@@ -41311,6 +40924,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiPickMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -41324,6 +40939,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ai_my_surfaces_get: {
@@ -41343,6 +40959,7 @@ export interface operations {
                     "application/json": components["schemas"]["AiMySurfacesResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     ai_my_usage_get: {
@@ -41362,6 +40979,7 @@ export interface operations {
                     "application/json": components["schemas"]["AiMyUsageResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     alert_sources_list: {
@@ -41381,6 +40999,7 @@ export interface operations {
                     "application/json": components["schemas"]["AlertSourceList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     alert_sources_create: {
@@ -41404,6 +41023,8 @@ export interface operations {
                     "application/json": components["schemas"]["AlertSourceMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description source_ref collision or idempotency key reused */
             409: {
                 headers: {
@@ -41411,6 +41032,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -41443,6 +41065,8 @@ export interface operations {
                     "application/json": components["schemas"]["AlertSourceMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description source not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -41457,6 +41081,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -41470,9 +41095,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Opaque cursor from a previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
                 /** @description Page size, clamped to 1..=200. */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -41490,18 +41115,21 @@ export interface operations {
                     "application/json": components["schemas"]["IngestLogPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     alerts_list: {
         parameters: {
             query?: {
-                source_id?: string | null;
-                ticket_id?: string | null;
+                source_id?: string;
+                ticket_id?: string;
                 /**
                  * @description Triage filter (0089): "open" | "acknowledged" | "resolved" —
                  *     absent returns all states.
                  */
-                status?: string | null;
+                status?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -41519,6 +41147,9 @@ export interface operations {
                     "application/json": components["schemas"]["AlertListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     alerts_ingest: {
@@ -41545,6 +41176,7 @@ export interface operations {
                     "application/json": components["schemas"]["IngestResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid signature */
             401: {
                 headers: {
@@ -41598,6 +41230,8 @@ export interface operations {
                     "application/json": components["schemas"]["AlertMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description alert not visible in scope */
             404: {
                 headers: {
@@ -41612,6 +41246,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -41644,6 +41279,8 @@ export interface operations {
                     "application/json": components["schemas"]["AlertMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description alert not visible in scope */
             404: {
                 headers: {
@@ -41658,6 +41295,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -41684,6 +41322,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     api_keys_create: {
@@ -41707,6 +41346,10 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyCreatedResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     api_keys_revoke: {
@@ -41726,13 +41369,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_requests_list: {
         parameters: {
             query?: {
                 /** @description Exact status: `pending | approved | declined | cancelled`. */
-                status?: components["schemas"]["AppointmentRequestStatus"] | null;
+                status?: components["schemas"]["AppointmentRequestStatus"];
                 limit?: number;
                 offset?: number;
             };
@@ -41750,6 +41396,9 @@ export interface operations {
                     "application/json": components["schemas"]["AppointmentRequest"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_requests_approve: {
@@ -41775,6 +41424,8 @@ export interface operations {
                     "application/json": components["schemas"]["DecideResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description request not found in scope */
             404: {
                 headers: {
@@ -41789,6 +41440,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_requests_decline: {
@@ -41814,6 +41467,8 @@ export interface operations {
                     "application/json": components["schemas"]["DecideResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description request not found in scope */
             404: {
                 headers: {
@@ -41828,6 +41483,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_create: {
@@ -41851,6 +41508,8 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description slot already booked */
             409: {
                 headers: {
@@ -41858,6 +41517,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_get: {
@@ -41879,12 +41540,15 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_patch: {
@@ -41910,12 +41574,16 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_cancel: {
@@ -41937,12 +41605,15 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     appointment_move: {
@@ -41968,6 +41639,8 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -41981,17 +41654,19 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     assets_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
+                client_id?: string;
                 /** @description client | internal_org (migration 0103). */
-                scope?: string | null;
-                layout_id?: string | null;
+                scope?: string;
+                layout_id?: string;
                 /** @description Substring over tag, name, and custom fields. */
-                q?: string | null;
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -42007,6 +41682,9 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceAsset"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     assets_create: {
@@ -42030,6 +41708,8 @@ export interface operations {
                     "application/json": components["schemas"]["AssetMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused */
             409: {
                 headers: {
@@ -42037,6 +41717,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description fields rejected by the layout schema */
             422: {
                 headers: {
@@ -42063,6 +41744,7 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrationLinkStatus"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     assets_get: {
@@ -42084,6 +41766,8 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceAsset"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description asset not visible in scope */
             404: {
                 headers: {
@@ -42091,6 +41775,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     assets_delete: {
@@ -42111,6 +41796,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description asset not visible in scope */
             404: {
                 headers: {
@@ -42118,6 +41805,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     assets_update: {
@@ -42143,6 +41831,8 @@ export interface operations {
                     "application/json": components["schemas"]["AssetMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description asset not visible in scope */
             404: {
                 headers: {
@@ -42157,6 +41847,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description fields rejected by the layout schema */
             422: {
                 headers: {
@@ -42185,6 +41876,9 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     assets_add_link: {
@@ -42210,6 +41904,8 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description asset or link target not visible in scope */
             404: {
                 headers: {
@@ -42224,6 +41920,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     assets_list_vault: {
@@ -42245,6 +41943,8 @@ export interface operations {
                     "application/json": components["schemas"]["VaultEntryView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description asset not visible in scope */
             404: {
                 headers: {
@@ -42252,6 +41952,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     attachments_delete: {
@@ -42273,6 +41974,9 @@ export interface operations {
                     "application/json": components["schemas"]["AttachmentDeleted"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     attachments_download: {
@@ -42298,6 +42002,8 @@ export interface operations {
                     "application/octet-stream": number[];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the object is held by the scan gate: neither a URL nor the bytes are issued */
             409: {
                 headers: {
@@ -42305,6 +42011,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     attachments_transcribe: {
@@ -42326,6 +42033,8 @@ export interface operations {
                     "application/json": components["schemas"]["TranscriptionResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description typed AI refusals (surface/grant/credential/cap) */
             403: {
                 headers: {
@@ -42352,32 +42061,32 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Legacy cursor (kept for compatibility): strictly older than this. */
-                before?: string | null;
+                before?: string;
                 /**
                  * @description Keyset cursor from a previous page's `next_cursor`; strictly older
                  *     than this position (newest-first mode).
                  */
-                cursor?: string | null;
+                cursor?: string;
                 /**
                  * @description EXPORT cursor: a previous page's `next_cursor` in ascending mode.
                  *     Rows strictly AFTER this position, oldest first, so an external
                  *     consumer can resume exactly where it stopped. Mutually exclusive with
                  *     `cursor`.
                  */
-                after?: string | null;
+                after?: string;
                 /**
                  * @description `desc` (default) for a human list, `asc` for an export tail. `after`
                  *     implies `asc`.
                  */
-                order?: string | null;
+                order?: string;
                 /** @description Actor filter: user uuid or "system". */
-                actor?: string | null;
+                actor?: string;
                 /** @description Action prefix filter, e.g. "auth" matches every auth.* event. */
-                action?: string | null;
+                action?: string;
                 /** @description Inclusive lower bound on occurred_at. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive upper bound on occurred_at. */
-                to?: string | null;
+                to?: string;
                 limit?: number;
             };
             header?: never;
@@ -42401,6 +42110,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     edge_sources_list: {
@@ -42420,6 +42131,7 @@ export interface operations {
                     "application/json": components["schemas"]["EdgeSourceInfo"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -42451,6 +42163,8 @@ export interface operations {
                     "application/json": components["schemas"]["EdgeSourceInfo"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -42464,6 +42178,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     edge_source_delete: {
@@ -42483,6 +42199,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -42495,6 +42213,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     edge_links_list: {
@@ -42516,6 +42235,8 @@ export interface operations {
                     "application/json": components["schemas"]["EdgeLinkInfo"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -42528,6 +42249,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     edge_link_create: {
@@ -42553,6 +42275,8 @@ export interface operations {
                     "application/json": components["schemas"]["EdgeLinkInfo"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -42565,6 +42289,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     edge_link_delete: {
@@ -42585,6 +42311,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -42597,6 +42325,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     edge_exchange: {
@@ -42618,12 +42347,14 @@ export interface operations {
                     "application/json": components["schemas"]["EdgeExchangeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     auth_email_verification_confirm: {
@@ -42647,6 +42378,7 @@ export interface operations {
                     "application/json": components["schemas"]["VerifyStatus"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description invalid or expired token */
             401: {
                 headers: {
@@ -42654,6 +42386,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -42683,6 +42417,9 @@ export interface operations {
                     "application/json": components["schemas"]["UniformOk"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -42712,6 +42449,7 @@ export interface operations {
                     "application/json": components["schemas"]["LoginResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description bad credentials */
             401: {
                 headers: {
@@ -42719,6 +42457,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     handlers_logout: {
@@ -42728,18 +42468,28 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                "application/json": components["schemas"]["RefreshRequest"];
+                "application/json": components["schemas"]["RefreshRequest"] | null;
             };
         };
         responses: {
-            200: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            /** @description the csrf check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     auth_magic_link_confirm: {
@@ -42763,6 +42513,7 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPair"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description invalid or expired token */
             401: {
                 headers: {
@@ -42770,6 +42521,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -42799,6 +42552,9 @@ export interface operations {
                     "application/json": components["schemas"]["UniformOk"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -42828,12 +42584,15 @@ export interface operations {
                     "application/json": components["schemas"]["RecoveryCodesResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_step_up: {
@@ -42857,12 +42616,15 @@ export interface operations {
                     "application/json": components["schemas"]["MfaStepUpResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             428: {
                 headers: {
                     [name: string]: unknown;
@@ -42890,12 +42652,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_totp_enroll_begin: {
@@ -42915,6 +42680,7 @@ export interface operations {
                     "application/json": components["schemas"]["TotpEnrollBeginResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     mfa_totp_enroll_verify: {
@@ -42938,12 +42704,15 @@ export interface operations {
                     "application/json": components["schemas"]["RecoveryCodesResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_verify: {
@@ -42967,12 +42736,15 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPair"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_webauthn_login_begin: {
@@ -42996,12 +42768,15 @@ export interface operations {
                     "application/json": components["schemas"]["WebauthnBeginResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_webauthn_list: {
@@ -43021,6 +42796,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebauthnCredentialInfo"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     mfa_webauthn_remove: {
@@ -43044,6 +42820,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_webauthn_login_finish: {
@@ -43067,12 +42847,15 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPair"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_webauthn_register_begin: {
@@ -43092,6 +42875,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebauthnBeginResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     mfa_webauthn_register_finish: {
@@ -43113,6 +42897,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     oidc_presets_list: {
@@ -43132,6 +42920,7 @@ export interface operations {
                     "application/json": components["schemas"]["OidcPresetInfo"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     oidc_providers_list: {
@@ -43151,6 +42940,7 @@ export interface operations {
                     "application/json": components["schemas"]["OidcProviderInfo"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -43201,6 +42991,8 @@ export interface operations {
                     "application/json": components["schemas"]["OidcProviderInfo"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -43214,6 +43006,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     oidc_provider_delete: {
@@ -43233,6 +43027,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -43245,6 +43041,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     oidc_callback: {
@@ -43265,6 +43062,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     oidc_link_begin: {
@@ -43286,12 +43085,15 @@ export interface operations {
                     "application/json": components["schemas"]["LinkBeginResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     oidc_login_redirect: {
@@ -43312,12 +43114,14 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     auth_password_reset_confirm: {
@@ -43341,6 +43145,7 @@ export interface operations {
                     "application/json": components["schemas"]["UniformOk"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description invalid or expired token */
             401: {
                 headers: {
@@ -43348,6 +43153,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -43384,6 +43190,9 @@ export interface operations {
                     "application/json": components["schemas"]["UniformOk"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             /** @description flood throttle */
             429: {
                 headers: {
@@ -43400,9 +43209,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                "application/json": components["schemas"]["RefreshRequest"];
+                "application/json": components["schemas"]["RefreshRequest"] | null;
             };
         };
         responses: {
@@ -43414,6 +43223,23 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPair"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            /** @description the refresh token is invalid, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the csrf check failed on the cookie fallback */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     handlers_register: {
@@ -43437,6 +43263,7 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPair"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description slug or email already exists */
             409: {
                 headers: {
@@ -43444,6 +43271,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -43470,6 +43298,7 @@ export interface operations {
                     "application/json": components["schemas"]["SessionInfo"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     auth_session_revoke: {
@@ -43489,6 +43318,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     mfa_admin_factor_reset: {
@@ -43510,6 +43342,8 @@ export interface operations {
                     "application/json": components["schemas"]["MfaResetResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -43522,6 +43356,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     automation_rules_list: {
@@ -43541,6 +43376,7 @@ export interface operations {
                     "application/json": Record<string, never>[];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     automation_rules_create: {
@@ -43564,6 +43400,10 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     automation_draft_summary: {
@@ -43593,6 +43433,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             /** @description typed refusal: ai_surface_not_granted | ai_surface_disabled | ai_model_not_allowed | ai_no_models_configured | ai_hard_cap_reached | ai_no_credential (the org master switch among them) */
             403: {
                 headers: {
@@ -43600,6 +43441,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     automation_rules_delete: {
@@ -43621,6 +43464,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     automation_rules_update: {
@@ -43646,6 +43492,10 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     automation_rules_test_run: {
@@ -43667,6 +43517,8 @@ export interface operations {
                     "application/json": components["schemas"]["AutomationTestRunResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description rule not visible in scope */
             404: {
                 headers: {
@@ -43687,7 +43539,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Whose windows. Defaults to the caller; another user requires owner/admin. */
-                user_id?: string | null;
+                user_id?: string;
             };
             header?: never;
             path?: never;
@@ -43703,6 +43555,9 @@ export interface operations {
                     "application/json": components["schemas"]["AvailabilityListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     availability_create: {
@@ -43726,6 +43581,10 @@ export interface operations {
                     "application/json": components["schemas"]["AvailabilityWindow"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     availability_delete: {
@@ -43748,12 +43607,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     billing_invoice_runs_list: {
@@ -43773,6 +43635,7 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceRun"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     billing_invoice_runs_create: {
@@ -43796,6 +43659,8 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceRunResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description mixed-currency run or idempotency key reused */
             409: {
                 headers: {
@@ -43803,6 +43668,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -43831,6 +43697,8 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceRun"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description run not found */
             404: {
                 headers: {
@@ -43838,15 +43706,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     billing_preview: {
         parameters: {
             query?: {
                 /** @description Window start (inclusive), ISO date. */
-                from?: string | null;
+                from?: string;
                 /** @description Window end (inclusive), ISO date. */
-                to?: string | null;
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -43862,6 +43731,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrgBillingPreview"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description missing or inverted window */
             422: {
                 headers: {
@@ -43898,6 +43769,8 @@ export interface operations {
                     "application/json": components["schemas"]["VerificationWorkspace"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -43938,6 +43811,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntryActionResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description own_entry: an approver cannot decide their own entry */
             403: {
                 headers: {
@@ -43959,6 +43834,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description missing reason, unknown action, or invalid value */
             422: {
                 headers: {
@@ -43989,6 +43865,8 @@ export interface operations {
                     "application/json": components["schemas"]["SignoffResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -43996,6 +43874,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description checklist claim does not match the live window */
             422: {
                 headers: {
@@ -44022,6 +43901,7 @@ export interface operations {
                     "application/json": components["schemas"]["BoardGroup"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     board_groups_create: {
@@ -44045,6 +43925,10 @@ export interface operations {
                     "application/json": components["schemas"]["BoardGroup"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     board_groups_delete: {
@@ -44064,6 +43948,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     board_groups_update: {
@@ -44089,6 +43976,10 @@ export interface operations {
                     "application/json": components["schemas"]["BoardGroup"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_list: {
@@ -44108,6 +43999,7 @@ export interface operations {
                     "application/json": components["schemas"]["Board"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     boards_create: {
@@ -44131,6 +44023,10 @@ export interface operations {
                     "application/json": components["schemas"]["Board"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_toggle_favorite: {
@@ -44152,6 +44048,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_nav: {
@@ -44171,6 +44071,7 @@ export interface operations {
                     "application/json": components["schemas"]["BoardNavEntry"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     boards_get_checklist_template: {
@@ -44192,6 +44093,9 @@ export interface operations {
                     "application/json": components["schemas"]["ChecklistTemplateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_put_checklist_template: {
@@ -44217,6 +44121,10 @@ export interface operations {
                     "application/json": components["schemas"]["ChecklistTemplateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_delete_checklist_template: {
@@ -44236,6 +44144,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     email_board_identity_put: {
@@ -44262,6 +44173,8 @@ export interface operations {
                     "application/json": components["schemas"]["BoardIdentityView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description board not found */
             404: {
                 headers: {
@@ -44276,6 +44189,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     fields_list_for_board: {
@@ -44297,6 +44212,9 @@ export interface operations {
                     "application/json": components["schemas"]["FieldDefView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     fields_create_def: {
@@ -44322,6 +44240,9 @@ export interface operations {
                     "application/json": components["schemas"]["FieldDefView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid definition */
             422: {
                 headers: {
@@ -44349,6 +44270,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     fields_update_def: {
@@ -44375,6 +44299,10 @@ export interface operations {
                     "application/json": components["schemas"]["FieldDefView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_assign_group: {
@@ -44398,6 +44326,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     email_board_inbound_address_put: {
@@ -44424,6 +44356,8 @@ export interface operations {
                     "application/json": components["schemas"]["BoardAddressResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description board not found */
             404: {
                 headers: {
@@ -44438,6 +44372,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_list_members: {
@@ -44459,6 +44395,9 @@ export interface operations {
                     "application/json": components["schemas"]["BoardMemberView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_upsert_member: {
@@ -44484,6 +44423,10 @@ export interface operations {
                     "application/json": components["schemas"]["BoardMemberView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_remove_member: {
@@ -44504,6 +44447,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_list_statuses: {
@@ -44525,6 +44471,9 @@ export interface operations {
                     "application/json": components["schemas"]["BoardStatus"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_add_status: {
@@ -44550,6 +44499,10 @@ export interface operations {
                     "application/json": components["schemas"]["BoardStatus"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_status_usage: {
@@ -44571,6 +44524,9 @@ export interface operations {
                     "application/json": components["schemas"]["BoardStatusUsage"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_delete_status: {
@@ -44581,7 +44537,7 @@ export interface operations {
                  *     Must be another status on the same board. Absent, a status holding
                  *     tickets is refused with 409 and nothing changes.
                  */
-                reassign_to?: string | null;
+                reassign_to?: string;
             };
             header?: never;
             path: {
@@ -44600,12 +44556,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeleteStatusResult"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_update_status: {
@@ -44632,6 +44591,10 @@ export interface operations {
                     "application/json": components["schemas"]["BoardStatus"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_list_transitions: {
@@ -44653,6 +44616,9 @@ export interface operations {
                     "application/json": components["schemas"]["BoardTransitionsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     boards_set_transitions: {
@@ -44678,14 +44644,18 @@ export interface operations {
                     "application/json": components["schemas"]["BoardTransitionsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_exclusion_list: {
         parameters: {
             query?: {
-                user_id?: string | null;
-                from?: string | null;
-                to?: string | null;
+                user_id?: string;
+                from?: string;
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -44701,6 +44671,9 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarExclusion"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_exclusion_create: {
@@ -44724,6 +44697,10 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarExclusion"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_exclusion_delete: {
@@ -44746,19 +44723,22 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_sync_list: {
         parameters: {
             query?: {
                 /** @description Whose windows. Defaults to the caller; another user requires owner/admin. */
-                user_id?: string | null;
+                user_id?: string;
             };
             header?: never;
             path?: never;
@@ -44774,6 +44754,9 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarSyncConnectionView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_sync_create: {
@@ -44797,6 +44780,10 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     public_calendar_sync_feed: {
@@ -44818,6 +44805,7 @@ export interface operations {
                     "text/calendar": string;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description unknown token */
             404: {
                 headers: {
@@ -44825,6 +44813,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -44852,6 +44841,16 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthStartResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description no connection with that id in this organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_sync_delete: {
@@ -44871,12 +44870,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_sync_update: {
@@ -44902,12 +44904,16 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarSyncConnectionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_sync_events: {
@@ -44929,12 +44935,15 @@ export interface operations {
                     "application/json": components["schemas"]["EventsListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_sync_rotate_token: {
@@ -44956,12 +44965,15 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_sync_run: {
@@ -44985,12 +44997,15 @@ export interface operations {
                     "application/json": components["schemas"]["SyncOutcomeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
             /** @description external calendar unreachable/unreadable */
             503: {
                 headers: {
@@ -45004,13 +45019,13 @@ export interface operations {
         parameters: {
             query: {
                 state: string;
-                code?: string | null;
+                code?: string;
                 /**
                  * @description The operator may decline; the vendor then redirects with an error
                  *     and no code. That is a user choice, not a failure, so it gets its own
                  *     message instead of "invalid code".
                  */
-                error?: string | null;
+                error?: string;
             };
             header?: never;
             path: {
@@ -45028,6 +45043,8 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthCallbackResult"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_day: {
@@ -45037,13 +45054,13 @@ export interface operations {
                  * @description Whose calendar. Defaults to the caller; another user requires
                  *     owner/admin.
                  */
-                user_id?: string | null;
+                user_id?: string;
                 /**
                  * @description Local date in the TARGET user's timezone. Day view: the day itself.
                  *     Week view: any date inside the week (Monday-start). Defaults to
                  *     today in that timezone.
                  */
-                date?: string | null;
+                date?: string;
             };
             header?: never;
             path?: never;
@@ -45059,6 +45076,9 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_deadlines: {
@@ -45068,10 +45088,10 @@ export interface operations {
                  * @description Absolute UTC window [from, to); capped at 62 days like the team
                  *     view (a deadline overlay never walks quarterly ranges).
                  */
-                from?: string | null;
-                to?: string | null;
+                from?: string;
+                to?: string;
                 /** @description Optional per-person narrowing (personal mode rides the same model). */
-                assignee_id?: string | null;
+                assignee_id?: string;
             };
             header?: never;
             path?: never;
@@ -45087,6 +45107,8 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarDeadlinesResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -45100,9 +45122,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Inclusive window start (default: today's UTC midnight minus 1 day). */
-                from?: string | null;
+                from?: string;
                 /** @description Exclusive window end (default: `from` + 8 days). */
-                to?: string | null;
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -45118,6 +45140,9 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     calendar_week: {
@@ -45127,13 +45152,13 @@ export interface operations {
                  * @description Whose calendar. Defaults to the caller; another user requires
                  *     owner/admin.
                  */
-                user_id?: string | null;
+                user_id?: string;
                 /**
                  * @description Local date in the TARGET user's timezone. Day view: the day itself.
                  *     Week view: any date inside the week (Monday-start). Defaults to
                  *     today in that timezone.
                  */
-                date?: string | null;
+                date?: string;
             };
             header?: never;
             path?: never;
@@ -45149,6 +45174,9 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     capability_defaults_put: {
@@ -45174,6 +45202,8 @@ export interface operations {
                     "application/json": components["schemas"]["CapabilityDefaultView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such connection, or its client is not visible */
             404: {
                 headers: {
@@ -45181,6 +45211,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown capability, or one the connection does not declare */
             422: {
                 headers: {
@@ -45194,7 +45225,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description The client the default is scoped to. Absent is the org default. */
-                scope_client_id?: string | null;
+                scope_client_id?: string;
             };
             header?: never;
             path: {
@@ -45210,6 +45241,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no default is set for that capability and scope */
             404: {
                 headers: {
@@ -45217,17 +45250,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     catalog_items_list: {
         parameters: {
             query?: {
                 /** @description `None` = all items (active + archived). */
-                active?: boolean | null;
-                category?: string | null;
-                group_name?: string | null;
+                active?: boolean;
+                category?: string;
+                group_name?: string;
                 /** @description Substring search over name/sku/category/group. */
-                search?: string | null;
+                search?: string;
             };
             header?: never;
             path?: never;
@@ -45243,6 +45277,9 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogItemView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     catalog_items_create: {
@@ -45266,6 +45303,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description SKU already exists or idempotency key reused */
             409: {
                 headers: {
@@ -45273,6 +45312,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -45301,6 +45341,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -45308,6 +45350,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     catalog_items_update: {
@@ -45333,6 +45376,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -45347,6 +45392,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -45379,6 +45425,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -45393,6 +45441,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     pricing_feed_create: {
@@ -45416,6 +45466,9 @@ export interface operations {
                     "application/json": components["schemas"]["PricingFeedBatchResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -45443,6 +45496,8 @@ export interface operations {
                     "application/json": components["schemas"]["PricingFeedApplyResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -45455,17 +45510,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     client_loans_list: {
         parameters: {
             query?: {
                 /** @description open | returned (absent = both). */
-                status?: string | null;
-                client_id?: string | null;
+                status?: string;
+                client_id?: string;
                 /** @description Only open loans past their expected return. */
-                overdue_only?: boolean | null;
-                limit?: number | null;
+                overdue_only?: boolean;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -45481,6 +45537,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClientLoanDetailResponse"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     client_loans_issue: {
@@ -45504,6 +45563,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientLoanMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client / contract / device not visible in scope */
             404: {
                 headers: {
@@ -45518,6 +45579,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     client_loans_get: {
@@ -45539,6 +45602,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientLoanDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -45546,6 +45611,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     client_loans_charges: {
@@ -45567,6 +45633,8 @@ export interface operations {
                     "application/json": components["schemas"]["RentalChargeView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -45574,6 +45642,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     client_loans_return: {
@@ -45599,6 +45668,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientLoanMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -45613,6 +45684,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_list: {
@@ -45632,6 +45705,7 @@ export interface operations {
                     "application/json": components["schemas"]["Client"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     clients_create: {
@@ -45655,6 +45729,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused */
             409: {
                 headers: {
@@ -45662,6 +45738,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_org_map_list: {
@@ -45681,6 +45759,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClientOrgMap"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     clients_org_reconcile: {
@@ -45704,6 +45783,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrgReconcileResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused */
             409: {
                 headers: {
@@ -45711,6 +45792,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_get_one: {
@@ -45732,6 +45815,9 @@ export interface operations {
                     "application/json": components["schemas"]["Client"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_list_assets: {
@@ -45753,6 +45839,9 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceAsset"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_create_asset: {
@@ -45778,6 +45867,10 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceAsset"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     board_exposures_list: {
@@ -45799,6 +45892,9 @@ export interface operations {
                     "application/json": components["schemas"]["BoardExposureView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     board_exposures_put: {
@@ -45824,6 +45920,8 @@ export interface operations {
                     "application/json": components["schemas"]["BoardExposureView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description board or client missing */
             404: {
                 headers: {
@@ -45831,6 +45929,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_completeness: {
@@ -45852,6 +45952,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientCompletenessView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client not visible in scope */
             404: {
                 headers: {
@@ -45859,6 +45961,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_list_contacts: {
@@ -45880,6 +45983,9 @@ export interface operations {
                     "application/json": components["schemas"]["Contact"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_create_contact: {
@@ -45905,6 +46011,10 @@ export interface operations {
                     "application/json": components["schemas"]["Contact"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_contact_activity: {
@@ -45926,6 +46036,9 @@ export interface operations {
                     "application/json": components["schemas"]["ContactActivityView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_users_list: {
@@ -45947,6 +46060,9 @@ export interface operations {
                     "application/json": components["schemas"]["PortalUser"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_users_create: {
@@ -45972,6 +46088,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalUser"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description email already provisioned */
             409: {
                 headers: {
@@ -45979,6 +46097,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_list_sites: {
@@ -46003,6 +46123,9 @@ export interface operations {
                     "application/json": components["schemas"]["Site"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_create_site: {
@@ -46028,6 +46151,10 @@ export interface operations {
                     "application/json": components["schemas"]["Site"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     clients_archive_site: {
@@ -46054,6 +46181,8 @@ export interface operations {
                     "application/json": components["schemas"]["Site"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description site not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -46061,6 +46190,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     client_workflow_overrides_get: {
@@ -46082,6 +46213,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientWorkflowResolution"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client not found in this org */
             404: {
                 headers: {
@@ -46089,6 +46222,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     client_workflow_override_put: {
@@ -46115,6 +46249,8 @@ export interface operations {
                     "application/json": components["schemas"]["OverrideMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client not found in this org (rls_sparse in-mutation) */
             404: {
                 headers: {
@@ -46129,6 +46265,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unregistered key, mistyped value, invalid reference, or disallowed disable */
             422: {
                 headers: {
@@ -46158,6 +46295,8 @@ export interface operations {
                     "application/json": components["schemas"]["OverrideMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client not found in this org (rls_sparse in-mutation) */
             404: {
                 headers: {
@@ -46177,14 +46316,14 @@ export interface operations {
     config_items_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
-                layout_id?: string | null;
+                client_id?: string;
+                layout_id?: string;
                 /**
                  * @description CI6 semantic class filter (workstation | server | vm |
                  *     network_appliance | printer | iot).
                  */
-                semantic_class?: string | null;
-                q?: string | null;
+                semantic_class?: string;
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -46200,6 +46339,9 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigItemView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_feed_upsert: {
@@ -46223,6 +46365,8 @@ export interface operations {
                     "application/json": components["schemas"]["FeedUpsertResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused */
             409: {
                 headers: {
@@ -46230,6 +46374,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description source system / external id validation */
             422: {
                 headers: {
@@ -46258,13 +46403,16 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_list_candidates: {
         parameters: {
             query?: {
                 /** @description pending | auto_merged | accepted | rejected */
-                status?: string | null;
+                status?: string;
             };
             header?: never;
             path?: never;
@@ -46280,6 +46428,8 @@ export interface operations {
                     "application/json": components["schemas"]["CandidateView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_batch_candidates: {
@@ -46303,6 +46453,9 @@ export interface operations {
                     "application/json": components["schemas"]["BatchCandidateResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown batch action / empty id list */
             422: {
                 headers: {
@@ -46331,6 +46484,8 @@ export interface operations {
                     "application/json": components["schemas"]["CiMerge"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -46345,6 +46500,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_defer_candidate: {
@@ -46366,6 +46522,8 @@ export interface operations {
                     "application/json": components["schemas"]["CiMergeCandidate"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -46380,6 +46538,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_reject_candidate: {
@@ -46401,6 +46560,8 @@ export interface operations {
                     "application/json": components["schemas"]["CiMergeCandidate"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -46415,6 +46576,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_restore_candidate: {
@@ -46436,6 +46598,8 @@ export interface operations {
                     "application/json": components["schemas"]["CiMergeCandidate"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -46450,6 +46614,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_candidate_workbench: {
@@ -46471,6 +46636,8 @@ export interface operations {
                     "application/json": components["schemas"]["MergeWorkbenchView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -46478,6 +46645,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_split: {
@@ -46499,6 +46667,8 @@ export interface operations {
                     "application/json": components["schemas"]["CiMerge"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description merge not visible in scope */
             404: {
                 headers: {
@@ -46513,6 +46683,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_list_precedence: {
@@ -46532,6 +46703,7 @@ export interface operations {
                     "application/json": components["schemas"]["CiFieldPrecedence"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     config_items_upsert_precedence: {
@@ -46555,6 +46727,9 @@ export interface operations {
                     "application/json": components["schemas"]["CiFieldPrecedence"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown semantic class */
             422: {
                 headers: {
@@ -46581,6 +46756,7 @@ export interface operations {
                     "application/json": components["schemas"]["CiSettingsView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     config_items_put_settings: {
@@ -46604,6 +46780,9 @@ export interface operations {
                     "application/json": components["schemas"]["CiSettingsView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description threshold out of range */
             422: {
                 headers: {
@@ -46632,6 +46811,8 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description config item not visible in scope */
             404: {
                 headers: {
@@ -46639,6 +46820,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_curate: {
@@ -46664,6 +46846,8 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description config item not visible in scope */
             404: {
                 headers: {
@@ -46678,6 +46862,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_accept_observed: {
@@ -46703,6 +46889,8 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description config item not visible in scope */
             404: {
                 headers: {
@@ -46717,6 +46905,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_add_interface: {
@@ -46742,6 +46932,8 @@ export interface operations {
                     "application/json": components["schemas"]["CiInterface"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description config item not visible in scope */
             404: {
                 headers: {
@@ -46749,6 +46941,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_merge: {
@@ -46774,6 +46968,8 @@ export interface operations {
                     "application/json": components["schemas"]["CiMerge"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description config item not visible in scope */
             404: {
                 headers: {
@@ -46788,6 +46984,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     config_items_list_merges: {
@@ -46809,6 +47007,9 @@ export interface operations {
                     "application/json": components["schemas"]["CiMerge"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connector_bindings_delete: {
@@ -46828,6 +47029,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such binding, or its connection's client is not visible */
             404: {
                 headers: {
@@ -46835,6 +47038,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connector_bindings_update: {
@@ -46860,6 +47064,8 @@ export interface operations {
                     "application/json": components["schemas"]["BindingView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such binding, or its connection's client is not visible */
             404: {
                 headers: {
@@ -46867,6 +47073,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description malformed label or vendor_ids */
             422: {
                 headers: {
@@ -46893,6 +47100,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such connection, or its client is not visible */
             404: {
                 headers: {
@@ -46907,6 +47116,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connector_connections_update: {
@@ -46932,6 +47142,8 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorConnectionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such connection, or its client is not visible */
             404: {
                 headers: {
@@ -46946,6 +47158,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description settings or credentials do not satisfy the pinned schema */
             422: {
                 headers: {
@@ -46974,6 +47187,8 @@ export interface operations {
                     "application/json": components["schemas"]["BindingListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such connection, or its client is not visible */
             404: {
                 headers: {
@@ -46981,6 +47196,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connector_bindings_create: {
@@ -47006,6 +47222,8 @@ export interface operations {
                     "application/json": components["schemas"]["BindingView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such connection, or its client is not visible */
             404: {
                 headers: {
@@ -47020,6 +47238,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown binding kind or malformed destination */
             422: {
                 headers: {
@@ -47052,6 +47271,8 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorConnectionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such installation in this org, or the client is not visible */
             404: {
                 headers: {
@@ -47059,6 +47280,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description settings or credentials do not satisfy the pinned schema */
             422: {
                 headers: {
@@ -47085,6 +47307,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorIndexResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     connectors_roster: {
@@ -47104,6 +47327,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorRosterResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     connectors_slack_commands: {
@@ -47127,6 +47351,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description the signature did not verify */
             401: {
                 headers: {
@@ -47134,6 +47359,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connectors_slack_interactive: {
@@ -47157,6 +47383,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description the signature did not verify */
             401: {
                 headers: {
@@ -47164,6 +47391,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connectors_teams_interactive: {
@@ -47187,6 +47415,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description the Bot Framework token did not verify */
             401: {
                 headers: {
@@ -47194,6 +47423,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connectors_teams_messages: {
@@ -47217,6 +47447,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description the Bot Framework token did not verify */
             401: {
                 headers: {
@@ -47224,6 +47455,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connectors_voip_ingest: {
@@ -47247,6 +47479,8 @@ export interface operations {
                     "application/json": components["schemas"]["VoipCallLogResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -47259,6 +47493,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connectors_install: {
@@ -47284,6 +47520,9 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorInstallationView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -47309,12 +47548,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     connectors_test: {
@@ -47336,12 +47578,15 @@ export interface operations {
                     "application/json": components["schemas"]["TestResult"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contacts_feed_upsert: {
@@ -47365,6 +47610,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContactFeedUpsertResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused */
             409: {
                 headers: {
@@ -47372,16 +47619,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contracts_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
+                client_id?: string;
                 /** @description Exact status: `draft|active|ended|cancelled`. */
-                status?: string | null;
+                status?: string;
                 /** @description Only contracts effective on this date. */
-                effective_on?: string | null;
+                effective_on?: string;
             };
             header?: never;
             path?: never;
@@ -47397,6 +47646,9 @@ export interface operations {
                     "application/json": components["schemas"]["Contract"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contracts_create: {
@@ -47420,6 +47672,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContractMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description duplicate contract number, idempotency key reused, or version conflict */
             409: {
                 headers: {
@@ -47427,6 +47681,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -47457,6 +47712,8 @@ export interface operations {
                     "application/json": components["schemas"]["AuthorContractResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description AI admission refused (typed reason in the envelope) */
             403: {
                 headers: {
@@ -47464,6 +47721,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contract_author_change: {
@@ -47487,6 +47746,10 @@ export interface operations {
                     "application/json": components["schemas"]["ContractChangeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contract_clauses_list: {
@@ -47506,6 +47769,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClauseRef"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     contract_extract: {
@@ -47529,6 +47793,10 @@ export interface operations {
                     "application/json": components["schemas"]["ExtractResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contracts_get_one: {
@@ -47550,6 +47818,9 @@ export interface operations {
                     "application/json": components["schemas"]["ContractDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contracts_delete: {
@@ -47571,6 +47842,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContractRemovedAck"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract not visible in scope */
             404: {
                 headers: {
@@ -47585,6 +47858,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     contracts_patch: {
@@ -47610,6 +47884,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContractMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract not visible in scope */
             404: {
                 headers: {
@@ -47624,6 +47900,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -47637,9 +47914,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Window start (inclusive), ISO date. */
-                from?: string | null;
+                from?: string;
                 /** @description Window end (inclusive), ISO date. */
-                to?: string | null;
+                to?: string;
             };
             header?: never;
             path: {
@@ -47657,6 +47934,8 @@ export interface operations {
                     "application/json": components["schemas"]["BillingEvaluation"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract not found */
             404: {
                 headers: {
@@ -47696,6 +47975,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContractChangeOrder"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract not visible in scope */
             404: {
                 headers: {
@@ -47710,6 +47991,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -47743,6 +48025,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContractChangeOrder"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order not visible in scope */
             404: {
                 headers: {
@@ -47757,6 +48041,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -47789,6 +48074,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContractSlaCredit"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract not visible in scope */
             404: {
                 headers: {
@@ -47796,6 +48083,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -47825,6 +48113,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContractSlaCredit"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description credit not visible in scope */
             404: {
                 headers: {
@@ -47839,14 +48129,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     credit_notes_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
+                client_id?: string;
                 /** @description Exact status: `issued` | `void`. */
-                status?: string | null;
+                status?: string;
             };
             header?: never;
             path?: never;
@@ -47862,6 +48153,9 @@ export interface operations {
                     "application/json": components["schemas"]["CreditNote"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     credit_notes_issue: {
@@ -47885,6 +48179,8 @@ export interface operations {
                     "application/json": components["schemas"]["CreditNoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client or invoice not visible in scope */
             404: {
                 headers: {
@@ -47899,6 +48195,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -47927,6 +48224,8 @@ export interface operations {
                     "application/json": components["schemas"]["CreditNoteDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -47934,6 +48233,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     credit_notes_apply: {
@@ -47959,6 +48259,8 @@ export interface operations {
                     "application/json": components["schemas"]["CreditNoteAllocationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description credit note or invoice not visible in scope */
             404: {
                 headers: {
@@ -47973,6 +48275,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -48005,6 +48308,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExportRunView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description credit note or connection not visible in scope */
             404: {
                 headers: {
@@ -48019,6 +48324,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description free-standing credit, unsupported connector, missing credential */
             422: {
                 headers: {
@@ -48051,6 +48357,8 @@ export interface operations {
                     "application/json": components["schemas"]["CreditNoteAllocationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description credit note not visible in scope */
             404: {
                 headers: {
@@ -48065,6 +48373,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -48097,6 +48406,8 @@ export interface operations {
                     "application/json": components["schemas"]["CreditNoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description credit note not visible in scope */
             404: {
                 headers: {
@@ -48111,6 +48422,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     day_pack_read: {
@@ -48120,7 +48433,7 @@ export interface operations {
                  * @description The day to assemble; defaults to today (UTC). Callers with a local
                  *     timezone pass their own date so the panel agrees with the wall clock.
                  */
-                date?: string | null;
+                date?: string;
             };
             header?: never;
             path?: never;
@@ -48136,6 +48449,9 @@ export interface operations {
                     "application/json": components["schemas"]["DayPackView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     day_pack_picks_list: {
@@ -48157,6 +48473,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketPickRowView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     day_pack_pick_create: {
@@ -48180,12 +48499,15 @@ export interface operations {
                     "application/json": components["schemas"]["PickMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -48213,12 +48535,15 @@ export interface operations {
                     "application/json": components["schemas"]["PickMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     day_pack_rules_list: {
@@ -48238,6 +48563,7 @@ export interface operations {
                     "application/json": components["schemas"]["PackRuleView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     day_pack_rule_create: {
@@ -48261,12 +48587,15 @@ export interface operations {
                     "application/json": components["schemas"]["RuleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -48294,12 +48623,15 @@ export interface operations {
                     "application/json": components["schemas"]["RuleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     day_pack_rule_patch: {
@@ -48325,12 +48657,16 @@ export interface operations {
                     "application/json": components["schemas"]["RuleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     day_pack_tick_create: {
@@ -48354,6 +48690,9 @@ export interface operations {
                     "application/json": components["schemas"]["TickMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -48382,12 +48721,15 @@ export interface operations {
                     "application/json": components["schemas"]["TickMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dedupe_get_workflow: {
@@ -48407,6 +48749,7 @@ export interface operations {
                     "application/json": components["schemas"]["DedupeWorkflowView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             /** @description workflow not configured yet (typed unavailable state) */
             404: {
                 headers: {
@@ -48437,6 +48780,8 @@ export interface operations {
                     "application/json": components["schemas"]["DedupeWorkflowView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description dedupe_decision_not_configured — the decision model is not configured */
             409: {
                 headers: {
@@ -48444,6 +48789,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description threshold / schedule / entity kinds out of range */
             422: {
                 headers: {
@@ -48474,6 +48820,15 @@ export interface operations {
                     "application/json": components["schemas"]["DedupeRunResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description no dedupe workflow is configured for this organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description the workflow is disabled or its decision model is unconfigured */
             409: {
                 headers: {
@@ -48481,15 +48836,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     directory_groups_list: {
         parameters: {
             query?: {
                 /** @description Opaque keyset cursor from a previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
                 /** @description Page size, clamped to [1, 200]. Defaults to 50. */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -48505,6 +48862,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupsListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires manage_users, manage_roles, directory_groups:read or directory_groups:write */
             403: {
                 headers: {
@@ -48542,6 +48901,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description name or external id already in use, or idempotency key reused */
             409: {
                 headers: {
@@ -48549,6 +48910,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -48577,6 +48939,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description group not visible in scope */
             404: {
                 headers: {
@@ -48584,6 +48948,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     directory_groups_delete: {
@@ -48605,6 +48970,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description group not visible in scope */
             404: {
                 headers: {
@@ -48612,6 +48979,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     directory_groups_update: {
@@ -48637,6 +49005,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description group not visible in scope */
             404: {
                 headers: {
@@ -48651,6 +49021,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -48680,6 +49051,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description group or user not visible in scope */
             404: {
                 headers: {
@@ -48687,6 +49060,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     directory_groups_remove_member: {
@@ -48709,6 +49083,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description group or membership not visible in scope */
             404: {
                 headers: {
@@ -48716,6 +49092,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     directory_groups_map_role: {
@@ -48738,6 +49115,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description group or role not visible in scope */
             404: {
                 headers: {
@@ -48745,6 +49124,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     directory_groups_unmap_role: {
@@ -48767,6 +49147,8 @@ export interface operations {
                     "application/json": components["schemas"]["DirectoryGroupDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description group or mapping not visible in scope */
             404: {
                 headers: {
@@ -48774,6 +49156,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_connector_push_status: {
@@ -48799,6 +49182,8 @@ export interface operations {
                     "application/json": components["schemas"]["PushStatusResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description appointment not visible in scope */
             404: {
                 headers: {
@@ -48813,6 +49198,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown status vocabulary */
             422: {
                 headers: {
@@ -48832,9 +49218,9 @@ export interface operations {
     dispatch_connector_schedule: {
         parameters: {
             query?: {
-                from?: string | null;
+                from?: string;
                 /** @description Window length in days (1..=62, default 7). */
-                days?: number | null;
+                days?: number;
             };
             header?: never;
             path?: never;
@@ -48850,6 +49236,8 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorScheduleView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description missing dispatch:read scope (keys) or not an org admin (humans) */
             403: {
                 headers: {
@@ -48857,6 +49245,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_connector_technicians: {
@@ -48876,6 +49265,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectorTechniciansView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             /** @description missing dispatch:read scope (keys) or not an org admin (humans) */
             403: {
                 headers: {
@@ -48906,6 +49296,8 @@ export interface operations {
                     "application/json": components["schemas"]["DispatchAppointment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description slot already booked */
             409: {
                 headers: {
@@ -48913,6 +49305,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_bulk_move: {
@@ -48936,6 +49330,8 @@ export interface operations {
                     "application/json": components["schemas"]["BulkMoveResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description target slot already booked (typed conflict) */
             409: {
                 headers: {
@@ -48943,14 +49339,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_capacity: {
         parameters: {
             query?: {
-                from?: string | null;
+                from?: string;
                 /** @description Horizon length in days (1..=31). */
-                days?: number | null;
+                days?: number;
             };
             header?: never;
             path?: never;
@@ -48966,13 +49364,16 @@ export interface operations {
                     "application/json": components["schemas"]["CapacityHorizonView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_day: {
         parameters: {
             query?: {
                 /** @description The day to assemble; defaults to today (UTC). */
-                date?: string | null;
+                date?: string;
             };
             header?: never;
             path?: never;
@@ -48988,6 +49389,9 @@ export interface operations {
                     "application/json": components["schemas"]["DispatchDayView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_journey_start_get: {
@@ -48997,9 +49401,9 @@ export interface operations {
                  * @description Whose journey; defaults to the caller (another user requires
                  *     owner/admin).
                  */
-                user_id?: string | null;
+                user_id?: string;
                 /** @description The day; defaults to today (UTC). */
-                date?: string | null;
+                date?: string;
             };
             header?: never;
             path?: never;
@@ -49015,6 +49419,9 @@ export interface operations {
                     "application/json": components["schemas"]["JourneyStartView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_journey_start_set: {
@@ -49038,6 +49445,8 @@ export interface operations {
                     "application/json": components["schemas"]["JourneyStartMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description site not found in scope */
             404: {
                 headers: {
@@ -49052,6 +49461,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid start point */
             422: {
                 headers: {
@@ -49064,7 +49474,7 @@ export interface operations {
     dispatch_match: {
         parameters: {
             query?: {
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -49080,12 +49490,15 @@ export interface operations {
                     "application/json": components["schemas"]["MatchView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_phase_allocations_list: {
         parameters: {
             query?: {
-                project_id?: string | null;
+                project_id?: string;
             };
             header?: never;
             path?: never;
@@ -49101,6 +49514,9 @@ export interface operations {
                     "application/json": components["schemas"]["PhaseAllocationListView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_phase_allocation_upsert: {
@@ -49124,6 +49540,10 @@ export interface operations {
                     "application/json": components["schemas"]["PhaseAllocationView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_phase_allocation_delete: {
@@ -49145,6 +49565,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such allocation */
             404: {
                 headers: {
@@ -49152,14 +49574,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_capacity_forecast: {
         parameters: {
             query?: {
-                from?: string | null;
+                from?: string;
                 /** @description Horizon length in days (1..=31). */
-                days?: number | null;
+                days?: number;
             };
             header?: never;
             path?: never;
@@ -49175,13 +49598,16 @@ export interface operations {
                     "application/json": components["schemas"]["CapacityForecastView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_queue_list: {
         parameters: {
             query?: {
                 /** @description Page size, clamped to [1, 500]. */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -49197,6 +49623,9 @@ export interface operations {
                     "application/json": components["schemas"]["DispatchQueueView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_queue_set: {
@@ -49222,6 +49651,8 @@ export interface operations {
                     "application/json": components["schemas"]["QueueMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible or not open/unassigned */
             404: {
                 headers: {
@@ -49236,6 +49667,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_queue_clear: {
@@ -49257,6 +49690,8 @@ export interface operations {
                     "application/json": components["schemas"]["QueueMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible */
             404: {
                 headers: {
@@ -49264,16 +49699,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_reconciliation: {
         parameters: {
             query?: {
                 /** @description Inclusive window start (default: 14 days before `to`). */
-                from?: string | null;
+                from?: string;
                 /** @description Exclusive window end (default: now). Capped at 366 days. */
-                to?: string | null;
-                user_id?: string | null;
+                to?: string;
+                user_id?: string;
             };
             header?: never;
             path?: never;
@@ -49289,13 +49725,16 @@ export interface operations {
                     "application/json": components["schemas"]["ReconciliationView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_routing_day: {
         parameters: {
             query?: {
                 /** @description The day to assemble; defaults to today (UTC), matching the board. */
-                date?: string | null;
+                date?: string;
             };
             header?: never;
             path?: never;
@@ -49311,6 +49750,9 @@ export interface operations {
                     "application/json": components["schemas"]["RoutingDayView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_skills_catalog: {
@@ -49330,6 +49772,7 @@ export interface operations {
                     "application/json": components["schemas"]["SkillsCatalogView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     dispatch_ticket_skills_replace: {
@@ -49355,6 +49798,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketSkillsMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -49369,6 +49814,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed (labels, duplicates, count) */
             422: {
                 headers: {
@@ -49381,11 +49827,11 @@ export interface operations {
     dispatch_travel_draft_list: {
         parameters: {
             query?: {
-                user_id?: string | null;
+                user_id?: string;
                 /** @description `draft` | `submitted`. */
-                status?: string | null;
+                status?: string;
                 /** @description Page size, clamped to [1, 200]. */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -49401,6 +49847,9 @@ export interface operations {
                     "application/json": components["schemas"]["TravelDraftView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_travel_draft_create: {
@@ -49424,6 +49873,8 @@ export interface operations {
                     "application/json": components["schemas"]["TravelDraftMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -49438,6 +49889,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -49466,6 +49918,8 @@ export interface operations {
                     "application/json": components["schemas"]["TravelDraftMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible, or already submitted */
             404: {
                 headers: {
@@ -49473,6 +49927,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_travel_draft_patch: {
@@ -49498,6 +49953,8 @@ export interface operations {
                     "application/json": components["schemas"]["TravelDraftMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible, or already submitted */
             404: {
                 headers: {
@@ -49512,6 +49969,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -49544,6 +50002,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExpenseMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description draft not found in scope */
             404: {
                 headers: {
@@ -49558,6 +50018,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid amount */
             422: {
                 headers: {
@@ -49590,6 +50051,8 @@ export interface operations {
                     "application/json": components["schemas"]["TimeEntryMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description draft not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -49604,6 +50067,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_user_skills_replace: {
@@ -49629,6 +50094,8 @@ export interface operations {
                     "application/json": components["schemas"]["UserSkillsMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description user not visible in scope */
             404: {
                 headers: {
@@ -49643,6 +50110,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed (labels, expiry, duplicates) */
             422: {
                 headers: {
@@ -49661,7 +50129,7 @@ export interface operations {
                  *     non-admin asking for someone else is refused rather than silently
                  *     served their own.
                  */
-                user_id?: string | null;
+                user_id?: string;
             };
             header?: never;
             path?: never;
@@ -49677,6 +50145,9 @@ export interface operations {
                     "application/json": components["schemas"]["WorkNextQueueView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_work_next_add: {
@@ -49700,6 +50171,10 @@ export interface operations {
                     "application/json": components["schemas"]["WorkNextEntryView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_work_next_remove: {
@@ -49722,6 +50197,9 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     dispatch_work_next_reorder: {
@@ -49745,19 +50223,23 @@ export interface operations {
                     "application/json": components["schemas"]["WorkNextEntryView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_list: {
         parameters: {
             query?: {
                 /** @description Title substring narrowing; ranked full-text search rides /api/search. */
-                q?: string | null;
+                q?: string;
                 /**
                  * @description Scope narrow: a client uuid, or the literal `global` for org-wide
                  *     documents (docs-platform v1). Absent = all scopes.
                  */
-                client_id?: string | null;
-                layout_id?: string | null;
+                client_id?: string;
+                layout_id?: string;
                 /**
                  * @description Archived documents are hidden by default; the archive view asks for
                  *     them. Every other surface leaves this false.
@@ -49778,6 +50260,9 @@ export interface operations {
                     "application/json": components["schemas"]["Document"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_create: {
@@ -49801,6 +50286,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused */
             409: {
                 headers: {
@@ -49808,6 +50295,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description title/body rejected by document rules */
             422: {
                 headers: {
@@ -49834,6 +50322,7 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentLayout"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     documents_create_layout: {
@@ -49857,6 +50346,8 @@ export interface operations {
                     "application/json": components["schemas"]["LayoutMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused or slug taken */
             409: {
                 headers: {
@@ -49864,6 +50355,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid field schema */
             422: {
                 headers: {
@@ -49891,6 +50383,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description layout not visible in scope */
             404: {
                 headers: {
@@ -49905,6 +50399,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_update_layout: {
@@ -49930,6 +50425,8 @@ export interface operations {
                     "application/json": components["schemas"]["LayoutMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description layout not visible in scope */
             404: {
                 headers: {
@@ -49937,6 +50434,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_delete_link: {
@@ -49957,6 +50456,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description link not visible in scope */
             404: {
                 headers: {
@@ -49964,6 +50465,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_get: {
@@ -49985,6 +50487,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document not visible in scope */
             404: {
                 headers: {
@@ -49992,6 +50496,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_update: {
@@ -50017,6 +50522,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document not visible in scope */
             404: {
                 headers: {
@@ -50031,6 +50538,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description title/body rejected by document rules */
             422: {
                 headers: {
@@ -50063,6 +50571,8 @@ export interface operations {
                     "application/json": components["schemas"]["Document"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -50070,6 +50580,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     document_attachments_list: {
@@ -50091,6 +50603,9 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentAttachmentList"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     document_attachments_upload: {
@@ -50116,6 +50631,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentAttachmentView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document not visible in scope */
             404: {
                 headers: {
@@ -50152,6 +50669,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentAttachmentDeleted"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description attachment not visible in scope */
             404: {
                 headers: {
@@ -50159,6 +50678,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     document_attachments_download: {
@@ -50185,6 +50705,8 @@ export interface operations {
                     "application/octet-stream": number[];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the object is held by the scan gate: neither a URL nor the bytes are issued */
             409: {
                 headers: {
@@ -50192,6 +50714,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_list_links: {
@@ -50213,6 +50736,9 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_add_link: {
@@ -50238,6 +50764,8 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document or link target not visible in scope */
             404: {
                 headers: {
@@ -50252,6 +50780,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_restore: {
@@ -50277,6 +50807,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document or restore target not visible in scope */
             404: {
                 headers: {
@@ -50291,6 +50823,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description restore rejected by document rules */
             422: {
                 headers: {
@@ -50319,6 +50852,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentVersion"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document not visible in scope */
             404: {
                 headers: {
@@ -50326,6 +50861,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     documents_get_version: {
@@ -50348,6 +50884,8 @@ export interface operations {
                     "application/json": components["schemas"]["DocumentVersion"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document or version not visible in scope */
             404: {
                 headers: {
@@ -50355,6 +50893,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     email_delivery_ledger_get: {
@@ -50381,13 +50920,16 @@ export interface operations {
                     "application/json": components["schemas"]["DeliveryLedgerResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     email_inbound_holds_list: {
         parameters: {
             query?: {
                 /** @description Defaults to 50, capped at 200. */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -50403,12 +50945,15 @@ export interface operations {
                     "application/json": components["schemas"]["HeldMessagesView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     email_inbound_hold_decide: {
@@ -50435,6 +50980,8 @@ export interface operations {
                     "application/json": components["schemas"]["DecideHeldResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -50455,6 +51002,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown decision, no ticket to attach to, or a reason over the cap */
             422: {
                 headers: {
@@ -50481,6 +51029,7 @@ export interface operations {
                     "application/json": components["schemas"]["InboundSettingsResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     email_inbound_settings_put: {
@@ -50504,6 +51053,8 @@ export interface operations {
                     "application/json": components["schemas"]["InboundSettingsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description address already routed */
             409: {
                 headers: {
@@ -50511,6 +51062,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     email_outbound_settings_put: {
@@ -50534,6 +51087,9 @@ export interface operations {
                     "application/json": components["schemas"]["MailSettingsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid value */
             422: {
                 headers: {
@@ -50560,6 +51116,7 @@ export interface operations {
                     "application/json": components["schemas"]["MailSettingsResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     email_test_send: {
@@ -50583,6 +51140,8 @@ export interface operations {
                     "application/json": components["schemas"]["TestSendResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description transport not configured */
             409: {
                 headers: {
@@ -50590,6 +51149,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     email_transport_credentials_put: {
@@ -50613,6 +51174,9 @@ export interface operations {
                     "application/json": components["schemas"]["CredentialsView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown transport or missing secret */
             422: {
                 headers: {
@@ -50642,6 +51206,7 @@ export interface operations {
                     "application/json": components["schemas"]["CredentialsView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             /** @description unknown transport */
             422: {
                 headers: {
@@ -50655,9 +51220,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description contact | client */
-                kind?: string | null;
+                kind?: string;
                 /** @description pending | auto_merged | accepted | rejected | deferred */
-                status?: string | null;
+                status?: string;
             };
             header?: never;
             path?: never;
@@ -50673,6 +51238,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntityCandidateView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     entity_dedupe_batch_candidates: {
@@ -50696,6 +51263,9 @@ export interface operations {
                     "application/json": components["schemas"]["EntityBatchResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown batch action / empty id list */
             422: {
                 headers: {
@@ -50724,6 +51294,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntityMerge"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -50738,6 +51310,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     entity_dedupe_defer_candidate: {
@@ -50759,6 +51332,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntityMergeCandidate"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -50773,6 +51348,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     entity_dedupe_reject_candidate: {
@@ -50794,6 +51370,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntityMergeCandidate"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -50808,6 +51386,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     entity_dedupe_restore_candidate: {
@@ -50829,6 +51408,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntityMergeCandidate"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -50843,6 +51424,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     entity_dedupe_candidate_workbench: {
@@ -50864,6 +51446,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntityWorkbenchView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description candidate not visible in scope */
             404: {
                 headers: {
@@ -50871,6 +51455,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     entity_dedupe_split_merge: {
@@ -50892,6 +51477,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntityMerge"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description merge not visible in scope */
             404: {
                 headers: {
@@ -50906,6 +51493,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     event_type_registry: {
@@ -50925,6 +51513,7 @@ export interface operations {
                     "application/json": components["schemas"]["EventRegistryView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     events_stream: {
@@ -50934,7 +51523,7 @@ export interface operations {
                  * @description Optional per-entity scope: only frames for this ticket (its events
                  *     AND its presence) are delivered. Omit for the org-wide stream.
                  */
-                ticket?: string | null;
+                ticket?: string;
             };
             header?: never;
             path?: never;
@@ -50951,6 +51540,7 @@ export interface operations {
                     "text/event-stream": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid bearer token */
             401: {
                 headers: {
@@ -50958,6 +51548,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
             /** @description per-user connection cap reached; reconnect later */
             429: {
                 headers: {
@@ -50970,18 +51561,18 @@ export interface operations {
     ewaste_list_dispositions: {
         parameters: {
             query?: {
-                client_id?: string | null;
-                pathway?: string | null;
-                from?: string | null;
-                to?: string | null;
-                limit?: number | null;
+                client_id?: string;
+                pathway?: string;
+                from?: string;
+                to?: string;
+                limit?: number;
                 /**
                  * @description Keyset cursor: the three fields of the last row on the previous page.
                  *     Pass all three or none.
                  */
-                cursor_disposed_at?: string | null;
-                cursor_created_at?: string | null;
-                cursor_id?: string | null;
+                cursor_disposed_at?: string;
+                cursor_created_at?: string;
+                cursor_id?: string;
             };
             header?: never;
             path?: never;
@@ -50997,18 +51588,21 @@ export interface operations {
                     "application/json": components["schemas"]["EwasteDisposition"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ewaste_list_intakes: {
         parameters: {
             query?: {
                 /** @description open | closed. */
-                status?: string | null;
-                client_id?: string | null;
-                limit?: number | null;
+                status?: string;
+                client_id?: string;
+                limit?: number;
                 /** @description Keyset cursor: the last row's `received_at` and `id`, together. */
-                cursor_received_at?: string | null;
-                cursor_id?: string | null;
+                cursor_received_at?: string;
+                cursor_id?: string;
             };
             header?: never;
             path?: never;
@@ -51024,6 +51618,9 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeSummary"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ewaste_create_intake: {
@@ -51047,6 +51644,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client, site, ticket or document not visible in scope */
             404: {
                 headers: {
@@ -51061,6 +51660,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description line rejected */
             422: {
                 headers: {
@@ -51089,6 +51689,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description intake not visible in scope */
             404: {
                 headers: {
@@ -51096,6 +51698,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ewaste_close_intake: {
@@ -51121,6 +51724,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description intake not visible in scope */
             404: {
                 headers: {
@@ -51135,6 +51740,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ewaste_record_disposition: {
@@ -51160,6 +51767,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description intake, line or document not visible in scope */
             404: {
                 headers: {
@@ -51174,6 +51783,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown pathway or missing certificate/partner */
             422: {
                 headers: {
@@ -51206,6 +51816,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description intake or its client not visible in scope */
             404: {
                 headers: {
@@ -51220,6 +51832,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown event kind or missing storage class */
             422: {
                 headers: {
@@ -51252,6 +51865,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description intake or its client not visible in scope */
             404: {
                 headers: {
@@ -51266,6 +51881,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ewaste_set_destruction: {
@@ -51292,6 +51909,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description intake, line or document not visible in scope */
             404: {
                 headers: {
@@ -51306,6 +51925,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     external_links_delete: {
@@ -51325,6 +51946,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description link not visible in scope */
             404: {
                 headers: {
@@ -51332,6 +51955,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     fx_rates_list: {
@@ -51354,6 +51978,8 @@ export interface operations {
                     "application/json": components["schemas"]["FxRateEntry"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     fx_rates_record: {
@@ -51377,6 +52003,9 @@ export interface operations {
                     "application/json": components["schemas"]["RateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -51406,12 +52035,15 @@ export interface operations {
                     "application/json": components["schemas"]["FxRateEntry"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     fx_reconciliation: {
@@ -51433,6 +52065,9 @@ export interface operations {
                     "application/json": components["schemas"]["FxReconciliationRow"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_list_batches: {
@@ -51452,6 +52087,7 @@ export interface operations {
                     "application/json": components["schemas"]["BatchViewResponse"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     imports_create_batch: {
@@ -51475,6 +52111,10 @@ export interface operations {
                     "application/json": components["schemas"]["BatchCreatedResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_get_batch: {
@@ -51496,6 +52136,9 @@ export interface operations {
                     "application/json": components["schemas"]["BatchViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_post_chunk: {
@@ -51521,6 +52164,10 @@ export interface operations {
                     "application/json": components["schemas"]["RunReportResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_finish_batch: {
@@ -51542,6 +52189,9 @@ export interface operations {
                     "application/json": components["schemas"]["BatchViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_run_batch: {
@@ -51563,6 +52213,9 @@ export interface operations {
                     "application/json": components["schemas"]["RunBatchResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_stage_chunk: {
@@ -51588,6 +52241,10 @@ export interface operations {
                     "application/json": components["schemas"]["StageChunkResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_dry_run: {
@@ -51611,6 +52268,10 @@ export interface operations {
                     "application/json": components["schemas"]["RunReportResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_list_templates: {
@@ -51633,6 +52294,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateViewResponse"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_create_template: {
@@ -51656,6 +52319,10 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_get_template: {
@@ -51677,6 +52344,9 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_update_template: {
@@ -51702,6 +52372,10 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     imports_delete_template: {
@@ -51723,6 +52397,9 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateViewResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     internal_effects: {
@@ -51746,6 +52423,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     internal_sla_verdict: {
@@ -51769,14 +52449,17 @@ export interface operations {
                     "application/json": components["schemas"]["VerdictResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     inventory_class_movements: {
         parameters: {
             query?: {
                 /** @description `serial` or `asset`; absent = both. */
-                unit_kind?: string | null;
-                limit?: number | null;
+                unit_kind?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -51792,6 +52475,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClassMovementView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     inventory_custody_summary: {
@@ -51811,6 +52497,7 @@ export interface operations {
                     "application/json": components["schemas"]["CustodyClassView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     invoice_candidates_list: {
@@ -51830,6 +52517,7 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceCandidateView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     invoice_candidates_bill: {
@@ -51853,6 +52541,8 @@ export interface operations {
                     "application/json": components["schemas"]["BilledCandidatesResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description contract or candidate not visible in scope */
             404: {
                 headers: {
@@ -51867,6 +52557,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -51879,15 +52570,15 @@ export interface operations {
     invoices_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
-                contract_id?: string | null;
+                client_id?: string;
+                contract_id?: string;
                 /** @description Exact status: `draft|issued|paid|void`. */
-                status?: string | null;
+                status?: string;
                 /**
                  * @description Exact dunning state:
                  *     `none|reminder_sent|overdue|final_notice|collections`.
                  */
-                dunning_state?: string | null;
+                dunning_state?: string;
             };
             header?: never;
             path?: never;
@@ -51903,6 +52594,9 @@ export interface operations {
                     "application/json": components["schemas"]["Invoice"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     invoices_get_one: {
@@ -51924,6 +52618,8 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not found */
             404: {
                 headers: {
@@ -51931,6 +52627,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     invoices_document: {
@@ -51952,6 +52649,8 @@ export interface operations {
                     "text/html": string;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not found */
             404: {
                 headers: {
@@ -51959,6 +52658,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     invoices_dunning_transition: {
@@ -51984,6 +52684,8 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not visible in scope */
             404: {
                 headers: {
@@ -51998,6 +52700,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description backwards or same-state transition */
             422: {
                 headers: {
@@ -52030,6 +52733,8 @@ export interface operations {
                     "application/json": components["schemas"]["SendStatementResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not visible in scope */
             404: {
                 headers: {
@@ -52044,6 +52749,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description no contact emails on the client to deliver to */
             422: {
                 headers: {
@@ -52076,6 +52782,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExportRunView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice or connection not visible in scope */
             404: {
                 headers: {
@@ -52090,6 +52798,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unsupported connector, missing credential, or unlinked client */
             422: {
                 headers: {
@@ -52118,6 +52827,8 @@ export interface operations {
                     "application/json": components["schemas"]["InvoicePayment"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not found */
             404: {
                 headers: {
@@ -52125,6 +52836,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     invoices_payments_create: {
@@ -52150,6 +52862,8 @@ export interface operations {
                     "application/json": components["schemas"]["PaymentMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not visible in scope */
             404: {
                 headers: {
@@ -52164,6 +52878,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -52196,6 +52911,8 @@ export interface operations {
                     "application/json": components["schemas"]["InvoiceMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not visible in scope */
             404: {
                 headers: {
@@ -52210,17 +52927,19 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_list_articles: {
         parameters: {
             query?: {
-                category_id?: string | null;
-                status?: components["schemas"]["KbArticleStatus"] | null;
+                category_id?: string;
+                status?: components["schemas"]["KbArticleStatus"];
                 /** @description Only articles passing the effective client-facing gate. */
                 client_visible?: boolean;
                 /** @description Title substring narrowing; ranked full-text search rides /api/search. */
-                q?: string | null;
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -52236,6 +52955,9 @@ export interface operations {
                     "application/json": components["schemas"]["KbArticle"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_create_article: {
@@ -52259,6 +52981,8 @@ export interface operations {
                     "application/json": components["schemas"]["ArticleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description slug already in use or idempotency key reused */
             409: {
                 headers: {
@@ -52266,6 +52990,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description title/body rejected by KB rules */
             422: {
                 headers: {
@@ -52294,6 +53019,9 @@ export interface operations {
                     "application/json": components["schemas"]["KbEmbed"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_create_embed: {
@@ -52319,6 +53047,8 @@ export interface operations {
                     "application/json": components["schemas"]["EmbedMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description article not visible in scope */
             404: {
                 headers: {
@@ -52333,6 +53063,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description url is not on the allowlist */
             422: {
                 headers: {
@@ -52361,6 +53092,8 @@ export interface operations {
                     "application/json": components["schemas"]["ArticleDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description article not visible in scope */
             404: {
                 headers: {
@@ -52368,6 +53101,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_delete_article: {
@@ -52389,6 +53123,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description article not visible in scope */
             404: {
                 headers: {
@@ -52396,6 +53132,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_update_article: {
@@ -52421,6 +53158,8 @@ export interface operations {
                     "application/json": components["schemas"]["ArticleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description article not visible in scope */
             404: {
                 headers: {
@@ -52435,6 +53174,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description title/body rejected by KB rules */
             422: {
                 headers: {
@@ -52461,6 +53201,7 @@ export interface operations {
                     "application/json": components["schemas"]["KbCategory"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     kb_create_category: {
@@ -52484,6 +53225,8 @@ export interface operations {
                     "application/json": components["schemas"]["CategoryMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description slug already in use or idempotency key reused */
             409: {
                 headers: {
@@ -52491,6 +53234,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_delete_category: {
@@ -52512,6 +53257,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description category not visible in scope */
             404: {
                 headers: {
@@ -52519,6 +53266,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_update_category: {
@@ -52544,6 +53292,8 @@ export interface operations {
                     "application/json": components["schemas"]["CategoryMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description category not visible in scope */
             404: {
                 headers: {
@@ -52558,6 +53308,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_list_embed_providers: {
@@ -52577,6 +53329,7 @@ export interface operations {
                     "application/json": components["schemas"]["KbEmbedProvider"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     kb_create_embed_provider: {
@@ -52600,6 +53353,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description slug already in use or idempotency key reused */
             409: {
                 headers: {
@@ -52607,6 +53362,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description provider shape rejected (hosts/regex/endpoint) */
             422: {
                 headers: {
@@ -52635,6 +53391,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description provider not visible in scope */
             404: {
                 headers: {
@@ -52649,6 +53407,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_update_embed_provider: {
@@ -52674,6 +53433,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description provider not visible in scope (system rows are not patchable through the org filter) */
             404: {
                 headers: {
@@ -52688,6 +53449,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description provider shape rejected */
             422: {
                 headers: {
@@ -52718,6 +53480,9 @@ export interface operations {
                     "application/json": components["schemas"]["EmbedResolution"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description url is not on the allowlist */
             422: {
                 headers: {
@@ -52753,6 +53518,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description embed not visible in scope */
             404: {
                 headers: {
@@ -52760,13 +53527,14 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_list_external_documents: {
         parameters: {
             query?: {
                 /** @description Narrow to one article's attachments. */
-                article_id?: string | null;
+                article_id?: string;
             };
             header?: never;
             path?: never;
@@ -52782,6 +53550,9 @@ export interface operations {
                     "application/json": components["schemas"]["KbExternalDocument"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_create_external_document: {
@@ -52805,6 +53576,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExternalDocumentMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description attached article not visible in scope */
             404: {
                 headers: {
@@ -52819,6 +53592,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description title/url rejected by KB rules */
             422: {
                 headers: {
@@ -52847,6 +53621,8 @@ export interface operations {
                     "application/json": components["schemas"]["KbExternalDocument"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description external document not visible in scope */
             404: {
                 headers: {
@@ -52854,6 +53630,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_delete_external_document: {
@@ -52875,6 +53652,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description external document not visible in scope */
             404: {
                 headers: {
@@ -52882,6 +53661,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     kb_update_external_document: {
@@ -52907,6 +53687,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExternalDocumentMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description external document not visible in scope */
             404: {
                 headers: {
@@ -52921,6 +53703,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description title/url rejected by KB rules */
             422: {
                 headers: {
@@ -52949,6 +53732,8 @@ export interface operations {
                     "application/json": components["schemas"]["LinkCheckResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description external document not visible in scope */
             404: {
                 headers: {
@@ -52956,6 +53741,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_client_hub: {
@@ -52977,6 +53763,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client not in scope */
             404: {
                 headers: {
@@ -52984,6 +53772,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_get_client_settings: {
@@ -53005,6 +53794,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClientSettingsRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_put_client_settings: {
@@ -53030,6 +53822,10 @@ export interface operations {
                     "application/json": components["schemas"]["ClientSettingsRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_put_document_visibility: {
@@ -53055,6 +53851,10 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_list_domains: {
@@ -53076,6 +53876,9 @@ export interface operations {
                     "application/json": components["schemas"]["DomainRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_create_domain: {
@@ -53099,6 +53902,10 @@ export interface operations {
                     "application/json": components["schemas"]["DomainRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_domain: {
@@ -53120,6 +53927,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_update_domain: {
@@ -53145,6 +53955,10 @@ export interface operations {
                     "application/json": components["schemas"]["DomainRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_expirations: {
@@ -53167,6 +53981,9 @@ export interface operations {
                     "application/json": components["schemas"]["ExpiryRow"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_home: {
@@ -53186,6 +54003,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     knowledge_list_links: {
@@ -53208,6 +54026,9 @@ export interface operations {
                     "application/json": components["schemas"]["LinkRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_create_link: {
@@ -53231,6 +54052,10 @@ export interface operations {
                     "application/json": components["schemas"]["LinkRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_link: {
@@ -53252,6 +54077,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_list_networks: {
@@ -53273,6 +54101,9 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_create_network: {
@@ -53296,6 +54127,10 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_get_network: {
@@ -53317,6 +54152,9 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_network: {
@@ -53338,6 +54176,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_update_network: {
@@ -53363,6 +54204,10 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_add_subnet: {
@@ -53388,6 +54233,10 @@ export interface operations {
                     "application/json": components["schemas"]["SubnetRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_portal_documents: {
@@ -53409,6 +54258,15 @@ export interface operations {
                     "application/json": components["schemas"]["PortalDocRow"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            /** @description missing or invalid staff credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_list_procedures: {
@@ -53430,6 +54288,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProcedureRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_create_procedure: {
@@ -53453,6 +54314,10 @@ export interface operations {
                     "application/json": components["schemas"]["ProcedureDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_get_procedure: {
@@ -53474,6 +54339,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProcedureDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_procedure: {
@@ -53495,6 +54363,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_update_procedure: {
@@ -53520,6 +54391,10 @@ export interface operations {
                     "application/json": components["schemas"]["ProcedureDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_list_racks: {
@@ -53541,6 +54416,9 @@ export interface operations {
                     "application/json": components["schemas"]["RackRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_create_rack: {
@@ -53564,6 +54442,10 @@ export interface operations {
                     "application/json": components["schemas"]["RackRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_get_rack: {
@@ -53585,6 +54467,9 @@ export interface operations {
                     "application/json": components["schemas"]["RackDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_rack: {
@@ -53606,6 +54491,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_update_rack: {
@@ -53631,6 +54519,10 @@ export interface operations {
                     "application/json": components["schemas"]["RackRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_add_rack_device: {
@@ -53656,6 +54548,10 @@ export interface operations {
                     "application/json": components["schemas"]["RackDeviceRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_rack_device: {
@@ -53678,6 +54574,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_update_rack_device: {
@@ -53704,6 +54603,10 @@ export interface operations {
                     "application/json": components["schemas"]["RackDeviceRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_reservation: {
@@ -53725,6 +54628,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_search: {
@@ -53749,6 +54655,9 @@ export interface operations {
                     "application/json": components["schemas"]["KnowledgeSearchHit"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_get_totp_state: {
@@ -53770,6 +54679,9 @@ export interface operations {
                     "application/json": components["schemas"]["TotpStateResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_attach_totp: {
@@ -53795,6 +54707,10 @@ export interface operations {
                     "application/json": components["schemas"]["TotpStateResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_totp: {
@@ -53816,6 +54732,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_read_totp_code: {
@@ -53837,6 +54756,8 @@ export interface operations {
                     "application/json": components["schemas"]["TotpCodeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the credential's category is locked to another role */
             403: {
                 headers: {
@@ -53851,6 +54772,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_delete_subnet: {
@@ -53872,6 +54794,9 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_add_reservation: {
@@ -53897,6 +54822,10 @@ export interface operations {
                     "application/json": components["schemas"]["IpReservationRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_list_templates: {
@@ -53918,6 +54847,9 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_create_template: {
@@ -53941,6 +54873,10 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     knowledge_update_template: {
@@ -53966,6 +54902,10 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     label_templates_list: {
@@ -53990,6 +54930,9 @@ export interface operations {
                     "application/json": components["schemas"]["LabelTemplateView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     label_templates_create: {
@@ -54013,12 +54956,15 @@ export interface operations {
                     "application/json": components["schemas"]["LabelTemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -54048,6 +54994,9 @@ export interface operations {
                     "application/json": components["schemas"]["LabelRenderResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -54076,12 +55025,15 @@ export interface operations {
                     "application/json": components["schemas"]["LabelTemplateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     label_templates_update: {
@@ -54108,6 +55060,8 @@ export interface operations {
                     "application/json": components["schemas"]["LabelTemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -54120,6 +55074,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -54148,12 +55103,15 @@ export interface operations {
                     "application/json": components["schemas"]["LabelTemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     labels_render: {
@@ -54177,12 +55135,15 @@ export interface operations {
                     "application/json": components["schemas"]["LabelRenderResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -54208,6 +55169,7 @@ export interface operations {
                     "application/json": components["schemas"]["CapabilityGrantList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     mcp_capability_put: {
@@ -54231,6 +55193,8 @@ export interface operations {
                     "application/json": components["schemas"]["CapabilityGrantView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description owner/admin surface */
             403: {
                 headers: {
@@ -54238,6 +55202,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid capability or dial position */
             422: {
                 headers: {
@@ -54264,6 +55229,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     handlers_me: {
@@ -54283,6 +55251,7 @@ export interface operations {
                     "application/json": components["schemas"]["MeResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     meeting_types_list: {
@@ -54302,6 +55271,7 @@ export interface operations {
                     "application/json": components["schemas"]["MeetingType"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     meeting_types_create: {
@@ -54325,6 +55295,9 @@ export interface operations {
                     "application/json": components["schemas"]["MeetingTypeMutation"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -54353,6 +55326,8 @@ export interface operations {
                     "application/json": components["schemas"]["MeetingTypeDeleted"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description meeting type not visible in scope */
             404: {
                 headers: {
@@ -54367,6 +55342,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     meeting_types_update: {
@@ -54392,6 +55368,8 @@ export interface operations {
                     "application/json": components["schemas"]["MeetingTypeMutation"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -54405,6 +55383,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     migration_pull: {
@@ -54414,9 +55394,9 @@ export interface operations {
                  * @description Opaque keyset cursor from a previous page's `next_cursor` (the last
                  *     row id). Absent = start of the family.
                  */
-                cursor?: string | null;
+                cursor?: string;
                 /** @description Page size, clamped to [1, 200] (default 100). */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -54435,6 +55415,9 @@ export interface operations {
                     "application/json": components["schemas"]["PullPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     migration_create_push_session: {
@@ -54458,6 +55441,10 @@ export interface operations {
                     "application/json": components["schemas"]["PushSessionCreated"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     migration_get_push_session: {
@@ -54479,6 +55466,9 @@ export interface operations {
                     "application/json": components["schemas"]["PushSessionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     migration_push_chunk: {
@@ -54504,6 +55494,10 @@ export interface operations {
                     "application/json": components["schemas"]["PushChunkResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     migration_finish_push_session: {
@@ -54525,6 +55519,9 @@ export interface operations {
                     "application/json": components["schemas"]["PushSessionFinishedResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     money_authoring_upload_source: {
@@ -54548,6 +55545,10 @@ export interface operations {
                     "application/json": components["schemas"]["SourceUploadResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     notification_org_defaults_get: {
@@ -54567,6 +55568,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgDefaultsResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     notification_org_defaults_put: {
@@ -54590,6 +55592,9 @@ export interface operations {
                     "application/json": components["schemas"]["OrgDefaultView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid quiet-hours window or timezone */
             422: {
                 headers: {
@@ -54616,6 +55621,7 @@ export interface operations {
                     "application/json": components["schemas"]["PreferenceView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     notification_prefs_update: {
@@ -54639,6 +55645,9 @@ export interface operations {
                     "application/json": components["schemas"]["PreferenceView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid quiet-hours window or timezone */
             422: {
                 headers: {
@@ -54654,7 +55663,7 @@ export interface operations {
                 unread_only?: boolean;
                 limit?: number;
                 /** @description Opaque keyset cursor from a previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -54670,6 +55679,9 @@ export interface operations {
                     "application/json": components["schemas"]["NotificationPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     notifications_mark_read_bulk: {
@@ -54693,6 +55705,9 @@ export interface operations {
                     "application/json": components["schemas"]["MarkReadResult"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description empty or oversized id list */
             422: {
                 headers: {
@@ -54719,6 +55734,7 @@ export interface operations {
                     "application/json": components["schemas"]["MarkReadResult"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     notifications_unread_count: {
@@ -54738,6 +55754,7 @@ export interface operations {
                     "application/json": components["schemas"]["UnreadCount"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     notifications_mark_read: {
@@ -54757,6 +55774,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description no unread notification with that id belongs to the current user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     on_call_list: {
@@ -54768,13 +55795,13 @@ export interface operations {
                  * @description Whose calendar. Defaults to the caller; another user requires
                  *     owner/admin.
                  */
-                user_id: string | null;
+                user_id: string;
                 /**
                  * @description Local date in the TARGET user's timezone. Day view: the day itself.
                  *     Week view: any date inside the week (Monday-start). Defaults to
                  *     today in that timezone.
                  */
-                date: string | null;
+                date: string;
             };
             cookie?: never;
         };
@@ -54788,6 +55815,9 @@ export interface operations {
                     "application/json": components["schemas"]["OnCallBlock"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     on_call_create: {
@@ -54811,6 +55841,8 @@ export interface operations {
                     "application/json": components["schemas"]["OnCallBlock"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description overlapping rotation */
             409: {
                 headers: {
@@ -54818,6 +55850,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     on_call_delete: {
@@ -54840,12 +55874,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     onboarding_summary: {
@@ -54865,6 +55902,7 @@ export interface operations {
                     "application/json": components["schemas"]["OnboardingSummary"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     onboarding_disable: {
@@ -54888,12 +55926,16 @@ export interface operations {
                     "application/json": components["schemas"]["OnboardingDisableResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     onboarding_org_step_complete: {
@@ -54916,6 +55958,8 @@ export interface operations {
                     "application/json": components["schemas"]["OnboardingStepView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -54929,6 +55973,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     onboarding_org_step_skip: {
@@ -54955,12 +56000,16 @@ export interface operations {
                     "application/json": components["schemas"]["OnboardingStepView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     onboarding_org_reset: {
@@ -54978,6 +56027,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -55005,12 +56055,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     onboarding_user_step_complete: {
@@ -55033,6 +56087,8 @@ export interface operations {
                     "application/json": components["schemas"]["OnboardingStepView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -55046,6 +56102,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     onboarding_user_step_skip: {
@@ -55072,6 +56129,10 @@ export interface operations {
                     "application/json": components["schemas"]["OnboardingStepView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_profile_get: {
@@ -55091,6 +56152,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgProfileResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     org_profile_patch: {
@@ -55114,6 +56176,9 @@ export interface operations {
                     "application/json": components["schemas"]["OrgProfileResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -55126,7 +56191,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by archive state; absent returns all rows. */
-                archived?: boolean | null;
+                archived?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -55144,6 +56209,9 @@ export interface operations {
                     "application/json": components["schemas"]["ExportHistoryList"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_export_create: {
@@ -55163,6 +56231,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExportCreatedResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     org_export_archive: {
@@ -55188,6 +56257,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExportHistoryView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description export not in this org's ledger */
             404: {
                 headers: {
@@ -55195,6 +56266,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_export_link: {
@@ -55216,6 +56289,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExportLinkRefreshed"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description export not in this org's ledger */
             404: {
                 headers: {
@@ -55223,6 +56298,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_export_download: {
@@ -55245,6 +56321,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExportBundle"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_manifest: {
@@ -55264,6 +56342,7 @@ export interface operations {
                     "application/json": components["schemas"]["CustomizationManifest"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     org_pod_visibility_get: {
@@ -55283,6 +56362,7 @@ export interface operations {
                     "application/json": components["schemas"]["PodVisibilityView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     org_pod_visibility_put: {
@@ -55306,12 +56386,15 @@ export interface operations {
                     "application/json": components["schemas"]["PodVisibilityView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid matrix shape */
             422: {
                 headers: {
@@ -55342,6 +56425,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignOffConsent"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid credentials */
             401: {
                 headers: {
@@ -55370,6 +56454,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -55410,15 +56495,22 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description no consent wording is current for this org */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     org_users_list: {
         parameters: {
             query?: {
                 /** @description Page size (default 50, max 200). */
-                limit?: number | null;
+                limit?: number;
                 /** @description Offset paging. */
-                offset?: number | null;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -55434,6 +56526,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrgUserListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires manager role */
             403: {
                 headers: {
@@ -55441,6 +56535,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_users_invite: {
@@ -55464,6 +56559,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrgUserMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description email already in org, or idempotency key reused */
             409: {
                 headers: {
@@ -55471,6 +56568,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_users_accept_invite: {
@@ -55494,6 +56593,7 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPair"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description invite unknown, already used, or expired */
             404: {
                 headers: {
@@ -55501,6 +56601,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -55529,6 +56630,8 @@ export interface operations {
                     "application/json": components["schemas"]["UserCostRateResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description another user's rate needs `financial:read` */
             403: {
                 headers: {
@@ -55543,6 +56646,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     user_cost_rate_patch: {
@@ -55568,6 +56672,8 @@ export interface operations {
                     "application/json": components["schemas"]["UserCostRateResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description user administration requires `manage_users` */
             403: {
                 headers: {
@@ -55582,6 +56688,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description negative or out-of-range rate, or the field is absent */
             422: {
                 headers: {
@@ -55614,6 +56721,8 @@ export interface operations {
                     "application/json": components["schemas"]["EmailVerifiedResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -55626,6 +56735,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_users_set_role: {
@@ -55651,6 +56762,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrgUserMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description last active owner, version conflict, or idempotency key reused */
             409: {
                 headers: {
@@ -55658,6 +56771,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_users_set_status: {
@@ -55683,6 +56798,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrgUserMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description last active owner, version conflict, or idempotency key reused */
             409: {
                 headers: {
@@ -55690,6 +56807,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_custom_domain_get: {
@@ -55712,6 +56831,7 @@ export interface operations {
                     "application/json": components["schemas"]["CustomDomainView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -55733,6 +56853,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_custom_domain_set: {
@@ -55794,6 +56915,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_custom_domain_delete: {
@@ -55815,6 +56938,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -55836,6 +56960,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_custom_domain_verify: {
@@ -55858,6 +56983,7 @@ export interface operations {
                     "application/json": components["schemas"]["VerifyCustomDomainResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -55886,6 +57012,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_entitlement_get: {
@@ -55908,6 +57035,7 @@ export interface operations {
                     "application/json": components["schemas"]["EntitlementView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -55929,6 +57057,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_entitlement_put: {
@@ -55955,6 +57084,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdoptEntitlementView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -55983,6 +57113,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the artifact or its signature did not verify */
             422: {
                 headers: {
@@ -56012,6 +57143,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgQuotaView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -56033,6 +57165,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     service_accounts_list: {
@@ -56054,6 +57187,9 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceAccountList"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     service_accounts_create: {
@@ -56079,6 +57215,10 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceAccountView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     service_accounts_delete: {
@@ -56101,6 +57241,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     service_accounts_update: {
@@ -56127,6 +57270,10 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceAccountView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_suspension_status_get: {
@@ -56149,6 +57296,7 @@ export interface operations {
                     "application/json": components["schemas"]["SuspensionStatusView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -56170,6 +57318,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     org_suspension_status_patch: {
@@ -56196,6 +57345,7 @@ export interface operations {
                     "application/json": components["schemas"]["SuspensionStatusView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -56217,6 +57367,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown reason, or a missing one when suspending */
             422: {
                 headers: {
@@ -56246,6 +57397,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgUsageView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -56267,14 +57419,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
+                client_id?: string;
                 /** @description `true` = org-level entries only. */
-                global?: boolean | null;
+                global?: boolean;
             };
             header?: never;
             path?: never;
@@ -56290,6 +57443,9 @@ export interface operations {
                     "application/json": components["schemas"]["PasswordEntry"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_create: {
@@ -56313,6 +57469,8 @@ export interface operations {
                     "application/json": components["schemas"]["PasswordMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused */
             409: {
                 headers: {
@@ -56320,6 +57478,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description title/secret rejected */
             422: {
                 headers: {
@@ -56348,6 +57507,8 @@ export interface operations {
                     "application/json": components["schemas"]["PasswordEntry"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope */
             404: {
                 headers: {
@@ -56355,6 +57516,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_delete: {
@@ -56375,6 +57537,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope */
             404: {
                 headers: {
@@ -56382,6 +57546,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_update: {
@@ -56407,6 +57572,8 @@ export interface operations {
                     "application/json": components["schemas"]["PasswordMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope */
             404: {
                 headers: {
@@ -56421,6 +57588,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -56449,6 +57617,9 @@ export interface operations {
                     "application/json": components["schemas"]["PasswordHistoryEntry"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_list_links: {
@@ -56470,6 +57641,9 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_add_link: {
@@ -56495,6 +57669,8 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description password or link target not visible in scope */
             404: {
                 headers: {
@@ -56502,6 +57678,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_reveal: {
@@ -56523,6 +57701,8 @@ export interface operations {
                     "application/json": components["schemas"]["PasswordReveal"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description reveal requires passwords:edit */
             403: {
                 headers: {
@@ -56537,6 +57717,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_list_share_links: {
@@ -56558,6 +57739,9 @@ export interface operations {
                     "application/json": components["schemas"]["SecretShareLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     passwords_create_share_link: {
@@ -56583,6 +57767,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretShareLinkIssued"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope */
             404: {
                 headers: {
@@ -56590,6 +57776,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description expiry/label rejected */
             422: {
                 headers: {
@@ -56617,23 +57804,26 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     pipeline_deals_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
-                stage_id?: string | null;
-                quote_id?: string | null;
+                client_id?: string;
+                stage_id?: string;
+                quote_id?: string;
                 /** @description Exact status: `open|won|lost`. */
-                status?: string | null;
-                owner_user_id?: string | null;
+                status?: string;
+                owner_user_id?: string;
             };
             header?: never;
             path?: never;
@@ -56649,6 +57839,9 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineDeal"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     pipeline_deals_create: {
@@ -56672,6 +57865,8 @@ export interface operations {
                     "application/json": components["schemas"]["DealMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client, quote, or stage not visible in scope */
             404: {
                 headers: {
@@ -56686,6 +57881,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -56714,6 +57910,8 @@ export interface operations {
                     "application/json": components["schemas"]["DealDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -56721,6 +57919,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     pipeline_deals_update: {
@@ -56746,6 +57945,8 @@ export interface operations {
                     "application/json": components["schemas"]["DealMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description deal, client, or quote not visible in scope */
             404: {
                 headers: {
@@ -56760,6 +57961,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -56792,6 +57994,8 @@ export interface operations {
                     "application/json": components["schemas"]["DealMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description deal or target stage not visible in scope */
             404: {
                 headers: {
@@ -56806,6 +58010,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -56819,7 +58024,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description `None` = active stages only (default); `true` includes inactive. */
-                include_inactive?: boolean | null;
+                include_inactive?: boolean;
             };
             header?: never;
             path?: never;
@@ -56835,6 +58040,9 @@ export interface operations {
                     "application/json": components["schemas"]["PipelineStage"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     pipeline_stages_create: {
@@ -56858,6 +58066,8 @@ export interface operations {
                     "application/json": components["schemas"]["StageMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description stage name already exists or idempotency key reused */
             409: {
                 headers: {
@@ -56865,6 +58075,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -56897,6 +58108,8 @@ export interface operations {
                     "application/json": components["schemas"]["StageMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description stage not visible in scope */
             404: {
                 headers: {
@@ -56911,6 +58124,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -56937,6 +58151,7 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogEntryView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_catalog_publish: {
@@ -56960,12 +58175,16 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogEntryView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_catalog_get: {
@@ -56987,12 +58206,15 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogEntryView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_catalog_revoke: {
@@ -57018,6 +58240,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogEntryView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57030,6 +58254,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_catalog_append_version: {
@@ -57055,6 +58281,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogEntryView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57067,6 +58295,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_skills_list: {
@@ -57086,6 +58316,7 @@ export interface operations {
                     "application/json": components["schemas"]["SkillVersionView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_distribution_skill_enabled: {
@@ -57109,12 +58340,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_publishers_list: {
@@ -57134,6 +58369,7 @@ export interface operations {
                     "application/json": components["schemas"]["PublisherVerificationView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_distribution_publishers_verify: {
@@ -57157,12 +58393,16 @@ export interface operations {
                     "application/json": components["schemas"]["PublisherVerificationView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_publishers_revoke: {
@@ -57184,12 +58424,15 @@ export interface operations {
                     "application/json": components["schemas"]["PublisherVerificationView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_ratings_list: {
@@ -57212,6 +58455,8 @@ export interface operations {
                     "application/json": components["schemas"]["RatingListView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_ratings_put: {
@@ -57241,12 +58486,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_staged_list: {
@@ -57266,6 +58514,7 @@ export interface operations {
                     "application/json": components["schemas"]["StagedItemView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_distribution_stage_github: {
@@ -57289,12 +58538,15 @@ export interface operations {
                     "application/json": components["schemas"]["StagedItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -57324,12 +58576,15 @@ export interface operations {
                     "application/json": components["schemas"]["StagedItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -57359,12 +58614,15 @@ export interface operations {
                     "application/json": components["schemas"]["StagedItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -57400,6 +58658,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -57437,6 +58696,8 @@ export interface operations {
                     "application/json": components["schemas"]["StagedItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57449,6 +58710,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_staged_consent: {
@@ -57470,12 +58733,15 @@ export interface operations {
                     "application/json": components["schemas"]["ConsentView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_staged_refuse: {
@@ -57501,6 +58767,8 @@ export interface operations {
                     "application/json": components["schemas"]["StagedItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57513,6 +58781,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     theme_packs_list: {
@@ -57532,6 +58802,7 @@ export interface operations {
                     "application/json": components["schemas"]["ThemePackList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     theme_packs_delete: {
@@ -57552,6 +58823,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57564,6 +58837,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_identity_bundles_list: {
@@ -57583,6 +58857,7 @@ export interface operations {
                     "application/json": components["schemas"]["IdentityBundleInstall"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_identity_bundle_credential: {
@@ -57604,6 +58879,8 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyCreatedResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57616,6 +58893,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_identity_bundle_disable: {
@@ -57637,6 +58915,8 @@ export interface operations {
                     "application/json": components["schemas"]["IdentityBundleInstall"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57649,6 +58929,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_identity_bundle_enable: {
@@ -57670,6 +58951,8 @@ export interface operations {
                     "application/json": components["schemas"]["IdentityBundleInstall"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57682,6 +58965,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_identity_bundle_revoke: {
@@ -57707,6 +58991,8 @@ export interface operations {
                     "application/json": components["schemas"]["IdentityBundleInstall"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57719,6 +59005,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -57744,6 +59031,7 @@ export interface operations {
                     "application/json": components["schemas"]["InstallView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_install_create: {
@@ -57767,6 +59055,8 @@ export interface operations {
                     "application/json": components["schemas"]["InstallView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57779,6 +59069,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_delete: {
@@ -57798,12 +59090,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_update: {
@@ -57829,6 +59124,8 @@ export interface operations {
                     "application/json": components["schemas"]["InstallView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57841,6 +59138,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_update_consent: {
@@ -57862,6 +59161,8 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateProposalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57874,6 +59175,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_update_discard: {
@@ -57893,12 +59195,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_distribution_provenance_list: {
@@ -57920,12 +59225,15 @@ export interface operations {
                     "application/json": components["schemas"]["ProvenanceView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_revoke: {
@@ -57951,6 +59259,8 @@ export interface operations {
                     "application/json": components["schemas"]["InstallView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57963,6 +59273,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_rollback: {
@@ -57984,6 +59296,8 @@ export interface operations {
                     "application/json": components["schemas"]["InstallView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -57996,6 +59310,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_settings_get: {
@@ -58017,12 +59332,15 @@ export interface operations {
                     "application/json": components["schemas"]["InstallSettingsView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_settings_put: {
@@ -58048,6 +59366,8 @@ export interface operations {
                     "application/json": components["schemas"]["InstallSettingsView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -58060,6 +59380,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -58087,12 +59408,15 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateProposalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_install_update_propose: {
@@ -58118,6 +59442,8 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateProposalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -58130,6 +59456,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     plugin_surface_automation_actions: {
@@ -58149,6 +59477,7 @@ export interface operations {
                     "application/json": components["schemas"]["SurfaceEntryList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_surface_field_validators: {
@@ -58168,6 +59497,7 @@ export interface operations {
                     "application/json": components["schemas"]["SurfaceEntryList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_surface_report_renders: {
@@ -58187,6 +59517,7 @@ export interface operations {
                     "application/json": components["schemas"]["SurfaceEntryList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     plugin_surface_widgets: {
@@ -58206,6 +59537,7 @@ export interface operations {
                     "application/json": components["schemas"]["SurfaceEntryList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     pm_schedules_list: {
@@ -58225,6 +59557,7 @@ export interface operations {
                     "application/json": components["schemas"]["PmSchedule"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     pm_schedules_create: {
@@ -58248,6 +59581,8 @@ export interface operations {
                     "application/json": components["schemas"]["ScheduleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description board not found */
             404: {
                 headers: {
@@ -58262,6 +59597,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid cadence shape */
             422: {
                 headers: {
@@ -58290,6 +59626,8 @@ export interface operations {
                     "application/json": components["schemas"]["PmSchedule"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description schedule not found */
             404: {
                 headers: {
@@ -58297,6 +59635,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     pm_schedules_delete: {
@@ -58318,6 +59657,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description schedule not found */
             404: {
                 headers: {
@@ -58325,6 +59666,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     pm_schedules_update: {
@@ -58350,6 +59692,8 @@ export interface operations {
                     "application/json": components["schemas"]["ScheduleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description schedule not found */
             404: {
                 headers: {
@@ -58364,6 +59708,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid cadence shape */
             422: {
                 headers: {
@@ -58392,6 +59737,8 @@ export interface operations {
                     "application/json": components["schemas"]["PmRun"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description schedule not found */
             404: {
                 headers: {
@@ -58399,6 +59746,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_users_delete: {
@@ -58418,12 +59766,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_users_patch: {
@@ -58449,12 +59800,16 @@ export interface operations {
                     "application/json": components["schemas"]["PortalUser"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_list_appointment_requests: {
@@ -58474,6 +59829,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppointmentRequest"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     portal_create_appointment_request: {
@@ -58497,6 +59853,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalAppointmentRequestMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requested staff member not found */
             404: {
                 headers: {
@@ -58511,6 +59869,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure (span, lead time, or slot outside published availability) */
             422: {
                 headers: {
@@ -58543,6 +59902,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalAppointmentRequestMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description request not owned by this portal identity */
             404: {
                 headers: {
@@ -58557,6 +59918,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_csat_view: {
@@ -58578,12 +59941,15 @@ export interface operations {
                     "application/json": components["schemas"]["PortalCsatView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_csat_submit: {
@@ -58609,12 +59975,16 @@ export interface operations {
                     "application/json": components["schemas"]["PortalCsatView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_list_invoices: {
@@ -58634,6 +60004,7 @@ export interface operations {
                     "application/json": components["schemas"]["PortalInvoice"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     portal_get_invoice: {
@@ -58655,12 +60026,15 @@ export interface operations {
                     "application/json": components["schemas"]["PortalInvoiceDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_invoice_document: {
@@ -58682,12 +60056,15 @@ export interface operations {
                     "text/html": string;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_pay_invoice: {
@@ -58713,6 +60090,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalPayResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description invoice not visible to this client */
             404: {
                 headers: {
@@ -58727,6 +60106,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -58739,7 +60119,7 @@ export interface operations {
     portal_list_kb_articles: {
         parameters: {
             query?: {
-                category_id?: string | null;
+                category_id?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -58757,6 +60137,9 @@ export interface operations {
                     "application/json": components["schemas"]["KbArticle"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_get_kb_article: {
@@ -58778,12 +60161,15 @@ export interface operations {
                     "application/json": components["schemas"]["KbArticle"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_kb_categories: {
@@ -58803,6 +60189,7 @@ export interface operations {
                     "application/json": components["schemas"]["KbCategory"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     portal_kb_search: {
@@ -58830,6 +60217,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalKbSearchHit"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description empty query */
             422: {
                 headers: {
@@ -58856,6 +60245,13 @@ export interface operations {
                     "application/json": components["schemas"]["PortalDocRow"][];
                 };
             };
+            /** @description missing or expired session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     portal_login: {
@@ -58879,6 +60275,7 @@ export interface operations {
                     "application/json": components["schemas"]["PortalLoginResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description bad credentials */
             401: {
                 headers: {
@@ -58886,6 +60283,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_magic_link_confirm: {
@@ -58909,6 +60308,7 @@ export interface operations {
                     "application/json": components["schemas"]["PortalLoginResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description the link is unknown, used, expired, or the account is disabled */
             401: {
                 headers: {
@@ -58916,6 +60316,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             /** @description too many attempts */
             429: {
                 headers: {
@@ -58945,6 +60347,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -58978,6 +60382,7 @@ export interface operations {
                     "application/json": components["schemas"]["PortalProfile"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     portal_projects_list: {
@@ -58997,6 +60402,7 @@ export interface operations {
                     "application/json": components["schemas"]["PortalProjectList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     portal_projects_get: {
@@ -59018,6 +60424,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalProjectView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not the caller's project */
             404: {
                 headers: {
@@ -59025,6 +60433,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_project_change_order_acknowledge: {
@@ -59047,6 +60456,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not the caller's project */
             404: {
                 headers: {
@@ -59054,6 +60465,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_list_quotes: {
@@ -59073,6 +60485,7 @@ export interface operations {
                     "application/json": components["schemas"]["PortalQuote"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     portal_get_quote: {
@@ -59094,6 +60507,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalQuoteDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible to this client */
             404: {
                 headers: {
@@ -59101,6 +60516,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_approve_quote: {
@@ -59126,6 +60542,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalQuoteDecisionResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible to this client */
             404: {
                 headers: {
@@ -59140,6 +60558,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_decline_quote: {
@@ -59165,6 +60585,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalQuoteDecisionResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible to this client */
             404: {
                 headers: {
@@ -59179,6 +60601,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_refresh: {
@@ -59202,6 +60626,9 @@ export interface operations {
                     "application/json": components["schemas"]["PortalLoginResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_schedule_slots: {
@@ -59212,7 +60639,7 @@ export interface operations {
                 /** @description Range end (inclusive), ISO date. */
                 to: string;
                 /** @description Optional: narrow to one staff member. */
-                user_id?: string | null;
+                user_id?: string;
             };
             header?: never;
             path?: never;
@@ -59228,6 +60655,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortalStaffSlots"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description range exceeds 31 days */
             422: {
                 headers: {
@@ -59240,8 +60669,8 @@ export interface operations {
     portal_list_tickets: {
         parameters: {
             query?: {
-                board_id?: string | null;
-                category?: components["schemas"]["TicketStatusCategory"] | null;
+                board_id?: string;
+                category?: components["schemas"]["TicketStatusCategory"];
                 limit?: number;
                 offset?: number;
             };
@@ -59259,6 +60688,9 @@ export interface operations {
                     "application/json": components["schemas"]["PortalTicketView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_get_ticket: {
@@ -59280,12 +60712,15 @@ export interface operations {
                     "application/json": components["schemas"]["PortalTicketDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_list_attachments: {
@@ -59307,12 +60742,15 @@ export interface operations {
                     "application/json": components["schemas"]["PortalAttachmentView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_download_attachment: {
@@ -59335,6 +60773,8 @@ export interface operations {
                     "application/octet-stream": number[];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -59348,6 +60788,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     portal_reply: {
@@ -59373,12 +60814,16 @@ export interface operations {
                     "application/json": components["schemas"]["TicketComment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     presence_heartbeat: {
@@ -59402,6 +60847,7 @@ export interface operations {
                     "application/json": components["schemas"]["PresenceRoster"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid bearer token */
             401: {
                 headers: {
@@ -59409,6 +60855,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description malformed entity/entity_id */
             422: {
                 headers: {
@@ -59437,6 +60884,8 @@ export interface operations {
                     "application/json": components["schemas"]["PodPrefsView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_pod_prefs_put: {
@@ -59460,6 +60909,10 @@ export interface operations {
                     "application/json": components["schemas"]["PodPrefsView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_pod_settings: {
@@ -59481,6 +60934,8 @@ export interface operations {
                     "application/json": components["schemas"]["PodSettingsView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_pod_settings_put: {
@@ -59504,6 +60959,9 @@ export interface operations {
                     "application/json": components["schemas"]["PodSettingsView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown pod */
             422: {
                 headers: {
@@ -59530,6 +60988,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectTemplate"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     project_templates_create: {
@@ -59553,6 +61012,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template name already in use */
             409: {
                 headers: {
@@ -59560,6 +61021,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid template spec */
             422: {
                 headers: {
@@ -59586,6 +61048,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -59593,6 +61057,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_templates_patch: {
@@ -59618,6 +61083,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -59625,6 +61092,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid template spec */
             422: {
                 headers: {
@@ -59657,6 +61125,8 @@ export interface operations {
                     "application/json": components["schemas"]["GalleryTemplateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -59664,6 +61134,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_template_create: {
@@ -59689,6 +61161,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectInstantiateResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description billing_mismatch: the template bills but the client has no contract */
             422: {
                 headers: {
@@ -59721,6 +61196,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectTemplate"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -59735,6 +61212,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -59763,6 +61241,8 @@ export interface operations {
                     "application/json": components["schemas"]["GalleryTemplateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -59770,6 +61250,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_templates_instantiate: {
@@ -59795,6 +61276,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectInstantiateResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -59809,6 +61292,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid template spec or request */
             422: {
                 headers: {
@@ -59837,6 +61321,9 @@ export interface operations {
                     "application/json": components["schemas"]["LessonView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_template_lesson_create: {
@@ -59862,6 +61349,9 @@ export interface operations {
                     "application/json": components["schemas"]["LessonView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -59895,6 +61385,8 @@ export interface operations {
                     "application/json": components["schemas"]["LessonView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the lesson is already decided */
             409: {
                 headers: {
@@ -59902,6 +61394,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_template_meta: {
@@ -59927,6 +61421,9 @@ export interface operations {
                     "application/json": components["schemas"]["GalleryTemplateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the effort range is inverted */
             422: {
                 headers: {
@@ -59955,6 +61452,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplatePreviewView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -59990,6 +61489,9 @@ export interface operations {
                     "application/json": components["schemas"]["ValidationReport"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_template_versions: {
@@ -60011,6 +61513,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateVersionsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60018,6 +61522,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_append_template_version: {
@@ -60043,6 +61548,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateVersionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60050,6 +61557,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -60079,6 +61587,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateVersionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template or version not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60099,7 +61609,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Scope to one project's views; omit for the org's ENTIRE view set. */
-                project_id?: string | null;
+                project_id?: string;
             };
             header?: never;
             path?: never;
@@ -60115,6 +61625,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_views_create: {
@@ -60138,6 +61651,8 @@ export interface operations {
                     "application/json": components["schemas"]["ViewMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60152,6 +61667,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -60178,6 +61694,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description view not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60185,6 +61703,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_views_patch: {
@@ -60210,6 +61729,8 @@ export interface operations {
                     "application/json": components["schemas"]["ViewMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description view not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60217,6 +61738,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -60229,8 +61751,8 @@ export interface operations {
     projects_list: {
         parameters: {
             query?: {
-                status?: components["schemas"]["ProjectStatus"] | null;
-                client_id?: string | null;
+                status?: components["schemas"]["ProjectStatus"];
+                client_id?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -60248,6 +61770,9 @@ export interface operations {
                     "application/json": components["schemas"]["Project"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_create: {
@@ -60271,6 +61796,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description version conflict or idempotency key reused */
             409: {
                 headers: {
@@ -60278,6 +61805,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -60304,6 +61832,7 @@ export interface operations {
                     "application/json": components["schemas"]["MyTaskView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     project_portfolio_quarter: {
@@ -60329,6 +61858,9 @@ export interface operations {
                     "application/json": components["schemas"]["PortfolioView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_portfolio_share: {
@@ -60354,6 +61886,9 @@ export interface operations {
                     "application/json": components["schemas"]["ShareView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_portfolio_shared: {
@@ -60375,6 +61910,8 @@ export interface operations {
                     "application/json": components["schemas"]["PortfolioView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the link is unknown or expired */
             404: {
                 headers: {
@@ -60382,6 +61919,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_template_gallery: {
@@ -60404,6 +61942,9 @@ export interface operations {
                     "application/json": components["schemas"]["GalleryTemplateView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_get_one: {
@@ -60425,6 +61966,8 @@ export interface operations {
                     "application/json": components["schemas"]["Project"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not found */
             404: {
                 headers: {
@@ -60432,6 +61975,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_patch: {
@@ -60457,6 +62001,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60471,6 +62017,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -60499,6 +62046,8 @@ export interface operations {
                     "application/json": components["schemas"]["BaselineResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60506,6 +62055,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_capture_baseline: {
@@ -60531,6 +62081,8 @@ export interface operations {
                     "application/json": components["schemas"]["BaselineResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60538,6 +62090,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_billing_releases: {
@@ -60559,6 +62113,9 @@ export interface operations {
                     "application/json": components["schemas"]["BillingReleaseView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_billing_release_cancel: {
@@ -60581,6 +62138,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectBillingRelease"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description release not visible/already settled (rls_sparse) */
             404: {
                 headers: {
@@ -60588,6 +62147,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_get_calendar: {
@@ -60609,6 +62169,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectCalendarView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60616,6 +62178,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_set_calendar: {
@@ -60641,6 +62204,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectCalendarView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60648,6 +62213,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -60676,6 +62242,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no override to clear */
             404: {
                 headers: {
@@ -60683,6 +62251,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_change_orders_list: {
@@ -60704,6 +62273,9 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_change_orders_create: {
@@ -60729,6 +62301,9 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -60758,6 +62333,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -60765,6 +62342,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_change_order_patch: {
@@ -60791,6 +62369,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the order is no longer a draft */
             409: {
                 headers: {
@@ -60798,6 +62378,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_change_order_apply: {
@@ -60820,6 +62402,8 @@ export interface operations {
                     "application/json": components["schemas"]["ApplyResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not approved, or still waiting for the client */
             409: {
                 headers: {
@@ -60827,6 +62411,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_change_order_approve: {
@@ -60853,6 +62438,10 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_change_order_bill: {
@@ -60875,6 +62464,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the change order carries no amount */
             422: {
                 headers: {
@@ -60908,6 +62499,9 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description a rejection needs a reason */
             422: {
                 headers: {
@@ -60937,6 +62531,9 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeOrderView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_client_updates_list: {
@@ -60958,6 +62555,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClientUpdateView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_client_updates_draft: {
@@ -60983,6 +62583,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClientUpdateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the period ends before it starts */
             422: {
                 headers: {
@@ -61016,6 +62619,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClientUpdateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the body is empty */
             422: {
                 headers: {
@@ -61045,6 +62651,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClientUpdateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_client_updates_send: {
@@ -61067,6 +62676,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientUpdateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the update was not approved */
             409: {
                 headers: {
@@ -61074,6 +62685,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     project_client_updates_withhold: {
@@ -61100,6 +62712,9 @@ export interface operations {
                     "application/json": components["schemas"]["ClientUpdateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description a reason is required */
             422: {
                 headers: {
@@ -61128,6 +62743,8 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectCostRollupView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope */
             404: {
                 headers: {
@@ -61135,6 +62752,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_gantt: {
@@ -61156,6 +62774,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectGanttView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_reorder: {
@@ -61181,6 +62802,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReorderResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the project, a phase or a task is not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61188,6 +62811,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61216,6 +62840,8 @@ export interface operations {
                     "application/json": components["schemas"]["PhaseBurnView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61223,6 +62849,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_list_phases: {
@@ -61244,6 +62871,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectPhase"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_create_phase: {
@@ -61269,6 +62899,8 @@ export interface operations {
                     "application/json": components["schemas"]["PhaseMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61283,6 +62915,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61316,6 +62949,8 @@ export interface operations {
                     "application/json": components["schemas"]["PhaseMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description phase not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61330,6 +62965,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61363,6 +62999,8 @@ export interface operations {
                     "application/json": components["schemas"]["PhaseMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description phase not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61377,6 +63015,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_risk: {
@@ -61398,6 +63038,8 @@ export interface operations {
                     "application/json": components["schemas"]["RiskResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61405,6 +63047,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_schedule_apply: {
@@ -61430,6 +63073,8 @@ export interface operations {
                     "application/json": components["schemas"]["ScheduleApplyResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description a task or the project is not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61437,6 +63082,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61469,6 +63115,8 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulePlanResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61476,6 +63124,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61508,6 +63157,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description a task or the project is not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61515,6 +63166,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61547,6 +63199,8 @@ export interface operations {
                     "application/json": components["schemas"]["ScheduleApplyResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61554,6 +63208,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61566,10 +63221,10 @@ export interface operations {
     projects_list_tasks: {
         parameters: {
             query?: {
-                phase_id?: string | null;
-                status?: components["schemas"]["TaskStatus"] | null;
-                assignee_id?: string | null;
-                milestone?: boolean | null;
+                phase_id?: string;
+                status?: components["schemas"]["TaskStatus"];
+                assignee_id?: string;
+                milestone?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -61589,6 +63244,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProjectTask"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_create_task: {
@@ -61614,6 +63272,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaskMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61628,6 +63288,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61661,6 +63322,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaskMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description task not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61675,6 +63338,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61708,6 +63372,9 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown blocker kind */
             422: {
                 headers: {
@@ -61737,6 +63404,9 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_complete_task: {
@@ -61763,6 +63433,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaskMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description task not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61777,6 +63449,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_get_dependencies: {
@@ -61799,6 +63473,8 @@ export interface operations {
                     "application/json": components["schemas"]["DependencyListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not found */
             404: {
                 headers: {
@@ -61806,6 +63482,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_set_dependencies: {
@@ -61832,6 +63509,8 @@ export interface operations {
                     "application/json": components["schemas"]["DependencyListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description task not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61839,6 +63518,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description dependency set rejected (self-dep, cross-project, or cycle) */
             422: {
                 headers: {
@@ -61872,6 +63552,9 @@ export interface operations {
                     "application/json": components["schemas"]["PromoteResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description no board exists for the ticket */
             422: {
                 headers: {
@@ -61900,6 +63583,8 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarZonesResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61907,6 +63592,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     projects_create_calendar_zone: {
@@ -61932,6 +63618,8 @@ export interface operations {
                     "application/json": components["schemas"]["CalendarZoneView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description project not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -61939,6 +63627,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -61968,6 +63657,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no such zone in scope */
             404: {
                 headers: {
@@ -61975,41 +63666,42 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     provenance_list: {
         parameters: {
             query?: {
                 /** @description Keyset cursor from a previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
                 /**
                  * @description Actor-kind filter (the write-trail vocabulary: human, agent,
                  *     import, ...).
                  */
-                actor_kind?: string | null;
+                actor_kind?: string;
                 /**
                  * @description The "who" filter: a user uuid. Ignored (forced to the caller) for
                  *     callers without the audit permission.
                  */
-                actor?: string | null;
+                actor?: string;
                 /** @description Entity family, e.g. "ticket". Required by `entity_id` and `field`. */
-                entity?: string | null;
+                entity?: string;
                 /** @description Record id; requires `entity`. */
-                entity_id?: string | null;
+                entity_id?: string;
                 /** @description Single-field provenance; requires `entity`. */
-                field?: string | null;
+                field?: string;
                 /** @description Agent session filter (rows carry it when present). */
-                session_id?: string | null;
+                session_id?: string;
                 /** @description Agent skill filter (rows carry it when present). */
-                skill?: string | null;
+                skill?: string;
                 /** @description Rule-set hash filter (rows carry it when present). */
-                ruleset_hash?: string | null;
+                ruleset_hash?: string;
                 /** @description Restrict to undo reverts (`true`) or exclude them (`false`). */
-                undo?: boolean | null;
+                undo?: boolean;
                 /** @description Inclusive lower bound on occurred_at. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive upper bound on occurred_at. */
-                to?: string | null;
+                to?: string;
                 limit?: number;
             };
             header?: never;
@@ -62026,6 +63718,9 @@ export interface operations {
                     "application/json": components["schemas"]["ProvenancePage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     public_scheduling_link_view: {
@@ -62047,6 +63742,7 @@ export interface operations {
                     "application/json": components["schemas"]["PublicLinkView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description unknown token */
             404: {
                 headers: {
@@ -62061,6 +63757,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -62092,6 +63789,7 @@ export interface operations {
                     "application/json": components["schemas"]["BookResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description unknown token */
             404: {
                 headers: {
@@ -62106,6 +63804,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description slot outside the link's availability or booking window */
             422: {
                 headers: {
@@ -62124,10 +63823,10 @@ export interface operations {
     purchase_orders_list: {
         parameters: {
             query?: {
-                status?: string | null;
-                vendor_id?: string | null;
-                project_id?: string | null;
-                q?: string | null;
+                status?: string;
+                vendor_id?: string;
+                project_id?: string;
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -62143,6 +63842,9 @@ export interface operations {
                     "application/json": components["schemas"]["PurchaseOrderSummary"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_create: {
@@ -62166,6 +63868,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description vendor or project not visible in scope */
             404: {
                 headers: {
@@ -62180,6 +63884,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_get: {
@@ -62201,6 +63907,8 @@ export interface operations {
                     "application/json": components["schemas"]["PurchaseOrderDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order not visible in scope */
             404: {
                 headers: {
@@ -62208,6 +63916,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_update: {
@@ -62233,6 +63942,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order not visible in scope */
             404: {
                 headers: {
@@ -62247,6 +63958,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_get_bill: {
@@ -62268,6 +63981,8 @@ export interface operations {
                     "application/json": components["schemas"]["PurchaseBill"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no bill recorded for this order */
             404: {
                 headers: {
@@ -62275,6 +63990,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_record_bill: {
@@ -62300,6 +64016,8 @@ export interface operations {
                     "application/json": components["schemas"]["BillMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order not billable yet, or the bill is already posted */
             409: {
                 headers: {
@@ -62307,6 +64025,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_post_bill: {
@@ -62332,6 +64052,8 @@ export interface operations {
                     "application/json": components["schemas"]["BillMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no bill recorded */
             404: {
                 headers: {
@@ -62346,6 +64068,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_cancel: {
@@ -62371,6 +64095,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order already received goods or is terminal */
             409: {
                 headers: {
@@ -62378,6 +64104,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_close: {
@@ -62403,6 +64131,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order is not in a closable state */
             409: {
                 headers: {
@@ -62410,6 +64140,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_deeplinks: {
@@ -62431,6 +64163,8 @@ export interface operations {
                     "application/json": components["schemas"]["PurchaseOrderDeeplinks"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order not visible in scope */
             404: {
                 headers: {
@@ -62438,6 +64172,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_add_line: {
@@ -62463,6 +64198,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order is not a draft */
             409: {
                 headers: {
@@ -62470,6 +64207,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description line validation failed */
             422: {
                 headers: {
@@ -62503,6 +64241,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order or line not visible in scope */
             404: {
                 headers: {
@@ -62517,6 +64257,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_update_line: {
@@ -62543,6 +64285,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order or line not visible in scope */
             404: {
                 headers: {
@@ -62557,6 +64301,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_list_links: {
@@ -62578,6 +64324,9 @@ export interface operations {
                     "application/json": components["schemas"]["ExternalLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_add_link: {
@@ -62603,6 +64352,8 @@ export interface operations {
                     "application/json": components["schemas"]["LinkMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order or line not visible in scope */
             404: {
                 headers: {
@@ -62610,6 +64361,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description line not in this order, or non-https url */
             422: {
                 headers: {
@@ -62642,6 +64394,8 @@ export interface operations {
                     "application/json": components["schemas"]["OrderMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order is not a draft or has no lines */
             409: {
                 headers: {
@@ -62649,6 +64403,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     purchase_orders_receive: {
@@ -62674,6 +64430,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReceiptMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description order or location not visible in scope */
             404: {
                 headers: {
@@ -62688,6 +64446,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description serial numbers inconsistent with the received quantity */
             422: {
                 headers: {
@@ -62716,6 +64475,8 @@ export interface operations {
                     "application/json": components["schemas"]["PurchaseRechargeView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the caller cannot read financials */
             403: {
                 headers: {
@@ -62730,6 +64491,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     acquisition_costs_list_for_receipt: {
@@ -62751,6 +64513,8 @@ export interface operations {
                     "application/json": components["schemas"]["AcquisitionCostDetail"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description receipt not visible in scope */
             404: {
                 headers: {
@@ -62758,6 +64522,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     acquisition_costs_create: {
@@ -62783,6 +64548,8 @@ export interface operations {
                     "application/json": components["schemas"]["AcquisitionCostMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description receipt or vendor not visible in scope */
             404: {
                 headers: {
@@ -62797,6 +64564,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the charge or its split was refused */
             422: {
                 headers: {
@@ -62825,6 +64593,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReceiptValuation"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description receipt not visible in scope */
             404: {
                 headers: {
@@ -62832,14 +64602,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quotes_list: {
         parameters: {
             query?: {
-                client_id?: string | null;
+                client_id?: string;
                 /** @description Exact status: `draft|sent|accepted|declined|expired`. */
-                status?: string | null;
+                status?: string;
             };
             header?: never;
             path?: never;
@@ -62855,6 +64626,9 @@ export interface operations {
                     "application/json": components["schemas"]["Quote"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quotes_create: {
@@ -62878,6 +64652,8 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description client or catalog item not visible in scope */
             404: {
                 headers: {
@@ -62892,6 +64668,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -62922,6 +64699,8 @@ export interface operations {
                     "application/json": components["schemas"]["AuthorQuoteResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description AI admission refused (typed reason in the envelope) */
             403: {
                 headers: {
@@ -62929,6 +64708,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quote_author_change: {
@@ -62952,6 +64733,10 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteChangeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quote_extract: {
@@ -62975,6 +64760,10 @@ export interface operations {
                     "application/json": components["schemas"]["ExtractResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quotes_get: {
@@ -62996,6 +64785,8 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -63003,6 +64794,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quotes_update: {
@@ -63028,6 +64820,8 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote or catalog item not visible in scope */
             404: {
                 headers: {
@@ -63042,6 +64836,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -63074,6 +64869,8 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible in scope */
             404: {
                 headers: {
@@ -63088,6 +64885,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quotes_convert_to_invoice: {
@@ -63113,6 +64912,8 @@ export interface operations {
                     "application/json": components["schemas"]["ConvertQuoteResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible in scope */
             404: {
                 headers: {
@@ -63127,6 +64928,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -63159,6 +64961,8 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible in scope */
             404: {
                 headers: {
@@ -63173,6 +64977,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quotes_expire: {
@@ -63198,6 +65004,8 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible in scope */
             404: {
                 headers: {
@@ -63212,6 +65020,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     quotes_send: {
@@ -63237,6 +65047,8 @@ export interface operations {
                     "application/json": components["schemas"]["QuoteMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description quote not visible in scope */
             404: {
                 headers: {
@@ -63251,6 +65063,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     rag_chunks_ingest: {
@@ -63274,6 +65088,7 @@ export interface operations {
                     "application/json": components["schemas"]["RagIngestResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -63295,6 +65110,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error or wrong-width vector (must be 768) */
             422: {
                 headers: {
@@ -63325,6 +65141,7 @@ export interface operations {
                     "application/json": components["schemas"]["RagDeleteSourceResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -63346,6 +65163,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid namespace or source identifier */
             422: {
                 headers: {
@@ -63358,9 +65176,9 @@ export interface operations {
     rag_deletion_receipts_list: {
         parameters: {
             query?: {
-                namespace?: string | null;
-                source_kind?: string | null;
-                source_id?: string | null;
+                namespace?: string;
+                source_kind?: string;
+                source_id?: string;
                 limit?: number;
             };
             header?: never;
@@ -63377,6 +65195,7 @@ export interface operations {
                     "application/json": components["schemas"]["RagDeletionReceiptList"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -63391,6 +65210,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     rag_deletion_receipt_get: {
@@ -63413,6 +65233,7 @@ export interface operations {
                     "application/json": components["schemas"]["RagDeletionReceipt"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -63434,6 +65255,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     rag_query: {
@@ -63457,6 +65279,7 @@ export interface operations {
                     "application/json": components["schemas"]["RagQueryResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -63471,6 +65294,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid query parameters or wrong-width query_vector (must be 768) */
             422: {
                 headers: {
@@ -63509,6 +65333,7 @@ export interface operations {
                     "application/json": components["schemas"]["RagDeleteSourceResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description not authenticated */
             401: {
                 headers: {
@@ -63553,6 +65378,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExternalActionsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the record does not exist or is not visible to the caller */
             404: {
                 headers: {
@@ -63597,6 +65424,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReplySnippetsListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires tickets:view or admin:view */
             403: {
                 headers: {
@@ -63604,6 +65433,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     create: {
@@ -63627,6 +65457,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReplySnippetMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:create */
             403: {
                 headers: {
@@ -63634,6 +65466,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure (name/body, or out-of-vocabulary variable) */
             422: {
                 headers: {
@@ -63662,6 +65495,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReplySnippetView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires tickets:view or admin:view */
             403: {
                 headers: {
@@ -63675,6 +65510,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     delete: {
@@ -63696,6 +65532,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReplySnippetMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:delete */
             403: {
                 headers: {
@@ -63710,6 +65548,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     update: {
@@ -63735,6 +65574,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReplySnippetMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:edit */
             403: {
                 headers: {
@@ -63756,6 +65597,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -63788,6 +65630,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReplySnippetMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:create */
             403: {
                 headers: {
@@ -63802,6 +65646,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -63841,6 +65686,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             /** @description requires tickets:view or admin:view */
             403: {
                 headers: {
@@ -63855,6 +65701,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     report_catalog: {
@@ -63874,6 +65722,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReportCatalog"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     report_definitions_list: {
@@ -63893,6 +65742,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReportDefinitionList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     report_definitions_create: {
@@ -63916,6 +65766,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportDefinitionMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description missing reporting:create */
             403: {
                 headers: {
@@ -63930,6 +65782,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description spec failed registry validation */
             422: {
                 headers: {
@@ -63958,6 +65811,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportDefinitionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -63965,6 +65820,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     report_definitions_update: {
@@ -63990,6 +65846,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportDefinitionMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description definition outside the caller's writable scope */
             403: {
                 headers: {
@@ -64011,6 +65869,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description spec failed registry validation */
             422: {
                 headers: {
@@ -64039,6 +65898,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportDefinitionMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description definition outside the caller's writable scope */
             403: {
                 headers: {
@@ -64060,6 +65921,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     report_definitions_run: {
@@ -64070,13 +65932,13 @@ export interface operations {
                  *     card's `window_days` ending today, or 30 trailing days when the
                  *     definition carries no card.
                  */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
-                to?: string | null;
+                to?: string;
                 /** @description Page size, clamped to [1, 500]. */
-                limit?: number | null;
+                limit?: number;
                 /** @description `"csv"` streams text/csv instead of the JSON envelope. */
-                format?: string | null;
+                format?: string;
             };
             header?: never;
             path: {
@@ -64095,6 +65957,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -64115,9 +65979,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Opaque keyset cursor from a previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
                 /** @description Page size, clamped to [1, 200]. */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -64133,6 +65997,9 @@ export interface operations {
                     "application/json": components["schemas"]["ReportSchedulePage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     report_schedules_create: {
@@ -64156,6 +66023,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportScheduleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description admin-only surface */
             403: {
                 headers: {
@@ -64170,6 +66039,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed (shape, recipients, definition) */
             422: {
                 headers: {
@@ -64198,6 +66068,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportScheduleView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not in scope */
             404: {
                 headers: {
@@ -64205,6 +66077,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     report_schedules_update: {
@@ -64230,6 +66103,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportScheduleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description admin-only surface */
             403: {
                 headers: {
@@ -64251,6 +66126,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -64279,6 +66155,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportScheduleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description admin-only surface */
             403: {
                 headers: {
@@ -64300,15 +66178,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     report_schedules_deliveries: {
         parameters: {
             query?: {
                 /** @description Page size, clamped to [1, 200]. */
-                limit?: number | null;
+                limit?: number;
                 /** @description Row offset for paging. */
-                offset?: number | null;
+                offset?: number;
             };
             header?: never;
             path: {
@@ -64326,6 +66205,8 @@ export interface operations {
                     "application/json": components["schemas"]["ReportDeliveryPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not in scope */
             404: {
                 headers: {
@@ -64333,6 +66214,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     report_author: {
@@ -64356,6 +66238,8 @@ export interface operations {
                     "application/json": components["schemas"]["AuthorReportResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description AI admission refused (typed reason in the envelope) */
             403: {
                 headers: {
@@ -64363,6 +66247,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the request or the base draft did not validate */
             422: {
                 headers: {
@@ -64393,6 +66278,9 @@ export interface operations {
                     "application/json": components["schemas"]["ReportPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description spec failed registry validation or invalid window; with `card` present, a card that cannot be drawn is a 422 with `reason: card_contract`, naming the shape and the failure */
             422: {
                 headers: {
@@ -64406,26 +66294,26 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
-                to?: string | null;
+                to?: string;
                 /** @description Opaque keyset cursor from a previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
                 /** @description Page size, clamped to [1, 500]. */
                 limit?: number;
                 /** @description `"csv"` streams text/csv instead of the JSON envelope. */
-                format?: string | null;
+                format?: string;
                 /**
                  * @description Manager-only narrowing onto one staff member; non-managers are
                  *     ALWAYS forced onto themselves regardless of this parameter.
                  */
-                user_id?: string | null;
+                user_id?: string;
                 /** @description SLA kinds: restrict to one governing policy. */
-                policy_id?: string | null;
+                policy_id?: string;
                 /** @description Time rollups: filter billable/non-billable entries. */
-                billable?: boolean | null;
+                billable?: boolean;
                 /** @description ticket_aging only: snapshot instant for ages (default: now). */
-                as_of?: string | null;
+                as_of?: string;
             };
             header?: never;
             path: {
@@ -64444,6 +66332,9 @@ export interface operations {
                     "application/json": components["schemas"]["ReportPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     roles_list: {
@@ -64463,6 +66354,7 @@ export interface operations {
                     "application/json": components["schemas"]["RolesListResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             /** @description requires manage_users or manage_roles */
             403: {
                 headers: {
@@ -64495,6 +66387,8 @@ export interface operations {
                     "application/json": components["schemas"]["RoleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description builtin_role_immutable */
             403: {
                 headers: {
@@ -64508,6 +66402,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -64540,6 +66435,8 @@ export interface operations {
                     "application/json": components["schemas"]["RoleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description role not visible in scope */
             404: {
                 headers: {
@@ -64554,6 +66451,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -64586,6 +66484,8 @@ export interface operations {
                     "application/json": components["schemas"]["RoleMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description role not visible in scope, or not a preset */
             404: {
                 headers: {
@@ -64600,6 +66500,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scan_resolve: {
@@ -64623,6 +66525,9 @@ export interface operations {
                     "application/json": components["schemas"]["ScanResolutionView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -64648,6 +66553,7 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingGroup"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     scheduling_groups_create: {
@@ -64671,6 +66577,8 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingGroup"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description name already taken */
             409: {
                 headers: {
@@ -64678,6 +66586,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_groups_get: {
@@ -64699,12 +66609,15 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingGroup"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_groups_delete: {
@@ -64724,12 +66637,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_groups_update: {
@@ -64755,6 +66671,8 @@ export interface operations {
                     "application/json": components["schemas"]["GroupMutation"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -64768,6 +66686,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_groups_add_member: {
@@ -64793,12 +66713,16 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingGroup"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_groups_remove_member: {
@@ -64821,18 +66745,21 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingGroup"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_links_list: {
         parameters: {
             query?: {
-                ticket_id?: string | null;
+                ticket_id?: string;
             };
             header?: never;
             path?: never;
@@ -64848,6 +66775,9 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_links_create: {
@@ -64871,6 +66801,8 @@ export interface operations {
                     "application/json": components["schemas"]["CreatedLink"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description meeting type not found */
             404: {
                 headers: {
@@ -64878,6 +66810,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_links_bookings: {
@@ -64899,12 +66833,15 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingLinkBooking"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_links_revoke: {
@@ -64926,12 +66863,15 @@ export interface operations {
                     "application/json": components["schemas"]["SchedulingLink"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scheduling_conflict_check: {
@@ -64955,15 +66895,19 @@ export interface operations {
                     "application/json": components["schemas"]["ConflictCheckResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scorecard_list_team: {
         parameters: {
             query?: {
                 /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
-                to?: string | null;
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -64979,6 +66923,8 @@ export interface operations {
                     "application/json": components["schemas"]["TeamScorecardsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description team scorecards are owner/admin only */
             403: {
                 headers: {
@@ -64999,9 +66945,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
-                to?: string | null;
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -65017,6 +66963,8 @@ export interface operations {
                     "application/json": components["schemas"]["ClientCsatRollupResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description missing reporting:view */
             403: {
                 headers: {
@@ -65037,9 +66985,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
-                to?: string | null;
+                to?: string;
             };
             header?: never;
             path?: never;
@@ -65055,6 +67003,8 @@ export interface operations {
                     "application/json": components["schemas"]["ScorecardResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description missing reporting:view */
             403: {
                 headers: {
@@ -65088,6 +67038,7 @@ export interface operations {
                     "application/json": components["schemas"]["ScorecardSettingsResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             /** @description missing reporting:view */
             403: {
                 headers: {
@@ -65118,6 +67069,8 @@ export interface operations {
                     "application/json": components["schemas"]["ScorecardSettingsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description missing reporting:view */
             403: {
                 headers: {
@@ -65125,15 +67078,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     scorecard_get_user: {
         parameters: {
             query?: {
                 /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
-                to?: string | null;
+                to?: string;
             };
             header?: never;
             path: {
@@ -65151,6 +67106,8 @@ export interface operations {
                     "application/json": components["schemas"]["ScorecardResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description other members' scorecards are owner/admin only */
             403: {
                 headers: {
@@ -65189,7 +67146,7 @@ export interface operations {
                  *     org-global (client_scope NULL) or scoped to THIS client. Every
                  *     other kind is untouched.
                  */
-                client_id?: string | null;
+                client_id?: string;
                 limit?: number;
                 offset?: number;
                 /**
@@ -65199,7 +67156,7 @@ export interface operations {
                  *     different callers, and the cursor is the one that stays at page-1
                  *     cost as depth grows.
                  */
-                cursor?: string | null;
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -65215,6 +67172,9 @@ export interface operations {
                     "application/json": components["schemas"]["SearchResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     search_pins_list: {
@@ -65234,6 +67194,7 @@ export interface operations {
                     "application/json": components["schemas"]["SearchPinList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     search_pins_create: {
@@ -65257,6 +67218,8 @@ export interface operations {
                     "application/json": components["schemas"]["SearchPinView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description no permission for that kind */
             403: {
                 headers: {
@@ -65271,6 +67234,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -65299,6 +67263,8 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description pin not visible to this user */
             404: {
                 headers: {
@@ -65306,13 +67272,14 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_folders_list: {
         parameters: {
             query?: {
                 /** @description Client-scope tree; omitted = org-scope tree. */
-                client_id?: string | null;
+                client_id?: string;
             };
             header?: never;
             path?: never;
@@ -65328,6 +67295,9 @@ export interface operations {
                     "application/json": components["schemas"]["SecretFolder"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_folders_create: {
@@ -65351,6 +67321,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretFolder"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description slug already exists in this scope */
             409: {
                 headers: {
@@ -65358,6 +67330,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -65385,6 +67358,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description folder not visible in scope */
             404: {
                 headers: {
@@ -65399,6 +67374,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_folders_update: {
@@ -65424,6 +67400,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretFolder"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description folder not visible in scope */
             404: {
                 headers: {
@@ -65438,6 +67416,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_folders_fork: {
@@ -65463,6 +67443,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretFolder"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description source folder or client not visible in scope */
             404: {
                 headers: {
@@ -65477,6 +67459,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_grants_list: {
@@ -65496,6 +67480,7 @@ export interface operations {
                     "application/json": components["schemas"]["SecretCategoryGrant"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             /** @description grant administration is Owner/Admin only */
             403: {
                 headers: {
@@ -65526,6 +67511,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretCategoryGrant"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description grant administration is Owner/Admin only */
             403: {
                 headers: {
@@ -65540,6 +67527,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -65568,6 +67556,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description grant administration is Owner/Admin only */
             403: {
                 headers: {
@@ -65582,14 +67572,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_list: {
         parameters: {
             query?: {
                 /** @description Client-scope records; omitted = org-scope. */
-                client_id?: string | null;
-                folder_id?: string | null;
+                client_id?: string;
+                folder_id?: string;
             };
             header?: never;
             path?: never;
@@ -65605,6 +67596,9 @@ export interface operations {
                     "application/json": components["schemas"]["SecretRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_create: {
@@ -65628,6 +67622,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretRecordMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description restricted category gate denied */
             403: {
                 headers: {
@@ -65642,6 +67638,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -65672,6 +67669,8 @@ export interface operations {
                     "application/json": components["schemas"]["BulkSecretIngestResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description restricted category gate denied */
             403: {
                 headers: {
@@ -65679,6 +67678,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description chunk over cap / validation error */
             422: {
                 headers: {
@@ -65714,6 +67714,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretRecord"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description record not visible in scope */
             404: {
                 headers: {
@@ -65721,6 +67723,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_delete: {
@@ -65741,6 +67744,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description restricted category gate denied */
             403: {
                 headers: {
@@ -65755,6 +67760,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_update: {
@@ -65780,6 +67786,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretRecordMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description restricted category gate denied */
             403: {
                 headers: {
@@ -65801,6 +67809,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -65829,6 +67838,8 @@ export interface operations {
                     "application/octet-stream": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description restricted category gate denied */
             403: {
                 headers: {
@@ -65850,6 +67861,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_put_file: {
@@ -65875,6 +67887,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretRecordMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description restricted category gate denied */
             403: {
                 headers: {
@@ -65917,6 +67931,9 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_add_link: {
@@ -65942,6 +67959,8 @@ export interface operations {
                     "application/json": components["schemas"]["ResolvedLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description restricted category gate denied */
             403: {
                 headers: {
@@ -65956,6 +67975,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_reveal: {
@@ -65977,6 +67998,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretReveal"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description reveal requires secrets:edit (and a category grant on restricted chains) */
             403: {
                 headers: {
@@ -65991,6 +68014,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_list_share_links: {
@@ -66012,6 +68036,9 @@ export interface operations {
                     "application/json": components["schemas"]["SecretShareLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_records_create_share_link: {
@@ -66037,6 +68064,8 @@ export interface operations {
                     "application/json": components["schemas"]["SecretShareLinkIssued"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description category locked to your role */
             403: {
                 headers: {
@@ -66051,6 +68080,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description expiry/label rejected */
             422: {
                 headers: {
@@ -66078,12 +68108,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     secrets_share_links_claim: {
@@ -66107,6 +68140,8 @@ export interface operations {
                     "application/json": components["schemas"]["ShareClaimMaterial"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description subject not revealable in this scope */
             403: {
                 headers: {
@@ -66128,6 +68163,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_byok_put: {
@@ -66151,6 +68188,8 @@ export interface operations {
                     "application/json": components["schemas"]["ByokSecretMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66164,6 +68203,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid provider or key */
             422: {
                 headers: {
@@ -66192,6 +68232,8 @@ export interface operations {
                     "application/json": components["schemas"]["ByokSecretMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66205,6 +68247,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_cap_put: {
@@ -66228,12 +68271,15 @@ export interface operations {
                     "application/json": components["schemas"]["AiCapMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description cap validation */
             422: {
                 headers: {
@@ -66262,6 +68308,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiCapMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66275,6 +68323,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_catalog_put: {
@@ -66298,6 +68347,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiCatalogMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66311,6 +68362,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_catalog_delete: {
@@ -66332,6 +68385,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiCatalogMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66345,6 +68400,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_credentials_get: {
@@ -66364,6 +68420,7 @@ export interface operations {
                     "application/json": components["schemas"]["AiCredentialDto"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66393,12 +68450,15 @@ export interface operations {
                     "application/json": components["schemas"]["AiCredentialMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -66426,6 +68486,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiCredentialMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66439,6 +68501,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_decision_overview: {
@@ -66458,6 +68521,7 @@ export interface operations {
                     "application/json": components["schemas"]["DecisionOverviewResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66487,12 +68551,16 @@ export interface operations {
                     "application/json": components["schemas"]["DecisionFeatureMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_decision_config_put: {
@@ -66518,12 +68586,15 @@ export interface operations {
                     "application/json": components["schemas"]["DecisionConfigMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown surface, or the config rode a typed refusal (reason rides verbatim) */
             422: {
                 headers: {
@@ -66556,20 +68627,24 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_decision_runs: {
         parameters: {
             query?: {
                 /** @description Window in days, 1..=90. Default 7 — the log's own window. */
-                days?: number | null;
-                limit?: number | null;
+                days?: number;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -66587,12 +68662,15 @@ export interface operations {
                     "application/json": components["schemas"]["DecisionRunsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_grant_put: {
@@ -66616,12 +68694,15 @@ export interface operations {
                     "application/json": components["schemas"]["AiGrantMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown surface or grantee validation */
             422: {
                 headers: {
@@ -66650,6 +68731,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiGrantMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66663,6 +68746,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_matrix_get: {
@@ -66682,6 +68766,7 @@ export interface operations {
                     "application/json": components["schemas"]["AiMatrixResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66713,6 +68798,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiPickMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66726,6 +68813,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description model not in the admin allowlist */
             422: {
                 headers: {
@@ -66752,6 +68840,7 @@ export interface operations {
                     "application/json": components["schemas"]["AiPluginSurfacesResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66781,12 +68870,15 @@ export interface operations {
                     "application/json": components["schemas"]["AiPluginSurfaceMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description surface key validation */
             422: {
                 headers: {
@@ -66815,6 +68907,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiSurfaceDto"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66827,6 +68921,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_plugin_surface_enable: {
@@ -66848,6 +68943,8 @@ export interface operations {
                     "application/json": components["schemas"]["AiSurfaceDto"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66860,6 +68957,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_status: {
@@ -66879,6 +68977,7 @@ export interface operations {
                     "application/json": components["schemas"]["ByokOverviewResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     settings_ai_test: {
@@ -66902,12 +69001,16 @@ export interface operations {
                     "application/json": components["schemas"]["TestConnectionResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     settings_ai_usage_org_get: {
@@ -66927,6 +69030,7 @@ export interface operations {
                     "application/json": components["schemas"]["AiOrgUsageResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -66952,6 +69056,7 @@ export interface operations {
                     "application/json": components["schemas"]["ValueView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     settings_org_put: {
@@ -66975,12 +69080,15 @@ export interface operations {
                     "application/json": components["schemas"]["ValueView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown key or invalid value */
             422: {
                 headers: {
@@ -67007,6 +69115,7 @@ export interface operations {
                     "application/json": components["schemas"]["RegistryResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     settings_self_host_get: {
@@ -67026,6 +69135,7 @@ export interface operations {
                     "application/json": components["schemas"]["SelfHostView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
             /** @description requires an org owner or admin */
             403: {
                 headers: {
@@ -67052,6 +69162,7 @@ export interface operations {
                     "application/json": components["schemas"]["ValueView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     settings_user_put: {
@@ -67075,6 +69186,9 @@ export interface operations {
                     "application/json": components["schemas"]["ValueView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown key or invalid value */
             422: {
                 headers: {
@@ -67101,6 +69215,7 @@ export interface operations {
                     "application/json": components["schemas"]["EmailEnvelopeView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     sign_offs_payload: {
@@ -67123,6 +69238,7 @@ export interface operations {
                     "image/png": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid credentials */
             401: {
                 headers: {
@@ -67144,6 +69260,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     sla_calendars_list: {
@@ -67163,6 +69280,7 @@ export interface operations {
                     "application/json": components["schemas"]["SlaCalendar"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     sla_calendars_create: {
@@ -67186,6 +69304,10 @@ export interface operations {
                     "application/json": components["schemas"]["SlaCalendar"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     sla_calendars_delete: {
@@ -67207,6 +69329,9 @@ export interface operations {
                     "application/json": components["schemas"]["HealthResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     sla_calendars_update: {
@@ -67232,6 +69357,10 @@ export interface operations {
                     "application/json": components["schemas"]["SlaCalendar"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     sla_policies_list: {
@@ -67251,6 +69380,7 @@ export interface operations {
                     "application/json": components["schemas"]["PolicyView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     sla_ladder_get: {
@@ -67272,6 +69402,9 @@ export interface operations {
                     "application/json": components["schemas"]["EscalationStep"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     sla_ladder_replace: {
@@ -67297,6 +69430,10 @@ export interface operations {
                     "application/json": components["schemas"]["EscalationStep"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     sso_exchange: {
@@ -67320,21 +69457,24 @@ export interface operations {
                     "application/json": components["schemas"]["SsoExchangeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_items_list: {
         parameters: {
             query?: {
                 /** @description `None` = all items (active + archived). */
-                active?: boolean | null;
-                search?: string | null;
-                limit?: number | null;
+                active?: boolean;
+                search?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -67350,6 +69490,9 @@ export interface operations {
                     "application/json": components["schemas"]["StockItemView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_items_create: {
@@ -67373,6 +69516,8 @@ export interface operations {
                     "application/json": components["schemas"]["StockItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description SKU already exists or idempotency key reused */
             409: {
                 headers: {
@@ -67380,6 +69525,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -67408,6 +69554,8 @@ export interface operations {
                     "application/json": components["schemas"]["StockItemView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -67415,6 +69563,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_items_update: {
@@ -67440,6 +69589,8 @@ export interface operations {
                     "application/json": components["schemas"]["StockItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -67454,6 +69605,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -67486,6 +69638,8 @@ export interface operations {
                     "application/json": components["schemas"]["StockItemMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -67493,12 +69647,14 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_item_movements: {
         parameters: {
             query?: {
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -67516,14 +69672,17 @@ export interface operations {
                     "application/json": components["schemas"]["StockMovementView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_item_serials: {
         parameters: {
             query?: {
-                location_id?: string | null;
-                status?: string | null;
-                limit?: number | null;
+                location_id?: string;
+                status?: string;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -67541,13 +69700,16 @@ export interface operations {
                     "application/json": components["schemas"]["StockSerialView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_locations_list: {
         parameters: {
             query?: {
-                kind?: string | null;
-                active_only?: boolean | null;
+                kind?: string;
+                active_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -67563,6 +69725,9 @@ export interface operations {
                     "application/json": components["schemas"]["StockLocationView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_locations_create: {
@@ -67586,6 +69751,8 @@ export interface operations {
                     "application/json": components["schemas"]["StockLocationMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description idempotency key reused or name conflicts */
             409: {
                 headers: {
@@ -67593,6 +69760,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -67621,6 +69789,8 @@ export interface operations {
                     "application/json": components["schemas"]["StockLocationView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -67628,6 +69798,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_locations_update: {
@@ -67653,6 +69824,8 @@ export interface operations {
                     "application/json": components["schemas"]["StockLocationMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -67660,6 +69833,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -67672,16 +69846,16 @@ export interface operations {
     stock_serials_whereabouts: {
         parameters: {
             query?: {
-                item_id?: string | null;
-                location_id?: string | null;
+                item_id?: string;
+                location_id?: string;
                 /** @description in_stock | out | checked_out | loaned. */
-                status?: string | null;
-                holder_user_id?: string | null;
+                status?: string;
+                holder_user_id?: string;
                 /** @description `true` = tools only; `false` = devices only; absent = both. */
-                tool_only?: boolean | null;
+                tool_only?: boolean;
                 /** @description Only units past their checkout due date or loan expected return. */
-                overdue_only?: boolean | null;
-                limit?: number | null;
+                overdue_only?: boolean;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -67697,6 +69871,9 @@ export interface operations {
                     "application/json": components["schemas"]["ToolSerialWhereaboutsView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_adjust: {
@@ -67720,6 +69897,8 @@ export interface operations {
                     "application/json": components["schemas"]["MovementMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description insufficient stock or serialized item */
             409: {
                 headers: {
@@ -67727,6 +69906,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure (delta must be non-zero) */
             422: {
                 headers: {
@@ -67757,6 +69937,8 @@ export interface operations {
                     "application/json": components["schemas"]["MovementMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description insufficient stock or invalid movement */
             409: {
                 headers: {
@@ -67764,6 +69946,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure (qty_milli must be positive) */
             422: {
                 headers: {
@@ -67796,6 +69979,8 @@ export interface operations {
                     "application/json": components["schemas"]["MovementMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description the movement is not in scope */
             404: {
                 headers: {
@@ -67810,6 +69995,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -67823,9 +70009,9 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Lookback window in days (default 30; outbound legs summed). */
-                window_days?: number | null;
-                item_id?: string | null;
-                limit?: number | null;
+                window_days?: number;
+                item_id?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -67841,6 +70027,9 @@ export interface operations {
                     "application/json": components["schemas"]["VelocityMutationless"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_thresholds_set: {
@@ -67864,16 +70053,20 @@ export interface operations {
                     "application/json": components["schemas"]["StockLevelView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_on_hand: {
         parameters: {
             query?: {
-                item_id?: string | null;
-                location_id?: string | null;
+                item_id?: string;
+                location_id?: string;
                 /** @description true → only rows at/below the reorder point. */
-                low_only?: boolean | null;
-                limit?: number | null;
+                low_only?: boolean;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -67889,15 +70082,18 @@ export interface operations {
                     "application/json": components["schemas"]["OnHandRow"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_pool_list: {
         parameters: {
             query?: {
                 /** @description Only units no open agreement holds. */
-                available_only?: boolean | null;
+                available_only?: boolean;
                 /** @description Page size, at least 1 (absent or out of range is clamped). */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -67913,6 +70109,9 @@ export interface operations {
                     "application/json": components["schemas"]["PoolUnitView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stock_pool_commission: {
@@ -67936,6 +70135,8 @@ export interface operations {
                     "application/json": components["schemas"]["PoolMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description unit not visible in scope */
             404: {
                 headers: {
@@ -67950,6 +70151,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -67980,6 +70182,8 @@ export interface operations {
                     "application/json": components["schemas"]["PoolMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description unit not visible in scope */
             404: {
                 headers: {
@@ -67994,6 +70198,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -68024,6 +70229,8 @@ export interface operations {
                     "application/json": components["schemas"]["MovementMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description item or location not visible in scope */
             404: {
                 headers: {
@@ -68038,6 +70245,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -68068,6 +70276,8 @@ export interface operations {
                     "application/json": components["schemas"]["MovementMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description insufficient stock or invalid movement */
             409: {
                 headers: {
@@ -68075,6 +70285,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -68105,6 +70316,8 @@ export interface operations {
                     "application/json": components["schemas"]["MovementMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description insufficient stock or invalid movement */
             409: {
                 headers: {
@@ -68112,6 +70325,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -68138,6 +70352,7 @@ export interface operations {
                     "application/json": components["schemas"]["TagView"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     tags_create: {
@@ -68161,6 +70376,8 @@ export interface operations {
                     "application/json": components["schemas"]["TagMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description duplicate tag name or idempotency key reused */
             409: {
                 headers: {
@@ -68168,6 +70385,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tags_delete: {
@@ -68189,6 +70408,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description tag not found */
             404: {
                 headers: {
@@ -68196,6 +70417,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tags_update: {
@@ -68221,6 +70443,8 @@ export interface operations {
                     "application/json": components["schemas"]["TagMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description tag not found */
             404: {
                 headers: {
@@ -68235,6 +70459,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_list_categories: {
@@ -68260,6 +70486,9 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyNodeView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_create_category: {
@@ -68283,6 +70512,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description parent category not found */
             404: {
                 headers: {
@@ -68297,6 +70528,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_update_category: {
@@ -68322,6 +70555,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description node not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -68336,6 +70571,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_reparent_category: {
@@ -68361,6 +70598,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description node or new parent not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -68375,6 +70614,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_retire_category: {
@@ -68400,6 +70641,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description node not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -68414,6 +70657,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_list_types: {
@@ -68439,6 +70684,9 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyNodeView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_create_type: {
@@ -68462,6 +70710,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description duplicate name or idempotency key reused */
             409: {
                 headers: {
@@ -68469,6 +70719,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_update_type: {
@@ -68494,6 +70746,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description node not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -68508,6 +70762,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     taxonomy_retire_type: {
@@ -68533,6 +70789,8 @@ export interface operations {
                     "application/json": components["schemas"]["TaxonomyMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description node not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -68547,6 +70805,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     templates_list: {
@@ -68571,6 +70831,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplatesListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:view */
             403: {
                 headers: {
@@ -68578,6 +70840,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     templates_create: {
@@ -68608,6 +70871,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:create */
             403: {
                 headers: {
@@ -68622,6 +70886,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     templates_get: {
@@ -68643,6 +70909,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:view */
             403: {
                 headers: {
@@ -68657,6 +70925,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     templates_delete: {
@@ -68678,6 +70947,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope */
             404: {
                 headers: {
@@ -68692,6 +70963,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     templates_update: {
@@ -68717,6 +70989,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope */
             404: {
                 headers: {
@@ -68731,6 +71005,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -68763,6 +71038,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope */
             404: {
                 headers: {
@@ -68777,6 +71054,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -68816,6 +71094,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             /** @description requires admin:view */
             403: {
                 headers: {
@@ -68830,6 +71109,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     templates_restore: {
@@ -68855,6 +71136,8 @@ export interface operations {
                     "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description template not visible in scope, or not a shipped default */
             404: {
                 headers: {
@@ -68869,21 +71152,23 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_list: {
         parameters: {
             query?: {
-                board_id?: string | null;
-                assignee_id?: string | null;
-                client_id?: string | null;
-                category?: components["schemas"]["TicketStatusCategory"] | null;
-                priority?: components["schemas"]["Priority"] | null;
+                board_id?: string;
+                assignee_id?: string;
+                client_id?: string;
+                category?: components["schemas"]["TicketStatusCategory"];
+                priority?: components["schemas"]["Priority"];
                 /**
                  * @description Comma-separated tag ids: AND semantics — tickets
                  *     must carry every listed tag.
                  */
-                tags?: string | null;
+                tags?: string;
                 limit?: number;
                 offset?: number;
                 /**
@@ -68892,7 +71177,7 @@ export interface operations {
                  *     strictly after that row — deep pages stop paying O(offset) scan
                  *     cost (docs/perf.md F2). When present, `offset` is ignored.
                  */
-                cursor?: string | null;
+                cursor?: string;
                 /**
                  * @description Archived tickets are hidden by default; the archive view asks for
                  *     them. Every other surface leaves this false.
@@ -68917,6 +71202,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketWithFields"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_create: {
@@ -68940,6 +71228,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description version conflict or idempotency key reused */
             409: {
                 headers: {
@@ -68947,6 +71237,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description missing required custom fields or invalid value */
             422: {
                 headers: {
@@ -68973,6 +71264,7 @@ export interface operations {
                     "application/json": components["schemas"]["MyWorkItem"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     tickets_get_one: {
@@ -69001,6 +71293,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_patch: {
@@ -69026,6 +71321,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -69040,6 +71337,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid custom-field value */
             422: {
                 headers: {
@@ -69072,6 +71370,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketWithFields"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -69079,6 +71379,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     attachments_list_for_ticket: {
@@ -69100,6 +71402,9 @@ export interface operations {
                     "application/json": components["schemas"]["Attachment"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     attachments_upload: {
@@ -69125,6 +71430,9 @@ export interface operations {
                     "application/json": components["schemas"]["Attachment"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_get_checklist: {
@@ -69146,6 +71454,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketChecklistView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_add_checklist_item: {
@@ -69171,6 +71482,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketChecklistMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -69185,6 +71498,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_complete_all_checklist: {
@@ -69210,6 +71525,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketChecklistBatchResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket or a listed item not visible in scope (rls_sparse; whole batch atomic) */
             404: {
                 headers: {
@@ -69224,6 +71541,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_set_checklist_item: {
@@ -69250,6 +71569,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketChecklistMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket or item not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -69264,6 +71585,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_list_comments: {
@@ -69273,7 +71596,7 @@ export interface operations {
                  * @description Optional taxonomy filter (`internal`, `client_visible`,
                  *     `in_house_update`). Omit for all kinds (staff view).
                  */
-                kind?: components["schemas"]["NoteKind"] | null;
+                kind?: components["schemas"]["NoteKind"];
             };
             header?: never;
             path: {
@@ -69291,6 +71614,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketComment"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_add_comment: {
@@ -69316,6 +71642,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketCommentMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -69330,6 +71658,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     attachments_list_for_comment: {
@@ -69352,6 +71682,9 @@ export interface operations {
                     "application/json": components["schemas"]["Attachment"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_list_cost_lines: {
@@ -69373,6 +71706,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketCostLine"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_create_cost_line: {
@@ -69398,6 +71734,8 @@ export interface operations {
                     "application/json": components["schemas"]["CostLineMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not found in scope */
             404: {
                 headers: {
@@ -69412,6 +71750,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid quantity/currency */
             422: {
                 headers: {
@@ -69441,6 +71780,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description line not found in scope */
             404: {
                 headers: {
@@ -69455,6 +71796,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_update_cost_line: {
@@ -69481,6 +71823,8 @@ export interface operations {
                     "application/json": components["schemas"]["CostLineMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description line not found in scope */
             404: {
                 headers: {
@@ -69495,6 +71839,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_decision_suggestions: {
@@ -69516,6 +71862,8 @@ export interface operations {
                     "application/json": components["schemas"]["DecisionSuggestionsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description missing tickets:view, or a board denial */
             403: {
                 headers: {
@@ -69530,6 +71878,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_list_emails: {
@@ -69551,6 +71900,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketEmailsView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope */
             404: {
                 headers: {
@@ -69558,6 +71909,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_list_expenses: {
@@ -69579,6 +71931,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketExpense"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_create_expense: {
@@ -69604,6 +71959,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExpenseMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not found in scope */
             404: {
                 headers: {
@@ -69618,6 +71975,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid amount/currency */
             422: {
                 headers: {
@@ -69647,6 +72005,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description expense not found in scope */
             404: {
                 headers: {
@@ -69661,6 +72021,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_update_expense: {
@@ -69687,6 +72048,8 @@ export interface operations {
                     "application/json": components["schemas"]["ExpenseMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description expense not found in scope */
             404: {
                 headers: {
@@ -69701,6 +72064,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     fields_set_ticket_value: {
@@ -69727,6 +72092,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketCustomFieldValue"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description value does not validate against the definition */
             422: {
                 headers: {
@@ -69754,6 +72122,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description field is required and cannot be emptied */
             422: {
                 headers: {
@@ -69782,6 +72152,9 @@ export interface operations {
                     "application/json": components["schemas"]["LinksView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_create_link: {
@@ -69807,6 +72180,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not found in scope */
             404: {
                 headers: {
@@ -69821,6 +72196,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_remove_link: {
@@ -69843,6 +72220,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description link not found in scope */
             404: {
                 headers: {
@@ -69850,6 +72229,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_merge: {
@@ -69875,6 +72255,8 @@ export interface operations {
                     "application/json": components["schemas"]["MergeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not found in scope */
             404: {
                 headers: {
@@ -69889,6 +72271,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description idempotency key reused */
             422: {
                 headers: {
@@ -69921,6 +72304,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketBoardMoveResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket or target board not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -69935,6 +72320,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation error */
             422: {
                 headers: {
@@ -69963,6 +72349,9 @@ export interface operations {
                     "application/json": components["schemas"]["NoteDraftResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_put_note_draft: {
@@ -69988,6 +72377,8 @@ export interface operations {
                     "application/json": components["schemas"]["NoteDraftResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -69995,6 +72386,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_delete_note_draft: {
@@ -70015,6 +72408,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_refine_note: {
@@ -70040,6 +72436,8 @@ export interface operations {
                     "application/json": components["schemas"]["RefineNoteResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -70047,6 +72445,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     ticket_presence: {
@@ -70069,6 +72469,7 @@ export interface operations {
                     "application/json": components["schemas"]["PresenceRoster"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid bearer token */
             401: {
                 headers: {
@@ -70083,6 +72484,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_revert: {
@@ -70108,6 +72510,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketRevertResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description version conflict, idempotency key reuse, or undo_reverts_only (closed record, whole-record revert) */
             409: {
                 headers: {
@@ -70115,6 +72519,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown target seq, non-restorable step/field, or nothing to restore */
             422: {
                 headers: {
@@ -70143,6 +72548,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketRollup"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_share: {
@@ -70168,6 +72576,8 @@ export interface operations {
                     "application/json": components["schemas"]["ShareTicketResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope */
             404: {
                 headers: {
@@ -70182,6 +72592,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description no destination, or a restricted client */
             422: {
                 headers: {
@@ -70217,6 +72628,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignOffView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid credentials */
             401: {
                 headers: {
@@ -70238,6 +72650,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     sign_offs_create: {
@@ -70263,6 +72676,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignOff"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid credentials */
             401: {
                 headers: {
@@ -70291,6 +72705,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -70324,6 +72739,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignOffRevocation"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
             /** @description missing or invalid credentials */
             401: {
                 headers: {
@@ -70352,6 +72768,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failed */
             422: {
                 headers: {
@@ -70368,7 +72785,7 @@ export interface operations {
                  * @description Override the retrieval text (defaults to the ticket's own title
                  *     plus a body excerpt). Clamped like the search surface.
                  */
-                q?: string | null;
+                q?: string;
             };
             header?: never;
             path: {
@@ -70386,6 +72803,8 @@ export interface operations {
                     "application/json": components["schemas"]["SimilarTicketsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -70393,6 +72812,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_sla_status: {
@@ -70414,6 +72834,9 @@ export interface operations {
                     "application/json": components["schemas"]["TicketSlaStatus"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_change_status: {
@@ -70439,6 +72862,8 @@ export interface operations {
                     "application/json": components["schemas"]["TicketStatusMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -70453,6 +72878,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description invalid transition */
             422: {
                 headers: {
@@ -70465,7 +72891,7 @@ export interface operations {
     ticket_stock_movements: {
         parameters: {
             query?: {
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -70483,6 +72909,9 @@ export interface operations {
                     "application/json": components["schemas"]["StockMovementView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_list_tags: {
@@ -70504,6 +72933,9 @@ export interface operations {
                     "application/json": components["schemas"]["Tag"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_apply_tag: {
@@ -70529,6 +72961,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket or tag not found */
             404: {
                 headers: {
@@ -70543,6 +72977,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_remove_tag: {
@@ -70565,6 +73001,8 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket or tag not in scope */
             404: {
                 headers: {
@@ -70572,6 +73010,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_ticket_time_entries: {
@@ -70593,6 +73032,9 @@ export interface operations {
                     "application/json": components["schemas"]["TimeEntry"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tickets_undo_stack: {
@@ -70602,7 +73044,7 @@ export interface operations {
                  * @description Maximum steps / field rows returned (1–200, default 50). Newest
                  *     first; the first step's `seq` is the record's current version.
                  */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -70620,6 +73062,8 @@ export interface operations {
                     "application/json": components["schemas"]["UndoStackResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope */
             404: {
                 headers: {
@@ -70627,6 +73071,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_categories_list: {
@@ -70649,6 +73094,9 @@ export interface operations {
                     "application/json": components["schemas"]["TimeCategoryListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_categories_create: {
@@ -70672,6 +73120,8 @@ export interface operations {
                     "application/json": components["schemas"]["TimeCategoryMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description duplicate slug or idempotency key reused */
             409: {
                 headers: {
@@ -70679,6 +73129,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_categories_capture_defaults: {
@@ -70698,6 +73150,7 @@ export interface operations {
                     "application/json": components["schemas"]["CaptureDefaultsResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     time_categories_reorder: {
@@ -70721,6 +73174,10 @@ export interface operations {
                     "application/json": components["schemas"]["TimeCategoryListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_categories_work_type_map_list: {
@@ -70740,6 +73197,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkTypeMapRowWire"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     time_categories_work_type_map_upsert: {
@@ -70763,6 +73221,8 @@ export interface operations {
                     "application/json": components["schemas"]["WorkTypeMapRowWire"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description category slug not found in this org */
             404: {
                 headers: {
@@ -70770,6 +73230,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_categories_work_type_map_apply: {
@@ -70793,6 +73255,8 @@ export interface operations {
                     "application/json": components["schemas"]["ApplyWorkTypeMapResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description category slug not found in this org */
             404: {
                 headers: {
@@ -70800,6 +73264,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_categories_delete: {
@@ -70821,6 +73287,8 @@ export interface operations {
                     "application/json": components["schemas"]["TimeCategoryMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description category not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -70828,6 +73296,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_categories_update: {
@@ -70853,6 +73322,8 @@ export interface operations {
                     "application/json": components["schemas"]["TimeCategoryMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description category not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -70860,14 +73331,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     timers_list_entries: {
         parameters: {
             query?: {
-                ticket_id?: string | null;
-                user_id?: string | null;
-                since?: string | null;
+                ticket_id?: string;
+                user_id?: string;
+                since?: string;
                 limit?: number;
             };
             header?: never;
@@ -70884,6 +73357,9 @@ export interface operations {
                     "application/json": components["schemas"]["TimeEntry"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     timers_create_entry: {
@@ -70907,6 +73383,10 @@ export interface operations {
                     "application/json": components["schemas"]["TimeEntry"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_entries_decide: {
@@ -70930,6 +73410,9 @@ export interface operations {
                     "application/json": components["schemas"]["BulkDecisionResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown rejection reason_code */
             422: {
                 headers: {
@@ -70943,11 +73426,11 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Filter by approval state; defaults to `submitted` (the queue). */
-                status?: string | null;
+                status?: string;
                 /** @description Narrow to one submitter. */
-                user_id?: string | null;
+                user_id?: string;
                 /** @description Per-approver decision history: entries this approver decided. */
-                decided_by?: string | null;
+                decided_by?: string;
                 limit?: number;
             };
             header?: never;
@@ -70964,6 +73447,9 @@ export interface operations {
                     "application/json": components["schemas"]["TimeEntryQueueItem"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_entries_billing_suggestions_bulk: {
@@ -70986,6 +73472,8 @@ export interface operations {
                     "application/json": components["schemas"]["BulkEntrySuggestionsResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_entries_approval_history: {
@@ -71007,6 +73495,8 @@ export interface operations {
                     "application/json": components["schemas"]["TimeEntryApprovalRecord"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope (not_found) */
             404: {
                 headers: {
@@ -71014,6 +73504,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_entry_billing_suggestions: {
@@ -71035,6 +73526,8 @@ export interface operations {
                     "application/json": components["schemas"]["EntrySuggestionsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -71042,6 +73535,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_entry_fix: {
@@ -71067,6 +73561,8 @@ export interface operations {
                     "application/json": components["schemas"]["FixEntryResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -71081,6 +73577,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description entry not in the queue, or the fix is not allowed */
             422: {
                 headers: {
@@ -71109,6 +73606,8 @@ export interface operations {
                     "application/json": components["schemas"]["SubmitResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry locked by invoicing (time_entry_locked) */
             409: {
                 headers: {
@@ -71148,6 +73647,8 @@ export interface operations {
                     "application/json": components["schemas"]["SubmitResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description entry not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -71162,6 +73663,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description entry not in a submittable state */
             422: {
                 headers: {
@@ -71175,11 +73677,11 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Inclusive local-day start (YYYY-MM-DD). Defaults to yesterday. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive local-day end (YYYY-MM-DD). Defaults to `from`. */
-                to?: string | null;
+                to?: string;
                 /** @description Manager report only: whose days. Requires owner/admin. */
-                user_id?: string | null;
+                user_id?: string;
             };
             header?: never;
             path?: never;
@@ -71195,17 +73697,20 @@ export interface operations {
                     "application/json": components["schemas"]["GapReportResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_gaps_me: {
         parameters: {
             query?: {
                 /** @description Inclusive local-day start (YYYY-MM-DD). Defaults to yesterday. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive local-day end (YYYY-MM-DD). Defaults to `from`. */
-                to?: string | null;
+                to?: string;
                 /** @description Manager report only: whose days. Requires owner/admin. */
-                user_id?: string | null;
+                user_id?: string;
             };
             header?: never;
             path?: never;
@@ -71221,6 +73726,9 @@ export interface operations {
                     "application/json": components["schemas"]["GapReportResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     time_settings_get: {
@@ -71240,6 +73748,7 @@ export interface operations {
                     "application/json": components["schemas"]["TimeSettingsResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     time_settings_put: {
@@ -71263,6 +73772,10 @@ export interface operations {
                     "application/json": components["schemas"]["TimeSettingsResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     timers_active: {
@@ -71282,6 +73795,7 @@ export interface operations {
                     "application/json": Record<string, never>;
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     timers_pause: {
@@ -71305,6 +73819,10 @@ export interface operations {
                     "application/json": components["schemas"]["TimerSession"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     timers_resume: {
@@ -71328,6 +73846,10 @@ export interface operations {
                     "application/json": components["schemas"]["TimerSession"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     timers_start: {
@@ -71351,6 +73873,8 @@ export interface operations {
                     "application/json": components["schemas"]["TimerMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description ticket not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -71365,6 +73889,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     timers_stop: {
@@ -71388,6 +73914,8 @@ export interface operations {
                     "application/json": components["schemas"]["TimeEntryMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description session not visible in scope (rls_sparse) */
             404: {
                 headers: {
@@ -71402,6 +73930,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     timers_working_set: {
@@ -71421,18 +73951,19 @@ export interface operations {
                     "application/json": components["schemas"]["TimerSession"][];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     tool_checkouts_list: {
         parameters: {
             query?: {
                 /** @description open | returned (absent = both). */
-                status?: string | null;
-                holder_user_id?: string | null;
-                kit_id?: string | null;
+                status?: string;
+                holder_user_id?: string;
+                kit_id?: string;
                 /** @description Only open checkouts past their due date. */
-                overdue_only?: boolean | null;
-                limit?: number | null;
+                overdue_only?: boolean;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -71448,6 +73979,9 @@ export interface operations {
                     "application/json": components["schemas"]["ToolCheckoutDetailResponse"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_checkouts_create: {
@@ -71471,6 +74005,8 @@ export interface operations {
                     "application/json": components["schemas"]["ToolCheckoutMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description item, kit, or location not visible in scope */
             404: {
                 headers: {
@@ -71485,6 +74021,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_checkouts_get: {
@@ -71506,6 +74044,8 @@ export interface operations {
                     "application/json": components["schemas"]["ToolCheckoutDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -71513,6 +74053,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_checkouts_checkin: {
@@ -71538,6 +74079,8 @@ export interface operations {
                     "application/json": components["schemas"]["ToolCheckoutMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -71552,14 +74095,16 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_kits_list: {
         parameters: {
             query?: {
                 /** @description `true` = active kits only; absent = all. */
-                active?: boolean | null;
-                limit?: number | null;
+                active?: boolean;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -71575,6 +74120,9 @@ export interface operations {
                     "application/json": components["schemas"]["ToolKitView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_kits_create: {
@@ -71598,6 +74146,8 @@ export interface operations {
                     "application/json": components["schemas"]["ToolKitMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description kit name already exists */
             409: {
                 headers: {
@@ -71605,6 +74155,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_kits_get: {
@@ -71626,6 +74178,8 @@ export interface operations {
                     "application/json": components["schemas"]["KitDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -71633,6 +74187,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_kits_update: {
@@ -71658,6 +74213,8 @@ export interface operations {
                     "application/json": components["schemas"]["ToolKitMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -71672,12 +74229,14 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_kits_availability: {
         parameters: {
             query?: {
-                location_id?: string | null;
+                location_id?: string;
             };
             header?: never;
             path: {
@@ -71695,6 +74254,8 @@ export interface operations {
                     "application/json": components["schemas"]["KitAvailabilityResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -71702,6 +74263,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_kits_add_member: {
@@ -71727,6 +74289,8 @@ export interface operations {
                     "application/json": components["schemas"]["KitMutationWithMembersResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description kit or item not visible in scope */
             404: {
                 headers: {
@@ -71741,6 +74305,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tool_kits_remove_member: {
@@ -71763,6 +74329,8 @@ export interface operations {
                     "application/json": components["schemas"]["KitDetailResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description kit or member not visible in scope */
             404: {
                 headers: {
@@ -71770,14 +74338,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     tools_availability: {
         parameters: {
             query?: {
-                location_id?: string | null;
-                item_id?: string | null;
-                limit?: number | null;
+                location_id?: string;
+                item_id?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -71793,6 +74362,9 @@ export interface operations {
                     "application/json": components["schemas"]["ToolAvailabilityView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     users_me_patch: {
@@ -71816,6 +74388,9 @@ export interface operations {
                     "application/json": components["schemas"]["MeResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -71828,12 +74403,12 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description open | returned (absent = both). */
-                status?: string | null;
+                status?: string;
                 /**
                  * @description Page size. Must be at least 1; absent uses the module limit and larger
                  *     values are capped. A value below 1 is a 422.
                  */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -71849,6 +74424,8 @@ export interface operations {
                     "application/json": components["schemas"]["VendorRentalView"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description validation failure (limit below 1) */
             422: {
                 headers: {
@@ -71879,6 +74456,8 @@ export interface operations {
                     "application/json": components["schemas"]["VendorRentalMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description vendor or asset not visible in scope */
             404: {
                 headers: {
@@ -71893,6 +74472,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
                 headers: {
@@ -71921,6 +74501,8 @@ export interface operations {
                     "application/json": components["schemas"]["VendorRentalView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -71928,6 +74510,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendor_rentals_return: {
@@ -71953,6 +74536,8 @@ export interface operations {
                     "application/json": components["schemas"]["VendorRentalMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description not visible in scope */
             404: {
                 headers: {
@@ -71967,12 +74552,14 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_list: {
         parameters: {
             query?: {
-                q?: string | null;
+                q?: string;
                 include_inactive?: boolean;
             };
             header?: never;
@@ -71989,6 +74576,9 @@ export interface operations {
                     "application/json": components["schemas"]["Vendor"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_create: {
@@ -72012,6 +74602,8 @@ export interface operations {
                     "application/json": components["schemas"]["VendorMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description vendor code already exists */
             409: {
                 headers: {
@@ -72019,6 +74611,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_get: {
@@ -72040,6 +74634,8 @@ export interface operations {
                     "application/json": components["schemas"]["VendorDetail"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description vendor not visible in scope */
             404: {
                 headers: {
@@ -72047,6 +74643,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_update: {
@@ -72072,6 +74669,8 @@ export interface operations {
                     "application/json": components["schemas"]["VendorMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description vendor not visible in scope */
             404: {
                 headers: {
@@ -72086,6 +74685,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_list_contacts: {
@@ -72107,6 +74708,9 @@ export interface operations {
                     "application/json": components["schemas"]["VendorContact"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_replace_contacts: {
@@ -72132,6 +74736,8 @@ export interface operations {
                     "application/json": components["schemas"]["ContactsMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description vendor not visible in scope */
             404: {
                 headers: {
@@ -72139,6 +74745,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_list_links: {
@@ -72160,6 +74768,9 @@ export interface operations {
                     "application/json": components["schemas"]["ExternalLink"][];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     vendors_add_link: {
@@ -72185,6 +74796,8 @@ export interface operations {
                     "application/json": components["schemas"]["LinkMutationResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description vendor not visible in scope */
             404: {
                 headers: {
@@ -72192,6 +74805,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the url must be https */
             422: {
                 headers: {
@@ -72218,6 +74832,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookList"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     webhooks_create: {
@@ -72241,6 +74856,10 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookSecretResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     stripe_webhook_receive: {
@@ -72283,6 +74902,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     webhooks_delete: {
@@ -72302,6 +74922,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     webhooks_update: {
@@ -72327,12 +74950,16 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     webhooks_deliveries_list: {
         parameters: {
             query?: {
-                cursor?: string | null;
+                cursor?: string;
                 limit?: number;
             };
             header?: never;
@@ -72351,6 +74978,9 @@ export interface operations {
                     "application/json": components["schemas"]["DeliveryPage"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     webhooks_test_fire: {
@@ -72372,6 +75002,9 @@ export interface operations {
                     "application/json": components["schemas"]["TestFireResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_overrides_registry: {
@@ -72391,6 +75024,7 @@ export interface operations {
                     "application/json": components["schemas"]["OverrideRegistryResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     workflow_author: {
@@ -72414,6 +75048,8 @@ export interface operations {
                     "application/json": components["schemas"]["AuthorWorkflowResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description AI admission refused (typed reason in the envelope) */
             403: {
                 headers: {
@@ -72421,6 +75057,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description the request or the base document did not validate */
             422: {
                 headers: {
@@ -72447,6 +75084,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowDocumentListView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     workflow_documents_create: {
@@ -72470,6 +75108,10 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowDocumentView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_documents_get: {
@@ -72491,6 +75133,8 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowDocumentView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document not visible in scope */
             404: {
                 headers: {
@@ -72498,6 +75142,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_documents_update: {
@@ -72523,6 +75168,8 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowDocumentView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description document not visible in scope */
             404: {
                 headers: {
@@ -72530,6 +75177,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_nodes_list: {
@@ -72539,14 +75188,14 @@ export interface operations {
                  * @description Which audience's slice to return: `human` (the palette) or `ai`
                  *     (the LLM tool catalogue). Defaults to `human`.
                  */
-                audience?: string | null;
+                audience?: string;
                 /** @description Restrict to one tier: `a`, `b` or `c`. Defaults to every tier. */
-                tier?: string | null;
+                tier?: string;
                 /**
                  * @description Restrict to one family: `trigger`, `decision`, `condition`,
                  *     `action`, `control` or `value`.
                  */
-                family?: string | null;
+                family?: string;
             };
             header?: never;
             path?: never;
@@ -72562,6 +75211,8 @@ export interface operations {
                     "application/json": components["schemas"]["NodeCatalogueView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_nodes_get: {
@@ -72584,6 +75235,9 @@ export interface operations {
                     "application/json": components["schemas"]["NodeView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_plugin_nodes: {
@@ -72603,19 +75257,20 @@ export interface operations {
                     "application/json": components["schemas"]["PluginNodeListView"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
         };
     };
     workflow_runs_list: {
         parameters: {
             query?: {
                 /** @description Optional status filter: running | waiting | succeeded | failed | abandoned. */
-                status?: string | null;
+                status?: string;
                 /** @description Optional rule filter: only that workflow's runs. */
-                rule_id?: string | null;
+                rule_id?: string;
                 /** @description Cursor from the previous page's `next_cursor`. */
-                cursor?: string | null;
+                cursor?: string;
                 /** @description Page size (default 50, capped at 200). */
-                limit?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -72631,6 +75286,9 @@ export interface operations {
                     "application/json": components["schemas"]["RunListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_run_detail: {
@@ -72652,6 +75310,8 @@ export interface operations {
                     "application/json": components["schemas"]["RunDetailView"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description run not visible in scope */
             404: {
                 headers: {
@@ -72659,6 +75319,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
     workflow_run_retry: {
@@ -72684,6 +75345,8 @@ export interface operations {
                     "application/json": components["schemas"]["RunRetryResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description run not visible in scope */
             404: {
                 headers: {
@@ -72698,6 +75361,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown retry mode */
             422: {
                 headers: {
@@ -72710,8 +75374,8 @@ export interface operations {
     workflow_run_steps: {
         parameters: {
             query?: {
-                cursor?: string | null;
-                limit?: number | null;
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -72729,6 +75393,8 @@ export interface operations {
                     "application/json": components["schemas"]["RunStepListResponse"];
                 };
             };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             /** @description run not visible in scope */
             404: {
                 headers: {
@@ -72736,6 +75402,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
         };
     };
 }

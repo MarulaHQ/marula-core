@@ -170,7 +170,7 @@ export default function VendorsPage(): ReactNode {
 
   async function refresh(): Promise<void> {
     const result = await api.api.GET("/api/v1/vendors", {
-      params: { query: { q: query.trim() === "" ? null : query.trim(), include_inactive: showInactive } },
+      params: { query: { q: query.trim() === "" ? undefined : query.trim(), include_inactive: showInactive } },
     });
     if (result.data === undefined) {
       setLoadError(resultErrorText(result, "Could not load vendors — try reloading."));

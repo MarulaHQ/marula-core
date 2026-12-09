@@ -228,7 +228,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       const { data, error } = await api.api.GET("/api/v1/me");
       if (cancelled) return;
-      if (error !== undefined) {
+      if (error !== undefined || data === undefined) {
         clearTokens();
         setSessionUser(null);
         setStatus("anonymous");

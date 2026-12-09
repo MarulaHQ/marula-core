@@ -154,7 +154,7 @@ export default function SearchPage() {
       const { data, error: apiError } = await api.api.GET("/api/v1/search", {
         params: { query: { q, limit: 50 } },
       });
-      if (apiError !== undefined) throw new Error("search failed");
+      if (apiError !== undefined || data === undefined) throw new Error("search failed");
       if (seq !== seqRef.current) return;
       setResponse(data);
       setNextCursor(data.next_cursor ?? null);
@@ -184,7 +184,7 @@ export default function SearchPage() {
       const { data, error: apiError } = await api.api.GET("/api/v1/search", {
         params: { query: { q: query, limit: 50, cursor: nextCursor } },
       });
-      if (apiError !== undefined) throw new Error("search failed");
+      if (apiError !== undefined || data === undefined) throw new Error("search failed");
       if (seq !== seqRef.current) return;
       setResponse((current) => {
         if (current === null) return data;

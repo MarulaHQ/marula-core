@@ -192,7 +192,7 @@ export default function CalendarPage() {
           query: {
             from: rangeStart.toISOString(),
             to: rangeEnd.toISOString(),
-            assignee_id: (mode === "personal" && auth.me) ? auth.me.user_id : null,
+            assignee_id: (mode === "personal" && auth.me) ? auth.me.user_id : undefined,
           },
         },
       })

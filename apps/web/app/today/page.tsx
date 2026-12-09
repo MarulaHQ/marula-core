@@ -150,7 +150,7 @@ export default function TodayPage() {
             })
           : Promise.resolve({ data: undefined, error: undefined }),
       ]);
-      if (mine.error !== undefined) throw new Error("failed to load tickets");
+      if (mine.error !== undefined || mine.data === undefined) throw new Error("failed to load tickets");
       setItems(mine.data);
       if (gaps.data) setGap(gaps.data);
       if (queue.data) setApprovalsWaiting(queue.data.length);
@@ -172,7 +172,7 @@ export default function TodayPage() {
     void (async () => {
       try {
         const nav = await api.api.GET("/api/v1/boards/nav");
-        if (cancelled || nav.error !== undefined) return;
+        if (cancelled || nav.error !== undefined || nav.data === undefined) return;
         const pick = nav.data.find((e) => e.is_default) ?? nav.data[0];
         if (pick !== undefined) setBoardHref(`/boards/${pick.id}`);
       } catch {

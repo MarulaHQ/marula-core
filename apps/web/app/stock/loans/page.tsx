@@ -210,9 +210,9 @@ export default function StockLoansPage(): ReactNode {
     const loansRes = await api.api.GET("/api/v1/client-loans", {
       params: {
         query: {
-          status: statusFilter === "all" ? null : statusFilter,
-          client_id: clientFilter === "" ? null : clientFilter,
-          overdue_only: overdueOnly ? true : null,
+          status: statusFilter === "all" ? undefined : statusFilter,
+          client_id: clientFilter === "" ? undefined : clientFilter,
+          overdue_only: overdueOnly ? true : undefined,
           limit: 500,
         },
       },

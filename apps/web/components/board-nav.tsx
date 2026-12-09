@@ -39,10 +39,12 @@ export function BoardNav() {
   const refresh = useCallback(async () => {
     try {
       const nav = await api.api.GET("/api/v1/boards/nav");
-      if (nav.error !== undefined) throw new Error("failed to load boards");
+      if (nav.error !== undefined || nav.data === undefined) {
+        throw new Error("failed to load boards");
+      }
       setEntries(nav.data);
       const gs = await api.api.GET("/api/v1/board-groups");
-      if (gs.error === undefined) setGroups([...gs.data]);
+      if (gs.error === undefined && gs.data !== undefined) setGroups([...gs.data]);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Load failed");
