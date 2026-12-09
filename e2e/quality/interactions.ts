@@ -570,7 +570,10 @@ export async function sweepInteractions(
     // A navigation hands the page to the destination: its requests and errors
     // belong to that page, not to the link that opened it. Only a click that
     // stays on the page can crash on its own action.
-    const navigated = page.url() !== before.url;
+    // `before.url` is the signature's short form, so the comparison has to use
+    // the after signature's short form too. Comparing it to `page.url()`
+    // (absolute) made every click look like a navigation.
+    const navigated = after.url !== before.url;
     const actionErrors = navigated ? [] : actionFailures;
     const consoleIssues = navigated ? [] : consoleErrors;
     const pageIssues = navigated ? [] : pageErrors;
@@ -691,22 +694,28 @@ export async function sweepInteractions(
           return !el.parentElement?.querySelector('[aria-expanded="true"]');
         }, control.index)
         .catch(() => false);
-      // A global shortcut can name the surface it opens. On that surface it has
-      // nowhere to go, so its silence is the same by-design no-op as a
-      // current-page link. The route segment is the surface name the label
-      // uses ("opens Today" on /today).
-      const samePageShortcut = await page
+      // A control that declares the route it opens is a same-page navigation
+      // shortcut when that route is already open. The marker is explicit
+      // (`data-nav-href`), never inferred from a word in the label: a rail
+      // disclosure's label also names its section, and it is a fold, not a
+      // navigation.
+      const samePageNavigation = await page
         .evaluate((index) => {
           const el = document.querySelector(`[data-quality-control="${index}"]`);
           if (!(el instanceof HTMLElement)) return false;
-          const segment = (location.pathname.split("/").filter(Boolean).pop() ?? "").replace(/[-_]/g, " ");
-          if (segment.length < 3) return false;
-          const label = `${el.getAttribute("aria-label") ?? ""} ${el.textContent ?? ""}`.replace(/\s+/g, " ").trim();
-          const escaped = segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          return new RegExp(`\\b${escaped}\\b`, "i").test(label);
+          const target = el.getAttribute("data-nav-href");
+          if (!target) return false;
+          try {
+            const url = new URL(target, location.origin);
+            const here = location.pathname.replace(/\/+$/, "") || "/";
+            const there = url.pathname.replace(/\/+$/, "") || "/";
+            return url.origin === location.origin && there === here && url.search === "" && url.hash === "";
+          } catch {
+            return false;
+          }
         }, control.index)
         .catch(() => false);
-      if (stillEnabled && !activeChoice && !currentPageNoAction && !samePageShortcut) {
+      if (stillEnabled && !activeChoice && !currentPageNoAction && !samePageNavigation) {
         findings.push({
           check: "dead-control",
           severity: "error",

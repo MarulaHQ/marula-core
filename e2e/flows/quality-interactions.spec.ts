@@ -175,3 +175,28 @@ test("@interactions accounting: the target set is non-empty and static", () => {
   expect(TARGETS.length).toBeGreaterThan(10);
   expect(TARGETS.every((surface) => !surface.dynamic)).toBe(true);
 });
+
+test("@interactions error attribution: a same-page throw is a control crash", async ({ browser }) => {
+  // A click that throws without changing the route must be a control crash.
+  // Comparing the signature's short URL with page.url() made every click look
+  // like a navigation, which downgraded this to a warning.
+  test.skip(!ENABLED, "set QUALITY_INTERACTIONS=1");
+  const ctx = await browser.newContext({ baseURL: WEB_URL });
+  try {
+    const page = await ctx.newPage();
+    await page.setContent(
+      "<!doctype html><html><body><main><button id=\"boom\" type=\"button\">Boom</button></main></body></html>",
+    );
+    await page.evaluate(() => {
+      document.getElementById("boom")?.addEventListener("click", () => {
+        throw new Error("boom from the control");
+      });
+    });
+    const controls = await enumerateControls(page);
+    const report = await sweepInteractions(page, "/", controls);
+    const crashed = report.findings.find((finding) => finding.check === "control-crashed");
+    expect(crashed, `findings: ${JSON.stringify(report.findings)}`).toBeTruthy();
+  } finally {
+    await ctx.close();
+  }
+});
