@@ -4,7 +4,8 @@
 // that fails for the new board must not leave the previous board's fields on
 // screen (a user would edit the wrong definitions) and must surface the error.
 import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { TicketCustomFields } from "../../components/ticket-custom-fields";
 import { MockApi } from "../helpers/mock-api";
@@ -60,5 +61,73 @@ describe("TicketCustomFields board switch", () => {
     );
     expect(screen.queryByText(/Serial number/)).not.toBeInTheDocument();
     expect(mock.callsTo("GET", "/api/v1/boards/board-b/fields")).toHaveLength(1);
+  });
+
+  it("ignores an earlier visit's response when the board returns to the same id", async () => {
+    const DEF_STALE = {
+      ...DEF_A,
+      id: "33333333-3333-4333-8333-333333333333",
+      name: "Stale field",
+    };
+    const mock = new MockApi();
+    let releaseFirstRead: (() => void) | null = null;
+    let aReads = 0;
+    mock.on("GET", "/api/v1/boards/board-a/fields", () => {
+      aReads += 1;
+      if (aReads === 1) {
+        return new Promise((resolve) => {
+          releaseFirstRead = () => resolve({ json: [DEF_STALE] });
+        });
+      }
+      return { json: [DEF_A] };
+    });
+    mock.on("GET", "/api/v1/boards/board-b/fields", () => ({ json: [] }));
+    mock.install();
+
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <TicketCustomFields
+        ticketId="ticket-1"
+        boardId="board-a"
+        values={[]}
+        onChanged={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/boards/board-a/fields")).toHaveLength(1);
+    });
+
+    // A -> B while A's first read is still in flight, then back to A: a new
+    // visit whose read completes and seeds the pane.
+    rerender(
+      <TicketCustomFields
+        ticketId="ticket-1"
+        boardId="board-b"
+        values={[]}
+        onChanged={() => {}}
+      />,
+    );
+    rerender(
+      <TicketCustomFields
+        ticketId="ticket-1"
+        boardId="board-a"
+        values={[]}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findByText(/Serial number/);
+
+    const input = screen.getByLabelText("Serial number");
+    await user.type(input, "draft-42");
+    expect(input).toHaveValue("draft-42");
+
+    // The first visit's A response lands now: same board id, earlier visit.
+    await act(async () => {
+      releaseFirstRead?.();
+    });
+
+    expect(screen.getByDisplayValue("draft-42")).toBeInTheDocument();
+    expect(screen.queryByText(/Stale field/)).not.toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/boards/board-a/fields")).toHaveLength(2);
   });
 });

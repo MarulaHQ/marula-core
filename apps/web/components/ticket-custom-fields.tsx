@@ -11,7 +11,7 @@
 
 import type { components } from "@marula-core/sdk";
 import { Button, Input, Label, Spinner } from "@marula-core/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 type FieldDef = components["schemas"]["FieldDefView"];
@@ -47,42 +47,45 @@ export function TicketCustomFields({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
-  // The board whose definitions the pane currently belongs to. A response for
-  // a board the user has already left must not write into the new one.
-  const boardRef = useRef(boardId);
-  boardRef.current = boardId;
-
-  const refresh = useCallback(async () => {
-    if (boardId === "") return;
-    const res = await api.api.GET("/api/v1/boards/{id}/fields", {
-      params: { path: { id: boardId } },
-    });
-    if (boardRef.current !== boardId) return;
-    if (res.error !== undefined || res.data === undefined) {
-      setError("Could not load this board's custom fields.");
-      return;
-    }
-    setDefs(res.data);
-    // Seed drafts from stored values so text-ish inputs are controllable.
-    const seeded: Record<string, string> = {};
-    for (const def of res.data) {
-      if (isChoice(def.kind) || def.kind === "bool") continue;
-      const raw = valueOf(values ?? [], def.id);
-      seeded[def.id] =
-        def.kind === "multiselect" || raw === null || raw === undefined
-          ? ""
-          : String(raw);
-    }
-    setDrafts(seeded);
-  }, [boardId]); // eslint-disable-line react-hooks/exhaustive-deps -- values seed drafts once per mount
+  // The latest visit to this pane, bumped on every board change — including a
+  // return to the same board. A response from an earlier visit must not write,
+  // even when its board id matches the current one again.
+  const generationRef = useRef(0);
 
   useEffect(() => {
+    generationRef.current += 1;
+    const generation = generationRef.current;
     // Definitions belong to a board: drop the previous board's set before the
     // read, so a failed load shows its error instead of A's fields under B.
     setDefs(null);
     setError(null);
-    void refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per board
+    if (boardId === "") return;
+
+    async function load(): Promise<void> {
+      const res = await api.api.GET("/api/v1/boards/{id}/fields", {
+        params: { path: { id: boardId } },
+      });
+      if (generationRef.current !== generation) return;
+      if (res.error !== undefined || res.data === undefined) {
+        setError("Could not load this board's custom fields.");
+        return;
+      }
+      setDefs(res.data);
+      // Seed drafts from stored values so text-ish inputs are controllable.
+      const seeded: Record<string, string> = {};
+      for (const def of res.data) {
+        if (isChoice(def.kind) || def.kind === "bool") continue;
+        const raw = valueOf(values ?? [], def.id);
+        seeded[def.id] =
+          def.kind === "multiselect" || raw === null || raw === undefined
+            ? ""
+            : String(raw);
+      }
+      setDrafts(seeded);
+    }
+    void load();
+    // `values` seed drafts once per board visit on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boardId]);
 
   async function put(def: FieldDef, value: unknown) {
