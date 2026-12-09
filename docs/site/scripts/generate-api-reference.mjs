@@ -25,6 +25,17 @@ const schemaLabel = (s) => {
     const base = schemaName(s.allOf[0].$ref);
     return `[${base}](#schema-${base.toLowerCase()}) + extension${s.allOf.length > 2 ? "s" : ""}`;
   }
+  // A nullable request body is published as `oneOf: [{$ref}, {type: "null"}]`,
+  // so without this branch the reference loses the link to the real schema and
+  // shows only "object".
+  if (Array.isArray(s.oneOf)) {
+    const ref = s.oneOf.find((m) => m && m.$ref);
+    if (ref) {
+      const base = schemaName(ref.$ref);
+      const nullable = s.oneOf.some((m) => m && m.type === "null");
+      return `[${base}](#schema-${base.toLowerCase()})${nullable ? " (nullable)" : ""}`;
+    }
+  }
   if (Array.isArray(s.type)) return s.type.filter((t) => t !== "null").join(" | ");
   return s.type || "object";
 };
