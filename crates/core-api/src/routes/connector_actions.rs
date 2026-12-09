@@ -782,7 +782,12 @@ fn connection_view(
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct ConnectorCreateConnectionRequest {
     /// What the operator calls it ("NinjaOne — Acme"). Two connections of one
-    /// install differ by label, so this is required.
+    /// install differ by label, so this is required. Trimmed; 1..=120
+    /// characters.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,118}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub label: String,
     /// The client this connection serves. Absent is the org-wide connection.
     #[schema(value_type = Option<uuid::Uuid>)]
@@ -897,6 +902,11 @@ pub async fn connections_create(
 // No `Debug`, for the same reason as `ConnectorCreateConnectionRequest`.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct ConnectorUpdateConnectionRequest {
+    /// Trimmed; 1..=120 characters when present.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,118}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub label: Option<String>,
     /// `null` moves the connection back to org-wide; absent leaves it alone.
     #[serde(default, deserialize_with = "double_option")]

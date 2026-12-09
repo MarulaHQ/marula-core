@@ -422,7 +422,7 @@ pub async fn get_summary(
 /// completion. Owner/admin only (the wizard is an owner/admin flow).
 #[utoipa::path(operation_id = "onboarding_org_step_complete", post, path = "/api/onboarding/org/steps/{step}/complete",
     tag = "onboarding", security(("bearer" = [])),
-    params(("step" = String, Path, description = "org wizard step id")),
+    params(("step" = String, Path, pattern = "^(clients|board|tickets|invites|feeder|ai)$", description = "org wizard step id")),
     responses((status = 200, body = OnboardingStepView),
               (status = 403), (status = 409, description = "gate not yet satisfied")))]
 pub async fn org_step_complete(
@@ -467,7 +467,7 @@ pub async fn org_step_complete(
 /// and resumable).
 #[utoipa::path(operation_id = "onboarding_org_step_skip", post, path = "/api/onboarding/org/steps/{step}/skip",
     tag = "onboarding", security(("bearer" = [])), request_body = OnboardingSkipRequest,
-    params(("step" = String, Path, description = "org wizard step id")),
+    params(("step" = String, Path, pattern = "^(clients|board|tickets|invites|feeder|ai)$", description = "org wizard step id")),
     responses((status = 200, body = OnboardingStepView), (status = 403)))]
 pub async fn org_step_skip(
     State(state): State<AppState>,
@@ -497,7 +497,7 @@ pub async fn org_step_skip(
 /// UI milestones by design).
 #[utoipa::path(operation_id = "onboarding_user_step_complete", post, path = "/api/onboarding/user/steps/{step}/complete",
     tag = "onboarding", security(("bearer" = [])),
-    params(("step" = String, Path, description = "user onboarding step id")),
+    params(("step" = String, Path, pattern = "^(profile|mfa|orientation|defaults)$", description = "user onboarding step id")),
     responses((status = 200, body = OnboardingStepView),
               (status = 403), (status = 409, description = "gate not yet satisfied")))]
 pub async fn user_step_complete(
@@ -551,7 +551,7 @@ pub async fn user_step_complete(
 /// (same never/skip-for-now semantics as the org steps).
 #[utoipa::path(operation_id = "onboarding_user_step_skip", post, path = "/api/onboarding/user/steps/{step}/skip",
     tag = "onboarding", security(("bearer" = [])), request_body = OnboardingSkipRequest,
-    params(("step" = String, Path, description = "user onboarding step id")),
+    params(("step" = String, Path, pattern = "^(profile|mfa|orientation|defaults)$", description = "user onboarding step id")),
     responses((status = 200, body = OnboardingStepView)))]
 pub async fn user_step_skip(
     State(state): State<AppState>,

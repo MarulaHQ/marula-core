@@ -31,6 +31,9 @@ pub struct RegisterRequest {
     pub org_slug: String,
     /// Ticket number prefix, e.g. "MAR" → MAR-2841. Defaults to "MAR".
     pub ticket_prefix: Option<String>,
+    /// Must contain `@` and `.`, carry no spaces, and carry at least five
+    /// BYTES (`validate_email` counts bytes, so a short multibyte address
+    /// stays valid). JSON Schema cannot express a byte minimum.
     #[schema(pattern = "^(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
     pub email: String,
     #[schema(min_length = 12)]
@@ -94,6 +97,16 @@ pub(crate) fn validate_password(pw: &str) -> ApiResult<()> {
         return Err(ApiError::Validation(format!(
             "password must be at least {MIN_PASSWORD_LEN} characters"
         )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_timezone(tz: &str) -> ApiResult<()> {
+    let tz = tz.trim();
+    if tz.is_empty() || tz.chars().count() > 64 {
+        return Err(ApiError::Validation(
+            "timezone must be 1-64 characters".into(),
+        ));
     }
     Ok(())
 }
@@ -1126,7 +1139,7 @@ pub async fn patch_me(
     if req
         .display_name
         .as_deref()
-        .map(|n| n.trim().len() > 120)
+        .map(|n| n.trim().chars().count() > 120)
         .unwrap_or(false)
     {
         return Err(ApiError::Validation(
@@ -1134,11 +1147,7 @@ pub async fn patch_me(
         ));
     }
     if let Some(tz) = &req.timezone {
-        if tz.trim().is_empty() || tz.len() > 64 {
-            return Err(ApiError::Validation(
-                "timezone must be 1–64 characters".into(),
-            ));
-        }
+        validate_timezone(tz)?;
     }
     crate::org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         core_db::users::update_profile(

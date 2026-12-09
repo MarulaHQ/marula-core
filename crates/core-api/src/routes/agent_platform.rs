@@ -681,11 +681,11 @@ pub struct AgentProposalPage {
 /// POST /api/agent-proposals body.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateProposalRequest {
-    /// Trimmed; 1..=64 characters. The limit applies to the trim, so the
-    /// schema does not publish `maxLength` against the raw string.
+    /// Trimmed; 1..=64 characters. The pattern permits surrounding
+    /// whitespace and bounds the trimmed content.
     #[schema(
         min_length = 1,
-        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,62}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub entity: String,
     #[serde(default)]
@@ -707,7 +707,7 @@ pub struct CreateProposalRequest {
     pub classification: ProposalClassification,
     /// Write capability this change belongs to (must be granted).
     #[serde(default)]
-    #[schema(nullable = true)]
+    #[schema(nullable = true, min_length = 1)]
     pub capability: Option<String>,
     /// Agent provenance (§5). Optional: the machine identity defaults to
     /// the caller's (`api-key:<id>` / `user:<id>`).

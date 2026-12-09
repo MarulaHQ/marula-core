@@ -156,6 +156,12 @@ fn slug_conflict(e: core_db::DbError, what: &str) -> ApiError {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateCategoryRequest {
+    /// Trimmed; 1..=300 characters. The pattern permits surrounding
+    /// whitespace and bounds the trimmed content.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,298}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     /// Stable per-org handle; derived from the name when omitted.
     #[serde(default)]
@@ -175,7 +181,12 @@ pub struct CreateCategoryRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateCategoryRequest {
+    /// Trimmed; 1..=300 characters when present.
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,298}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
@@ -316,7 +327,7 @@ pub async fn update_category(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, kb(Action::Edit))?;
     if let Some(name) = &req.name {
-        core_kb::validate_title(name)?;
+        core_kb::validate_title(name.trim())?;
     }
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
@@ -425,6 +436,11 @@ pub async fn delete_category(
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateArticleRequest {
+    /// Trimmed; 1..=300 characters.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,298}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub title: String,
     /// Stable per-org handle; derived from the title when omitted.
     #[serde(default)]
@@ -452,7 +468,12 @@ pub struct CreateArticleRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateArticleRequest {
+    /// Trimmed; 1..=300 characters when present.
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,298}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub title: Option<String>,
     #[serde(default)]
     pub body: Option<String>,
@@ -718,7 +739,7 @@ pub async fn update_article(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, kb(Action::Edit))?;
     if let Some(title) = &req.title {
-        core_kb::validate_title(title)?;
+        core_kb::validate_title(title.trim())?;
     }
     if let Some(body) = &req.body {
         core_kb::validate_body(body)?;

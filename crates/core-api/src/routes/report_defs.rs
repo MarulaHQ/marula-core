@@ -101,7 +101,11 @@ pub struct ReportDefinitionView {
 /// POST /api/report-definitions body.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateReportDefinitionRequest {
-    /// Org-unique display name (1–200 chars after trimming).
+    /// Org-unique display name, 1..=200 characters after trimming.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -125,6 +129,10 @@ pub struct CreateReportDefinitionRequest {
 /// omitted card) clears the card.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct UpdateReportDefinitionRequest {
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
@@ -738,7 +746,7 @@ fn validate_name(raw: &str) -> ApiResult<String> {
     if trimmed.is_empty() {
         return Err(ApiError::Validation("name is required".into()));
     }
-    if trimmed.len() > 200 {
+    if trimmed.chars().count() > 200 {
         return Err(ApiError::Validation(
             "name must be at most 200 characters".into(),
         ));
@@ -1076,8 +1084,10 @@ pub struct RunSpecRequest {
     /// Inclusive window end (UTC day). Max span with `from`: 366 days.
     #[serde(default)]
     pub to: Option<NaiveDate>,
-    /// Page size, clamped to [1, 500].
+    /// Page size. A value above 500 is clamped to 500; only zero and below
+    /// are refused.
     #[serde(default)]
+    #[schema(minimum = 1)]
     pub limit: Option<i64>,
     /// Optional card contract: when present, the run is
     /// checked as a CARD and a card that cannot be drawn is a typed 422
@@ -1448,5 +1458,17 @@ mod card_window_tests {
             (Some(from), Some(to)),
             "both caller bounds win outright"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bound_counts_characters() {
+        assert!(validate_name(&"é".repeat(200)).is_ok());
+        assert!(validate_name(&format!("  {}  ", "é".repeat(200))).is_ok());
+        assert!(validate_name(&"é".repeat(201)).is_err());
     }
 }

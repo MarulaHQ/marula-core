@@ -405,14 +405,25 @@ pub struct DirectoryGroupMutationResponse {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateDirectoryGroupRequest {
-    /// Display name, 1–64 characters, unique in the org.
+    /// Display name, 1–64 characters, unique in the org. Trimmed; the
+    /// pattern permits surrounding whitespace and bounds the trimmed value.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,62}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     /// Free-text purpose, up to 500 characters.
-    #[schema(nullable = true)]
+    #[schema(
+        nullable = true,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[\\s\\S]{0,500})?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub description: Option<String>,
     /// The directory's own identifier for this group. Supply it when a sync
     /// owns the row, so the next pass updates rather than duplicates it.
-    #[schema(nullable = true)]
+    #[schema(
+        nullable = true,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[\\s\\S]{0,256})?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub external_id: Option<String>,
     /// Instant-first autosave parameters (IF1): idempotency key. Creates carry
     /// no version.
@@ -422,16 +433,26 @@ pub struct CreateDirectoryGroupRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateDirectoryGroupRequest {
-    /// New name. Absent keeps the current one.
-    #[schema(nullable = true)]
+    /// New name. Absent keeps the current one. Trimmed; 1..=64 characters.
+    #[schema(
+        nullable = true,
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,62}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: Option<String>,
     /// New description. Absent keeps the current one; an explicit `null`
     /// clears it.
-    #[schema(nullable = true)]
+    #[schema(
+        nullable = true,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[\\s\\S]{0,500})?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub description: Option<Option<String>>,
     /// New external id. Absent keeps it; an explicit `null` clears it (the row
     /// is then locally owned again).
-    #[schema(nullable = true)]
+    #[schema(
+        nullable = true,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[\\s\\S]{0,256})?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub external_id: Option<Option<String>>,
     /// Instant-first autosave parameters (IF1): idempotency key + version.
     #[serde(flatten, default)]

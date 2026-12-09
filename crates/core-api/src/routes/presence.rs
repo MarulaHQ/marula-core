@@ -35,9 +35,11 @@ use uuid::Uuid;
 /// server-side, see `realtime::presence`).
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct HeartbeatRequest {
-    /// Entity family (e.g. `"ticket"`).
+    /// Entity family (e.g. `"ticket"`): lowercase snake_case, 1..=64.
+    #[schema(min_length = 1, max_length = 64, pattern = "^[a-z0-9_]+$")]
     pub entity: String,
     /// The entity instance id.
+    #[schema(value_type = uuid::Uuid)]
     pub entity_id: String,
     /// True while the caller is actively editing (vs. just viewing).
     #[serde(default)]

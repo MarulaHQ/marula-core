@@ -149,6 +149,8 @@ pub struct UnreadCount {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct MarkReadBulkRequest {
+    /// 1..=500 notification ids.
+    #[schema(min_items = 1, max_items = 500)]
     pub ids: Vec<Uuid>,
 }
 
