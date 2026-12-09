@@ -13,7 +13,7 @@
 //! single-use, and expiring, resolved through the 0047 SECURITY DEFINER
 //! bridge on the raw pool.
 
-use crate::auth::handlers::{issue_tokens, validate_email, validate_password};
+use crate::auth::handlers::{issue_tokens, validate_email, validate_password, validate_timezone};
 use crate::auth::middleware::{authed, require_permission};
 use crate::error::{ApiError, ApiResult};
 use crate::instant::{self, InstantClaim, MutationOutcome};
@@ -150,9 +150,22 @@ pub struct InviteInfo {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct InviteUserRequest {
+    /// Must contain `@` and `.`, carry no spaces, and carry at least five
+    /// BYTES (`validate_email` counts bytes, so a short multibyte address
+    /// stays valid). JSON Schema cannot express a byte minimum.
+    #[schema(pattern = "^(?=[^ ]*\\.)[^ ]*@[^ ]*$")]
     pub email: String,
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub display_name: String,
     /// Builtin org role preset: owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only.
+    /// Trimmed and case-tolerant.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Oo][Ww][Nn][Ee][Rr]|[Aa][Dd][Mm][Ii][Nn]|[Dd][Ii][Ss][Pp][Aa][Tt][Cc][Hh][Ee][Rr]|[Ss][Ee][Nn][Ii][Oo][Rr]_[Tt][Ee][Cc][Hh]|[Ss][Ee][Nn][Ii][Oo][Rr]-[Tt][Ee][Cc][Hh]|[Ss][Ee][Nn][Ii][Oo][Rr] [Tt][Ee][Cc][Hh]|[Tt][Ee][Cc][Hh][Nn][Ii][Cc][Ii][Aa][Nn]|[Bb][Oo][Oo][Kk][Kk][Ee][Ee][Pp][Ee][Rr]|[Aa][Uu][Dd][Ii][Tt][Oo][Rr]|[Rr][Ee][Aa][Dd]_[Oo][Nn][Ll][Yy]|[Rr][Ee][Aa][Dd][Oo][Nn][Ll][Yy]|[Rr][Ee][Aa][Dd]-[Oo][Nn][Ll][Yy])[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub role: String,
     #[serde(default)]
     pub timezone: Option<String>,
@@ -702,11 +715,23 @@ pub async fn set_role(
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AcceptInviteRequest {
-    /// The one-time setup token from the invite response.
+    /// The one-time setup token from the invite response. Trimmed and
+    /// required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub token: String,
-    /// First password (argon2-hashed server-side).
+    /// First password (argon2-hashed server-side); at least 12 characters.
+    #[schema(min_length = 12)]
     pub password: String,
+    /// IANA zone, trimmed; at most 64 characters, the unit the pattern
+    /// bounds.
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,62}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub timezone: Option<String>,
     /// What the invitee wants to be called.
     ///
@@ -740,11 +765,7 @@ pub async fn accept_invite(
     // Same rules the profile PATCH applies (auth/handlers.rs patch_me), so
     // the two writers of `users.timezone` cannot disagree on what is valid.
     if let Some(tz) = req.timezone.as_deref() {
-        if tz.trim().is_empty() || tz.len() > 64 {
-            return Err(ApiError::Validation(
-                "timezone must be a non-empty IANA zone name of at most 64 characters".into(),
-            ));
-        }
+        validate_timezone(tz)?;
     }
     let token_hash = hash_token(token);
 
@@ -895,4 +916,18 @@ pub async fn set_email_verified(
         id,
         email_verified: req.verified,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timezone_bound_counts_characters() {
+        assert!(validate_timezone(&"é".repeat(64)).is_ok());
+        assert!(validate_timezone(&format!("  {}  ", "é".repeat(64))).is_ok());
+        assert!(validate_timezone(&"é".repeat(65)).is_err());
+        assert!(validate_timezone(&format!("  {}  ", "é".repeat(65))).is_err());
+        assert!(validate_timezone("   ").is_err());
+    }
 }

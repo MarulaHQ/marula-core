@@ -299,7 +299,10 @@ pub struct PortalRefreshRequest {
 /// A presented token resolves ONLY via its live session row; rotation
 /// revokes that row, so replaying an old refresh token fails.
 #[utoipa::path(operation_id = "portal_refresh", post, path = "/api/portal/refresh", tag = "portal",
-    request_body = PortalRefreshRequest, responses((status = 200, body = PortalLoginResponse)))]
+    request_body = PortalRefreshRequest,
+    responses((status = 200, body = PortalLoginResponse),
+              (status = 401, description = "the refresh token is invalid, expired or revoked"),
+              (status = 403, description = "the csrf double-submit check failed")))]
 pub async fn refresh(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,

@@ -149,7 +149,17 @@ pub struct ContactFeedUpsertResponse {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct OrgReconcileRequest {
+    /// Trimmed and required; stored lowercased.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub source_system: String,
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub vendor_org_id: String,
     #[serde(default)]
     pub vendor_label: Option<String>,
@@ -168,8 +178,13 @@ pub struct OrgReconcileResponse {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct EntityBatchRequest {
+    /// At least one candidate id.
+    #[schema(min_items = 1)]
     pub ids: Vec<uuid::Uuid>,
-    /// accept | reject | defer
+    /// `accept` | `reject` | `defer`, trim- and case-tolerant.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Aa][Cc][Cc][Ee][Pp][Tt]|[Rr][Ee][Jj][Ee][Cc][Tt]|[Dd][Ee][Ff][Ee][Rr])[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub action: String,
 }
 

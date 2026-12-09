@@ -2372,12 +2372,12 @@ impl PluginPublisherVerification {
                 )))
             }
         }
-        if self.publisher.trim().is_empty() || self.publisher.len() > 300 {
+        if self.publisher.trim().is_empty() || self.publisher.trim().chars().count() > 300 {
             return Err(crate::error::DomainError::Validation(
                 "publisher identity is required (max 300 chars)".into(),
             ));
         }
-        if self.display_name.trim().is_empty() || self.display_name.len() > 200 {
+        if self.display_name.trim().is_empty() || self.display_name.trim().chars().count() > 200 {
             return Err(crate::error::DomainError::Validation(
                 "display_name is required (max 200 chars)".into(),
             ));
@@ -3093,6 +3093,30 @@ mod tests {
             },
             "required": ["greeting"]
         })
+    }
+
+    fn publisher_verification(display_name: String) -> PluginPublisherVerification {
+        PluginPublisherVerification {
+            id: Uuid::now_v7(),
+            org_id: Uuid::now_v7(),
+            publisher: "github.com/acme".into(),
+            display_name,
+            status: "verified".into(),
+            verified_by: None,
+            verified_at: Utc::now(),
+            revoked_at: None,
+            revoked_by: None,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn publisher_display_name_bound_counts_characters() {
+        let padded = format!("  {}  ", "é".repeat(200));
+        assert!(publisher_verification("é".repeat(200)).validate().is_ok());
+        assert!(publisher_verification(padded).validate().is_ok());
+        assert!(publisher_verification("é".repeat(201)).validate().is_err());
+        assert!(publisher_verification("   ".into()).validate().is_err());
     }
 
     #[test]

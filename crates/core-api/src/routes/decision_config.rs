@@ -594,6 +594,7 @@ fn surface_status(
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DecisionPreviewRequest {
     /// `ticket` | `alert` — the REAL org entity to compose from.
+    #[schema(pattern = "^(ticket|alert)$")]
     pub entity_type: String,
     pub entity_id: Uuid,
     /// When true, one shadow decision run rides the REAL edge

@@ -81,6 +81,11 @@ pub struct StageListQuery {
 /// POST /api/pipeline/stages body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateStageRequest {
+    /// Trimmed; at most 100 characters, the unit the pattern bounds.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,98}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     pub position: Option<i32>,
     /// `open|won|lost` (default `open`).
@@ -92,6 +97,11 @@ pub struct CreateStageRequest {
 /// PATCH /api/pipeline/stages/{id} body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateStageRequest {
+    /// Trimmed; at most 100 characters when present, the unit the pattern bounds.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,98}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: Option<String>,
     pub position: Option<i32>,
     pub stage_type: Option<StageType>,
@@ -317,7 +327,7 @@ pub async fn create_stage(
     let stage = PipelineStage {
         id: Uuid::now_v7(),
         org_id,
-        name: req.name.clone(),
+        name: req.name.trim().to_string(),
         position: req.position.unwrap_or_default(),
         stage_type,
         active: true,
@@ -455,7 +465,7 @@ pub async fn update_stage(
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
         let mut stage = before.clone();
         if let Some(name) = &req.name {
-            stage.name = name.clone();
+            stage.name = name.trim().to_string();
         }
         if let Some(position) = req.position {
             stage.position = position;

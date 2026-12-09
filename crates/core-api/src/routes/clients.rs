@@ -57,6 +57,11 @@ pub(crate) async fn require_client_visible(
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateClientRequest {
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     pub notes: Option<String>,
     /// Instant-first autosave parameters (IF1): idempotency key. Absent in

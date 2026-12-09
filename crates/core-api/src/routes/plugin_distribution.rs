@@ -251,6 +251,8 @@ pub(crate) async fn audit_manifest_refusal(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct StageFromRegistryRequest {
+    /// The marketplace registry entry: an absolute https URL.
+    #[schema(format = "uri", pattern = "^https://[^\\s]+$")]
     pub url: String,
     /// Optional direct artifact URL (marketplace CDN / release asset).
     /// When present the server RE-FETCHES the bytes and verifies their
@@ -263,11 +265,32 @@ pub struct StageFromRegistryRequest {
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct StageFromGithubRequest {
+    /// One GitHub owner component: letters, digits, `-`, `_`, `.`; not a
+    /// leading dot; 1..=128 characters.
+    /// The handler trims first and measures the component in BYTES (max
+    /// 128); the pattern allows padding and bounds characters.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub owner: String,
+    /// One GitHub repo component, same grammar as `owner`.
+    /// Same grammar and byte bound as `owner`, with padding allowed.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub repo: String,
-    /// Pinned git tag — HEAD is refused, never accepted.
+    /// Pinned git tag — HEAD, main, master and latest are refused, never
+    /// accepted. Trimmed and required; the reserved names are refused
+    /// case-insensitively.
+    #[schema(
+        pattern = "^(?!(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)(?:[Hh][Ee][Aa][Dd]|[Mm][Aa][Ii][Nn]|[Mm][Aa][Ss][Tt][Ee][Rr]|[Ll][Aa][Tt][Ee][Ss][Tt])(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$)^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,2046}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub tag: String,
-    /// Pinned 40-hex commit the tag resolves to.
+    /// Pinned 40-hex commit the tag resolves to. Trimmed; padding is
+    /// allowed.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[0-9A-Fa-f]{40}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub commit: String,
     /// Optional release-asset URL for B2 cross-digest verification of
     /// the actual artifact bytes (same posture as the registry source).
@@ -281,7 +304,16 @@ pub struct StageSkillRequest {
     /// re-fetched server-side instead).
     pub manifest: Option<serde_json::Value>,
     /// `skill_community` | `manual_upload`.
+    #[schema(pattern = "^(skill_community|manual_upload)$")]
     pub source_kind: String,
+    /// Where the skill came from. A `skill_community` source is fetched, so
+    /// the egress guard requires https there. A `manual_upload` source is an
+    /// origin label stored as sent (`upload://member/skill.json`), so no
+    /// scheme is required by the schema. Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,2046}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub source_url: String,
     /// The pinned reference (a version tag / commit for community pulls).
     pub fetched_ref: Option<String>,
@@ -2799,6 +2831,18 @@ pub async fn mint_identity_bundle_credential(
 
 // --- Marketplace v2: verified publishers + ratings ------------------------
 
+/// A publisher identity needs a visible display name, trimmed, 1..=200
+/// characters.
+fn validate_publisher_display_name(name: &str) -> ApiResult<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(ApiError::Validation(
+            "display_name is required (max 200 chars)".into(),
+        ));
+    }
+    Ok(name)
+}
+
 /// Normalizes a publisher source identity: `registry://slug` verbatim;
 /// `github.com/{owner}/{repo}` collapses to `github.com/{owner}` (the
 /// publisher is the owner, not one repo); any bare URL collapses to its
@@ -2857,7 +2901,17 @@ fn normalize_publisher(publisher: &str) -> ApiResult<String> {
 pub struct VerifyPublisherRequest {
     /// GitHub `owner/repo` URL or bare path, `registry://slug`, or
     /// a host (zips) — normalized server-side to the publisher identity.
+    /// Trimmed; may not be blank.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub publisher: String,
+    /// Trimmed; 1..=200 characters, the unit the pattern bounds.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub display_name: String,
     #[schema(value_type = Option<String>)]
     pub note: Option<String>,
@@ -2926,12 +2980,7 @@ pub async fn verify_publisher(
     let actor = authed.principal.user.id;
     let org_id = authed.principal.user.org_id;
     let publisher = normalize_publisher(&req.publisher)?;
-    let display_name = req.display_name.trim().to_string();
-    if display_name.is_empty() || display_name.len() > 200 {
-        return Err(ApiError::Validation(
-            "display_name is required (max 200 chars)".into(),
-        ));
-    }
+    let display_name = validate_publisher_display_name(&req.display_name)?;
     let now = chrono::Utc::now();
     let row = org_tx::with_org_tx(&state, org_id, actor, |mut tx| async move {
         let created = match core_db::plugin_distribution::get_publisher_by_identity(
@@ -3442,5 +3491,15 @@ mod tests {
                 "{scope} is not in KNOWN_SCOPES, so no org can mint it"
             );
         }
+    }
+
+    #[test]
+    fn publisher_display_name_bound_counts_characters() {
+        assert!(super::validate_publisher_display_name(&"é".repeat(200)).is_ok());
+        assert!(
+            super::validate_publisher_display_name(&format!("  {}  ", "é".repeat(200))).is_ok()
+        );
+        assert!(super::validate_publisher_display_name(&"é".repeat(201)).is_err());
+        assert!(super::validate_publisher_display_name("   ").is_err());
     }
 }

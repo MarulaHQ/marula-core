@@ -233,12 +233,21 @@ pub(crate) async fn resolve_lock_rate(
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct RecordRateRequest {
-    /// 1 base major unit buys `rate` quote major units.
+    /// 1 base major unit buys `rate` quote major units. ISO 4217: three
+    /// ASCII letters, stored uppercased.
+    #[schema(pattern = "^[A-Za-z]{3}$")]
     pub base_currency: String,
+    #[schema(pattern = "^[A-Za-z]{3}$")]
     pub quote_currency: String,
-    #[schema(value_type = String)]
+    #[schema(value_type = String, format = "date")]
     pub as_of_date: NaiveDate,
     /// Positive decimal, max 12 fractional digits ("17.85").
+    /// Trimmed by the handler. Strictly positive, at most 12 SIGNIFICANT
+    /// integer digits and 12 fractional digits; leading zeroes do not count,
+    /// matching the value `numeric(24,12)` stores.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:0*(?:0{0}[1-9][0-9]{0,11}|0{1}[1-9][0-9]{0,10}|0{2}[1-9][0-9]{0,9}|0{3}[1-9][0-9]{0,8}|0{4}[1-9][0-9]{0,7}|0{5}[1-9][0-9]{0,6}|0{6}[1-9][0-9]{0,5}|0{7}[1-9][0-9]{0,4}|0{8}[1-9][0-9]{0,3}|0{9}[1-9][0-9]{0,2}|0{10}[1-9][0-9]{0,1}|0{11}[1-9][0-9]{0,0})(?:\\.[0-9]{0,12})?|0*\\.(?:0{0}[1-9][0-9]{0,11}|0{1}[1-9][0-9]{0,10}|0{2}[1-9][0-9]{0,9}|0{3}[1-9][0-9]{0,8}|0{4}[1-9][0-9]{0,7}|0{5}[1-9][0-9]{0,6}|0{6}[1-9][0-9]{0,5}|0{7}[1-9][0-9]{0,4}|0{8}[1-9][0-9]{0,3}|0{9}[1-9][0-9]{0,2}|0{10}[1-9][0-9]{0,1}|0{11}[1-9][0-9]{0,0}))[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub rate: String,
     #[serde(flatten, default)]
     pub instant: instant::MutationParams,

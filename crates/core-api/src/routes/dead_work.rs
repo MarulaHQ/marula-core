@@ -139,6 +139,13 @@ pub struct DeadWorkQuery {
 /// up on this" is the only question it will be asked.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CancelDeadWorkRequest {
+    /// The reason the operator gave up on this work. Trimmed; 1..=500
+    /// characters. The pattern permits surrounding whitespace and bounds
+    /// the trimmed content.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,498}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub reason: String,
 }
 
@@ -367,7 +374,8 @@ pub async fn redrive(
     security(("bearer" = [])),
     params(("source" = String, Path, pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([Jj][Oo][Bb]|[Ee][Mm][Aa][Ii][Ll]|[Ww][Ee][Bb][Hh][Oo][Oo][Kk]|[Ee][Vv][Ee][Nn][Tt])[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"), ("id" = Uuid, Path)),
     request_body = CancelDeadWorkRequest,
-    responses((status = 200, body = CancelResponse)))]
+    responses((status = 200, body = CancelResponse),
+              (status = 404, description = "no dead row with that source and id")))]
 pub async fn cancel(
     State(state): State<AppState>,
     extensions: Extensions,

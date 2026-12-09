@@ -780,9 +780,19 @@ pub struct LayoutMutationResponse {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateLayoutRequest {
-    /// Stable handle; derived from the name when absent.
+    /// Stable handle; derived from the name when absent. When supplied it
+    /// must be blank (then derived) or contain at least one ASCII letter or
+    /// digit, or the derived slug is empty.
     #[serde(default)]
+    #[schema(
+        pattern = "^(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|[\\s\\S]*[A-Za-z0-9][\\s\\S]*)$"
+    )]
     pub slug: Option<String>,
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -801,6 +811,11 @@ fn default_icon() -> String {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateLayoutRequest {
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     #[serde(default)]
     pub description: String,

@@ -73,7 +73,9 @@ pub struct ConnectorInstallRequest {
     /// logged, never echoed). The adapters expect, per kind:
     /// slack/teams `{ "webhook_url": "https://…" }`,
     /// rewst `{ "webhook_url": "https://…", "secret": "…" }`,
-    /// voip `{ "access_token": "…", "provider": "…" }`.
+    /// voip `{ "access_token": "…", "provider": "…" }`. At least one
+    /// field is required: an empty object is refused at the boundary.
+    #[schema(value_type = Object)]
     pub config: Value,
 }
 
@@ -509,6 +511,8 @@ pub struct PricingFeedBatchRequest {
     pub source: String,
     #[schema(value_type = Option<String>)]
     pub note: Option<String>,
+    /// A batch carries 1..=5000 entries.
+    #[schema(min_items = 1, max_items = 5000)]
     pub entries: Vec<PricingFeedEntryRequest>,
 }
 
@@ -516,7 +520,9 @@ pub struct PricingFeedBatchRequest {
 pub struct PricingFeedEntryRequest {
     pub sku: String,
     pub currency: String,
+    #[schema(minimum = 0)]
     pub unit_price_minor: i64,
+    #[schema(minimum = 0)]
     pub cost_minor: i64,
 }
 

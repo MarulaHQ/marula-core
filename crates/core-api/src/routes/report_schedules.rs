@@ -124,25 +124,42 @@ pub struct ReportScheduleView {
 /// POST /api/report-schedules body.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateReportScheduleRequest {
-    /// Org-unique display name (1–200 chars after trimming).
+    /// Org-unique display name, 1..=200 characters after trimming.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     /// The stored R3 definition this schedule delivers.
     pub report_definition_id: Uuid,
     /// Recipient staff users of this org (1–50).
+    #[schema(min_items = 1, max_items = 50)]
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
-    /// `HH:MM` or `HH:MM:SS`, read in `timezone`.
+    /// `HH:MM` with each field one or two digits, optionally `:SS`, read in
+    /// `timezone`. The widths are what `parse_time` accepts, including
+    /// Chrono's leap-second `:60`; surrounding whitespace is allowed.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5]?[0-9](:[0-5]?[0-9]|:60)?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub time_of_day: String,
     /// Weekly only: 0 = Monday .. 6 = Sunday.
     #[serde(default)]
+    #[schema(minimum = 0, maximum = 6)]
     pub day_of_week: Option<i16>,
     /// Monthly only: 1..=28.
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 28)]
     pub day_of_month: Option<i16>,
     /// IANA zone the wall clock reads in.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,62}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub timezone: String,
     /// Trailing-day window per run (1..=366); default 30.
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 366)]
     pub window_days: Option<i32>,
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -154,17 +171,32 @@ pub struct CreateReportScheduleRequest {
 /// member is applied and the next-run preview recomputes.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct UpdateReportScheduleRequest {
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     pub report_definition_id: Uuid,
+    #[schema(min_items = 1, max_items = 50)]
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5]?[0-9](:[0-5]?[0-9]|:60)?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub time_of_day: String,
     #[serde(default)]
+    #[schema(minimum = 0, maximum = 6)]
     pub day_of_week: Option<i16>,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 28)]
     pub day_of_month: Option<i16>,
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,62}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub timezone: String,
     #[serde(default)]
+    #[schema(minimum = 1, maximum = 366)]
     pub window_days: Option<i32>,
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -866,7 +898,7 @@ fn validate_name(raw: &str) -> ApiResult<String> {
     if trimmed.is_empty() {
         return Err(ApiError::Validation("name is required".into()));
     }
-    if trimmed.len() > 200 {
+    if trimmed.chars().count() > 200 {
         return Err(ApiError::Validation(
             "name must be at most 200 characters".into(),
         ));
@@ -932,4 +964,29 @@ fn decode_cursor(raw: &str) -> Option<(Option<String>, Option<Uuid>)> {
 
 fn encode_cursor(name: &str, id: Uuid) -> String {
     B64.encode(format!("{name}|{id}").as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_of_day_accepts_the_widths_the_parser_takes() {
+        for width in [
+            "9:00", "09:00", "9:0", "09:0", "09:00:30", "9:0:1", "09:00:60",
+        ] {
+            assert!(parse_time(width).is_ok(), "the parser accepts {width:?}");
+        }
+        assert!(parse_time(" 9:0 ").is_ok(), "the parser trims padding");
+        for bad in ["", "24:00", "09:60", "09:00:61", "09:00:30:00"] {
+            assert!(parse_time(bad).is_err(), "the parser refuses {bad:?}");
+        }
+    }
+
+    #[test]
+    fn bound_counts_characters() {
+        assert!(validate_name(&"é".repeat(200)).is_ok());
+        assert!(validate_name(&format!("  {}  ", "é".repeat(200))).is_ok());
+        assert!(validate_name(&"é".repeat(201)).is_err());
+    }
 }
