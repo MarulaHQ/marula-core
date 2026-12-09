@@ -11,7 +11,7 @@
 
 import type { components } from "@marula-core/sdk";
 import { Button, Input, Label, Spinner } from "@marula-core/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 type FieldDef = components["schemas"]["FieldDefView"];
@@ -47,12 +47,17 @@ export function TicketCustomFields({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+  // The board whose definitions the pane currently belongs to. A response for
+  // a board the user has already left must not write into the new one.
+  const boardRef = useRef(boardId);
+  boardRef.current = boardId;
 
   const refresh = useCallback(async () => {
     if (boardId === "") return;
     const res = await api.api.GET("/api/v1/boards/{id}/fields", {
       params: { path: { id: boardId } },
     });
+    if (boardRef.current !== boardId) return;
     if (res.error !== undefined || res.data === undefined) {
       setError("Could not load this board's custom fields.");
       return;
@@ -72,6 +77,10 @@ export function TicketCustomFields({
   }, [boardId]); // eslint-disable-line react-hooks/exhaustive-deps -- values seed drafts once per mount
 
   useEffect(() => {
+    // Definitions belong to a board: drop the previous board's set before the
+    // read, so a failed load shows its error instead of A's fields under B.
+    setDefs(null);
+    setError(null);
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per board
   }, [boardId]);
