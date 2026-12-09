@@ -36,6 +36,7 @@ export type CheckId =
   // Interaction sweep (e2e/quality/interactions.ts)
   | "dead-control"
   | "control-crashed"
+  | "background-error"
   // Account matrix (e2e/flows/quality-roles.spec.ts)
   | "role-blank-surface"
   | "role-server-error"
@@ -46,7 +47,11 @@ export type CheckId =
   | "role-http-error"
   | "role-slow-load"
   | "role-rail-drift"
-  | "role-fixture-missing";
+  | "role-fixture-missing"
+  // Affordance parity (e2e/flows/quality-roles.spec.ts, e2e/quality/actions.ts)
+  | "role-affordance-leak"
+  | "role-affordance-drift"
+  | "role-affordance-baseline";
 
 /** The check families each sweep performs. `judge` takes a caller's list so the
  *  other sweep's expiring entries stay out of its stale set: breadth and

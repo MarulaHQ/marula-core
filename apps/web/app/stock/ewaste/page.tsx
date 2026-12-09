@@ -450,48 +450,59 @@ export default function EwastePage(): React.ReactNode {
             <EmptyState message="No consignments yet. Receive a client's e-waste to start the custody record." />
           ) : null
         ) : (
-          <Table>
-            <thead>
-              <tr>
-                <Th>Client</Th>
-                <Th>Reference</Th>
-                <Th>Received</Th>
-                <Th className="text-right">Lines</Th>
-                <Th className="text-right">In</Th>
-                <Th className="text-right">Out</Th>
-                <Th className="text-right">Held</Th>
-                <Th>Status</Th>
-                <Th />
-              </tr>
-            </thead>
-            <tbody>
-              {intakes.map((row) => (
-                <Tr key={row.intake.id}>
-                  <Td>{clientName(row.intake.client_id)}</Td>
-                  <Td className="text-sm">{row.intake.reference ?? "—"}</Td>
-                  <Td className="text-sm">{formatDayKey(row.intake.received_at.slice(0, 10), "day")}</Td>
-                  <Td className="text-right tabular-nums text-sm">{row.line_count}</Td>
-                  <Td className="text-right tabular-nums text-sm">{grams(row.total_in_g)}</Td>
-                  <Td className="text-right tabular-nums text-sm">{grams(row.total_out_g)}</Td>
-                  <Td className="text-right tabular-nums text-sm">{grams(row.remaining_g)}</Td>
-                  <Td>
-                    <Badge tone={row.intake.status === "closed" ? "neutral" : "success"}>
-                      {row.intake.status}
-                    </Badge>
-                  </Td>
-                  <Td className="text-right">
-                    <Button
-                      variant="secondary"
-                      disabled={detailBusy}
-                      onClick={() => void openDetail(row.intake.id)}
-                    >
-                      Open
-                    </Button>
-                  </Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
+          // Below 768px the ledger keeps every column and scrolls sideways
+          // (docs/theme.md, "Tables below 768px"). The scroll container is its
+          // own tab stop so a keyboard can reach the columns a wheel cannot.
+          // The focus ring is inset because the card clips an outward one.
+          <div
+            className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            tabIndex={0}
+            role="region"
+            aria-label="Consignments"
+          >
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Client</Th>
+                  <Th>Reference</Th>
+                  <Th>Received</Th>
+                  <Th className="text-right">Lines</Th>
+                  <Th className="text-right">In</Th>
+                  <Th className="text-right">Out</Th>
+                  <Th className="text-right">Held</Th>
+                  <Th>Status</Th>
+                  <Th />
+                </tr>
+              </thead>
+              <tbody>
+                {intakes.map((row) => (
+                  <Tr key={row.intake.id}>
+                    <Td>{clientName(row.intake.client_id)}</Td>
+                    <Td className="text-sm">{row.intake.reference ?? "—"}</Td>
+                    <Td className="text-sm">{formatDayKey(row.intake.received_at.slice(0, 10), "day")}</Td>
+                    <Td className="text-right tabular-nums text-sm">{row.line_count}</Td>
+                    <Td className="text-right tabular-nums text-sm">{grams(row.total_in_g)}</Td>
+                    <Td className="text-right tabular-nums text-sm">{grams(row.total_out_g)}</Td>
+                    <Td className="text-right tabular-nums text-sm">{grams(row.remaining_g)}</Td>
+                    <Td>
+                      <Badge tone={row.intake.status === "closed" ? "neutral" : "success"}>
+                        {row.intake.status}
+                      </Badge>
+                    </Td>
+                    <Td className="text-right">
+                      <Button
+                        variant="secondary"
+                        disabled={detailBusy}
+                        onClick={() => void openDetail(row.intake.id)}
+                      >
+                        Open
+                      </Button>
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
         )}
       </Card>
 

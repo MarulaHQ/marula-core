@@ -152,7 +152,8 @@ const STAT_DOT: Record<StatTone, string> = {
 /**
  * An attention shortcut (DESIGN-NOTES-tickets.md §3): a 32px pill carrying a
  * dot, a label and a tabular count, pressed when the filter it toggles is on.
- * The dot never travels alone — the label says what it counts.
+ * With no handler it is an informational count and renders as text, not a
+ * button. The dot never travels alone — the label says what it counts.
  */
 export function StatPill({
   tone = "neutral",
@@ -169,19 +170,15 @@ export function StatPill({
   onClick?: () => void;
   disabled?: boolean;
 }): ReactNode {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-pressed={onClick ? pressed : undefined}
-      className="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border px-3 text-[13px] font-semibold transition-colors duration-100 disabled:opacity-60"
-      style={{
-        borderColor: pressed ? "transparent" : "var(--m-border)",
-        background: pressed ? "var(--m-accent)" : "transparent",
-        color: pressed ? "var(--m-on-accent)" : "var(--m-text)",
-      }}
-    >
+  const className =
+    "inline-flex h-8 shrink-0 items-center gap-2 rounded-full border px-3 text-[13px] font-semibold transition-colors duration-100 disabled:opacity-60";
+  const style = {
+    borderColor: pressed ? "transparent" : "var(--m-border)",
+    background: pressed ? "var(--m-accent)" : "transparent",
+    color: pressed ? "var(--m-on-accent)" : "var(--m-text)",
+  };
+  const body = (
+    <>
       <span
         aria-hidden="true"
         className="inline-block h-2 w-2 rounded-full"
@@ -189,6 +186,27 @@ export function StatPill({
       />
       {label}
       <span className="tabular-nums">{formatNumber(count)}</span>
+    </>
+  );
+  // A pill with no handler is a count, not a control. A button here is a
+  // focus stop that does nothing and a dead control to the interaction sweep.
+  if (!onClick && !disabled) {
+    return (
+      <span className={`${className} cursor-default`} style={style}>
+        {body}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-pressed={onClick ? pressed : undefined}
+      className={className}
+      style={style}
+    >
+      {body}
     </button>
   );
 }

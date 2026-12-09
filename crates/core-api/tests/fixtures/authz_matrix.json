@@ -458,6 +458,56 @@
       ]
     },
     {
+      "actor": "owner",
+      "method": "PATCH",
+      "path": "/api/v1/tickets/{foreign_write_ticket}",
+      "expect": 404,
+      "modules": [
+        "tickets"
+      ],
+      "body": {
+        "title": "Matrix foreign ticket write"
+      },
+      "expect_no_side_effect": true,
+      "witness": {
+        "actor": "owner_b",
+        "method": "GET",
+        "path": "/api/v1/tickets/{foreign_write_ticket}",
+        "field": "title"
+      }
+    },
+    {
+      "actor": "owner",
+      "method": "PATCH",
+      "path": "/api/v1/projects/{foreign_write_project}",
+      "expect": 404,
+      "modules": [
+        "projects"
+      ],
+      "body": {
+        "name": "Matrix foreign project write"
+      },
+      "expect_no_side_effect": true,
+      "witness": {
+        "actor": "owner_b",
+        "method": "GET",
+        "path": "/api/v1/projects/{foreign_write_project}",
+        "field": "name"
+      }
+    },
+    {
+      "actor": "owner",
+      "method": "POST",
+      "path": "/api/v1/clients/{foreign_write_client}/sites",
+      "expect": 404,
+      "modules": [
+        "clients"
+      ],
+      "body": {
+        "name": "Matrix foreign site write"
+      }
+    },
+    {
       "actor": "portal_contact",
       "method": "GET",
       "path": "/api/v1/portal/tickets",
@@ -465,6 +515,50 @@
       "modules": [
         "tickets"
       ]
+    },
+    {
+      "actor": "portal_other",
+      "method": "GET",
+      "path": "/api/v1/portal/tickets/{other_ticket}",
+      "expect": 200,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "portal_other",
+      "method": "GET",
+      "path": "/api/v1/portal/tickets/{own_ticket}",
+      "expect": 404,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "portal_contact",
+      "method": "GET",
+      "path": "/api/v1/portal/tickets/{other_ticket}",
+      "expect": 404,
+      "modules": [
+        "tickets"
+      ]
+    },
+    {
+      "actor": "portal_other",
+      "method": "POST",
+      "path": "/api/v1/portal/tickets/{own_ticket}/reply",
+      "expect": 404,
+      "modules": [
+        "tickets"
+      ],
+      "body": {
+        "body": "Matrix cross-client reply"
+      },
+      "expect_no_side_effect": true,
+      "witness": {
+        "method": "GET",
+        "path": "/api/v1/tickets/{own_ticket}/comments"
+      }
     },
     {
       "actor": "portal_contact",
