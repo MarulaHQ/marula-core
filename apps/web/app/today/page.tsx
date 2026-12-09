@@ -172,7 +172,10 @@ export default function TodayPage() {
     void (async () => {
       try {
         const nav = await api.api.GET("/api/v1/boards/nav");
-        if (cancelled || nav.error !== undefined || nav.data === undefined) return;
+        if (cancelled || nav.error !== undefined) return;
+        // A missing body is the failure the old unguarded read threw on; keep
+        // that path, so the button still falls back to /tickets below.
+        if (nav.data === undefined) throw new Error("navigation unavailable");
         const pick = nav.data.find((e) => e.is_default) ?? nav.data[0];
         if (pick !== undefined) setBoardHref(`/boards/${pick.id}`);
       } catch {
