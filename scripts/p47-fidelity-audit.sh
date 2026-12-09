@@ -69,6 +69,12 @@ echo "[audit] run $RUN_ID — api ${E2E_API_URL:-?} web ${E2E_WEB_URL:-?}"
 # PID: Next renames the process, so `pkill -f standalone/apps/web/server.js` misses it
 # (recorded by design/qa-p41-ui-clients/LANDING.md:135).
 WEB_PID=""
+# start_web runs inside the step runner's subshell, so its PID cannot reach the
+# trap; a marker is how the Playwright leg knows this audit put the bundle
+# there (or was told to adopt it). No marker means no reuse for step 8: the
+# config then refuses a foreign server instead of capturing it.
+WEB_MARKER="$LOGS/web.started"
+rm -f "$WEB_MARKER"
 # invoked through the step runner; a static check cannot see it
 # shellcheck disable=SC2329
 start_web() {
@@ -77,7 +83,17 @@ start_web() {
     return 1
   fi
   if curl -fsS -o /dev/null "$E2E_WEB_URL" 2>/dev/null; then
-    echo "[audit] web already answering at $E2E_WEB_URL"
+    # Another process answering on this run's web port is not this run's build.
+    # It is usually a leftover from a previous audit or a lane that took the
+    # port between the stack's probe and this start; capturing it would produce
+    # evidence for a tree nothing built (issue #260).
+    if [ "${E2E_ALLOW_REUSE:-0}" != "1" ]; then
+      echo "[audit] $E2E_WEB_URL already answers, and this audit refuses to capture a build it did not start" >&2
+      echo "[audit] stop that process, or set E2E_ALLOW_REUSE=1 to adopt it deliberately" >&2
+      return 1
+    fi
+    echo "[audit] web already answering at $E2E_WEB_URL (E2E_ALLOW_REUSE=1 — adopting)"
+    : > "$WEB_MARKER"
     return 0
   fi
   if [ ! -f apps/web/.next/standalone/apps/web/server.js ]; then
@@ -92,6 +108,7 @@ start_web() {
   for _ in $(seq 1 60); do
     if curl -fsS -o /dev/null "$E2E_WEB_URL" 2>/dev/null; then
       echo "[audit] web ready at $E2E_WEB_URL (pid $WEB_PID)"
+      : > "$WEB_MARKER"
       return 0
     fi
     sleep 1
@@ -136,7 +153,11 @@ step 4 "pack-diff"            python3 scripts/p41-pack-diff.py --capture-dir "$P
 step 5 "vision-grids"         python3 scripts/p41-vision-grid.py --pack both --capture-dir "$PACK_DIFF_DIR"
 step 6 "legibility"           node e2e/p47-legibility-audit.mjs
 step 7 "pack-geometry"        python3 scripts/check-pack-geometry.py
-step 8 "axe-matrix"           env E2E_EVIDENCE_DIR="$LANE/axe" pnpm exec playwright test --config=e2e/playwright.config.ts e2e/flows/axe-audit.spec.ts
+# Reuse is allowed only when this audit put the bundle there (marker above):
+# otherwise the config refuses a foreign server, which is the whole point.
+WEB_REUSE=0
+[ -f "$WEB_MARKER" ] && WEB_REUSE=1
+step 8 "axe-matrix"           env E2E_ALLOW_REUSE="$WEB_REUSE" E2E_EVIDENCE_DIR="$LANE/axe" pnpm exec playwright test --config=e2e/playwright.config.ts e2e/flows/axe-audit.spec.ts
 
 echo
 echo "[audit] === summary (run $RUN_ID) ==="
