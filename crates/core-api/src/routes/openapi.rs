@@ -3394,7 +3394,18 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
         );
         // `parse_json_chunk` reads scalar cells and refuses nested values.
         // The rule belongs to the JSON branch only: with `format=csv` the
-        // handler ignores `json_rows`, so a stray one may be any shape.
+        // handler ignores `json_rows`, so a stray one may be any shape,
+        // down to a bare scalar. The base property therefore states no
+        // shape, and the JSON branch is where the row rule is enforced.
+        if let Some(base_rows) = rows
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .and_then(|properties| properties.get_mut("json_rows"))
+            .and_then(Value::as_object_mut)
+        {
+            base_rows.remove("type");
+            base_rows.remove("items");
+        }
         if let Some(json_branch) = rows
             .get_mut("oneOf")
             .and_then(Value::as_array_mut)
@@ -4623,20 +4634,20 @@ mod write_body_schema_tests {
     }
 
     #[test]
-    fn dry_run_rows_are_an_array_of_objects() {
+    fn json_rows_shape_lives_in_the_json_branch() {
         let rows = component("RowsPayload");
-        let property = string_branch(find_property(&rows, "json_rows").expect("json_rows"));
-        assert_eq!(
-            property.get("type").and_then(Value::as_str),
-            Some("array"),
-            "json_rows is an array of row objects, not a bare object"
+        // The base property states no shape: with `format=csv` the handler
+        // never reads `json_rows`, so a stray scalar is legal.
+        let property = find_property(&rows, "json_rows").expect("json_rows is published");
+        assert!(
+            property.get("type").is_none(),
+            "the base json_rows property leaves the shape to the format branch"
         );
-        assert_eq!(
-            property.pointer("/items/type").and_then(Value::as_str),
-            Some("object")
+        assert!(
+            property.get("items").is_none(),
+            "the base json_rows property publishes no row shape"
         );
 
-        let rows = component("RowsPayload");
         let branches = rows
             .get("oneOf")
             .and_then(Value::as_array)
@@ -4658,12 +4669,20 @@ mod write_body_schema_tests {
         assert_eq!(required(&branches[0]), vec!["format", "json_rows"]);
         assert_eq!(required(&branches[1]), vec!["format", "csv"]);
 
-        assert!(
-            property.pointer("/items/additionalProperties").is_none(),
-            "the base row schema leaves the cell shape to the format branch"
+        let json_rows = branches[0]
+            .pointer("/properties/json_rows")
+            .expect("the JSON branch states the row shape");
+        assert_eq!(
+            json_rows.get("type").and_then(Value::as_str),
+            Some("array"),
+            "format=json takes an array of row objects"
         );
-        let cells = branches[0]
-            .pointer("/properties/json_rows/items/additionalProperties/type")
+        assert_eq!(
+            json_rows.pointer("/items/type").and_then(Value::as_str),
+            Some("object")
+        );
+        let cells = json_rows
+            .pointer("/items/additionalProperties/type")
             .and_then(Value::as_array)
             .expect("a JSON row cell is a scalar");
         for scalar in ["string", "number", "boolean", "null"] {
@@ -4673,5 +4692,38 @@ mod write_body_schema_tests {
             );
         }
         assert!(!cells.iter().any(|kind| kind.as_str() == Some("object")));
+        assert!(
+            branches[1].pointer("/properties/json_rows").is_none(),
+            "the CSV branch leaves json_rows unconstrained"
+        );
+    }
+
+    #[test]
+    fn report_schedule_time_admits_the_parser_widths() {
+        // `parse_time` reads `%H:%M` and `%H:%M:%S`, which take one- or
+        // two-digit fields. The pattern must permit exactly those widths
+        // while keeping each field in range.
+        for schema in ["CreateReportScheduleRequest", "UpdateReportScheduleRequest"] {
+            let schedule = component(schema);
+            let time = string_branch(
+                find_property(&schedule, "time_of_day").expect("time_of_day is published"),
+            );
+            let pattern = time
+                .get("pattern")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("{schema} publishes a time pattern"));
+            assert!(
+                pattern.contains("([01]?[0-9]|2[0-3])"),
+                "{schema} hour: one or two digits, 0..=23: {pattern}"
+            );
+            assert!(
+                pattern.contains(":[0-5]?[0-9]"),
+                "{schema} minute: one or two digits, 0..=59: {pattern}"
+            );
+            assert!(
+                pattern.contains("(:[0-5]?[0-9]|:60)?"),
+                "{schema} second: optional, same width, Chrono's leap second: {pattern}"
+            );
+        }
     }
 }

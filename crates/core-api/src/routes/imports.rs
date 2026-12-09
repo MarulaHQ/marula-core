@@ -2466,12 +2466,18 @@ mod tests {
 
     #[test]
     fn csv_ignores_a_stray_json_rows_payload() {
-        let payload = RowsPayload {
-            format: RowFormat::Csv,
-            json_rows: Some(serde_json::json!([{"name": {"nested": "value"}}])),
-            csv: Some("name\nAcme".into()),
-        };
-        assert!(payload.decode().is_ok());
+        for stray in [
+            serde_json::json!([{"name": {"nested": "value"}}]),
+            serde_json::json!(7),
+            serde_json::json!("not rows"),
+        ] {
+            let payload = RowsPayload {
+                format: RowFormat::Csv,
+                json_rows: Some(stray),
+                csv: Some("name\nAcme".into()),
+            };
+            assert!(payload.decode().is_ok());
+        }
     }
 
     #[test]

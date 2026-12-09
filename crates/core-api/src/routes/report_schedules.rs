@@ -136,10 +136,11 @@ pub struct CreateReportScheduleRequest {
     #[schema(min_items = 1, max_items = 50)]
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
-    /// `H:MM`, `HH:MM` or `HH:MM:SS`, read in `timezone`, surrounding
-    /// whitespace allowed.
+    /// `HH:MM` with each field one or two digits, optionally `:SS`, read in
+    /// `timezone`. The widths are what `parse_time` accepts, including
+    /// Chrono's leap-second `:60`; surrounding whitespace is allowed.
     #[schema(
-        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5]?[0-9](:[0-5]?[0-9]|:60)?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub time_of_day: String,
     /// Weekly only: 0 = Monday .. 6 = Sunday.
@@ -180,7 +181,7 @@ pub struct UpdateReportScheduleRequest {
     pub recipients: Vec<Uuid>,
     pub cadence: ScheduleCadence,
     #[schema(
-        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([01]?[0-9]|2[0-3]):[0-5]?[0-9](:[0-5]?[0-9]|:60)?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
     )]
     pub time_of_day: String,
     #[serde(default)]
@@ -970,15 +971,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn time_of_day_accepts_padding() {
-        assert!(parse_time("09:00").is_ok());
-        assert!(parse_time(" 09:00 ").is_ok());
-        assert!(parse_time("09:00:30").is_ok());
-        assert!(parse_time("24:00").is_err());
-        assert!(
-            parse_time("9:00").is_ok(),
-            "the handler accepts a one-digit hour"
-        );
+    fn time_of_day_accepts_the_widths_the_parser_takes() {
+        for width in [
+            "9:00", "09:00", "9:0", "09:0", "09:00:30", "9:0:1", "09:00:60",
+        ] {
+            assert!(parse_time(width).is_ok(), "the parser accepts {width:?}");
+        }
+        assert!(parse_time(" 9:0 ").is_ok(), "the parser trims padding");
+        for bad in ["", "24:00", "09:60", "09:00:61", "09:00:30:00"] {
+            assert!(parse_time(bad).is_err(), "the parser refuses {bad:?}");
+        }
     }
 
     #[test]
