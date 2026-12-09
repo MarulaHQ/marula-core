@@ -16580,10 +16580,17 @@ export interface components {
              *     changes nothing rather than blanking a name somebody else set.
              */
             display_name?: string | null;
-            /** @description First password (argon2-hashed server-side). */
+            /** @description First password (argon2-hashed server-side); at least 12 characters. */
             password: string;
+            /**
+             * @description IANA zone, trimmed; at most 64 characters, the unit the pattern
+             *     bounds.
+             */
             timezone?: string | null;
-            /** @description The one-time setup token from the invite response. */
+            /**
+             * @description The one-time setup token from the invite response. Trimmed and
+             *     required.
+             */
             token: string;
         };
         AcceptObservedRequest: components["schemas"]["MutationParams"] & {
@@ -17747,7 +17754,7 @@ export interface components {
             /**
              * @description The AI surface the call is admitted on (e.g. `general_chat`). The org
              *     grants it like any other; there is no report-specific surface and no new
-             *     admission path.
+             *     admission path. Trimmed and required.
              */
             surface_key: string;
             /**
@@ -17991,9 +17998,10 @@ export interface components {
              * @description The AI surface the call is admitted on. The web sends `general_chat`,
              *     the native surface. NOT `automation_writing`: that key is a seeded
              *     PLUGIN surface reserved for the premium plugin, and core implements
-             *     only the registry seam.
+             *     only the registry seam. Trimmed and required.
              */
             surface_key: string;
+            /** @description The event that starts the rule. Trimmed and required. */
             trigger_event: string;
         };
         /**
@@ -18450,6 +18458,16 @@ export interface components {
             owner_id: string;
             /** Format: int32 */
             position: number;
+        };
+        BoardGroupCreateRequest: {
+            /** @description Trimmed and required. */
+            name: string;
+            position?: number | null;
+        };
+        BoardGroupUpdateRequest: {
+            /** @description Trimmed; when present, may not be blank. */
+            name?: string | null;
+            position?: number | null;
         };
         BoardIdentityView: {
             from_address?: string | null;
@@ -18954,6 +18972,11 @@ export interface components {
          *     up on this" is the only question it will be asked.
          */
         CancelDeadWorkRequest: {
+            /**
+             * @description The reason the operator gave up on this work. Trimmed; 1..=500
+             *     characters. The pattern permits surrounding whitespace and bounds
+             *     the trimmed content.
+             */
             reason: string;
         };
         CancelOrderRequest: components["schemas"]["MutationParams"] & {
@@ -20109,7 +20132,8 @@ export interface components {
             audience_roles?: string[] | null;
             /**
              * @description What the operator calls it ("NinjaOne — Acme"). Two connections of one
-             *     install differ by label, so this is required.
+             *     install differ by label, so this is required. Trimmed; 1..=120
+             *     characters.
              */
             label: string;
             /** @description The client this connection serves. Absent is the org-wide connection. */
@@ -20132,9 +20156,10 @@ export interface components {
              *     logged, never echoed). The adapters expect, per kind:
              *     slack/teams `{ "webhook_url": "https://…" }`,
              *     rewst `{ "webhook_url": "https://…", "secret": "…" }`,
-             *     voip `{ "access_token": "…", "provider": "…" }`.
+             *     voip `{ "access_token": "…", "provider": "…" }`. At least one
+             *     field is required: an empty object is refused at the boundary.
              */
-            config: unknown;
+            config: Record<string, never>;
         };
         ConnectorInstallationView: {
             capability_scopes: string[];
@@ -20284,6 +20309,7 @@ export interface components {
         };
         ConnectorUpdateConnectionRequest: {
             audience_roles?: string[] | null;
+            /** @description Trimmed; 1..=120 characters when present. */
             label?: string | null;
             /** @description `null` moves the connection back to org-wide; absent leaves it alone. */
             scope_client_id?: string | null;
@@ -20979,13 +21005,16 @@ export interface components {
         };
         CreateApiKeyRequest: {
             /**
-             * @description Trimmed; 1..=120 characters. The limit applies to the trim, so the
-             *     schema does not publish `maxLength` against the raw string.
+             * @description Trimmed; 1..=120 characters. The pattern permits surrounding
+             *     whitespace and bounds the trimmed content.
              */
             name: string;
             /**
-             * @description Capability scopes from [`crate::api_scopes`]. Must be empty when the
-             *     key is bound to a service account: the account's own keys decide.
+             * @description Capability scopes from [`crate::api_scopes`]. An ordinary key needs
+             *     at least one; a key bound to a service account must send none,
+             *     because the account's own permissions decide. The two rules are
+             *     conditional, so the schema states neither and the operation
+             *     documents the 422 both produce.
              */
             scopes: string[];
             /** @description Bind the key to a service account, making it that agent. */
@@ -21031,6 +21060,7 @@ export interface components {
             /** @description Stable per-org handle; derived from the title when omitted. */
             slug?: string | null;
             status?: components["schemas"]["KbArticleStatus"] | null;
+            /** @description Trimmed; 1..=300 characters. */
             title: string;
         };
         CreateAssetLinkRequest: {
@@ -21148,13 +21178,21 @@ export interface components {
             category?: string | null;
             /** Format: int64 */
             cost_minor?: number;
+            /**
+             * @description ISO 4217 code: three ASCII letters, stored uppercase. Either case is
+             *     accepted and normalized before the write.
+             */
             currency: string;
             description?: string | null;
             group_name?: string | null;
+            /** @description Trimmed; at most 200 characters, the unit the pattern bounds. */
             name: string;
             sku?: string | null;
             taxable?: boolean;
-            /** @description Unit of measure the price applies to (default `each`). */
+            /**
+             * @description Unit of measure the price applies to (default `each`). Trimmed;
+             *     may not be blank.
+             */
             unit?: string;
             /** Format: int64 */
             unit_price_minor?: number;
@@ -21166,6 +21204,10 @@ export interface components {
              */
             client_visible?: boolean;
             description?: string | null;
+            /**
+             * @description Trimmed; 1..=300 characters. The pattern permits surrounding
+             *     whitespace and bounds the trimmed content.
+             */
             name: string;
             position?: number | null;
             /** @description Stable per-org handle; derived from the name when omitted. */
@@ -21197,6 +21239,7 @@ export interface components {
             notes?: string | null;
         };
         CreateClientRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required. */
             name: string;
             notes?: string | null;
         };
@@ -21216,6 +21259,7 @@ export interface components {
         };
         /** @description POST /api/org/sign-off-consents */
         CreateConsentRequest: {
+            /** @description Trimmed; 1..=2000 characters. */
             body: string;
         };
         CreateContactRequest: {
@@ -21303,7 +21347,10 @@ export interface components {
              *     owns the row, so the next pass updates rather than duplicates it.
              */
             external_id?: string | null;
-            /** @description Display name, 1–64 characters, unique in the org. */
+            /**
+             * @description Display name, 1–64 characters, unique in the org. Trimmed; the
+             *     pattern permits surrounding whitespace and bounds the trimmed value.
+             */
             name: string;
         };
         CreateDocumentRequest: components["schemas"]["MutationParams"] & {
@@ -21404,6 +21451,7 @@ export interface components {
         };
         CreateGroupRequest: {
             description?: string | null;
+            /** @description Trimmed and required. */
             name: string;
         };
         /** @description POST /api/imports/templates request. */
@@ -21411,12 +21459,21 @@ export interface components {
             entity_kind: components["schemas"]["EntityKind"];
             /**
              * @description Source column → canonical Marula column. Targets are validated
-             *     against the canonical field catalog for the entity kind.
+             *     against the canonical field catalog for the entity kind, so this map
+             *     may not be empty.
              */
-            mapping: Record<string, never>;
-            /** @description Operator-facing template name (unique per source system + kind). */
+            mapping: {
+                [key: string]: string;
+            };
+            /**
+             * @description Operator-facing template name (unique per source system + kind).
+             *     Trimmed; 1..=120 characters, no control characters.
+             */
             name: string;
-            /** @description Source-system label this template belongs to (e.g. "connectwise"). */
+            /**
+             * @description Source-system label this template belongs to (e.g. "connectwise").
+             *     Trimmed; 1..=120 characters, no control characters.
+             */
             source_system: string;
         };
         /** @description POST /api/ewaste/intakes. */
@@ -21499,13 +21556,17 @@ export interface components {
          */
         CreateLabelTemplateRequest: components["schemas"]["MutationParams"] & {
             barcode_token?: string | null;
-            dpi?: number | null;
+            dpi?: (203 | 300 | 600) | null;
+            /** @description At most six lines; each token must be one this purpose can print. */
             fields?: string[];
             height_mm?: number | null;
             include_qr?: boolean;
             is_default?: boolean;
+            /** @description Trimmed; 1..=80 characters. */
             name: string;
+            /** @description One of the five print purposes. */
             purpose: string;
+            /** @description A known preset, or `custom` with both dimensions. */
             size_preset: string;
             width_mm?: number | null;
         };
@@ -21513,8 +21574,13 @@ export interface components {
             description?: string;
             fields?: components["schemas"]["LayoutField"][];
             icon?: string;
+            /** @description Trimmed and required. */
             name: string;
-            /** @description Stable handle; derived from the name when absent. */
+            /**
+             * @description Stable handle; derived from the name when absent. When supplied it
+             *     must be blank (then derived) or contain at least one ASCII letter or
+             *     digit, or the derived slug is empty.
+             */
             slug?: string | null;
         };
         CreateLessonRequest: {
@@ -21668,8 +21734,8 @@ export interface components {
             capability?: string | null;
             classification?: components["schemas"]["ProposalClassification"];
             /**
-             * @description Trimmed; 1..=64 characters. The limit applies to the trim, so the
-             *     schema does not publish `maxLength` against the raw string.
+             * @description Trimmed; 1..=64 characters. The pattern permits surrounding
+             *     whitespace and bounds the trimmed content.
              */
             entity: string;
             entity_id?: string | null;
@@ -21691,14 +21757,18 @@ export interface components {
         };
         CreateProviderRequest: components["schemas"]["MutationParams"] & {
             enabled?: boolean;
-            /** @description Exact hosts this provider accepts (e.g. `["loom.com"]`). */
+            /**
+             * @description Exact hosts this provider accepts (e.g. `["loom.com"]`). At least
+             *     one non-blank host.
+             */
             host_patterns: string[];
+            /** @description Trimmed and required. */
             name: string;
             /** @description oEmbed endpoint template; exactly one `{url}` placeholder, https. */
             oembed_endpoint: string;
             /** @description Stable per-org handle; derived from the name when omitted. */
             slug?: string | null;
-            /** @description Regex over the full resource URL (Rust regex syntax). */
+            /** @description Regex over the full resource URL (Rust regex syntax), one line. */
             url_regex: string;
         };
         /** @description POST /api/migration/push/sessions body. */
@@ -21754,7 +21824,7 @@ export interface components {
         CreateReportDefinitionRequest: components["schemas"]["MutationParams"] & {
             card?: components["schemas"]["CardSpec"] | null;
             description?: string | null;
-            /** @description Org-unique display name (1–200 chars after trimming). */
+            /** @description Org-unique display name, 1..=200 characters after trimming. */
             name: string;
             scope?: components["schemas"]["DefinitionScope"] | null;
             /** @description The registry-validated report spec. */
@@ -21768,7 +21838,7 @@ export interface components {
             /** @description Weekly only: 0 = Monday .. 6 = Sunday. */
             day_of_week?: number | null;
             enabled?: boolean | null;
-            /** @description Org-unique display name (1–200 chars after trimming). */
+            /** @description Org-unique display name, 1..=200 characters after trimming. */
             name: string;
             /** @description Recipient staff users of this org (1–50). */
             recipients: string[];
@@ -21777,7 +21847,11 @@ export interface components {
              * @description The stored R3 definition this schedule delivers.
              */
             report_definition_id: string;
-            /** @description `HH:MM` or `HH:MM:SS`, read in `timezone`. */
+            /**
+             * @description `HH:MM` with each field one or two digits, optionally `:SS`, read in
+             *     `timezone`. The widths are what `parse_time` accepts, including
+             *     Chrono's leap-second `:60`; surrounding whitespace is allowed.
+             */
             time_of_day: string;
             /** @description IANA zone the wall clock reads in. */
             timezone: string;
@@ -21826,6 +21900,10 @@ export interface components {
         CreateSearchPinRequest: {
             /** Format: uuid */
             entity_id: string;
+            /**
+             * @description One of `ticket`, `comment`, `client`, `site`, `contact`,
+             *     `kb_article`, `document`.
+             */
             entity_kind: string;
             /**
              * @description The query that produced the result (2..=256 chars — the same bounds
@@ -21945,6 +22023,7 @@ export interface components {
         };
         /** @description POST /api/pipeline/stages body. */
         CreateStageRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed; at most 100 characters, the unit the pattern bounds. */
             name: string;
             position?: number | null;
             stage_type?: components["schemas"]["StageType"] | null;
@@ -21972,21 +22051,25 @@ export interface components {
              *     part (name/part_number carry the identity).
              */
             catalog_item_id?: string | null;
+            /** @description ISO 4217: three ASCII letters. */
             currency: string;
             /**
              * @description Flag the item as a tool (serialized-only, eligible
              *     for tool checkout + kit membership).
              */
             is_tool?: boolean;
+            /** @description `consumable` | `serialized`. */
             kind?: string;
             /**
              * @description Optional opening cost reference at create (display only; locked
              *     costs land with receive legs).
              */
             last_unit_cost_minor?: number | null;
+            /** @description Trimmed; at most 200 characters, the unit the pattern bounds. */
             name: string;
             part_number?: string | null;
             sku?: string | null;
+            /** @description `each` | `box` | `meter`. */
             unit?: string;
         };
         /** @description POST /api/stock-locations. */
@@ -21994,12 +22077,15 @@ export interface components {
             /** @description Whose van/truck (optional). */
             assigned_user_id?: string | null;
             code?: string | null;
+            /** @description `warehouse` | `shelf` | `van` | `truck`. */
             kind: string;
+            /** @description Trimmed; at most 200 characters, the unit the pattern bounds. */
             name: string;
             parent_id?: string | null;
         };
         CreateTagRequest: components["schemas"]["MutationParams"] & {
             color?: string | null;
+            /** @description Trimmed and required. */
             name: string;
         };
         CreateTaskRequest: components["schemas"]["MutationParams"] & {
@@ -22041,6 +22127,7 @@ export interface components {
         };
         CreateTaxonomyNodeRequest: components["schemas"]["MutationParams"] & {
             description?: string | null;
+            /** @description Trimmed and required. */
             name: string;
             /**
              * @description Subcategory parent (categories only): must be a ROOT category of
@@ -22052,12 +22139,13 @@ export interface components {
         };
         CreateTemplateRequest: {
             description?: string | null;
+            /** @description Trimmed and required. */
             name: string;
             /**
              * @description Versioned template spec (core-projects `template`, spec_version 1).
              *     Validated eagerly so broken blueprints never persist.
              */
-            spec: unknown;
+            spec: Record<string, never>;
         };
         CreateTickRequest: components["schemas"]["MutationParams"] & {
             /** Format: date */
@@ -24253,8 +24341,9 @@ export interface components {
             outcome: string;
         };
         EntityBatchRequest: {
-            /** @description accept | reject | defer */
+            /** @description `accept` | `reject` | `defer`, trim- and case-tolerant. */
             action: string;
+            /** @description At least one candidate id. */
             ids: string[];
         };
         EntityBatchResponse: {
@@ -26234,9 +26323,12 @@ export interface components {
         HeartbeatRequest: {
             /** @description True while the caller is actively editing (vs. just viewing). */
             editing?: boolean;
-            /** @description Entity family (e.g. `"ticket"`). */
+            /** @description Entity family (e.g. `"ticket"`): lowercase snake_case, 1..=64. */
             entity: string;
-            /** @description The entity instance id. */
+            /**
+             * Format: uuid
+             * @description The entity instance id.
+             */
             entity_id: string;
         };
         /** @description One held message as the triage queue renders it. */
@@ -26308,6 +26400,15 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             version: string;
+        };
+        /** @description PUT /api/imports/templates/{id} request — all fields optional. */
+        ImportTemplateUpdateRequest: {
+            entity_kind: components["schemas"]["EntityKind"];
+            mapping?: {
+                [key: string]: string;
+            } | null;
+            name?: string | null;
+            source_system?: string | null;
         };
         InboundSettingsResponse: {
             catchall_address?: string | null;
@@ -26619,9 +26720,18 @@ export interface components {
             setup_token: string;
         };
         InviteUserRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required. */
             display_name: string;
+            /**
+             * @description Must contain `@` and `.`, carry no spaces, and carry at least five
+             *     BYTES (`validate_email` counts bytes, so a short multibyte address
+             *     stays valid). JSON Schema cannot express a byte minimum.
+             */
             email: string;
-            /** @description Builtin org role preset: owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only. */
+            /**
+             * @description Builtin org role preset: owner, admin, dispatcher, senior_tech, technician, bookkeeper, auditor, read_only.
+             *     Trimmed and case-tolerant.
+             */
             role: string;
             timezone?: string | null;
         };
@@ -28033,6 +28143,7 @@ export interface components {
             url: string;
         };
         MarkReadBulkRequest: {
+            /** @description 1..=500 notification ids. */
             ids: string[];
         };
         MarkReadResult: {
@@ -28404,7 +28515,8 @@ export interface components {
              * @description Idempotency key: the same key with the same payload replays the
              *     SAME stored result (never double-applies); the same key with a
              *     different payload is a typed 409. Generate one per user edit
-             *     debounce/retry episode (UUID works).
+             *     debounce/retry episode (UUID works). The key may not be empty and
+             *     is at most 200 characters, the same unit the schema publishes.
              */
             idempotency_key?: string | null;
             /**
@@ -28900,8 +29012,10 @@ export interface components {
             refreshed_at?: string | null;
         };
         OrgReconcileRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required; stored lowercased. */
             source_system: string;
             vendor_label?: string | null;
+            /** @description Trimmed and required. */
             vendor_org_id: string;
         };
         OrgReconcileResponse: {
@@ -29462,8 +29576,9 @@ export interface components {
         };
         PatchTemplateRequest: {
             description?: string | null;
+            /** @description Trimmed and required when present. */
             name?: string | null;
-            spec?: unknown;
+            spec?: Record<string, never> | null;
         };
         PatchTicketRequest: components["schemas"]["MutationParams"] & {
             /** @description `Some(Some(id))` assigns; `Some(None)` unassigns; `None` = no change. */
@@ -30867,12 +30982,15 @@ export interface components {
          */
         PreviewLabelRequest: {
             barcode_token?: string | null;
-            dpi?: number | null;
+            dpi?: (203 | 300 | 600) | null;
+            /** @description At most six lines; each token must be one this purpose can print. */
             fields?: string[];
             height_mm?: number | null;
             include_qr?: boolean;
             name?: string | null;
+            /** @description One of the five print purposes. */
             purpose: string;
+            /** @description A known preset, or `custom` with both dimensions. */
             size_preset: string;
             width_mm?: number | null;
         };
@@ -30930,6 +31048,7 @@ export interface components {
             unmatched_skus: string[];
         };
         PricingFeedBatchRequest: {
+            /** @description A batch carries 1..=5000 entries. */
             entries: components["schemas"]["PricingFeedEntryRequest"][];
             note?: string | null;
             source: string;
@@ -31558,9 +31677,13 @@ export interface components {
         PublishCatalogEntryRequest: {
             description?: string;
             manifest: components["schemas"]["PluginManifestBody"];
+            /** @description Trimmed and required. */
             name: string;
+            /** @description Trimmed and required. */
             publisher: string;
+            /** @description Lowercase letters, digits, `-` or `_`; stored lowercased. */
             slug: string;
+            /** @description Trimmed and required. */
             version: string;
         };
         PublishSkillRequest: {
@@ -33342,11 +33465,20 @@ export interface components {
             notes?: string | null;
         };
         RecordRateRequest: components["schemas"]["MutationParams"] & {
+            /** Format: date */
             as_of_date: string;
-            /** @description 1 base major unit buys `rate` quote major units. */
+            /**
+             * @description 1 base major unit buys `rate` quote major units. ISO 4217: three
+             *     ASCII letters, stored uppercased.
+             */
             base_currency: string;
             quote_currency: string;
-            /** @description Positive decimal, max 12 fractional digits ("17.85"). */
+            /**
+             * @description Positive decimal, max 12 fractional digits ("17.85").
+             *     Trimmed by the handler. Strictly positive, at most 12 SIGNIFICANT
+             *     integer digits and 12 fractional digits; leading zeroes do not count,
+             *     matching the value `numeric(24,12)` stores.
+             */
             rate: string;
         };
         RecoveryCodesResponse: {
@@ -33418,6 +33550,11 @@ export interface components {
         };
         RegisterRequest: {
             display_name: string;
+            /**
+             * @description Must contain `@` and `.`, carry no spaces, and carry at least five
+             *     BYTES (`validate_email` counts bytes, so a short multibyte address
+             *     stays valid). JSON Schema cannot express a byte minimum.
+             */
             email: string;
             /** @description Organization name — becomes the tenant for this deployment. */
             org_name: string;
@@ -33439,7 +33576,9 @@ export interface components {
         ReleaseQuarantineRequest: {
             /**
              * @description Why these bytes are being admitted despite the scanner's verdict.
-             *     Recorded verbatim on the row and in the audit trail.
+             *     Recorded verbatim on the row and in the audit trail. Trimmed;
+             *     1..=500 characters. The pattern permits surrounding whitespace and
+             *     bounds the trimmed content.
              */
             reason: string;
         };
@@ -33884,7 +34023,11 @@ export interface components {
              *     budget). Default false: registry-only resolution.
              */
             fetch?: boolean;
-            /** @description The embed URL to validate against the allowlist. */
+            /**
+             * Format: uri
+             * @description The embed URL to validate against the allowlist: an absolute https
+             *     URL the registry must also know.
+             */
             url: string;
         };
         ResolveRateQuery: {
@@ -34235,16 +34378,27 @@ export interface components {
         RowsPayload: {
             /**
              * @description Full CSV text including header row (`format=csv`). UTF-8, BOM
-             *     tolerated; RFC 4180 quoting supported.
+             *     tolerated; RFC 4180 quoting supported. Required when `format` is
+             *     `csv`; ignored otherwise.
              */
-            csv?: string | null;
+            csv?: string;
             format: components["schemas"]["RowFormat"];
             /**
              * @description Row objects as a JSON array of flat objects (`format=json`). Nulls
-             *     behave exactly like absent keys.
+             *     behave exactly like absent keys. Required when `format` is `json`;
+             *     ignored otherwise.
              */
-            json_rows: Record<string, never>;
-        };
+            json_rows?: unknown;
+        } & ({
+            /** @constant */
+            format: "json";
+            json_rows: {
+                [key: string]: string | number | boolean | null;
+            }[];
+        } | {
+            /** @constant */
+            format: "csv";
+        });
         RuleMutationResponse: {
             mutation: components["schemas"]["MutationMeta"];
             rule: components["schemas"]["PackRuleView"];
@@ -34325,7 +34479,10 @@ export interface components {
             card?: components["schemas"]["CardSpec"] | null;
             /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: 30 trailing days. */
             from?: string | null;
-            /** @description Page size, clamped to [1, 500]. */
+            /**
+             * @description Page size. A value above 500 is clamped to 500; only zero and below
+             *     are refused.
+             */
             limit?: number | null;
             /** @description The registry-validated report spec. */
             spec: components["schemas"]["ReportSpec"];
@@ -34483,7 +34640,7 @@ export interface components {
         ScanResolveRequest: {
             /**
              * @description The raw scanned text (keyboard-wedge burst, camera decode, or a
-             *     pasted deep link).
+             *     pasted deep link). Trimmed. Required, 1..=512 characters.
              */
             text: string;
         };
@@ -35944,11 +36101,28 @@ export interface components {
              *     the actual artifact bytes (same posture as the registry source).
              */
             artifact_url?: string | null;
-            /** @description Pinned 40-hex commit the tag resolves to. */
+            /**
+             * @description Pinned 40-hex commit the tag resolves to. Trimmed; padding is
+             *     allowed.
+             */
             commit: string;
+            /**
+             * @description One GitHub owner component: letters, digits, `-`, `_`, `.`; not a
+             *     leading dot; 1..=128 characters.
+             *     The handler trims first and measures the component in BYTES (max
+             *     128); the pattern allows padding and bounds characters.
+             */
             owner: string;
+            /**
+             * @description One GitHub repo component, same grammar as `owner`.
+             *     Same grammar and byte bound as `owner`, with padding allowed.
+             */
             repo: string;
-            /** @description Pinned git tag — HEAD is refused, never accepted. */
+            /**
+             * @description Pinned git tag — HEAD, main, master and latest are refused, never
+             *     accepted. Trimmed and required; the reserved names are refused
+             *     case-insensitively.
+             */
             tag: string;
         };
         StageFromRegistryRequest: {
@@ -35960,6 +36134,10 @@ export interface components {
              *     `distribution_digest_invalid` on mismatch).
              */
             artifact_url?: string | null;
+            /**
+             * Format: uri
+             * @description The marketplace registry entry: an absolute https URL.
+             */
             url: string;
         };
         StageListQuery: {
@@ -35985,6 +36163,12 @@ export interface components {
             manifest?: unknown;
             /** @description `skill_community` | `manual_upload`. */
             source_kind: string;
+            /**
+             * @description Where the skill came from. A `skill_community` source is fetched, so
+             *     the egress guard requires https there. A `manual_upload` source is an
+             *     origin label stored as sent (`upload://member/skill.json`), so no
+             *     scheme is required by the schema. Trimmed and required.
+             */
             source_url: string;
         };
         /**
@@ -36074,6 +36258,7 @@ export interface components {
             created_at: string;
             /** Format: uuid */
             created_by?: string | null;
+            /** @description ISO 4217: three ASCII letters. */
             currency: string;
             /** Format: uuid */
             id: string;
@@ -37453,10 +37638,15 @@ export interface components {
         TimeCategoryCreateRequest: components["schemas"]["MutationParams"] & {
             default_billable?: boolean;
             description?: string | null;
+            /** @description Trimmed; at most 80 characters, the unit the pattern bounds. */
             label: string;
             position?: number | null;
             rate_card_affinity?: boolean;
             requires_unbillable_reason?: boolean;
+            /**
+             * @description Trimmed, folded to lowercase; 1..=48 characters, lowercase
+             *     snake_case starting with a letter.
+             */
             slug: string;
         };
         TimeCategoryListResponse: {
@@ -37960,7 +38150,10 @@ export interface components {
             /** Format: uuid */
             item_id: string;
             note?: string | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Positive milli-units moved.
+             */
             qty_milli: number;
             /** @description Serialized transfer moves ONE unit. */
             serial_id?: string | null;
@@ -38236,6 +38429,7 @@ export interface components {
              */
             content_jsonb?: unknown;
             status?: components["schemas"]["KbArticleStatus"] | null;
+            /** @description Trimmed; 1..=300 characters when present. */
             title?: string | null;
         };
         UpdateAssetRequest: components["schemas"]["MutationParams"] & {
@@ -38282,6 +38476,7 @@ export interface components {
         UpdateCategoryRequest: components["schemas"]["MutationParams"] & {
             client_visible?: boolean | null;
             description?: string | null;
+            /** @description Trimmed; 1..=300 characters when present. */
             name?: string | null;
             position?: number | null;
         };
@@ -38324,7 +38519,7 @@ export interface components {
              *     is then locally owned again).
              */
             external_id?: string | null;
-            /** @description New name. Absent keeps the current one. */
+            /** @description New name. Absent keeps the current one. Trimmed; 1..=64 characters. */
             name?: string | null;
         };
         UpdateDocumentRequest: components["schemas"]["MutationParams"] & {
@@ -38364,6 +38559,7 @@ export interface components {
         };
         UpdateGroupRequest: components["schemas"]["MutationParams"] & {
             description?: string | null;
+            /** @description Trimmed; a blank value keeps the stored name. */
             name?: string | null;
         };
         UpdateInstallRequest: {
@@ -38421,6 +38617,7 @@ export interface components {
             description?: string;
             fields?: components["schemas"]["LayoutField"][];
             icon?: string;
+            /** @description Trimmed and required. */
             name: string;
         };
         /**
@@ -38655,6 +38852,7 @@ export interface components {
         /** @description PATCH /api/pipeline/stages/{id} body. */
         UpdateStageRequest: components["schemas"]["MutationParams"] & {
             active?: boolean | null;
+            /** @description Trimmed; at most 100 characters when present, the unit the pattern bounds. */
             name?: string | null;
             position?: number | null;
             stage_type?: components["schemas"]["StageType"] | null;
@@ -38695,7 +38893,9 @@ export interface components {
             active?: boolean | null;
             assigned_user_id?: string | null;
             code?: string | null;
+            /** @description `warehouse` | `shelf` | `van` | `truck`. */
             kind?: string | null;
+            /** @description Trimmed; at most 200 characters when present, the unit the pattern bounds. */
             name?: string | null;
         };
         UpdateTagRequest: components["schemas"]["MutationParams"] & {
@@ -38709,12 +38909,14 @@ export interface components {
             /** Format: int32 */
             sort_order?: number;
         };
-        /** @description PUT /api/imports/templates/{id} request — all fields optional. */
-        UpdateTemplateRequest: {
-            entity_kind: components["schemas"]["EntityKind"];
-            mapping: Record<string, never>;
+        UpdateTemplateRequest: components["schemas"]["MutationParams"] & {
+            body?: string | null;
+            description?: string | null;
+            /** @description Same PATCH semantics as `subject`: absent keeps the stored value. */
+            html?: string | null;
             name?: string | null;
-            source_system?: string | null;
+            subject?: string | null;
+            variables?: components["schemas"]["TemplateVariableView"][] | null;
         };
         UpdateTimeSettingsRequest: {
             /** Format: int32 */
@@ -39207,11 +39409,13 @@ export interface components {
             verified: boolean;
         };
         VerifyPublisherRequest: {
+            /** @description Trimmed; 1..=200 characters, the unit the pattern bounds. */
             display_name: string;
             note?: string | null;
             /**
              * @description GitHub `owner/repo` URL or bare path, `registry://slug`, or
              *     a host (zips) — normalized server-side to the publisher identity.
+             *     Trimmed; may not be blank.
              */
             publisher: string;
         };
@@ -40130,6 +40334,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description no dead row with that source and id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -43441,6 +43652,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description surface_key names no surface this org can see (rls_sparse) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -43913,7 +44131,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateGroupRequest"];
+                "application/json": components["schemas"]["BoardGroupCreateRequest"];
             };
         };
         responses: {
@@ -43964,7 +44182,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateGroupRequest"];
+                "application/json": components["schemas"]["BoardGroupUpdateRequest"];
             };
         };
         responses: {
@@ -52270,6 +52488,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description template_id names no template this org can see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -52360,7 +52585,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateTemplateRequest"];
+                "application/json": components["schemas"]["ImportTemplateUpdateRequest"];
             };
         };
         responses: {
@@ -60627,6 +60852,20 @@ export interface operations {
                 };
             };
             400: components["responses"]["MalformedRequest"];
+            /** @description the refresh token is invalid, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the csrf double-submit check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -69899,6 +70138,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description item or location not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description insufficient stock or serialized item */
             409: {
                 headers: {
@@ -70055,6 +70301,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description item or location not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -73176,6 +73429,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description idempotency key reused with a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };

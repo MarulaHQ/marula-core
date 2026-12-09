@@ -272,7 +272,7 @@ export default function ImportsPage() {
         template_id: templateId === "none" ? null : templateId,
         format: "csv",
         csv: csvText,
-        json_rows: [] as unknown as Record<string, never>,
+        json_rows: [],
       },
     });
     setBusy(false);
@@ -329,7 +329,7 @@ export default function ImportsPage() {
         body: {
           template_id: templateId === "none" ? null : templateId,
           format: "json",
-          json_rows: chunk as unknown as Record<string, never>,
+          json_rows: chunk,
         },
       });
       if (staged.error !== undefined) {
