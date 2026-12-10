@@ -15,7 +15,6 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-MANIFEST="$ROOT/fuzz/Cargo.toml"
 PIN_FILE="$ROOT/fuzz/rust-toolchain.toml"
 CORPUS="$ROOT/fuzz/corpus"
 TARGETS=(import_parsers webhook_receiver attachment_sniffing)
@@ -119,9 +118,13 @@ main() {
   # than passed through as an accidental forever run.
   [[ "$seconds" -ge 1 ]] || die "FUZZ_SECONDS must be at least 1"
 
+  # cargo-fuzz finds its project as `fuzz/` under the working directory, so
+  # run from the repository root rather than passing a manifest path.
+  cd "$ROOT"
+
   # -timeout kills one slow input; -rss_limit_mb keeps a runaway allocation a
   # report instead of an OOM kill of the runner.
-  exec cargo "+$toolchain" fuzz run "$target" --manifest-path "$MANIFEST" -- \
+  exec cargo "+$toolchain" fuzz run "$target" -- \
     -max_total_time="$seconds" \
     -timeout=25 \
     -rss_limit_mb=2048 \
