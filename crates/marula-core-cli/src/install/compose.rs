@@ -1,10 +1,12 @@
 //! The compose target (Wave 60 lane W60-2).
 //!
-//! The shipped topology. `--apply` writes one env file and runs
+//! The shipped topology. `--apply` writes the env file, the generated restart
+//! and image overrides, and the install record, then runs
 //! `docker compose up -d --wait`, which returns only when the healthchecks the
-//! profile names are passing. Nothing else is written: the compose file, the
-//! pooler config and the images come from the release, and this target's job is
-//! the environment that binds them together.
+//! profile names are passing. Nothing else in the tree is written: the compose
+//! file, the pooler config and the images come from the release, and this
+//! target's job is the environment that binds them together and the record of
+//! what it wrote.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +18,7 @@ use crate::install::plan::{ImageSource, RestartPolicy};
 
 use super::host::HostFacts;
 use super::plan::{missing_for, render_env, Plan, PlanError, Selection, Step, StepKind};
+use super::record;
 use super::target::{Applied, DeploymentTarget, Status};
 
 /// The compose target.
@@ -287,6 +290,33 @@ impl DeploymentTarget for ComposeTarget {
         // core-api and is a dependency of it, so `up` seeds and the plan cannot
         // get the order wrong. A second seed path here would be a second answer
         // to "what is in this demo".
+
+        // The record is the last write, after `up` has returned healthy. A
+        // failed apply therefore never leaves a record claiming an install that
+        // does not exist. It hashes the files this plan wrote; the record itself
+        // is not in the set, because it is being written now.
+        let record = record::InstallRecord::new(
+            &selection.dir,
+            profile.name,
+            self.name(),
+            self.descriptor.core_version,
+            selection.images,
+            selection.restart,
+            &self.compose_file,
+            record::owned_files(&selection.dir, &steps),
+        );
+        let contents = record
+            .to_json()
+            .map_err(|error| PlanError::Record(error.to_string()))?;
+        steps.push(Step {
+            kind: StepKind::WriteFile {
+                path: selection.dir.join(record::FILE_NAME),
+                contents,
+            },
+            reason: "records the profile, version and files this install owns, so repair and removal do not have to guess"
+                .to_string(),
+            source: "the plan that ran".to_string(),
+        });
 
         Ok(Plan {
             target: self.name(),
@@ -673,14 +703,19 @@ mod tests {
         let writes = plan.writes();
         assert_eq!(
             writes.len(),
-            2,
-            "the env file and the restart override, and nothing else"
+            3,
+            "the env file, the restart override and the install record"
         );
         assert!(writes[0].0.ends_with("marula.env"));
         assert!(
             writes[1].0.ends_with("marula.restart.yml"),
             "the restart decision is a generated file beside the env: {:?}",
             writes[1].0
+        );
+        assert!(
+            writes[2].0.ends_with(crate::install::record::FILE_NAME),
+            "the record is written last: {:?}",
+            writes[2].0
         );
         assert!(
             writes[0].1.contains("MARULA_ALL_IN_ONE=1"),
@@ -704,6 +739,75 @@ mod tests {
             "apply waits for health"
         );
         assert!(run.contains(&"--env-file".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_the_plan_writes_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("marula-mode-{}", uuid::Uuid::now_v7()));
+        let path = dir.join("install.json");
+        write_file(&path, "{}\n").expect("write");
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the record is owner-only");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_install_record_is_written_after_the_stack_starts() {
+        let dir = std::env::temp_dir().join(format!("marula-plan-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir);
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+
+        let record_index = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::WriteFile { path, .. }
+                        if path.ends_with(crate::install::record::FILE_NAME)
+                )
+            })
+            .expect("a record step");
+        let run_index = plan
+            .steps
+            .iter()
+            .rposition(|step| matches!(&step.kind, StepKind::Run { .. }))
+            .expect("a run step");
+        assert!(
+            record_index > run_index,
+            "the record must follow the stack start, not precede it"
+        );
+
+        let contents = match &plan.steps[record_index].kind {
+            StepKind::WriteFile { contents, .. } => contents,
+            StepKind::Run { .. } => unreachable!("the record is a write"),
+        };
+        let record: crate::install::record::InstallRecord =
+            serde_json::from_str(contents).expect("the record parses");
+        assert_eq!(record.profile, "all-in-one");
+        assert_eq!(record.version.as_str(), deploy::descriptor().core_version);
+        assert!(
+            record.files.contains_key("marula.env"),
+            "the env file is owned: {:?}",
+            record.files
+        );
+        assert!(
+            !record.files.contains_key(crate::install::record::FILE_NAME),
+            "the record does not hash itself"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

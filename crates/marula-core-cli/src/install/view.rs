@@ -25,6 +25,7 @@ use crate::install::compose::ComposeTarget;
 use crate::install::doctor;
 use crate::install::host::HostFacts;
 use crate::install::plan::{self, Plan, Selection, StepKind};
+use crate::install::record;
 use crate::install::target::DeploymentTarget as _;
 
 /// What a masked value reads as: the engine's own mark, so the terminal's dry
@@ -170,6 +171,8 @@ pub struct StateView {
     pub groups: Vec<String>,
     pub env: Vec<EnvView>,
     pub status: StatusView,
+    /// What is installed here, if anything, and what it owns.
+    pub installation: record::InstallationView,
     pub dir: String,
     /// The embedding selection this environment resolves to, one sentence.
     pub embedding: String,
@@ -416,6 +419,10 @@ impl Session {
             &secrets,
         );
         let status = self.target().status();
+        let installation = record::view(
+            &record::detect(&self.dir, descriptor.core_version),
+            &self.dir,
+        );
 
         StateView {
             host: HostView::from(&facts),
@@ -441,6 +448,7 @@ impl Session {
                 services: status.services,
                 error: status.error,
             },
+            installation,
             dir: self.dir.display().to_string(),
             embedding: embedding_sentence(&descriptor, &recommendation),
             retrieval: retrieval_sentence(&descriptor),

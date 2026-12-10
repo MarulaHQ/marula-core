@@ -50,7 +50,7 @@ pub struct Selection {
 }
 
 /// Where the application images come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageSource {
     /// Build from this checkout. The shape a developer install uses, and the
@@ -75,7 +75,7 @@ impl ImageSource {
 }
 
 /// What Docker does with a service that exits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RestartPolicy {
     /// Restarts after a crash and after a daemon restart, but a deliberate
@@ -223,6 +223,9 @@ pub enum PlanError {
     VolumeHoldsAnotherPassword {
         volume: String,
     },
+    /// The install record could not be rendered, so the plan cannot say what
+    /// the install owns.
+    Record(String),
     /// The descriptor itself is unusable, which should be impossible in a
     /// released binary but is checked rather than assumed.
     Descriptor(String),
@@ -280,6 +283,7 @@ impl std::fmt::Display for PlanError {
                  (`docker volume rm {volume}`), or pass the password it holds with \
                  `--set POSTGRES_PASSWORD=<that value>`"
             ),
+            Self::Record(reason) => write!(f, "the install record could not be written: {reason}"),
             Self::Descriptor(reason) => write!(f, "the deploy descriptor is unusable: {reason}"),
         }
     }

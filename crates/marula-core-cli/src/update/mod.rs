@@ -194,6 +194,10 @@ pub fn record_version(dir: &Path, version: &str) -> Result<(), UpdateError> {
 pub struct Backup {
     pub dir: PathBuf,
     files: Vec<(PathBuf, PathBuf)>,
+    /// Owned files that did not exist before the update. A rollback removes
+    /// them, so an adopted install does not keep a record or a version marker
+    /// the update wrote and then failed to keep.
+    absent: Vec<PathBuf>,
 }
 
 impl Backup {
@@ -228,14 +232,18 @@ pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
 
     let mut files = Vec::new();
     let mut candidates = vec![env];
+    let mut absent = Vec::new();
     for name in [
         "deploy/docker-compose.yml",
         "deploy/docker-compose.all-in-one.yml",
         "VERSION",
+        crate::install::record::FILE_NAME,
     ] {
         let path = dir.join(name);
         if path.is_file() {
             candidates.push(path);
+        } else {
+            absent.push(path);
         }
     }
     for original in candidates {
@@ -257,16 +265,33 @@ pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
         files.push((original, copy));
     }
 
-    Ok(Backup { dir: target, files })
+    Ok(Backup {
+        dir: target,
+        files,
+        absent,
+    })
 }
 
-/// Puts every backed-up file back where it came from.
+/// Puts every backed-up file back where it came from, and removes the owned
+/// files the update created that were not there before.
 pub fn restore(backup: &Backup) -> Result<(), UpdateError> {
     for (original, copy) in &backup.files {
         std::fs::copy(copy, original).map_err(|error| UpdateError::Io {
             path: original.clone(),
             error: error.to_string(),
         })?;
+    }
+    for path in &backup.absent {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(UpdateError::Io {
+                    path: path.clone(),
+                    error: error.to_string(),
+                })
+            }
+        }
     }
     Ok(())
 }
@@ -488,6 +513,22 @@ mod tests {
         restore(&backup).expect("restore");
         let restored = std::fs::read_to_string(dir.join("marula.env")).expect("env");
         assert_eq!(restored, "MARULA_SECRET_KEY=old\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rollback_removes_the_record_a_failed_update_wrote() {
+        let dir = scratch();
+        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let record = dir.join(crate::install::record::FILE_NAME);
+        std::fs::write(&record, "{\"schema_version\":1}\n").expect("a record written by an update");
+
+        restore(&backup).expect("restore");
+
+        assert!(
+            !record.exists(),
+            "the record did not exist before the update, so a rollback removes it"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

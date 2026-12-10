@@ -100,6 +100,18 @@ export interface Status {
   error: string | null;
 }
 
+export interface Installation {
+  /** `recorded`, `adopted`, `none` or `refused`. */
+  source: "recorded" | "adopted" | "none" | "refused";
+  profile: string | null;
+  version: string | null;
+  dir: string;
+  target: string | null;
+  compose_project: string | null;
+  owned_files: string[];
+  reason: string | null;
+}
+
 export interface State {
   host: HostFacts;
   profiles: Profile[];
@@ -108,6 +120,7 @@ export interface State {
   groups: string[];
   env: ConfigRow[];
   status: Status;
+  installation: Installation;
   dir: string;
   embedding: string;
   retrieval: string;
