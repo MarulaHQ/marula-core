@@ -28,7 +28,7 @@ import * as path from "node:path";
 import { test as base, type Fixtures, type TestInfo } from "@playwright/test";
 import {
   describeQuarantine,
-  findQuarantineEntry,
+  findQuarantineEntries,
   isExpired,
   today,
   unknownQuarantineTags,
@@ -85,23 +85,31 @@ export function quarantineGate(testInfo: TestInfo): void {
         `Add { id, spec, owner, reason, expires } or remove the tag.`,
     );
   }
-  const entry = findQuarantineEntry(entries, testInfo.tags);
-  if (!entry) return;
+  const matching = findQuarantineEntries(entries, testInfo.tags);
+  if (matching.length === 0) return;
 
   const day = today();
+  // Every tag on the test is validated, not only the one that would skip it:
+  // a second tag pointing at another spec must still fail rather than hide
+  // behind a valid first entry.
+  for (const entry of matching) {
+    if (!specMatches(testInfo, entry)) {
+      throw new Error(
+        `[quarantine] "${entry.id}" is registered for ${entry.spec} but ran from ` +
+          `${testInfo.file}. Move the tag or correct the entry's spec.`,
+      );
+    }
+    if (isExpired(entry, day)) {
+      throw new Error(
+        `[quarantine] EXPIRED "${entry.id}" on ${entry.expires} ` +
+          `(${describeQuarantine(entry)}). The test runs again: fix it, or renew ` +
+          `the entry with a fresh reason.`,
+      );
+    }
+  }
+
+  const entry: QuarantineEntry = matching[0];
   const description = describeQuarantine(entry);
-  if (!specMatches(testInfo, entry)) {
-    throw new Error(
-      `[quarantine] "${entry.id}" is registered for ${entry.spec} but ran from ` +
-        `${testInfo.file}. Move the tag or correct the entry's spec.`,
-    );
-  }
-  if (isExpired(entry, day)) {
-    throw new Error(
-      `[quarantine] EXPIRED "${entry.id}" on ${entry.expires} (${description}). ` +
-        `The test runs again: fix it, or renew the entry with a fresh reason.`,
-    );
-  }
 
   testInfo.annotations.push({ type: "quarantine", description });
   // The list reporter and a CI log carry this line; the annotation carries

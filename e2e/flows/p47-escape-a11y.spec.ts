@@ -10,7 +10,7 @@ import { expect, test } from "../helpers/harness";
 import { authedFetch, DEMO_SERVICE_DESK_BOARD_ID } from "../helpers/api";
 import { openWorkspaceWithRecovery } from "../helpers/workspace";
 
-test("the ticket overlay drawer closes on Escape at narrow width @surface:sweep", async ({
+test("the ticket overlay drawer closes on Escape at narrow width @surface:sweep @surface:tickets", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -77,7 +77,7 @@ test("the step-library dialog keeps Tab inside itself @surface:sweep", async ({ 
   ).resolves.toBe(true);
 });
 
-test("the dispatch settings modal keeps Tab inside itself @surface:sweep", async ({ authedPage }) => {
+test("the dispatch settings modal keeps Tab inside itself @surface:sweep @surface:scheduling", async ({ authedPage }) => {
   await authedPage.goto("/dispatch");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   await authedPage.getByRole("button", { name: "Dispatch settings" }).click();

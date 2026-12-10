@@ -106,8 +106,13 @@ function isExpired(entry, currentDay) {
 
 /** The first registry entry whose tag the run carries, or undefined. */
 function findQuarantineEntry(entries, tags) {
-  if (!Array.isArray(tags) || tags.length === 0) return undefined;
-  return entries.find((entry) => tags.includes(quarantineTag(entry.id)));
+  return findQuarantineEntries(entries, tags)[0];
+}
+
+/** Every registry entry whose tag the run carries. */
+function findQuarantineEntries(entries, tags) {
+  if (!Array.isArray(tags) || tags.length === 0) return [];
+  return entries.filter((entry) => tags.includes(quarantineTag(entry.id)));
 }
 
 /** The `@quarantine:` tags a run carries that this registry does not know. */
@@ -135,11 +140,23 @@ function validateSurfaceMap(parsed, file = "e2e/surface-map.json") {
   const watch = parsed.watch;
   if (!isPlainObject(watch) || !Array.isArray(watch.roots) || watch.roots.length === 0) {
     problems.push(`${file}: "watch.roots" must be a non-empty array of globs`);
+  } else {
+    watch.roots.forEach((glob) => {
+      if (typeof glob !== "string" || glob.trim() === "") {
+        problems.push(`${file}: every watch root must be a non-empty glob`);
+      }
+    });
   }
   const shared = parsed.shared;
   const sharedPaths = isPlainObject(shared) && Array.isArray(shared.paths) ? shared.paths : null;
   if (!sharedPaths || sharedPaths.length === 0) {
     problems.push(`${file}: "shared.paths" must be a non-empty array of globs`);
+  } else {
+    sharedPaths.forEach((glob) => {
+      if (typeof glob !== "string" || glob.trim() === "") {
+        problems.push(`${file}: every shared path must be a non-empty glob`);
+      }
+    });
   }
   if (!Array.isArray(parsed.surfaces)) {
     return { ok: false, problems: [...problems, `${file}: "surfaces" must be an array`], surfaces: [], shared: sharedPaths || [] };
@@ -282,8 +299,12 @@ function selectSpecs(changed, map, specsBySurface, allSpecs) {
   for (const file of changed) {
     const verdict = classifyPath(file, map);
     if (verdict.kind === "shared") shared = true;
-    else if (verdict.kind === "spec") selected.add(verdict.spec);
-    else if (verdict.kind === "surface") {
+    else if (verdict.kind === "spec") {
+      // A deleted spec is in the diff but not in the tree: selecting it would
+      // hand Playwright a path that does not exist. A changed spec still
+      // selects itself.
+      if (allSpecs.includes(verdict.spec)) selected.add(verdict.spec);
+    } else if (verdict.kind === "surface") {
       for (const id of verdict.surfaces) {
         surfaces.add(id);
         for (const spec of specsBySurface[id] || []) selected.add(spec);
@@ -313,6 +334,7 @@ module.exports = {
   validateQuarantine,
   isExpired,
   findQuarantineEntry,
+  findQuarantineEntries,
   unknownQuarantineTags,
   describeQuarantine,
   validateSurfaceMap,

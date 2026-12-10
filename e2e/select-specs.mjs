@@ -197,6 +197,11 @@ function selfTest() {
     selectSpecs(["e2e/flows/c.spec.ts"], map, specsBySurface, allSpecs).specs,
     ["e2e/flows/c.spec.ts"],
   );
+  check(
+    "a deleted spec is not selected",
+    selectSpecs(["e2e/flows/gone.spec.ts"], map, specsBySurface, allSpecs).specs,
+    [],
+  );
   const unknown = selectSpecs(["apps/web/app/not-mapped/page.tsx"], map, specsBySurface, allSpecs);
   check("an unclassified path is named", unknown.unclassified, ["apps/web/app/not-mapped/page.tsx"]);
   check("an unclassified path falls back to the whole suite", unknown.specs, allSpecs);
@@ -214,6 +219,16 @@ function selfTest() {
     watch: { roots: ["apps/web/**"] },
     shared: { paths: ["apps/web/lib/**"] },
     surfaces: [{ id: "x", description: "x", paths: "apps/web/app/x/**" }],
+  }).ok, false);
+  check("a non-string watch root fails", validateSurfaceMap({
+    watch: { roots: [123] },
+    shared: { paths: ["apps/web/lib/**"] },
+    surfaces: [],
+  }).ok, false);
+  check("a non-string shared path fails", validateSurfaceMap({
+    watch: { roots: ["apps/web/**"] },
+    shared: { paths: [null] },
+    surfaces: [],
   }).ok, false);
   check("a valid map passes", validateSurfaceMap(map).ok, true);
 

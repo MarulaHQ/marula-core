@@ -238,7 +238,7 @@ proves the mechanism on a fixture without committing a fake entry.
 
 ## Surface tags decide what a diff runs
 
-Every spec declares one surface in its title or describe tag, for example
+Every spec declares at least one surface in a title or describe tag, for example
 `@surface:stock` or `test.describe("...", { tag: "@surface:billing" }, ...)`.
 `e2e/surface-map.json` maps product globs to those ids, and
 `e2e/select-specs.mjs` turns changed paths into the specs a run should execute:

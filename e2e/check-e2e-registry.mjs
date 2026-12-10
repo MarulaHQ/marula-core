@@ -124,9 +124,10 @@ export function check(root = REPO, { today = new Date().toISOString().slice(0, 1
       problems.push(`e2e/flows/${name}: no @surface:<id> tag — the changed-path map cannot select it`);
       continue;
     }
-    if (ids.length > 1) {
-      problems.push(`e2e/flows/${name}: declares ${ids.length} surfaces (${ids.join(", ")}); keep one`);
-    }
+    // A spec may legitimately exercise more than one surface (a ticket overlay
+    // closes on Escape, the dispatch modal keeps Tab inside). Each distinct
+    // declared id must be known; the selector unions the files, so a test is
+    // selected when any of its surfaces is touched.
     for (const id of ids) {
       if (!knownSurfaces.has(id)) {
         problems.push(`e2e/flows/${name}: @surface:${id} is not a surface in e2e/surface-map.json`);

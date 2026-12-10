@@ -22,7 +22,7 @@ test("tags manager creates a tag and shows its usage count @surface:settings", a
   await expect(authedPage.getByTestId(`tag-count-e2e-${suffix}`)).toBeVisible({ timeout: 20_000 });
 });
 
-test("boards index renders the seeded demo boards @surface:settings", async ({ authedPage, ownerTokens }) => {
+test("boards index renders the seeded demo boards @surface:settings @surface:tickets", async ({ authedPage, ownerTokens }) => {
   const get = authedFetch(ownerTokens.access_token);
   const boards = await get<any[]>("/boards");
   expect(boards.length).toBeGreaterThan(0);

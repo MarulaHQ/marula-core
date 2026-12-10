@@ -68,6 +68,10 @@ export function findQuarantineEntry(
   entries: QuarantineEntry[],
   tags: string[] | undefined,
 ): QuarantineEntry | undefined;
+export function findQuarantineEntries(
+  entries: QuarantineEntry[],
+  tags: string[] | undefined,
+): QuarantineEntry[];
 export function unknownQuarantineTags(entries: QuarantineEntry[], tags: string[] | undefined): string[];
 export function describeQuarantine(entry: QuarantineEntry): string;
 export function validateSurfaceMap(parsed: unknown, file?: string): SurfaceValidation;

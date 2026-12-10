@@ -201,7 +201,7 @@ test("a stockroom wedge burst stages the item and the picker attaches it to a ti
   expect(movements.some((m) => m.stock_item_id === item.id && m.ticket_id === ticket.id)).toBe(true);
 });
 
-test("scan-to-receive stages a PO line and dispatches straight to a ticket @surface:stock", async ({
+test("scan-to-receive stages a PO line and dispatches straight to a ticket @surface:stock @surface:purchasing", async ({
   authedPage,
   ownerTokens,
 }) => {

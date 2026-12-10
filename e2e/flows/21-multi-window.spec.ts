@@ -36,7 +36,7 @@ test("popout window renders the compact shell (no nav rail, slim bar) @surface:s
   await expect(popout.getByTestId("top-bar")).toHaveCount(0);
 });
 
-test("two windows, one mutation, both update (note posted in popout shows in main) @surface:shell", async ({
+test("two windows, one mutation, both update (note posted in popout shows in main) @surface:shell @surface:tickets", async ({
   authedPage,
   ownerTokens,
 }) => {
