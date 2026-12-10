@@ -17,7 +17,8 @@ import { VISUAL_STATES, themeFor, type VisualFixtures } from "../lib/states";
 import { openVisualPage, settle, shoot } from "../lib/visual";
 
 /**
- * The ticket the four workspace states read.
+ * The ticket the workspace states read, and the open card the kanban
+ * assertion reads.
  *
  * The seeded demo org has an open service-desk ticket, and that ticket is what
  * the committed baselines show. A stack that was not reseeded may have none
@@ -26,7 +27,7 @@ import { openVisualPage, settle, shoot } from "../lib/visual";
  * reachable on a seeded stack: the baselines are captured and compared there.
  *
  * Resolved once per worker and only when a state declares `requires: "ticket"`
- * — a stack with no ticket cannot fail the twelve states that never read one.
+ * — a stack with no ticket cannot fail the eleven states that declare neither.
  */
 let fixtures: Promise<VisualFixtures> | null = null;
 function theFixtures(): Promise<VisualFixtures> {

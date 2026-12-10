@@ -46,9 +46,11 @@ interface VisualStateBase {
   proves: string;
 }
 
-/** A state whose route needs a seeded ticket. Only these resolve one, so a
- *  stack with no open ticket cannot fail the twelve states that never read
- *  one. */
+/** A state that needs a resolved ticket: its route reads the ticket, or its
+ *  assertion reads the board's cards. The driver guarantees an open
+ *  service-desk ticket exists (it selects one, or creates one when the board
+ *  has none), so a stack with no open ticket cannot fail the eleven states
+ *  that declare neither. */
 export interface TicketVisualState extends VisualStateBase {
   requires: "ticket";
   path: (fixtures: VisualFixtures) => string;
@@ -139,6 +141,10 @@ export const VISUAL_STATES: readonly VisualState[] = [
   },
   {
     id: "board-kanban-wide",
+    // The route is a fixed board, but the assertion reads its cards; the
+    // fixture selects an open card or creates one on this same board, so the
+    // count is a fact about the seeded org and not about an earlier flow.
+    requires: "ticket",
     path: () => `/boards/${DEMO_SERVICE_DESK_BOARD_ID}`,
     width: 1440,
     height: 900,
