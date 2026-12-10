@@ -124,7 +124,7 @@ test("demo path: create a ticket, note it, run the timer, land a time entry @sur
 });
 
 /** The money half: a prospect opens the ledger and works the invoice run. */
-test("demo path: the billing ledger renders and an invoice run previews @surface:sweep", async ({
+test("demo path: the billing ledger renders and an invoice run previews @surface:sweep @surface:billing @surface:tickets", async ({
   authedPage,
 }) => {
   await authedPage.goto("/billing");
@@ -139,19 +139,41 @@ test("demo path: the billing ledger renders and an invoice run previews @surface
   // The run composer: preview a window, then issue when the window is billable.
   await authedPage.getByRole("button", { name: "New invoice run" }).click();
   await authedPage.getByRole("button", { name: "Preview" }).click();
-  // Either branch is honest on a fresh org: N billable contracts, or the typed
-  // "nothing billable" line for a period the seed already billed. The run is
-  // idempotent per window, so a re-run must accept both.
-  await expect(
-    authedPage.getByText(/billable contract|nothing billable in this window/),
-  ).toBeVisible({ timeout: 20_000 });
+  // Match the preview RESULT line, not the dialog's description ("Preview every
+  // billable contract over the window..."). The result always starts with a
+  // count, so the copy cannot satisfy it, and waiting for it means the test
+  // waits for the API instead of passing on the dialog alone. The old locator
+  // matched both and went red only when the preview won the race (issue #235).
+  const dialog = authedPage.getByRole("dialog");
+  // Only paragraphs are searched, and only one starts with a count. This keeps
+  // the dialog description and the ledger's empty-state copy out of the match
+  // even if a future wrapper repeats the same text.
+  const previewLine = dialog.locator("p").filter({ hasText: /^\d+ billable contracts?\b/ });
+  await expect(previewLine, "the invoice run preview must render its result line").toBeVisible({
+    timeout: 20_000,
+  });
+  const previewText = ((await previewLine.textContent()) ?? "").replace(/\s+/g, " ").trim();
+  const billable = /^[1-9]\d* billable contract/.test(previewText);
 
-  const issue = authedPage.getByRole("button", { name: /Issue invoices/ });
-  if (await issue.isEnabled()) {
+  const issue = dialog.getByRole("button", { name: /Issue invoices/ });
+  if (billable) {
+    // A billable window states its total and enables the issue action. If the
+    // dialog copy were matched again, this named assertion is the one that
+    // fails, not a strict-mode error two frames later.
+    await expect(previewLine, "a billable preview must state the window total").toHaveText(
+      /^[1-9]\d* billable contract.*\btotal\b/i,
+    );
+    await expect(issue, `a billable preview (${previewText}) must enable Issue invoices`).toBeEnabled();
     await issue.click();
-    await expect(authedPage.getByRole("dialog")).toBeHidden({ timeout: 30_000 });
+    await expect(dialog, "the invoice run dialog must close after the issue call").toBeHidden({
+      timeout: 30_000,
+    });
   } else {
-    await authedPage.getByRole("button", { name: "Cancel" }).click();
+    await expect(previewLine, "an empty window must say so on the result line").toHaveText(
+      /^0 billable contracts?\b.*nothing billable in this window\./i,
+    );
+    await expect(issue, `an empty preview (${previewText}) must leave Issue invoices disabled`).toBeDisabled();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
   }
 });
 
