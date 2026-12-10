@@ -39,7 +39,7 @@ interface Ticket {
   title: string;
 }
 
-test("the ticket's parts & shipping panel completes use, ship with a label, and return in place", async ({
+test("the ticket's parts & shipping panel completes use, ship with a label, and return in place @surface:stock", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -128,7 +128,7 @@ test("the ticket's parts & shipping panel completes use, ship with a label, and 
   });
 });
 
-test("a stockroom wedge burst stages the item and the picker attaches it to a ticket", async ({
+test("a stockroom wedge burst stages the item and the picker attaches it to a ticket @surface:stock", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -201,7 +201,7 @@ test("a stockroom wedge burst stages the item and the picker attaches it to a ti
   expect(movements.some((m) => m.stock_item_id === item.id && m.ticket_id === ticket.id)).toBe(true);
 });
 
-test("scan-to-receive stages a PO line and dispatches straight to a ticket", async ({
+test("scan-to-receive stages a PO line and dispatches straight to a ticket @surface:stock", async ({
   authedPage,
   ownerTokens,
 }) => {

@@ -9,7 +9,7 @@
 // typed "not available" answer rather than a draft, and the row must say which.
 import { expect, test } from "../helpers/harness";
 
-test("dashboards: a card's size is a control and it survives a reload", async ({ authedPage }) => {
+test("dashboards: a card's size is a control and it survives a reload @surface:reports", async ({ authedPage }) => {
   await authedPage.goto("/dashboards");
 
   const grid = authedPage.getByTestId("dashboard-grid");
@@ -60,7 +60,7 @@ test("dashboards: a card's size is a control and it survives a reload", async ({
   await expect(reloaded).toHaveAttribute("data-card-height", "regular");
 });
 
-test("report authoring: text only, and a refusal is stated rather than faked", async ({
+test("report authoring: text only, and a refusal is stated rather than faked @surface:reports", async ({
   authedPage,
 }) => {
   await authedPage.goto("/reports/author");
@@ -106,7 +106,7 @@ test("report authoring: text only, and a refusal is stated rather than faked", a
   }
 });
 
-test("a described schedule becomes fields, and a cadence the route cannot express is refused", async ({
+test("a described schedule becomes fields, and a cadence the route cannot express is refused @surface:reports", async ({
   authedPage,
 }) => {
   await authedPage.goto("/reports");

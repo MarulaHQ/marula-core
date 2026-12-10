@@ -109,7 +109,14 @@ export function check(root = REPO, { today = new Date().toISOString().slice(0, 1
   const usedSurfaces = new Set();
 
   for (const name of specs) {
-    const ids = surfaceTagsInSource(specSources.get(name));
+    const source = specSources.get(name);
+    if (!source.includes('from "../helpers/harness"') && !source.includes("installQuarantine(")) {
+      problems.push(
+        `e2e/flows/${name}: neither imports the shared harness test nor calls installQuarantine(test), ` +
+          `so a live e2e/quarantine.json entry cannot skip it`,
+      );
+    }
+    const ids = surfaceTagsInSource(source);
     if (ids.length === 0) {
       problems.push(`e2e/flows/${name}: no @surface:<id> tag — the changed-path map cannot select it`);
       continue;
@@ -224,6 +231,11 @@ function selfTest() {
   run("a spec with no surface tag fails", () => {
     writeFileSync(path.join(specsDir, "two.spec.ts"), 'test("two", () => {});\n');
   }, "no @surface:<id> tag");
+  rmSync(path.join(specsDir, "two.spec.ts"), { force: true });
+
+  run("a spec that bypasses the quarantine hook fails", () => {
+    writeFileSync(path.join(specsDir, "two.spec.ts"), 'import { test } from "@playwright/test";\ntest("two @surface:tickets", () => {});\n');
+  }, "cannot skip it");
   rmSync(path.join(specsDir, "two.spec.ts"), { force: true });
 
   run("an unknown surface tag fails", () => {

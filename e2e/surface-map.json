@@ -1,7 +1,7 @@
 {
   "_note": "Changed-path map for the Playwright suite. A changed path matches a surface's globs; the specs that run are the ones carrying @surface:<id>. A path under watch.roots that matches no surface is reported by e2e/select-specs.mjs, never dropped. Surfaces may overlap; the selector unions their specs, and over-selecting is safe while under-selecting is not.",
   "watch": {
-    "roots": ["apps/web/**", "packages/**", "e2e/flows/**"],
+    "roots": ["apps/web/app/**", "apps/web/components/**", "e2e/flows/**"],
     "note": "Only product-facing trees need a surface. A Rust crate or a docs page is outside the browser suite; e2e/helpers and the Playwright config are in shared.paths because they reach every spec."
   },
   "shared": {
@@ -88,6 +88,8 @@
       "paths": [
         "apps/web/app/billing/**",
         "apps/web/app/contracts/**",
+        "apps/web/app/settings/fx/**",
+        "apps/web/app/settings/taxonomy/**",
         "apps/web/app/portal/invoices/**",
         "apps/web/app/portal/quotes/**",
         "apps/web/components/money/**",
@@ -130,7 +132,12 @@
     {
       "id": "stock",
       "description": "Stock levels, movements, tools and loans.",
-      "paths": ["apps/web/app/stock/**", "apps/web/components/stock/**"]
+      "paths": [
+        "apps/web/app/stock/**",
+        "apps/web/components/stock/**",
+        "apps/web/app/settings/inventory/**",
+        "apps/web/app/settings/toolboxes/**"
+      ]
     },
     {
       "id": "purchasing",
@@ -173,7 +180,11 @@
     {
       "id": "labels",
       "description": "Label design and print, plus the keyboard-wedge scan bar.",
-      "paths": ["apps/web/components/labels/**", "apps/web/components/scan/**"]
+      "paths": [
+        "apps/web/components/labels/**",
+        "apps/web/components/scan/**",
+        "apps/web/app/settings/labels/**"
+      ]
     },
     {
       "id": "time",

@@ -20,7 +20,7 @@
  * Exit: 0 selected · 2 unclassified path(s) (fallback printed) · 1 usage/config
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -154,15 +154,23 @@ function selfTest() {
     surfaces: [
       { id: "tickets", description: "tickets", paths: ["apps/web/app/tickets/**", "apps/web/app/today/**"] },
       { id: "auth", description: "auth", paths: ["apps/web/app/login/**"] },
+      { id: "scheduling", description: "scheduling", paths: ["apps/web/app/today/**"] },
       { id: "sweep", description: "suite", paths: [], crossCutting: true },
     ],
   };
   const specsBySurface = {
     tickets: ["e2e/flows/a.spec.ts", "e2e/flows/b.spec.ts"],
     auth: ["e2e/flows/c.spec.ts"],
+    scheduling: ["e2e/flows/e.spec.ts"],
     sweep: ["e2e/flows/d.spec.ts"],
   };
-  const allSpecs = ["e2e/flows/a.spec.ts", "e2e/flows/b.spec.ts", "e2e/flows/c.spec.ts", "e2e/flows/d.spec.ts"];
+  const allSpecs = [
+    "e2e/flows/a.spec.ts",
+    "e2e/flows/b.spec.ts",
+    "e2e/flows/c.spec.ts",
+    "e2e/flows/d.spec.ts",
+    "e2e/flows/e.spec.ts",
+  ];
   const cases = [];
   const check = (label, actual, expected) => {
     const ok = JSON.stringify(actual) === JSON.stringify(expected);
@@ -176,8 +184,8 @@ function selfTest() {
   );
   check(
     "a path matching two surfaces selects the union",
-    selectSpecs(["apps/web/app/today/page.tsx"], map, specsBySurface, allSpecs).surfaces.length,
-    1,
+    selectSpecs(["apps/web/app/today/page.tsx"], map, specsBySurface, allSpecs).specs,
+    ["e2e/flows/a.spec.ts", "e2e/flows/b.spec.ts", "e2e/flows/e.spec.ts"],
   );
   check(
     "a shared path selects the whole suite",

@@ -50,7 +50,7 @@ async function stageSubmittedEntry(notes: string, minutes: number): Promise<Time
   return entry;
 }
 
-test("submit a draft entry, bulk-approve it from the queue, see the trail", async ({
+test("submit a draft entry, bulk-approve it from the queue, see the trail @surface:approvals", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -89,7 +89,7 @@ test("submit a draft entry, bulk-approve it from the queue, see the trail", asyn
   expect(decided, "the approved entry leaves the queue and lands in the ledger").toBeTruthy();
 });
 
-test("rejection requires a typed reason code", async ({ authedPage, ownerTokens }) => {
+test("rejection requires a typed reason code @surface:approvals", async ({ authedPage, ownerTokens }) => {
   const entry = await stageSubmittedEntry(`E2E reject ${Date.now() % 100000}`, 30);
 
   await resetSurfacePrefs(ownerTokens.access_token);

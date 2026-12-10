@@ -33,7 +33,7 @@ const PORTAL_PASSWORD = "demo-password-123";
 
 /** The one path: create on the board, note it, take it, stop the clock, and
  *  find the time entry the stop minted. */
-test("demo path: create a ticket, note it, run the timer, land a time entry", async ({
+test("demo path: create a ticket, note it, run the timer, land a time entry @surface:sweep", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -124,7 +124,7 @@ test("demo path: create a ticket, note it, run the timer, land a time entry", as
 });
 
 /** The money half: a prospect opens the ledger and works the invoice run. */
-test("demo path: the billing ledger renders and an invoice run previews", async ({
+test("demo path: the billing ledger renders and an invoice run previews @surface:sweep", async ({
   authedPage,
 }) => {
   await authedPage.goto("/billing");
@@ -157,7 +157,7 @@ test("demo path: the billing ledger renders and an invoice run previews", async 
 
 /** The client's half: the portal is its own sand-themed app with its own
  *  session, so it gets its own context — never the staff cookie jar. */
-test("demo path: the client portal signs in and reads a ticket", async ({ browser }) => {
+test("demo path: the client portal signs in and reads a ticket @surface:sweep", async ({ browser }) => {
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
@@ -182,7 +182,7 @@ test("demo path: the client portal signs in and reads a ticket", async ({ browse
 
 /** The AI surface: the demo's BYOK slot is wired and answers typed.
  *  The live call is the operator probe's job (scripts/demo-ai-probe.mjs). */
-test("demo path: the BYOK surface renders and its posture is readable", async ({
+test("demo path: the BYOK surface renders and its posture is readable @surface:sweep", async ({
   authedPage,
   ownerTokens,
 }) => {

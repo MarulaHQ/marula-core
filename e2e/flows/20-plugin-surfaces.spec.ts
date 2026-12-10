@@ -49,7 +49,7 @@ async function api(token: string) {
   return authedFetch(token);
 }
 
-test("plugin widget renders on the classic ticket pane", async ({ authedPage, ownerTokens }) => {
+test("plugin widget renders on the classic ticket pane @surface:plugins", async ({ authedPage, ownerTokens }) => {
   const f = await api(ownerTokens.access_token);
   const slug = `e2e-escalation-${Date.now() % 100000}`;
   // Publish → install (ui.widgets) → enable, all through the catalog chain.
@@ -113,7 +113,7 @@ test("plugin widget renders on the classic ticket pane", async ({ authedPage, ow
   });
 });
 
-test("consent shows surface declarations; approving registers the action kind", async ({
+test("consent shows surface declarations; approving registers the action kind @surface:plugins", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -216,7 +216,7 @@ test("consent shows surface declarations; approving registers the action kind", 
   await enableAndAssertPicker();
 });
 
-test("field editor lists plugin validators", async ({ authedPage, ownerTokens }) => {
+test("field editor lists plugin validators @surface:plugins", async ({ authedPage, ownerTokens }) => {
   const f = await api(ownerTokens.access_token);
   const slug = `e2e-validator-${Date.now() % 100000}`;
   await f("/plugins/catalog", {

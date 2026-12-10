@@ -6,8 +6,11 @@
 // runs on every quality pass without needing an overflow to exist in the app.
 import { test, expect } from "@playwright/test";
 import { collectLayout } from "../quality/layout";
+import { installQuarantine } from "../helpers/quarantine";
 
-test.describe("layout collector", () => {
+installQuarantine(test);
+
+test.describe("layout collector", { tag: "@surface:sweep" }, () => {
   test("a 1200px panel at 768 is a page overflow", async ({ page }) => {
     await page.setViewportSize({ width: 768, height: 1024 });
     await page.setContent(`<style>html,body{margin:0;padding:0}</style><main><div style="width:1200px;height:40px">wide</div></main>`);

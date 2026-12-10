@@ -29,7 +29,7 @@ async function pickOption(page: Page, trigger: ReturnType<Page["getByTestId"]>, 
   await page.getByRole("option", { name: option }).click();
 }
 
-test("the custody view counts the unit it just received", async ({ authedPage, ownerTokens }) => {
+test("the custody view counts the unit it just received @surface:inventory", async ({ authedPage, ownerTokens }) => {
   const post = <T>(path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)<T>(path, { method: "POST", body });
   const run = Date.now() % 1000000;
@@ -79,7 +79,7 @@ test("the custody view counts the unit it just received", async ({ authedPage, o
   );
 });
 
-test("a vendor rental is recorded and returned from its register", async ({ authedPage }) => {
+test("a vendor rental is recorded and returned from its register @surface:inventory", async ({ authedPage }) => {
   const run = Date.now() % 1000000;
   const tag = `VR-E2E-${run}`;
 
@@ -104,7 +104,7 @@ test("a vendor rental is recorded and returned from its register", async ({ auth
   });
 });
 
-test("a client's e-waste is received, disposed and closed", async ({ authedPage, ownerTokens }) => {
+test("a client's e-waste is received, disposed and closed @surface:inventory", async ({ authedPage, ownerTokens }) => {
   const post = <T>(path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)<T>(path, { method: "POST", body });
   const run = Date.now() % 1000000;
@@ -133,7 +133,7 @@ test("a client's e-waste is received, disposed and closed", async ({ authedPage,
   await expect(authedPage.getByRole("dialog")).toContainText("closed", { timeout: 20_000 });
 });
 
-test("a credit note names the contract line it corrects", async ({ authedPage, ownerTokens }) => {
+test("a credit note names the contract line it corrects @surface:inventory", async ({ authedPage, ownerTokens }) => {
   const post = <T>(path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)<T>(path, { method: "POST", body });
   const run = Date.now() % 1000000;
@@ -170,7 +170,7 @@ test("a credit note names the contract line it corrects", async ({ authedPage, o
   await expect(authedPage.getByText(`Goodwill ${run}`)).toBeVisible();
 });
 
-test("a vendor rental without a cost is refused and leaves the register alone", async ({ authedPage }) => {
+test("a vendor rental without a cost is refused and leaves the register alone @surface:inventory", async ({ authedPage }) => {
   const run = Date.now() % 1000000;
   const tag = `VR-NOCOST-${run}`;
 

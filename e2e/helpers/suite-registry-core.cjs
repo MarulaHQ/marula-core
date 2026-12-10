@@ -248,7 +248,8 @@ function quarantineTagsInSource(source) {
  */
 function classifyPath(file, map) {
   const normalized = String(file).replace(/^\.\//, "");
-  if (matchesAny(normalized, map.shared)) {
+  const shared = Array.isArray(map.shared) ? map.shared : (map.shared && map.shared.paths) || [];
+  if (matchesAny(normalized, shared)) {
     return { kind: "shared", surfaces: [] };
   }
   if (SPEC_RE.test(normalized)) {
@@ -289,7 +290,10 @@ function selectSpecs(changed, map, specsBySurface, allSpecs) {
       }
     } else if (verdict.kind === "unclassified") unclassified.push(file);
   }
-  const specs = shared ? [...allSpecs] : [...selected].sort();
+  // A shared path or an unclassified one makes the targeted list unsafe to
+  // trust: run everything. The unclassified list still reaches the caller, and
+  // the CLI exits non-zero, so the fallback is loud rather than silent.
+  const specs = shared || unclassified.length > 0 ? [...allSpecs] : [...selected].sort();
   return {
     specs,
     selectedSpecs: [...selected].sort(),

@@ -32,7 +32,7 @@ async function resetTourState(token: string) {
   await put("/settings/user", { method: "PUT", body: { key: "tours.completed", value: "" } });
 }
 
-test("help panel opens on a representative surface with route-keyed content", async ({
+test("help panel opens on a representative surface with route-keyed content @surface:help", async ({
   authedPage,
 }) => {
   await authedPage.goto("/tickets");
@@ -45,7 +45,7 @@ test("help panel opens on a representative surface with route-keyed content", as
   await expect(authedPage.getByText("How to work a ticket").first()).toBeVisible();
 });
 
-test("help panel content changes with the surface (settings/fx)", async ({
+test("help panel content changes with the surface (settings/fx) @surface:help", async ({
   authedPage,
 }) => {
   await authedPage.goto("/settings/fx");
@@ -56,7 +56,7 @@ test("help panel content changes with the surface (settings/fx)", async ({
   await expect(authedPage.getByTestId("help-doc-entry").first()).toBeVisible();
 });
 
-test("tour cap: one auto-started tour per session, then suppression", async ({
+test("tour cap: one auto-started tour per session, then suppression @surface:help", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -94,7 +94,7 @@ test("tour cap: one auto-started tour per session, then suppression", async ({
   await expect(authedPage.getByTestId("tour-overlay")).toHaveCount(0);
 });
 
-test("tour suppression persists across reload via the user setting", async ({
+test("tour suppression persists across reload via the user setting @surface:help", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -122,7 +122,7 @@ test("tour suppression persists across reload via the user setting", async ({
   await resetTourState(ownerTokens.access_token);
 });
 
-test("skip tour ends the tour and leaves the global switch alone", async ({
+test("skip tour ends the tour and leaves the global switch alone @surface:help", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -151,7 +151,7 @@ test("skip tour ends the tour and leaves the global switch alone", async ({
   await resetTourState(ownerTokens.access_token);
 });
 
-test("escape ends the current tour", async ({ authedPage, ownerTokens }) => {
+test("escape ends the current tour @surface:help", async ({ authedPage, ownerTokens }) => {
   await resetTourState(ownerTokens.access_token);
   await authedPage.goto("/today");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
@@ -165,7 +165,7 @@ test("escape ends the current tour", async ({ authedPage, ownerTokens }) => {
   await resetTourState(ownerTokens.access_token);
 });
 
-test("take the tour replays on demand even while tours are disabled", async ({
+test("take the tour replays on demand even while tours are disabled @surface:help", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -196,7 +196,7 @@ test("take the tour replays on demand even while tours are disabled", async ({
   await resetTourState(ownerTokens.access_token);
 });
 
-test("the help panel offers the tour only where one can run", async ({
+test("the help panel offers the tour only where one can run @surface:help", async ({
   authedPage,
 }) => {
   await authedPage.goto("/tickets");
@@ -220,7 +220,7 @@ test("the help panel offers the tour only where one can run", async ({
 // the account's tour state is reset once around the whole walk. Record ids
 // are read from the API rather than by clicking a list row: visiting the
 // list first would spend the session's one auto-start on its own tour.
-test("every tour walks its surface, step by step", async (
+test("every tour walks its surface, step by step @surface:help", async (
   { authedPage, ownerTokens },
   testInfo,
 ) => {

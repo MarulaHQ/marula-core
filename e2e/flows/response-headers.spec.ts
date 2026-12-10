@@ -12,6 +12,9 @@
 // depends on theme, session or seeded data.
 import { expect, test } from "@playwright/test";
 import { WEB_URL } from "../helpers/api";
+import { installQuarantine } from "../helpers/quarantine";
+
+installQuarantine(test);
 
 /** The policy, restated here on purpose: a spec that imported the config would
  *  agree with a wrong value. These are the values this lane was sent to ship. */
@@ -28,7 +31,7 @@ function lookup(headers: Record<string, string>, name: string): string | undefin
   return headers[name];
 }
 
-test.describe("response isolation policy", () => {
+test.describe("response isolation policy", { tag: "@surface:shell" }, () => {
   test("the document carries COOP, CORP, XFO and frame-ancestors", async ({ request }) => {
     const response = await request.get(`${WEB_URL}/login`);
     expect(response.status()).toBe(200);

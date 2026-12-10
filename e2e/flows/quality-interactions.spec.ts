@@ -24,6 +24,9 @@ import { CRITICAL_SURFACES } from "../quality/surface-inventory";
 import { CONTROL_LIMIT, enumerateControls, sweepInteractions, type InteractionReport } from "../quality/interactions";
 import { judge, loadBaseline, record, saveBaseline } from "../quality/baseline";
 import { INTERACTION_CHECKS, type Finding } from "../quality/findings";
+import { installQuarantine } from "../helpers/quarantine";
+
+installQuarantine(test);
 
 const VIEWPORT = "1440x900";
 const ENABLED = process.env.QUALITY_INTERACTIONS === "1";
@@ -37,7 +40,7 @@ const TARGETS = CRITICAL_SURFACES.filter(
   (surface) => !surface.dynamic && surface.auth === "staff" && surface.path !== "/dev",
 );
 
-test.describe("@interactions dead-control sweep", () => {
+test.describe("@interactions dead-control sweep", { tag: "@surface:sweep" }, () => {
   test.skip(!ENABLED, "set QUALITY_INTERACTIONS=1 to run the mutating sweep");
   test.skip(!OWN_STACK, "set QUALITY_MUTATING_STACK=1 on a stack that the read-only sweep is not using");
 
@@ -159,7 +162,7 @@ test.describe("@interactions dead-control sweep", () => {
   }
 });
 
-test("@interactions gate: the gate cannot run disarmed", () => {
+test("@interactions gate: the gate cannot run disarmed @surface:sweep", () => {
   // A scheduled job that sets the gate but loses one of the two switches would
   // skip every sweep test and exit green, which is the failure mode the gate
   // exists to prevent. Report-only runs (no gate) are unaffected.
@@ -170,13 +173,13 @@ test("@interactions gate: the gate cannot run disarmed", () => {
   ).toBe(true);
 });
 
-test("@interactions accounting: the target set is non-empty and static", () => {
+test("@interactions accounting: the target set is non-empty and static @surface:sweep", () => {
   test.skip(!ENABLED, "set QUALITY_INTERACTIONS=1");
   expect(TARGETS.length).toBeGreaterThan(10);
   expect(TARGETS.every((surface) => !surface.dynamic)).toBe(true);
 });
 
-test("@interactions error attribution: a same-page throw is a control crash", async ({ browser }) => {
+test("@interactions error attribution: a same-page throw is a control crash @surface:sweep", async ({ browser }) => {
   // A click that throws without changing the route must be a control crash.
   // Comparing the signature's short URL with page.url() made every click look
   // like a navigation, which downgraded this to a warning.

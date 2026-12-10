@@ -9,6 +9,6 @@
 // record a known failure the same way: add an entry with an owner and a date.
 import { test } from "../helpers/harness";
 
-test("the quarantine registry skips this test with its owner and expiry @quarantine:canary @surface:suite", () => {
+test("the quarantine registry skips this test with its owner and expiry @quarantine:canary @surface:sweep", () => {
   throw new Error("quarantine canary ran — e2e/quarantine.json did not skip it");
 });

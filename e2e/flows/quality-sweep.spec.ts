@@ -37,6 +37,9 @@ import {
   skipProblems,
   type SweepPlan,
 } from "../quality/sweep-targets";
+import { installQuarantine } from "../helpers/quarantine";
+
+installQuarantine(test);
 
 type Theme = "light" | "dark";
 const THEMES: Theme[] = ["light", "dark"];
@@ -296,7 +299,7 @@ for (const theme of THEMES) {
   }
 }
 
-test("resolved plan: every attempted surface has a concrete path", async () => {
+test("resolved plan: every attempted surface has a concrete path @surface:sweep", async () => {
   const plan = await thePlan();
   expect(
     plan.failures.map((failure) => `${failure.id} (${failure.path}): ${failure.reason}`),
@@ -309,7 +312,7 @@ test("resolved plan: every attempted surface has a concrete path", async () => {
   expect(missing.map((target) => target.surface.id), "targets outside the inventory").toEqual([]);
 });
 
-test("inventory accounting: every surface is swept or skipped for a stated reason", () => {
+test("inventory accounting: every surface is swept or skipped for a stated reason @surface:sweep", () => {
   expect(skipProblems(), "sweep-skips.json needs a reason, an owner and a live expiry per entry").toEqual([]);
 
   const accounted = TARGETS.length + SWEEP_SKIPS.length;

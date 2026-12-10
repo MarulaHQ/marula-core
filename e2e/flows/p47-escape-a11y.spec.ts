@@ -10,7 +10,7 @@ import { expect, test } from "../helpers/harness";
 import { authedFetch, DEMO_SERVICE_DESK_BOARD_ID } from "../helpers/api";
 import { openWorkspaceWithRecovery } from "../helpers/workspace";
 
-test("the ticket overlay drawer closes on Escape at narrow width", async ({
+test("the ticket overlay drawer closes on Escape at narrow width @surface:sweep", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -33,7 +33,7 @@ test("the ticket overlay drawer closes on Escape at narrow width", async ({
   await expect(scrim).toHaveCount(0);
 });
 
-test("the automation step-library dialog closes on Escape and restores focus", async ({
+test("the automation step-library dialog closes on Escape and restores focus @surface:sweep", async ({
   authedPage,
 }) => {
   // The bare canvas opens the first saved workflow, or an empty document
@@ -58,7 +58,7 @@ test("the automation step-library dialog closes on Escape and restores focus", a
   await expect(addStep).toBeFocused();
 });
 
-test("the step-library dialog keeps Tab inside itself", async ({ authedPage }) => {
+test("the step-library dialog keeps Tab inside itself @surface:sweep", async ({ authedPage }) => {
   await authedPage.goto("/automations/canvas");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   const addStep = authedPage.getByRole("button", { name: "Add step" }).first();
@@ -77,7 +77,7 @@ test("the step-library dialog keeps Tab inside itself", async ({ authedPage }) =
   ).resolves.toBe(true);
 });
 
-test("the dispatch settings modal keeps Tab inside itself", async ({ authedPage }) => {
+test("the dispatch settings modal keeps Tab inside itself @surface:sweep", async ({ authedPage }) => {
   await authedPage.goto("/dispatch");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   await authedPage.getByRole("button", { name: "Dispatch settings" }).click();

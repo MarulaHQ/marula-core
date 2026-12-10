@@ -28,7 +28,7 @@ interface Client {
   name: string;
 }
 
-test("create an item, receive stock, threshold it into the low banner, see the ledger", async ({
+test("create an item, receive stock, threshold it into the low banner, see the ledger @surface:stock", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -91,7 +91,7 @@ test("create an item, receive stock, threshold it into the low banner, see the l
   ).toContainText("Low stock", { timeout: 20_000 });
 });
 
-test("the availability check refuses an over-consumption before the write", async ({
+test("the availability check refuses an over-consumption before the write @surface:stock", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -131,7 +131,7 @@ test("the availability check refuses an over-consumption before the write", asyn
   await expect(authedPage.getByTestId("stock-movement-recorded")).toBeVisible({ timeout: 20_000 });
 });
 
-test("a quote line pulls from stock and shows the availability read", async ({ authedPage, ownerTokens }) => {
+test("a quote line pulls from stock and shows the availability read @surface:stock", async ({ authedPage, ownerTokens }) => {
   const post = (path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)(path, { method: "POST", body });
   const get = authedFetch(ownerTokens.access_token);
@@ -181,7 +181,7 @@ test("a quote line pulls from stock and shows the availability read", async ({ a
   ).toBeVisible({ timeout: 20_000 });
 });
 
-test("parts used on a ticket consumes stock and lands on the timeline", async ({ authedPage, ownerTokens }) => {
+test("parts used on a ticket consumes stock and lands on the timeline @surface:stock", async ({ authedPage, ownerTokens }) => {
   const post = (path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)(path, { method: "POST", body });
   const run = Date.now() % 1000000;

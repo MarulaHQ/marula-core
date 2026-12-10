@@ -16,7 +16,7 @@ touches resources carrying that run id — never a parallel lane's DB.
 `up` returns as soon as core-api answers its health check: core-api and the worker
 detach with their own stdio (`</dev/null`, logs under `.kilo/e2e-logs/<run>/`),
 so piping the boot anywhere can never block. `up` narrates every stage with its
-elapsed time and ends by printing the tail of each service log; for a live view
+elapsed time and ends by printing the tail of each service log. For a live view
 run it again with `E2E_FOLLOW=1`, which streams those logs instead of returning
 (Ctrl-C stops following, the stack keeps running). If a boot fails, read the log
 — do not wait on a call that will not return. The run registry and those logs live
@@ -31,7 +31,7 @@ config probes the resolved web URL while it loads and fails with that URL and
 the flag in the message. The check exists because a local run used to adopt
 whatever answered on the port, often another checkout's build on the `:3000`
 fallback, and then passed while measuring a tree without the change (issue
-#260). Set the flag only when the harness started that server itself;
+#260). Set the flag only when the harness started that server itself.
 `scripts/p47-fidelity-audit.sh` does, and sets it for its Playwright step. CI
 never reuses.
 
@@ -89,7 +89,7 @@ a dirty demo org:
    run's single egress IP, so the window it opens is global to the run, not
    local to the test. `01-auth`'s wrong-password case ends with a real
    `apiLogin()`, which is the product's own reset (`gate_clear` drops the IP
-   and email keys); a leg that asserts reuse detection gets the same
+   and email keys). A leg that asserts reuse detection gets the same
    treatment by rotating once successfully afterwards. Success on a
    throttled surface always clears its own curve now — including refresh,
    which used to ratchet to the 1h cap and never come down (Wave 47 lane
@@ -111,11 +111,11 @@ a dirty demo org:
    "Approved" changes what the next case sees — and case order differs between
    the light and dark projects. `05-approvals` went red on exactly that. The
    fixture resets the document per case (`e2e/helpers/prefs.ts`,
-   `resetSurfacePrefs`); a flow that deliberately sets a saved view resets it
+   `resetSurfacePrefs`). A flow that deliberately sets a saved view resets it
    itself before it ends.
 5. **Always request `ownerTokens` for API staging, never assume it matches the
    page session.** `authedPage` owns one login through the browser context and
-   seeds that same pair; `ownerTokens` is a separate bearer session for
+   seeds that same pair. `ownerTokens` is a separate bearer session for
    `authedFetch`. Before Wave 62 the fixture seeded localStorage from a second
    login while the cookie jar held a different session, which armed the
    escalating refresh gate and turned unrelated specs red.
@@ -182,14 +182,14 @@ lane's evidence directory (`quality/`).
 
 - Rewrite the baseline deliberately:
   `QUALITY_UPDATE_BASELINE=1 pnpm exec playwright test --config=e2e/playwright.config.ts --project=quality --workers=1`.
-  Review the diff like code. Every entry names an owner and an expiry; an
+  Review the diff like code. Every entry names an owner and an expiry. An
   expired entry fails the run.
 - The interaction sweep clicks, so it needs its own stack run:
   `QUALITY_INTERACTIONS=1 QUALITY_MUTATING_STACK=1 pnpm exec playwright test --config=e2e/playwright.config.ts --project=quality --grep @interactions --workers=1`.
   It is report-only until `QUALITY_INTERACTIONS_GATE=1`, and it must not share a
   stack with the read-only run.
 - Dynamic routes, portal routes and the two token surfaces are listed as skipped
-  with a reason in `e2e/flows/quality-sweep.spec.ts`; the accounting test keeps
+  with a reason in `e2e/flows/quality-sweep.spec.ts`. The accounting test keeps
   that list honest.
 
 ## The account matrix
@@ -209,3 +209,68 @@ from one IP is not a browser pattern, and the gate throttles it — which the
 matrix would read as a lost session. `pinRefresh` answers that rotation from the
 token the run already holds, as a browser does across client-side navigation, and
 re-logs in only when the token is about to expire.
+
+## A known failure lives in `e2e/quarantine.json`
+
+A red test that the team already knows about goes in `e2e/quarantine.json`
+instead of staying red or being deleted. Each entry names its `spec`, an `owner`,
+a `reason` and an `expires` date. The test title carries `@quarantine:<id>`, and
+the hook `e2e/helpers/quarantine.ts` installs (through the shared `test` in
+`e2e/helpers/harness.ts`) turns a live entry into a visible skip:
+
+- the skip reason names the owner and the expiry date.
+- a `quarantine` annotation carries the same text into the JSON report.
+- the CI log gets one line naming the test, the owner and the date.
+
+An entry that expires fails the run instead of skipping the test, and so does a
+tag with no entry, or a tag that fires from a spec other than the one registered.
+The hook is installed by the harness. A spec that imports `@playwright/test`
+directly must call `installQuarantine(test)` itself, and the checker below fails
+one that does neither.
+
+`e2e/flows/quarantine-canary.spec.ts` throws whenever it runs. The only reason
+the suite stays green is its live entry, so every run proves the skip still
+works. When the canary goes red, the registry or the hook is broken.
+
+`E2E_QUARANTINE_FILE` points the hook at another file, which is how a gate
+proves the mechanism on a fixture without committing a fake entry.
+
+## Surface tags decide what a diff runs
+
+Every spec declares one surface in its title or describe tag, for example
+`@surface:stock` or `test.describe("...", { tag: "@surface:billing" }, ...)`.
+`e2e/surface-map.json` maps product globs to those ids, and
+`e2e/select-specs.mjs` turns changed paths into the specs a run should execute:
+
+```bash
+node e2e/select-specs.mjs --base origin/main          # one spec path per line
+node e2e/select-specs.mjs --base origin/main --format args
+node e2e/select-specs.mjs --paths apps/web/app/tickets/page.tsx
+```
+
+A path in `shared.paths` (`apps/web/lib/**`, `packages/**`, the Playwright
+config) reaches every surface, so the selector returns the whole suite. A spec
+that changed selects itself. A path under the watch roots that matches no
+surface prints `UNCLASSIFIED <path>` and exits 2: the whole suite is printed as
+a fallback, but the run is not the targeted one until the map learns the path.
+`--allow-unclassified` accepts the fallback with exit 0.
+
+`node e2e/check-e2e-registry.mjs` is the gate the e2e job runs before it boots
+the stack: every entry and spec tag is valid, no entry has expired, every spec
+declares exactly one known surface, every surface is used by a spec, and every
+tracked file under the watch roots is classified. Its `--self-test` proves each
+failure on a temporary tree. The selector has its own `--self-test` for the
+changed-path rules.
+
+## Sharding is on request, never the default
+
+The e2e job is a matrix, and the default matrix is one shard. A scheduled run and
+a pull request labelled `run-e2e` pass `1/1` and skip the `--shard` flag, so
+their command and report are unchanged. Two levers ask for more:
+
+- dispatch the workflow with `shards: N` (1–16).
+- add the `run-e2e-sharded` label to a pull request (four shards).
+
+Each shard runs its slice of the flow projects and of the breadth sweep against
+its own stack. The account matrix runs on shard 1 only, because it mints users
+and its logins sit close to the stack's per-IP auth limit.

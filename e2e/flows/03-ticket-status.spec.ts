@@ -4,7 +4,7 @@ import { expect, test } from "../helpers/harness";
 import { authedFetch, DEMO_SERVICE_DESK_BOARD_ID } from "../helpers/api";
 import { openWorkspaceWithRecovery } from "../helpers/workspace";
 
-test("status change from the bar updates the status text", async ({ authedPage, ownerTokens }) => {
+test("status change from the bar updates the status text @surface:tickets", async ({ authedPage, ownerTokens }) => {
   const get = authedFetch(ownerTokens.access_token);
   const statuses = await get<any[]>(`/boards/${DEMO_SERVICE_DESK_BOARD_ID}/statuses`);
   const entry = statuses.find((s) => s.is_entry) ?? statuses[0];
@@ -44,7 +44,7 @@ test("status change from the bar updates the status text", async ({ authedPage, 
   await expect(authedPage.getByTestId("ticket-status-text")).toHaveText(picked, { timeout: 20_000 });
 });
 
-test("status menu disables workflow-forbidden transitions", async ({ authedPage, ownerTokens }) => {
+test("status menu disables workflow-forbidden transitions @surface:tickets", async ({ authedPage, ownerTokens }) => {
   const get = authedFetch(ownerTokens.access_token);
   const tickets = (await get<any[]>(`/tickets?limit=50&board_id=${DEMO_SERVICE_DESK_BOARD_ID}`)).filter(
     (t) => t.category !== "closed",

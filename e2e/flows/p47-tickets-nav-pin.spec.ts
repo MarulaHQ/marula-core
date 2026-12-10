@@ -21,7 +21,7 @@ import { authedFetch } from "../helpers/api";
 
 const SURFACE_KEY = "appearance.data_surfaces";
 
-test("client-side navigation lands from /tickets with no saved surface document", async ({
+test("client-side navigation lands from /tickets with no saved surface document @surface:tickets", async ({
   authedPage,
   ownerTokens,
 }) => {

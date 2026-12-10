@@ -31,10 +31,13 @@ import {
 const DEFAULT_REGISTRY = path.join(__dirname, "..", "quarantine.json");
 
 /** `E2E_QUARANTINE_FILE` is how a gate proves the mechanism on a fixture
- *  without committing a bogus entry to the real registry. */
+ *  without committing a bogus entry to the real registry. An absolute path is
+ *  used as given; a relative one resolves against the repo root, so the
+ *  variable means the same thing from `pnpm`, a spec and a shell. */
 function registryFile(): string {
   const override = process.env.E2E_QUARANTINE_FILE;
-  return override ? path.resolve(process.cwd(), override) : DEFAULT_REGISTRY;
+  if (!override) return DEFAULT_REGISTRY;
+  return path.isAbsolute(override) ? override : path.resolve(__dirname, "..", "..", override);
 }
 
 let cachedEntries: QuarantineEntry[] | undefined;
@@ -64,7 +67,9 @@ function specMatches(testInfo: TestInfo, entry: QuarantineEntry): boolean {
  * Register the quarantine hook. Safe to call once per spec module; the harness
  * calls it for every spec that imports the shared `test`.
  */
-export function installQuarantine<TArgs, TWorkerArgs>(test: TestType<TArgs, TWorkerArgs>): void {
+export function installQuarantine<TArgs extends object, TWorkerArgs extends object>(
+  test: TestType<TArgs, TWorkerArgs>,
+): void {
   test.beforeEach(({}, testInfo) => {
     const entries = registry();
     const unknown = unknownQuarantineTags(entries, testInfo.tags);

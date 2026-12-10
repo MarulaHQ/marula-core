@@ -17,7 +17,7 @@ async function openTicketAny(authedPage: any, ownerTokens: any) {
   return ticket;
 }
 
-test("popout window renders the compact shell (no nav rail, slim bar)", async ({
+test("popout window renders the compact shell (no nav rail, slim bar) @surface:shell", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -36,7 +36,7 @@ test("popout window renders the compact shell (no nav rail, slim bar)", async ({
   await expect(popout.getByTestId("top-bar")).toHaveCount(0);
 });
 
-test("two windows, one mutation, both update (note posted in popout shows in main)", async ({
+test("two windows, one mutation, both update (note posted in popout shows in main) @surface:shell", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -67,7 +67,7 @@ test("two windows, one mutation, both update (note posted in popout shows in mai
   await expect(authedPage.getByText(body).first()).toBeVisible({ timeout: 20_000 });
 });
 
-test("board card context menu pops a ticket out; keyboard palette carries popout commands", async ({
+test("board card context menu pops a ticket out; keyboard palette carries popout commands @surface:shell", async ({
   authedPage,
   ownerTokens,
 }) => {

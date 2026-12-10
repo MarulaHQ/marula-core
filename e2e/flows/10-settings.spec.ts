@@ -3,7 +3,7 @@
 import { expect, test } from "../helpers/harness";
 import { authedFetch } from "../helpers/api";
 
-test("team directory renders with demo members", async ({ authedPage }) => {
+test("team directory renders with demo members @surface:settings", async ({ authedPage }) => {
   await authedPage.goto("/settings/team");
   await expect(authedPage.getByRole("heading", { name: "Team" }).first()).toBeVisible({
     timeout: 30_000,
@@ -11,7 +11,7 @@ test("team directory renders with demo members", async ({ authedPage }) => {
   await expect(authedPage.getByRole("button", { name: "Invite member" })).toBeVisible();
 });
 
-test("tags manager creates a tag and shows its usage count", async ({ authedPage }) => {
+test("tags manager creates a tag and shows its usage count @surface:settings", async ({ authedPage }) => {
   const suffix = Date.now() % 100000;
   await authedPage.goto("/settings/tags");
   await expect(authedPage.getByTestId("create-tag")).toBeVisible({ timeout: 30_000 });
@@ -22,7 +22,7 @@ test("tags manager creates a tag and shows its usage count", async ({ authedPage
   await expect(authedPage.getByTestId(`tag-count-e2e-${suffix}`)).toBeVisible({ timeout: 20_000 });
 });
 
-test("boards index renders the seeded demo boards", async ({ authedPage, ownerTokens }) => {
+test("boards index renders the seeded demo boards @surface:settings", async ({ authedPage, ownerTokens }) => {
   const get = authedFetch(ownerTokens.access_token);
   const boards = await get<any[]>("/boards");
   expect(boards.length).toBeGreaterThan(0);

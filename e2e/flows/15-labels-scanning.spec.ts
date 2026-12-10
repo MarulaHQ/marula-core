@@ -19,7 +19,7 @@ interface Ticket {
   id: string;
 }
 
-test("a keyboard-wedge burst fills a ticket parts line without submitting or stealing focus", async ({
+test("a keyboard-wedge burst fills a ticket parts line without submitting or stealing focus @surface:labels", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -104,7 +104,7 @@ test("a keyboard-wedge burst fills a ticket parts line without submitting or ste
   ).toBeVisible({ timeout: 20_000 });
 });
 
-test("label designer previews a real label and the print target gets the print document", async ({
+test("label designer previews a real label and the print target gets the print document @surface:labels", async ({
   authedPage,
 }) => {
   // Count print calls from the label print iframe (addInitScript runs in
