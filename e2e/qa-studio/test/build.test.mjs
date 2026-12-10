@@ -11,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { buildModel, readCharters, readEvidence, readTourIds, renderPack, renderWalk, writePack } from "../lib.mjs";
+import { buildModel, readCharters, readEvidence, readTourIds, renderPack, renderWalk, selectSurfaces, writePack } from "../lib.mjs";
 
 const REPO = path.resolve(import.meta.dirname, "..", "..", "..");
 const FIXTURE = path.join(import.meta.dirname, "..", "fixtures", "evidence");
@@ -182,6 +182,40 @@ test("an empty evidence directory is a hole, not a clean pack", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the surface spec selects what it says", () => {
+  const inventory = JSON.parse(
+    readFileSync(path.join(REPO, "e2e/quality/surface-inventory.json"), "utf8"),
+  ).surfaces;
+  const critical = selectSurfaces(inventory, "critical");
+  const all = selectSurfaces(inventory, "all");
+  const staticCount = inventory.filter((surface) => !surface.dynamic).length;
+
+  // The bug a real run exposed: `all` used to select the critical set.
+  assert.equal(all.surfaces.length, staticCount, "all selects every static surface");
+  assert.ok(
+    all.surfaces.length > critical.surfaces.length * 3,
+    `all (${all.surfaces.length}) must be much wider than critical (${critical.surfaces.length})`,
+  );
+  assert.ok(critical.surfaces.every((surface) => surface.critical));
+  assert.ok(all.surfaces.some((surface) => !surface.critical));
+  assert.ok(all.surfaces.every((surface) => !surface.dynamic));
+
+  const picked = selectSurfaces(inventory, "billing,/stock");
+  assert.deepEqual(picked.surfaces.map((surface) => surface.id).sort(), ["billing", "stock"]);
+
+  const unresolved = selectSurfaces(inventory, "tickets-id");
+  assert.equal(unresolved.surfaces.length, 0);
+  assert.match(unresolved.skipped[0].reason, /dynamic route/);
+
+  const resolved = selectSurfaces(inventory, "tickets-id", { "tickets-id": "/tickets/abc" });
+  assert.equal(resolved.surfaces[0].path, "/tickets/abc");
+  assert.equal(resolved.surfaces[0].inventoryPath, "/tickets/[id]");
+
+  const token = selectSurfaces(inventory, "s-token", { "s-token": "/s/raw-token" });
+  assert.equal(token.surfaces.length, 0, "a one-time token never reaches evidence");
+  assert.match(token.skipped[0].reason, /token surface/);
 });
 
 test("the tour list the capture pass seeds still parses from the app source", () => {

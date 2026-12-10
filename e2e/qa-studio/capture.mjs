@@ -22,7 +22,7 @@
 import { chromium } from "playwright";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { readTourIds, readJson, slug, stackUrls } from "./lib.mjs";
+import { readJson, readTourIds, selectSurfaces, slug, stackUrls } from "./lib.mjs";
 
 const REPO = path.resolve(import.meta.dirname, "..", "..");
 const PASSWORD = "demo-password-123";
@@ -131,50 +131,6 @@ function readResolved(file) {
   const data = readJson(file);
   if (data === null) throw new Error(`qa-studio capture: cannot read ${file}`);
   return data?.surfaces ?? data;
-}
-
-function selectSurfaces(inventory, spec, resolved) {
-  const byId = new Map(inventory.map((surface) => [surface.id, surface]));
-  const byPath = new Map(inventory.map((surface) => [surface.path, surface]));
-  const picked = [];
-  const skipped = [];
-  const wanted = spec === "critical" || spec === "all" ? null : spec.split(",").map((entry) => entry.trim());
-  for (const surface of inventory) {
-    const selected =
-      wanted === null
-        ? surface.critical
-        : wanted.some((entry) => entry === surface.id || entry === surface.path);
-    if (!selected) continue;
-    if (surface.dynamic) {
-      const concrete = resolved?.[surface.id];
-      if (typeof concrete === "string" && concrete.length > 0) {
-        // A resolved path can be a one-time token too (the share surface is
-        // dynamic); the same rule applies after resolution.
-        if (concrete.startsWith("/s/")) {
-          skipped.push({ surface: surface.id, reason: "one-time token surface: not captured into evidence" });
-        } else {
-          picked.push({ ...surface, path: concrete, inventoryPath: surface.path });
-        }
-      } else {
-        skipped.push({
-          surface: surface.id,
-          reason: "dynamic route: the pack cannot invent a record id, so this surface has findings but no capture",
-        });
-      }
-      continue;
-    }
-    if (surface.path.startsWith("/s/")) {
-      // A one-time share token must never be written into local evidence.
-      skipped.push({ surface: surface.id, reason: "one-time token surface: not captured into evidence" });
-      continue;
-    }
-    picked.push(surface);
-  }
-  if (wanted !== null) {
-    const unknown = wanted.filter((entry) => !byId.has(entry) && !byPath.has(entry));
-    for (const entry of unknown) skipped.push({ surface: entry, reason: "not in the surface inventory" });
-  }
-  return { surfaces: picked, skipped };
 }
 
 function roleForSurface(surface, roles) {

@@ -210,6 +210,57 @@ function surfaceForRoute(surfacesByPath, route) {
 }
 
 /**
+ * Which surfaces a capture pass opens.
+ *
+ *   critical  the inventory's critical static surfaces
+ *   all       every static surface
+ *   a list    ids or paths
+ *
+ * A dynamic route needs a concrete path (a record id the pack cannot invent),
+ * so it is skipped with a reason unless `--resolved` supplies one. A one-time
+ * token surface never reaches evidence, resolved or not.
+ *
+ * Pure and exported so the fixture test can prove `all` is not `critical`.
+ */
+export function selectSurfaces(inventory, spec, resolved = {}) {
+  const byId = new Map(inventory.map((surface) => [surface.id, surface]));
+  const byPath = new Map(inventory.map((surface) => [surface.path, surface]));
+  const every = spec === "all";
+  const critical = spec === "critical";
+  const wanted = every || critical ? null : String(spec ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+  const picked = [];
+  const skipped = [];
+  for (const surface of inventory) {
+    const selected = every ? true : critical ? surface.critical : wanted.some((entry) => entry === surface.id || entry === surface.path);
+    if (!selected) continue;
+    if (surface.dynamic) {
+      const concrete = resolved?.[surface.id];
+      if (typeof concrete !== "string" || concrete.length === 0) {
+        skipped.push({
+          surface: surface.id,
+          reason: "dynamic route: the pack cannot invent a record id, so this surface has findings but no capture",
+        });
+      } else if (concrete.startsWith("/s/")) {
+        skipped.push({ surface: surface.id, reason: "one-time token surface: not captured into evidence" });
+      } else {
+        picked.push({ ...surface, path: concrete, inventoryPath: surface.path });
+      }
+      continue;
+    }
+    if (surface.path.startsWith("/s/")) {
+      skipped.push({ surface: surface.id, reason: "one-time token surface: not captured into evidence" });
+      continue;
+    }
+    picked.push(surface);
+  }
+  if (wanted !== null) {
+    const unknown = wanted.filter((entry) => !byId.has(entry) && !byPath.has(entry));
+    for (const entry of unknown) skipped.push({ surface: entry, reason: "not in the surface inventory" });
+  }
+  return { surfaces: picked, skipped };
+}
+
+/**
  * Join the collectors and the captures into cells.
  *
  * A cell is one (surface, role, theme, width). Findings create cells even when
