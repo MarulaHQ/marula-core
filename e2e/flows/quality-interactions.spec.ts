@@ -13,7 +13,8 @@
 // dead control, so the instrument has to be trusted before the switch is set.
 // `QUALITY_UPDATE_BASELINE=1` records the current findings, with an owner and
 // an expiry, exactly like the read-only sweep.
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { quarantineTest as test } from "../helpers/quarantine";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { WEB_URL } from "../helpers/api";
@@ -24,9 +25,6 @@ import { CRITICAL_SURFACES } from "../quality/surface-inventory";
 import { CONTROL_LIMIT, enumerateControls, sweepInteractions, type InteractionReport } from "../quality/interactions";
 import { judge, loadBaseline, record, saveBaseline } from "../quality/baseline";
 import { INTERACTION_CHECKS, type Finding } from "../quality/findings";
-import { installQuarantine } from "../helpers/quarantine";
-
-installQuarantine(test);
 
 const VIEWPORT = "1440x900";
 const ENABLED = process.env.QUALITY_INTERACTIONS === "1";

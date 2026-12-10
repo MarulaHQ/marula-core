@@ -110,9 +110,12 @@ export function check(root = REPO, { today = new Date().toISOString().slice(0, 1
 
   for (const name of specs) {
     const source = specSources.get(name);
-    if (!source.includes('from "../helpers/harness"') && !source.includes("installQuarantine(")) {
+    const usesSharedTest = source.includes('from "../helpers/harness"');
+    const usesQuarantineTest =
+      source.includes('quarantineTest as test') && source.includes('from "../helpers/quarantine"');
+    if (!usesSharedTest && !usesQuarantineTest) {
       problems.push(
-        `e2e/flows/${name}: neither imports the shared harness test nor calls installQuarantine(test), ` +
+        `e2e/flows/${name}: neither imports the shared harness test nor uses quarantineTest, ` +
           `so a live e2e/quarantine.json entry cannot skip it`,
       );
     }

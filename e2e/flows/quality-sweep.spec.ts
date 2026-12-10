@@ -15,7 +15,8 @@
 // Surfaces the sweep still cannot open are not implied: they live in
 // e2e/quality/sweep-skips.json with an owner and an expiry, and the accounting
 // test at the bottom fails when one expires. Everything else is opened here.
-import { test, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { quarantineTest as test } from "../helpers/quarantine";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { WEB_URL } from "../helpers/api";
@@ -37,9 +38,6 @@ import {
   skipProblems,
   type SweepPlan,
 } from "../quality/sweep-targets";
-import { installQuarantine } from "../helpers/quarantine";
-
-installQuarantine(test);
 
 type Theme = "light" | "dark";
 const THEMES: Theme[] = ["light", "dark"];

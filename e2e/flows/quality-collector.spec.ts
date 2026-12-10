@@ -4,11 +4,9 @@
 // deliberate defect at a time, and the test asserts the collector names it.
 // This is where the acceptance case "a 1200px panel at 768 fails" lives, so it
 // runs on every quality pass without needing an overflow to exist in the app.
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { collectLayout } from "../quality/layout";
-import { installQuarantine } from "../helpers/quarantine";
-
-installQuarantine(test);
+import { quarantineTest as test } from "../helpers/quarantine";
 
 test.describe("layout collector", { tag: "@surface:sweep" }, () => {
   test("a 1200px panel at 768 is a page overflow", async ({ page }) => {

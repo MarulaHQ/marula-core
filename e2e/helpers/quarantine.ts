@@ -12,12 +12,20 @@
 // suite-registry-core.cjs so `node e2e/check-e2e-registry.mjs` can prove them
 // without a browser or a stack.
 //
-// Install it once per spec module (the harness does; specs importing
-// `@playwright/test` directly call it themselves). The checker fails when a
-// spec does neither, so no test can accidentally bypass a live entry.
+// The rule is enforced by an AUTO FIXTURE, not a beforeEach hook. A hook
+// registered from a shared module attaches to whichever spec file happened to
+// load that module first, so it can be absent for the next file in the same
+// worker — the canary caught exactly that on its first CI run and only skipped
+// on retry. A fixture belongs to the test type, so it runs for every test that
+// uses the shared `test`, in any file and in any order.
+//
+// The shared fixture in `e2e/helpers/harness.ts` carries `quarantineFixtures`.
+// A spec that imports `@playwright/test` directly imports `quarantineTest`
+// from this module instead. The checker fails a spec that does neither, so no
+// test can bypass a live entry.
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import type { TestInfo, TestType } from "@playwright/test";
+import { test as base, type Fixtures, type TestInfo } from "@playwright/test";
 import {
   describeQuarantine,
   findQuarantineEntry,
@@ -64,43 +72,55 @@ function specMatches(testInfo: TestInfo, entry: QuarantineEntry): boolean {
 }
 
 /**
- * Register the quarantine hook. Safe to call once per spec module; the harness
- * calls it for every spec that imports the shared `test`.
+ * Run the registry check for one test. Throws on a registry problem or an
+ * expired entry, and skips when the entry is live. Called by the auto fixture
+ * below, so every test that uses this test type is covered.
  */
-export function installQuarantine<TArgs extends object, TWorkerArgs extends object>(
-  test: TestType<TArgs, TWorkerArgs>,
-): void {
-  test.beforeEach(({}, testInfo) => {
-    const entries = registry();
-    const unknown = unknownQuarantineTags(entries, testInfo.tags);
-    if (unknown.length > 0) {
-      throw new Error(
-        `[quarantine] ${unknown.join(", ")} has no entry in ${registryFile()}. ` +
-          `Add { id, spec, owner, reason, expires } or remove the tag.`,
-      );
-    }
-    const entry = findQuarantineEntry(entries, testInfo.tags);
-    if (!entry) return;
+export function quarantineGate(testInfo: TestInfo): void {
+  const entries = registry();
+  const unknown = unknownQuarantineTags(entries, testInfo.tags);
+  if (unknown.length > 0) {
+    throw new Error(
+      `[quarantine] ${unknown.join(", ")} has no entry in ${registryFile()}. ` +
+        `Add { id, spec, owner, reason, expires } or remove the tag.`,
+    );
+  }
+  const entry = findQuarantineEntry(entries, testInfo.tags);
+  if (!entry) return;
 
-    const day = today();
-    const description = describeQuarantine(entry);
-    if (!specMatches(testInfo, entry)) {
-      throw new Error(
-        `[quarantine] "${entry.id}" is registered for ${entry.spec} but ran from ` +
-          `${testInfo.file}. Move the tag or correct the entry's spec.`,
-      );
-    }
-    if (isExpired(entry, day)) {
-      throw new Error(
-        `[quarantine] EXPIRED "${entry.id}" on ${entry.expires} (${description}). ` +
-          `The test runs again: fix it, or renew the entry with a fresh reason.`,
-      );
-    }
+  const day = today();
+  const description = describeQuarantine(entry);
+  if (!specMatches(testInfo, entry)) {
+    throw new Error(
+      `[quarantine] "${entry.id}" is registered for ${entry.spec} but ran from ` +
+        `${testInfo.file}. Move the tag or correct the entry's spec.`,
+    );
+  }
+  if (isExpired(entry, day)) {
+    throw new Error(
+      `[quarantine] EXPIRED "${entry.id}" on ${entry.expires} (${description}). ` +
+        `The test runs again: fix it, or renew the entry with a fresh reason.`,
+    );
+  }
 
-    testInfo.annotations.push({ type: "quarantine", description });
-    // The list reporter and a CI log carry this line; the annotation carries
-    // the same text into the JSON report.
-    console.log(`[quarantine] skip "${testInfo.title}" — ${description}`);
-    test.skip(true, `quarantined: owner=${entry.owner} expires=${entry.expires}`);
-  });
+  testInfo.annotations.push({ type: "quarantine", description });
+  // The list reporter and a CI log carry this line; the annotation carries
+  // the same text into the JSON report.
+  console.log(`[quarantine] skip "${testInfo.title}" — ${description}`);
+  base.skip(true, `quarantined: owner=${entry.owner} expires=${entry.expires}`);
 }
+
+/** The fixture the shared test and `quarantineTest` both register. */
+export const quarantineFixtures: Fixtures<{ quarantine: void }> = {
+  quarantine: [
+    async ({}, use, testInfo) => {
+      quarantineGate(testInfo);
+      await use();
+    },
+    { auto: true, scope: "test" },
+  ],
+};
+
+/** For specs that import `@playwright/test` directly: same test type plus the
+ *  quarantine auto fixture. */
+export const quarantineTest = base.extend<{ quarantine: void }>(quarantineFixtures);

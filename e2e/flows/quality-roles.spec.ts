@@ -13,7 +13,8 @@
 // Mutating setup: this spec mints one user per unseeded preset through the
 // admin API. It runs against the quality stack, and every email is per worker so
 // parallel workers do not collide.
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { expect, type BrowserContext, type Page } from "@playwright/test";
+import { quarantineTest as test } from "../helpers/quarantine";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { API_URL, WEB_URL, apiLogin } from "../helpers/api";
@@ -36,9 +37,6 @@ import {
   validateAffordanceBaseline,
   type ActionLocator,
 } from "../quality/actions";
-import { installQuarantine } from "../helpers/quarantine";
-
-installQuarantine(test);
 
 const DEMO_PASSWORD = "demo-password-123";
 const ROUTES = SURFACES.filter(

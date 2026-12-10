@@ -214,9 +214,9 @@ re-logs in only when the token is about to expire.
 
 A red test that the team already knows about goes in `e2e/quarantine.json`
 instead of staying red or being deleted. Each entry names its `spec`, an `owner`,
-a `reason` and an `expires` date. The test title carries `@quarantine:<id>`, and
-the hook `e2e/helpers/quarantine.ts` installs (through the shared `test` in
-`e2e/helpers/harness.ts`) turns a live entry into a visible skip:
+a `reason` and an `expires` date. The test title carries `@quarantine:<id>`. An
+auto fixture in `e2e/helpers/quarantine.ts`, carried by the shared `test` in
+`e2e/helpers/harness.ts`, turns a live entry into a visible skip:
 
 - the skip reason names the owner and the expiry date.
 - a `quarantine` annotation carries the same text into the JSON report.
@@ -224,13 +224,14 @@ the hook `e2e/helpers/quarantine.ts` installs (through the shared `test` in
 
 An entry that expires fails the run instead of skipping the test, and so does a
 tag with no entry, or a tag that fires from a spec other than the one registered.
-The hook is installed by the harness. A spec that imports `@playwright/test`
-directly must call `installQuarantine(test)` itself, and the checker below fails
-one that does neither.
+The fixture belongs to the test type, so it runs for every test that uses the
+shared `test`, in any file and in any order. A spec that imports
+`@playwright/test` directly uses `quarantineTest` from the same module. The
+checker below fails a spec that does neither.
 
 `e2e/flows/quarantine-canary.spec.ts` throws whenever it runs. The only reason
 the suite stays green is its live entry, so every run proves the skip still
-works. When the canary goes red, the registry or the hook is broken.
+works. When the canary goes red, the registry or the fixture is broken.
 
 `E2E_QUARANTINE_FILE` points the hook at another file, which is how a gate
 proves the mechanism on a fixture without committing a fake entry.
