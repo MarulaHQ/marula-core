@@ -3328,30 +3328,6 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
         Some(format!("{base}{property_path}{branch_path}"))
     }
 
-    /// The JSON pointer to the named property, wherever the derive placed
-    /// it: on the component, beside a flattened sibling (`allOf`), or inside a
-    /// nullable branch (`oneOf`). A pointer keeps the search read-only; a
-    /// direct `&mut` search cannot return from inside the composition loop.
-    fn property_pointer(value: &Value, name: &str) -> Option<String> {
-        if value
-            .get("properties")
-            .and_then(Value::as_object)
-            .is_some_and(|properties| properties.contains_key(name))
-        {
-            return Some(format!("/properties/{name}"));
-        }
-        for key in ["allOf", "oneOf", "anyOf"] {
-            if let Some(branches) = value.get(key).and_then(Value::as_array) {
-                for (index, branch) in branches.iter().enumerate() {
-                    if let Some(inner) = property_pointer(branch, name) {
-                        return Some(format!("/{key}/{index}{inner}"));
-                    }
-                }
-            }
-        }
-        None
-    }
-
     for (schema, property) in NON_EMPTY_OBJECT_FIELDS {
         if let Some(pointer) = target(spec, schema, property, "object") {
             if let Some(object) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
