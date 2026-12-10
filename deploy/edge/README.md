@@ -23,7 +23,7 @@ Caddy binary with the Cloudflare DNS provider compiled in, so the edge
 image is built in-lane from `Dockerfile.caddy-dns` rather than pulled.
 Direct and Origin-CA mode use none of that module; if you never use DNS-01,
 drop the `build:` block from the `edge` service and set the image to the
-pinned stock one (`caddy:2.9.1-alpine` with its digest, which is written in
+pinned stock one (`caddy:2.11.9-alpine` with its digest, which is written in
 the Dockerfile header) to skip the build entirely.
 
 A mode needs an email address, a domain, and, for DNS-01, a scoped token.
