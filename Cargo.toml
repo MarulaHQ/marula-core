@@ -194,8 +194,10 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 # batch processors export via futures_executor::block_on on their own
 # threads, where the ASYNC reqwest client panics ("no reactor running").
 # The blocking client is the documented pairing for BatchSpanProcessor /
-# PeriodicReader (open-telemetry-rust#2673, #3125).
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics", "logs"] }
+# PeriodicReader (open-telemetry-rust#2673, #3125). `reqwest-rustls` keeps the
+# exporter's HTTPS on rustls, so it reads the same process-default provider as
+# every other client in the binary (core-tls).
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace", "metrics", "logs"] }
 opentelemetry-appender-tracing = "0.33"
 # 0.34 is the release that upgraded to OpenTelemetry 0.33, so this line and the
 # four above move together: a lone 0.34 pulls a second otel copy (0.33) beside

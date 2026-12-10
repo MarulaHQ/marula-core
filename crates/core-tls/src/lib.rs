@@ -82,8 +82,14 @@ mod tests {
     /// installed one.
     #[test]
     fn error_names_the_installed_provider() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let provider = rustls::crypto::ring::default_provider();
+        let expected = provider
+            .kx_groups
+            .first()
+            .map(|group| format!("{:?}", group.name()))
+            .expect("ring ships at least one key-exchange group");
+        let _ = provider.install_default();
         let err = install().expect_err("a second provider must be rejected");
-        assert_eq!(err.first, "X25519");
+        assert_eq!(err.first, expected);
     }
 }
