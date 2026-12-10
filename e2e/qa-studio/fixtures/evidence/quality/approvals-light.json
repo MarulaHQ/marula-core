@@ -1,0 +1,41 @@
+{
+  "surface": "approvals",
+  "path": "/approvals",
+  "theme": "light",
+  "actor": "owner",
+  "checks": ["layout", "console", "axe"],
+  "generated": "2026-01-01T00:00:00.000Z",
+  "viewports": [
+    {
+      "viewport": "1440x900",
+      "findings": [
+        {
+          "check": "page-overflow-x",
+          "severity": "error",
+          "selector": "html",
+          "message": "the page scrolls sideways by 12px",
+          "detail": { "overflowX": 12, "scrollWidth": 1452, "clientWidth": 1440 }
+        },
+        {
+          "check": "clipped-text",
+          "severity": "warn",
+          "selector": "main > div.approval-row > span.client-name",
+          "message": "text is clipped by 4px without an ellipsis or line clamp",
+          "detail": { "dx": 4, "dy": 0, "text": "Northwind Facilities" }
+        }
+      ]
+    },
+    {
+      "viewport": "390x844",
+      "findings": [
+        {
+          "check": "touch-target-small",
+          "severity": "warn",
+          "selector": "button#approve",
+          "message": "20×20px is below the 24px minimum at 390px",
+          "detail": { "rect": { "x": 4, "y": 8, "width": 20, "height": 20 }, "minimum": 24 }
+        }
+      ]
+    }
+  ]
+}
