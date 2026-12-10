@@ -3328,32 +3328,24 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
         Some(format!("{base}{property_path}{branch_path}"))
     }
 
-    /// The schema object for the named property, wherever the derive placed
+    /// The JSON pointer to the named property, wherever the derive placed
     /// it: on the component, beside a flattened sibling (`allOf`), or inside a
-    /// nullable branch (`oneOf`).
-    fn property_schema_mut<'a>(value: &'a mut Value, name: &str) -> Option<&'a mut Value> {
-        if !value.is_object() {
-            return None;
-        }
-        let direct = value
+    /// nullable branch (`oneOf`). A pointer keeps the search read-only; a
+    /// direct `&mut` search cannot return from inside the composition loop.
+    fn property_pointer(value: &Value, name: &str) -> Option<String> {
+        if value
             .get("properties")
             .and_then(Value::as_object)
-            .is_some_and(|properties| properties.contains_key(name));
-        if direct {
-            return value.get_mut("properties")?.as_object_mut()?.get_mut(name);
+            .is_some_and(|properties| properties.contains_key(name))
+        {
+            return Some(format!("/properties/{name}"));
         }
         for key in ["allOf", "oneOf", "anyOf"] {
-            let present = value
-                .get(key)
-                .and_then(Value::as_array)
-                .is_some_and(|branches| !branches.is_empty());
-            if !present {
-                continue;
-            }
-            let branches = value.get_mut(key)?.as_array_mut()?;
-            for branch in branches {
-                if let Some(found) = property_schema_mut(branch, name) {
-                    return Some(found);
+            if let Some(branches) = value.get(key).and_then(Value::as_array) {
+                for (index, branch) in branches.iter().enumerate() {
+                    if let Some(inner) = property_pointer(branch, name) {
+                        return Some(format!("/{key}/{index}{inner}"));
+                    }
                 }
             }
         }
@@ -3471,10 +3463,17 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
 
     // A label line prints once: the handler refuses a repeated field token.
     for component in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
-        let Some(schema) = spec.pointer_mut(&format!("/components/schemas/{component}")) else {
+        let base = format!("/components/schemas/{component}");
+        let Some(inner) = spec
+            .pointer(&base)
+            .and_then(|schema| property_pointer(schema, "fields"))
+        else {
             continue;
         };
-        if let Some(fields) = property_schema_mut(schema, "fields").and_then(Value::as_object_mut) {
+        if let Some(fields) = spec
+            .pointer_mut(&format!("{base}{inner}"))
+            .and_then(Value::as_object_mut)
+        {
             fields.insert("uniqueItems".into(), Value::from(true));
         }
     }
