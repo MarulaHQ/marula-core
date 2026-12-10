@@ -142,6 +142,12 @@ cycle closes that issue. A floor is the measured baseline, and raising one is a
 deliberate change argued with the cycle's numbers in the pull request. A package
 marked `provisional` has not had a complete cycle since its floor was set.
 
+A manual dispatch with `mutants_full` and `mutants_package` set to one package,
+plus `mutants_shard=0/1`, runs that package in full instead of one slice of the
+trend. That is how a package's floor is measured without waiting for a cycle:
+`core-domain` fits the job clock, while the whole trend scope does not, which is
+why the nightly splits it.
+
 Neither label is required and neither check decides a merge. A red sweep is a
 finding to triage, and a survivor is a test gap to record or close.
 

@@ -51,8 +51,16 @@ on:
         description: "Run the mutation trend scope instead of the diff (a dispatch on main has no diff)"
         type: boolean
         default: false
+      mutants_package:
+        description: "Trend package scope when mutants_full is set: trend (both), core-domain or core-billing"
+        type: choice
+        options:
+          - trend
+          - core-domain
+          - core-billing
+        default: trend
       mutants_shard:
-        description: "Trend shard as k/N (e.g. 3/12) when mutants_full is set; blank picks it from the UTC day number"
+        description: "Trend shard as k/N (e.g. 3/12) when mutants_full is set; blank picks it from the UTC day number. Use 0/1 with one package for a full-package baseline"
         type: string
         default: ""
   pull_request:
@@ -308,9 +316,14 @@ jobs:
             # A dispatch on `main` has no diff to mutate, so this is the same
             # scope the nightly trend runs. `mutants_shard` re-runs one slice
             # out of cycle; blank lets the UTC day number choose.
+            packages=(--package core-domain --package core-billing)
+            case "${{ inputs.mutants_package }}" in
+              core-domain) packages=(--package core-domain) ;;
+              core-billing) packages=(--package core-billing) ;;
+            esac
             shard=$(MARULA_MUTANTS_SHARD="$MUTANTS_SHARD_INPUT" ./scripts/mutants-shard.sh)
             echo "mutation shard $shard"
-            exec ./scripts/mutants-diff.sh --full --package core-domain --package core-billing --shard "$shard"
+            exec ./scripts/mutants-diff.sh --full "${packages[@]}" --shard "$shard"
           else
             exec ./scripts/mutants-diff.sh
           fi
