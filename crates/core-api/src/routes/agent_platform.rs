@@ -1470,7 +1470,7 @@ fn normalize_agent_ref(
     supplied: Option<&str>,
 ) -> ApiResult<String> {
     match supplied.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(r) if r.len() <= 200 => Ok(r.to_string()),
+        Some(r) if r.chars().count() <= 200 => Ok(r.to_string()),
         Some(_) => Err(ApiError::Validation(
             "agent_ref must be at most 200 characters".into(),
         )),

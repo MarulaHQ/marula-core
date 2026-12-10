@@ -59,7 +59,7 @@ fn validate_name(name: &str) -> ApiResult<String> {
     if trimmed.is_empty() {
         return Err(ApiError::Validation("name is required".into()));
     }
-    if trimmed.len() > NAME_MAX {
+    if trimmed.chars().count() > NAME_MAX {
         return Err(ApiError::Validation(format!(
             "name must be at most {NAME_MAX} characters"
         )));

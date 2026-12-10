@@ -3771,6 +3771,13 @@ const PRECONDITIONS: &[Precondition] = &[
         status: 422,
     },
     Precondition {
+        operation: "tool_kits_create",
+        kind: "byte_length",
+        rule: "`name` is at most 200 bytes including padding. The handler measures \
+               bytes; the schema bounds the trimmed characters.",
+        status: 422,
+    },
+    Precondition {
         operation: "templates_create",
         kind: "closed_vocabulary",
         rule: "`kind` selects the closed variable and placeholder vocabulary; \
@@ -5377,6 +5384,7 @@ mod precondition_tests {
             "secrets_share_links_claim",
             "sla_calendars_create",
             "templates_create",
+            "tool_kits_create",
         ] {
             let published = operation(&spec, id);
             assert!(
