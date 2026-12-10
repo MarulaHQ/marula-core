@@ -5638,7 +5638,7 @@ mod precondition_tests {
             );
         }
 
-        let template = component("CreateTemplateRequest");
+        let template = component("RosterTemplateCreateRequest");
         for (property, expected) in [
             (
                 "kind",

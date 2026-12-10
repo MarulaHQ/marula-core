@@ -166,6 +166,8 @@ pub struct TemplateKindVocabulary {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+// The project-template create body already owns `CreateTemplateRequest`.
+#[schema(as = RosterTemplateCreateRequest)]
 pub struct CreateTemplateRequest {
     /// One of `ticket`, `note`, `email`, `kb`, `quote_invoice`, `project`,
     /// `workflow`; it selects the closed variable vocabulary.
@@ -213,6 +215,8 @@ pub struct CreateTemplateRequest {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+// The project-template fork body already owns `ForkTemplateRequest`.
+#[schema(as = RosterTemplateForkRequest)]
 pub struct ForkTemplateRequest {
     /// Same grammar and bound as `POST /api/templates`'s slug.
     #[schema(
