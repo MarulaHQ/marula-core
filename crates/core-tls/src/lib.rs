@@ -14,24 +14,33 @@
 //! Non-purpose: constructing clients. reqwest and sqlx own that; this module
 //! only picks the provider every client will use.
 
+/// Why the process could not install the PQ-capable provider.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "a TLS provider was installed before core-tls (first key-exchange group: {first}); \
+     hybrid post-quantum key exchange would be off"
+)]
+pub struct ProviderAlreadyInstalled {
+    /// The first key-exchange group the winning provider offers.
+    pub first: String,
+}
+
 /// Installs the PQ-capable provider.
 ///
-/// Panics if a provider is already installed: that means an earlier
+/// Returns an error if a provider is already installed: that means an earlier
 /// initialiser won the race, and continuing would run classical key exchange
-/// while looking healthy. Failing at boot is the honest outcome.
-pub fn install() {
+/// while looking healthy. The caller stops at boot rather than serving traffic
+/// with a silently downgraded handshake.
+pub fn install() -> Result<(), ProviderAlreadyInstalled> {
     if let Err(existing) = rustls::crypto::aws_lc_rs::default_provider().install_default() {
         let first = existing
             .kx_groups
             .first()
             .map(|group| format!("{:?}", group.name()))
             .unwrap_or_else(|| "none".to_owned());
-        panic!(
-            "a TLS provider was installed before core_tls::install() \
-             (first key-exchange group: {first}); hybrid post-quantum key \
-             exchange would be off. Call core_tls::install() first in main."
-        );
+        return Err(ProviderAlreadyInstalled { first });
     }
+    Ok(())
 }
 
 /// The group the compiled provider must prefer.

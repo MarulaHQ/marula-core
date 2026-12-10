@@ -1551,6 +1551,7 @@ name = "core-tls"
 version = "0.7.2"
 dependencies = [
  "rustls",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

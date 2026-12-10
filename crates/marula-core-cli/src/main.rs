@@ -398,7 +398,7 @@ enum PluginKeyAction {
 async fn main() -> anyhow::Result<()> {
     // Hybrid post-quantum key exchange, including the worker loops this
     // binary can host.
-    core_tls::install();
+    core_tls::install()?;
 
     // Held for the process lifetime; drop flushes/shuts down telemetry.
     let _telemetry = init_tracing();

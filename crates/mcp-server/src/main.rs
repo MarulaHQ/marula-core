@@ -16,7 +16,7 @@ use tracing_subscriber::EnvFilter;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Hybrid post-quantum key exchange for the core-api client.
-    core_tls::install();
+    core_tls::install()?;
 
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
