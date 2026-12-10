@@ -3469,7 +3469,7 @@ const PATTERN_STRING_FIELDS: [(&str, &str, &str); 11] = [
 ];
 
 /// String fields whose value comes from a fixed vocabulary, and the vocabulary.
-const STRING_ENUM_FIELDS: [(&str, &str, &[&str]); 12] = [
+const STRING_ENUM_FIELDS: [(&str, &str, &[&str]); 14] = [
     (
         "DedupeWorkflowRequest",
         "mode",
@@ -3514,6 +3514,14 @@ const STRING_ENUM_FIELDS: [(&str, &str, &[&str]); 12] = [
     ),
     // `put_decision_config`: shadow records only, live decides.
     ("PutDecisionConfigRequest", "mode", &["shadow", "live"]),
+    // `create_rule`: what a day-pack rule can be scoped to, and what a
+    // matching rule adds.
+    (
+        "CreateDayPackRuleRequest",
+        "scope_kind",
+        &["ticket_type", "ticket_category", "board"],
+    ),
+    ("CreateDayPackRuleRequest", "target_kind", &["item", "kit"]),
 ];
 
 /// Integer fields with an inclusive range the handler enforces.
@@ -3536,10 +3544,12 @@ const MAX_CHARS_FIELDS: [(&str, &str, usize); 6] = [
 
 /// Integer fields with an inclusive lower bound and no upper one the handler
 /// enforces.
-const MIN_INTEGER_FIELDS: [(&str, &str, i64); 2] = [
+const MIN_INTEGER_FIELDS: [(&str, &str, i64); 3] = [
     // `put_cap`: a token cap of zero or less is not a cap.
     ("PutAiCapRequest", "soft_token_limit", 1),
     ("PutAiCapRequest", "hard_token_limit", 1),
+    // `create_rule`: a quantity of zero would add nothing.
+    ("CreateDayPackRuleRequest", "qty_milli", 1),
 ];
 
 /// Request fields whose value is stored as a platform setting.
@@ -4349,6 +4359,13 @@ const PRECONDITIONS: &[Precondition] = &[
                registry (questions, derived fields and thresholds).",
         status: 422,
     },
+    Precondition {
+        operation: "day_pack_rule_create",
+        kind: "server_state",
+        rule: "`scope_id` must name a ticket type, ticket category or board of this \
+               organization — the one its `scope_kind` selects.",
+        status: 422,
+    },
 ];
 
 /// Publishes [`PRECONDITIONS`] on the operations they belong to.
@@ -4719,6 +4736,131 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
             ]
         }),
     );
+
+    // A day-pack rule names the row it adds: an item rule needs its stock item,
+    // a kit rule its kit. The other id stays out of the body.
+    require_when(
+        spec,
+        "CreateDayPackRuleRequest",
+        json!({ "required": ["target_kind"], "properties": { "target_kind": { "const": "item" } } }),
+        json!({
+            "required": ["stock_item_id"],
+            "properties": { "stock_item_id": { "type": "string" } }
+        }),
+    );
+    require_when(
+        spec,
+        "CreateDayPackRuleRequest",
+        json!({ "required": ["target_kind"], "properties": { "target_kind": { "const": "kit" } } }),
+        json!({
+            "required": ["kit_id"],
+            "properties": { "kit_id": { "type": "string" } }
+        }),
+    );
+}
+
+/// Gives each settings write the key vocabulary its scope accepts.
+///
+/// `PUT /settings/org` and `PUT /settings/user` share one body shape — a key
+/// and its value — but not one vocabulary: the org route stores org-scope
+/// declarations and the user route user-scope ones, and each refuses the
+/// other's keys. The registry already knows both facts, so the document is
+/// generated from it: an enum of the scope's keys and one clause per key that
+/// states the value's own shape (a boolean, an integer with its bounds, a text
+/// with its length cap, or an enumeration's options). The base component
+/// keeps its meaning for the org route; the user route points at its own.
+fn refine_settings_pair_bodies(spec: &mut serde_json::Value) {
+    use core_domain::settings::{declarations_for, SettingDeclaration, SettingKind};
+    use serde_json::{json, Value};
+
+    fn value_schema(declaration: &SettingDeclaration) -> Value {
+        match &declaration.kind {
+            SettingKind::Boolean => json!({ "type": "boolean" }),
+            SettingKind::Integer { min, max } => {
+                json!({ "type": "integer", "minimum": min, "maximum": max })
+            }
+            SettingKind::Text { max_len } => json!({ "type": "string", "maxLength": max_len }),
+            SettingKind::Enumeration => json!({
+                "type": "string",
+                "enum": declaration.options().unwrap_or(&[]),
+            }),
+        }
+    }
+
+    /// States the scope's key set and the per-key value rule on one component.
+    fn constrain(spec: &mut Value, component: &str, scope: core_domain::settings::SettingScope) {
+        let declarations = declarations_for(scope);
+        let keys: Vec<&str> = declarations.iter().map(|d| d.key).collect();
+        let Some(schema) = spec
+            .pointer_mut(&format!("/components/schemas/{component}"))
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        if let Some(key) = schema
+            .get_mut("properties")
+            .and_then(|p| p.get_mut("key"))
+            .and_then(Value::as_object_mut)
+        {
+            key.insert("enum".into(), json!(keys));
+        }
+        let clauses: Vec<Value> = declarations
+            .iter()
+            .map(|declaration| {
+                json!({
+                    "if": {
+                        "required": ["key"],
+                        "properties": { "key": { "const": declaration.key } }
+                    },
+                    "then": {
+                        "required": ["value"],
+                        "properties": { "value": value_schema(declaration) }
+                    }
+                })
+            })
+            .collect();
+        schema.insert("allOf".into(), Value::Array(clauses));
+    }
+
+    // The user route gets its own component before the org one is narrowed.
+    if let Some(user) = spec
+        .pointer("/components/schemas/UpdateSettingRequest")
+        .cloned()
+    {
+        if let Some(schemas) = spec
+            .pointer_mut("/components/schemas")
+            .and_then(Value::as_object_mut)
+        {
+            schemas.insert("UpdateUserSettingRequest".into(), user);
+        }
+        if let Some(operation) = operation_mut(spec, "settings_user_put") {
+            if let Some(content) = operation
+                .pointer_mut("/requestBody/content")
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(media) = content
+                    .get_mut("application/json")
+                    .and_then(Value::as_object_mut)
+                {
+                    media.insert(
+                        "schema".into(),
+                        json!({ "$ref": "#/components/schemas/UpdateUserSettingRequest" }),
+                    );
+                }
+            }
+        }
+    }
+
+    constrain(
+        spec,
+        "UpdateSettingRequest",
+        core_domain::settings::SettingScope::Org,
+    );
+    constrain(
+        spec,
+        "UpdateUserSettingRequest",
+        core_domain::settings::SettingScope::User,
+    );
 }
 
 /// Publishes the vocabularies this build derives rather than stores.
@@ -5061,6 +5203,7 @@ fn build_openapi_json() -> serde_json::Value {
     normalize_nullable_schemas(&mut value);
     refine_conditional_rules(&mut value);
     refine_derived_vocabularies(&mut value);
+    refine_settings_pair_bodies(&mut value);
     publish_flat_type_body(&mut value);
     document_validation_responses(&mut value);
     document_mutation_conflicts(&mut value);
@@ -6454,6 +6597,7 @@ mod precondition_tests {
             "workflow_documents_create",
             "settings_ai_decision_config_put",
             "settings_ai_grant_put",
+            "day_pack_rule_create",
         ] {
             let published = operation(&spec, id);
             assert!(
@@ -6912,7 +7056,6 @@ mod contract_shape_tests {
     #[test]
     fn the_request_schemas_state_the_rules_the_handlers_apply() {
         let spec = document();
-
         let dedupe = component(&spec, "DedupeWorkflowRequest");
         assert_eq!(
             find_property(&dedupe, "mode")
@@ -6969,6 +7112,114 @@ mod contract_shape_tests {
                 .is_some_and(|pattern| pattern.starts_with('^') && pattern.ends_with('$')),
             "a required name publishes the trim rule the handler applies"
         );
+    }
+
+    /// The settings write is one key and its value, and the registry knows
+    /// both the key set per scope and each value's shape. The two routes take
+    /// different key sets, so each names its own body.
+    #[test]
+    fn each_settings_write_publishes_its_scope_vocabulary() {
+        let spec = document();
+
+        let org_body = operation(&spec, "settings_org_put");
+        assert_eq!(
+            org_body.pointer("/requestBody/content/application~1json/schema/$ref"),
+            Some(&Value::from("#/components/schemas/UpdateSettingRequest"))
+        );
+        let user_body = operation(&spec, "settings_user_put");
+        assert_eq!(
+            user_body.pointer("/requestBody/content/application~1json/schema/$ref"),
+            Some(&Value::from(
+                "#/components/schemas/UpdateUserSettingRequest"
+            ))
+        );
+
+        let org = component(&spec, "UpdateSettingRequest");
+        let org_keys = org
+            .pointer("/properties/key/enum")
+            .and_then(Value::as_array)
+            .expect("the org key vocabulary is published");
+        assert!(
+            org_keys.iter().any(|key| key == "general.eod_hour"),
+            "an org-scope key is published"
+        );
+        assert!(
+            !org_keys.iter().any(|key| key == "email.digest"),
+            "a user-scope key is not offered to the org route"
+        );
+
+        let user = component(&spec, "UpdateUserSettingRequest");
+        let user_keys = user
+            .pointer("/properties/key/enum")
+            .and_then(Value::as_array)
+            .expect("the user key vocabulary is published");
+        assert!(
+            user_keys.iter().any(|key| key == "email.digest"),
+            "a user-scope key is published"
+        );
+
+        // The value's shape follows the key: an enumeration names its options,
+        // an integer states its bounds.
+        let clauses = org
+            .get("allOf")
+            .and_then(Value::as_array)
+            .expect("one clause per declared key");
+        assert_eq!(clauses.len(), org_keys.len());
+        let eod = clauses
+            .iter()
+            .find(|clause| {
+                clause.pointer("/if/properties/key/const") == Some(&Value::from("general.eod_hour"))
+            })
+            .expect("the eod-hour clause is published");
+        assert_eq!(
+            eod.pointer("/then/properties/value/minimum")
+                .and_then(Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            eod.pointer("/then/properties/value/maximum")
+                .and_then(Value::as_u64),
+            Some(23)
+        );
+    }
+
+    /// A day-pack rule adds an item or a kit, and the kind decides which id is
+    /// required.
+    #[test]
+    fn a_day_pack_rule_states_what_its_target_kind_needs() {
+        let spec = document();
+        let body = component(&spec, "CreateDayPackRuleRequest");
+        assert_eq!(
+            find_property(&body, "scope_kind")
+                .and_then(|field| field.get("enum"))
+                .cloned(),
+            Some(serde_json::json!([
+                "ticket_type",
+                "ticket_category",
+                "board"
+            ]))
+        );
+        let clauses = body
+            .get("allOf")
+            .and_then(Value::as_array)
+            .expect("the target-kind clauses are published");
+        let requires = |kind: &str, field: &str| {
+            clauses.iter().any(|clause| {
+                clause.get("if")
+                    == Some(&serde_json::json!({
+                        "required": ["target_kind"],
+                        "properties": { "target_kind": { "const": kind } }
+                    }))
+                    && clause
+                        .pointer("/then/required")
+                        .and_then(Value::as_array)
+                        .is_some_and(|required| {
+                            required.iter().any(|name| name.as_str() == Some(field))
+                        })
+            })
+        };
+        assert!(requires("item", "stock_item_id"));
+        assert!(requires("kit", "kit_id"));
     }
 
     /// Two `ToSchema` types with one name collapse into one component, and the

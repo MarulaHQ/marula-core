@@ -25,7 +25,7 @@
 //! `task_dependencies_unsatisfied`, `undo_reverts_only`,
 //! `time_entry_locked`,
 //! `run_retry_refused`,
-//! `service_unavailable`, `internal_error`, `upload_quarantined`,
+//! `service_unavailable`, `unsupported_media_type`, `internal_error`, `upload_quarantined`,
 //! `upload_refused`.
 //!
 //! The vocabulary above IS the machine-readable reason-code registry
@@ -414,6 +414,15 @@ pub enum ApiError {
         /// The locked entry.
         entry_id: Uuid,
     },
+    /// Typed 415 for an optional body that arrived in the wrong media type.
+    ///
+    /// A route whose body may be left out still has to answer what it does
+    /// with a body that IS there: the document names `application/json`, so
+    /// bytes under another type are refused rather than read as JSON or
+    /// ignored. Ignoring them is what let a body the schema forbids end a
+    /// session successfully.
+    #[error("unsupported media type: {0}")]
+    UnsupportedMediaType(String),
     #[error("internal error")]
     Internal(#[from] anyhow::Error),
 }
@@ -725,25 +734,30 @@ fn unique_violation(e: &sqlx::Error) -> Option<ApiError> {
     })
 }
 
-/// SQLSTATEs that say a client's value cannot be stored as sent. Neither is a
-/// conflict: no other row holds the value, and resending the same body changes
-/// nothing.
+/// SQLSTATEs that say a client's value cannot be stored as sent. None of them
+/// is a conflict: no other row holds the value, and resending the same body
+/// changes nothing.
 const SQLSTATE_CHECK_VIOLATION: &str = "23514";
+const SQLSTATE_FOREIGN_KEY_VIOLATION: &str = "23503";
 const SQLSTATE_UNTRANSLATABLE_CHARACTER: &str = "22P05";
 
 /// A value the store itself refuses, as a 422 rather than a 500 or a 409.
 ///
-/// Two cases reached this mapping as the wrong status:
+/// Three cases reached this mapping as the wrong status:
 ///
 /// - a `CHECK` the row does not satisfy. `unique_violation` also fires for a
 ///   named constraint, so `PUT /project-pods/prefs` with an unknown `surface`
 ///   answered 409 "adjust it and retry" for a row that does not exist;
+/// - a foreign key naming a row that is not there. `PUT
+///   /config-items/precedence` with a random `layout_id` did the same, and the
+///   handlers that pre-check the id already answer 422 — the two paths must
+///   agree;
 /// - a character the column type cannot represent. A JSON body may legally
 ///   carry `"\u0000"`, `serde_json` accepts it, and Postgres `jsonb` refuses
 ///   it, so `POST /agent-proposals` answered 500 for a body the schema
 ///   admitted.
 ///
-/// Both are validation refusals in the contract's vocabulary
+/// All three are validation refusals in the contract's vocabulary
 /// (`validation_failed`), which is what every handler's own value rules
 /// already answer. The constraint name is logged and never sent.
 fn unrepresentable_value(e: &sqlx::Error) -> Option<ApiError> {
@@ -767,6 +781,9 @@ fn unrepresentable_message(code: &str) -> Option<&'static str> {
     match code {
         SQLSTATE_CHECK_VIOLATION => {
             Some("a value in the request is outside the range this record allows")
+        }
+        SQLSTATE_FOREIGN_KEY_VIOLATION => {
+            Some("a value names a record that does not exist, or one this organization cannot see")
         }
         SQLSTATE_UNTRANSLATABLE_CHARACTER => Some(
             "the request contains a character that cannot be stored (a JSON string may not \
@@ -1039,6 +1056,12 @@ impl IntoResponse for ApiError {
                 format!("auth rate limit engaged; retry after {retry_after_secs}s"),
                 Some(json!({ "retry_after_secs": retry_after_secs })),
             ),
+            ApiError::UnsupportedMediaType(m) => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                m.clone(),
+                None,
+            ),
             ApiError::Unavailable(m) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "service_unavailable",
@@ -1221,13 +1244,19 @@ mod tests {
     }
 
     /// A store refusal is a validation refusal, not a conflict and not a
-    /// server fault. Two SQLSTATEs reached the wrong status before this map:
+    /// server fault. Three SQLSTATEs reached the wrong status before this map:
     /// a `CHECK` violation (409 "adjust it and retry" for a row that does not
-    /// exist) and an untranslatable character (500 for a JSON string carrying
-    /// U+0000, which `serde_json` accepts and `jsonb` cannot store).
+    /// exist), a foreign key naming a missing row (the same 409, where the
+    /// handlers that pre-check answer 422), and an untranslatable character
+    /// (500 for a JSON string carrying U+0000, which `serde_json` accepts and
+    /// `jsonb` cannot store).
     #[test]
     fn an_unstorable_value_maps_to_a_validation_refusal() {
-        for code in [SQLSTATE_CHECK_VIOLATION, SQLSTATE_UNTRANSLATABLE_CHARACTER] {
+        for code in [
+            SQLSTATE_CHECK_VIOLATION,
+            SQLSTATE_FOREIGN_KEY_VIOLATION,
+            SQLSTATE_UNTRANSLATABLE_CHARACTER,
+        ] {
             let message = unrepresentable_message(code).expect("the code is classified");
             let error = ApiError::Validation(message.into());
             let status = error.into_response().status();
@@ -1237,7 +1266,7 @@ mod tests {
                 "{code} is a client value the store refuses"
             );
         }
-        for code in ["23505", "23503", "40001", "XX000"] {
+        for code in ["23505", "23502", "40001", "XX000"] {
             assert!(
                 unrepresentable_message(code).is_none(),
                 "{code} keeps its existing mapping"
@@ -1256,6 +1285,10 @@ mod tests {
             (ApiError::RlsSparse, "rls_sparse"),
             (ApiError::Unauthorized("x".into()), "unauthorized"),
             (ApiError::Forbidden("x".into()), "forbidden"),
+            (
+                ApiError::UnsupportedMediaType("x".into()),
+                "unsupported_media_type",
+            ),
             (ApiError::Validation("x".into()), "validation_failed"),
             (ApiError::Conflict("x".into()), "conflict"),
             (

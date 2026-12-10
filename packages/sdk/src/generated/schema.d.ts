@@ -1407,8 +1407,9 @@ export interface paths {
         put?: never;
         /**
          * POST /api/auth/logout — revokes the refresh session and audits the event.
-         * @description The body is OPTIONAL, not nullable: an omitted body falls back to the
-         *     session cookie, and a literal `null` is refused by the extractor.
+         * @description The body is OPTIONAL: an omitted body falls back to the session cookie,
+         *     and a body that is present is read as a `RefreshRequest` or refused
+         *     ([`optional_refresh_body`]).
          */
         post: operations["handlers_logout"];
         delete?: never;
@@ -21363,10 +21364,12 @@ export interface components {
             qty_milli?: number | null;
             /** Format: uuid */
             scope_id: string;
-            scope_kind: string;
+            /** @enum {string} */
+            scope_kind: "ticket_type" | "ticket_category" | "board";
             stock_item_id?: string | null;
-            target_kind: string;
-        };
+            /** @enum {string} */
+            target_kind: "item" | "kit";
+        } & unknown & unknown;
         /** @description POST /api/pipeline/deals body. */
         CreateDealRequest: components["schemas"]["MutationParams"] & {
             /** Format: int64 */
@@ -38976,10 +38979,11 @@ export interface components {
             status?: string | null;
         };
         UpdateSettingRequest: {
-            key: string;
+            /** @enum {string} */
+            key: "general.eod_hour" | "general.default_timezone" | "general.week_start" | "appearance.theme" | "onboarding.wizard_completed" | "ai.completion_provider" | "ai.completion_model" | "ai.personal_credentials_enabled" | "ai.features_enabled" | "notifications.client_events" | "automations.client_rules" | "workflow.run_retention_days" | "email.org_greeting" | "email.signature_policy" | "email.inbound_sender_binding" | "email.transport" | "email.from_address" | "email.from_name" | "email.reply_to" | "email.signature" | "email.brand_name" | "email.logo_url" | "email.smtp_host" | "email.smtp_port" | "email.smtp_username" | "email.postmark_base_url" | "email.ses_region" | "email.ses_endpoint" | "email.digest_policy" | "csat.send_on_resolve" | "csat.min_interval_hours" | "csat.token_ttl_days" | "csat.quiet_from" | "csat.quiet_until" | "connectors.ci_feeders" | "connectors.immybot" | "connectors.m365_graph" | "connectors.dms_sync" | "onboarding.org_banner_dismissed" | "onboarding.flows_disabled" | "onboarding.org_clients_done" | "onboarding.org_clients_dismissed" | "onboarding.org_board_done" | "onboarding.org_board_dismissed" | "onboarding.org_tickets_done" | "onboarding.org_tickets_dismissed" | "onboarding.org_invites_done" | "onboarding.org_invites_dismissed" | "onboarding.org_feeder_done" | "onboarding.org_feeder_dismissed" | "onboarding.org_ai_done" | "onboarding.org_ai_dismissed" | "tours.org_disabled" | "routing.heuristic_minutes_per_mile" | "routing.heuristic_overhead_minutes" | "routing.heuristic_road_factor_percent" | "travel.mileage_rate_minor" | "travel.mileage_rate_unit" | "travel.reimburse_techs" | "workflow.disabled_node_kinds";
             /** @description Must satisfy the declaration's kind or the request is rejected 422. */
             value: unknown;
-        };
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UpdateSettingsRequest: {
             /**
              * Format: double
@@ -39070,6 +39074,12 @@ export interface components {
             /** Format: int32 */
             time_gap_min_minutes: number;
         };
+        UpdateUserSettingRequest: {
+            /** @enum {string} */
+            key: "general.show_record_time" | "appearance.theme_override" | "appearance.mode" | "appearance.density" | "appearance.data_surfaces" | "dashboards.widgets" | "email.greeting" | "email.signoff" | "email.digest" | "email.digest_hour" | "email.digest_last_sent" | "onboarding.user_banner_dismissed" | "onboarding.user_profile_done" | "onboarding.user_profile_dismissed" | "onboarding.user_mfa_done" | "onboarding.user_mfa_dismissed" | "onboarding.user_orientation_done" | "onboarding.user_orientation_dismissed" | "onboarding.user_defaults_done" | "onboarding.user_defaults_dismissed" | "onboarding.user_mfa_skip_until" | "help.doc_feedback" | "tours.disabled" | "tours.completed" | "shortcuts.profile";
+            /** @description Must satisfy the declaration's kind or the request is rejected 422. */
+            value: unknown;
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UpdateVendorRequest: components["schemas"]["MutationParams"] & {
             account_number?: string | null;
             active?: boolean | null;
@@ -69613,7 +69623,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateSettingRequest"];
+                "application/json": components["schemas"]["UpdateUserSettingRequest"];
             };
         };
         responses: {
