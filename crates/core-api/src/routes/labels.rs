@@ -235,6 +235,7 @@ where
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams, ToSchema)]
+#[schema(as = LabelTemplateListQuery)]
 pub struct TemplateListQuery {
     pub purpose: Option<String>,
     /// Defaults to true: the pickers only ever want live templates.

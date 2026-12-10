@@ -151,6 +151,7 @@ fn decode_cursor(raw: Option<&str>) -> Result<Option<(String, String, String)>, 
 
 /// Query for the run ledger listing.
 #[derive(Debug, Deserialize, IntoParams, ToSchema)]
+#[schema(as = WorkflowRunListQuery)]
 pub struct RunListQuery {
     /// Optional status filter: running | waiting | succeeded | failed | abandoned.
     #[serde(default)]

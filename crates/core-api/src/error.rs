@@ -725,13 +725,65 @@ fn unique_violation(e: &sqlx::Error) -> Option<ApiError> {
     })
 }
 
+/// SQLSTATEs that say a client's value cannot be stored as sent. Neither is a
+/// conflict: no other row holds the value, and resending the same body changes
+/// nothing.
+const SQLSTATE_CHECK_VIOLATION: &str = "23514";
+const SQLSTATE_UNTRANSLATABLE_CHARACTER: &str = "22P05";
+
+/// A value the store itself refuses, as a 422 rather than a 500 or a 409.
+///
+/// Two cases reached this mapping as the wrong status:
+///
+/// - a `CHECK` the row does not satisfy. `unique_violation` also fires for a
+///   named constraint, so `PUT /project-pods/prefs` with an unknown `surface`
+///   answered 409 "adjust it and retry" for a row that does not exist;
+/// - a character the column type cannot represent. A JSON body may legally
+///   carry `"\u0000"`, `serde_json` accepts it, and Postgres `jsonb` refuses
+///   it, so `POST /agent-proposals` answered 500 for a body the schema
+///   admitted.
+///
+/// Both are validation refusals in the contract's vocabulary
+/// (`validation_failed`), which is what every handler's own value rules
+/// already answer. The constraint name is logged and never sent.
+fn unrepresentable_value(e: &sqlx::Error) -> Option<ApiError> {
+    let db = e.as_database_error()?;
+    let code = db.code()?;
+    let message = unrepresentable_message(code.as_ref())?;
+    tracing::warn!(
+        sqlstate = %code,
+        constraint = db.constraint().unwrap_or("<unnamed>"),
+        "store refused a client value; answering 422"
+    );
+    Some(ApiError::Validation(message.into()))
+}
+
+/// The client-facing sentence for a SQLSTATE that names a value the store
+/// cannot hold, or `None` for every other code.
+///
+/// Split from [`unrepresentable_value`] so the vocabulary is testable without
+/// a live connection.
+fn unrepresentable_message(code: &str) -> Option<&'static str> {
+    match code {
+        SQLSTATE_CHECK_VIOLATION => {
+            Some("a value in the request is outside the range this record allows")
+        }
+        SQLSTATE_UNTRANSLATABLE_CHARACTER => Some(
+            "the request contains a character that cannot be stored (a JSON string may not \
+             contain U+0000)",
+        ),
+        _ => None,
+    }
+}
+
 impl From<core_db::DbError> for ApiError {
     fn from(e: core_db::DbError) -> Self {
         match &e {
             core_db::DbError::NotFound => ApiError::NotFound,
             core_db::DbError::Conflict(msg) => ApiError::Conflict(msg.clone()),
             core_db::DbError::Sql(sqlx::Error::RowNotFound) => ApiError::NotFound,
-            core_db::DbError::Sql(err @ sqlx::Error::Database(_)) => unique_violation(err)
+            core_db::DbError::Sql(err @ sqlx::Error::Database(_)) => unrepresentable_value(err)
+                .or_else(|| unique_violation(err))
                 .unwrap_or_else(|| {
                     tracing::error!(error = %e, "database error");
                     ApiError::Internal(anyhow::anyhow!(e.to_string()))
@@ -1166,6 +1218,31 @@ mod tests {
             .await
             .unwrap()
             .to_vec()
+    }
+
+    /// A store refusal is a validation refusal, not a conflict and not a
+    /// server fault. Two SQLSTATEs reached the wrong status before this map:
+    /// a `CHECK` violation (409 "adjust it and retry" for a row that does not
+    /// exist) and an untranslatable character (500 for a JSON string carrying
+    /// U+0000, which `serde_json` accepts and `jsonb` cannot store).
+    #[test]
+    fn an_unstorable_value_maps_to_a_validation_refusal() {
+        for code in [SQLSTATE_CHECK_VIOLATION, SQLSTATE_UNTRANSLATABLE_CHARACTER] {
+            let message = unrepresentable_message(code).expect("the code is classified");
+            let error = ApiError::Validation(message.into());
+            let status = error.into_response().status();
+            assert_eq!(
+                status,
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "{code} is a client value the store refuses"
+            );
+        }
+        for code in ["23505", "23503", "40001", "XX000"] {
+            assert!(
+                unrepresentable_message(code).is_none(),
+                "{code} keeps its existing mapping"
+            );
+        }
     }
 
     /// The machine-readable reason-code registry: every variant must map

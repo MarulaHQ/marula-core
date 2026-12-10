@@ -32,6 +32,7 @@ pub struct PatchTemplateRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = ProjectTemplateMutationResponse)]
 pub struct TemplateMutationResponse {
     #[serde(flatten)]
     pub template: ProjectTemplate,
@@ -603,6 +604,7 @@ pub struct TemplateVersionsResponse {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[schema(as = AppendProjectTemplateVersionRequest)]
 pub struct AppendVersionRequest {
     /// The document to store. Absent means "take the template's current spec",
     /// which is how an author starts a version from what shipped.

@@ -36,7 +36,11 @@ fn admin(action: Action) -> Permission {
 /// Valid RBAC levels for the pod-visibility matrix: every shipped preset
 /// role (RB1, ADR 0004 — migration 0071) plus the historical five. Levels
 /// outside this set cannot exist in the stored matrix.
-const RBAC_LEVELS: &[&str] = &[
+///
+/// `pub(crate)` because the OpenAPI document publishes the same vocabulary
+/// (`PutPodVisibilityRequest.config` is a free-form object the derive cannot
+/// shape), and one list is the point.
+pub(crate) const RBAC_LEVELS: &[&str] = &[
     "owner",
     "admin",
     "dispatcher",
