@@ -653,6 +653,12 @@ pub(crate) fn mfa_cookie_response(state: &AppState, tokens: TokenPair) -> axum::
 /// POST /api/auth/refresh — rotates the refresh secret as a NEW chain node.
 /// Presenting an already-consumed (rotated/revoked/expired) token proves
 /// replay: the WHOLE chain is revoked and the event is audited.
+///
+/// The body is OPTIONAL, not nullable: leaving it out selects the ambient
+/// session cookie (and the double-submit gate that guards it); a body
+/// supplies the pair itself. A literal `null` is refused by the extractor
+/// before this handler runs, which is why the document marks the body
+/// optional and carries no `null` branch.
 #[utoipa::path(operation_id = "handlers_refresh", post, path = "/api/auth/refresh", tag = "auth",
     request_body = Option<RefreshRequest>,
     responses((status = 200, body = TokenPair),
@@ -929,6 +935,9 @@ async fn revoke_presented_session(
 }
 
 /// POST /api/auth/logout — revokes the refresh session and audits the event.
+///
+/// The body is OPTIONAL, not nullable: an omitted body falls back to the
+/// session cookie, and a literal `null` is refused by the extractor.
 #[utoipa::path(operation_id = "handlers_logout", post, path = "/api/auth/logout", tag = "auth",
     request_body = Option<RefreshRequest>,
     responses((status = 204),

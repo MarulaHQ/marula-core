@@ -3056,6 +3056,92 @@ fn normalize_url_parameters(spec: &mut serde_json::Value) {
     }
 }
 
+/// Describes a body the handler can leave out as OPTIONAL, not nullable.
+///
+/// `Option<Json<T>>` is served by axum's `OptionalFromRequest` implementation:
+/// a request with no body (no `Content-Type`) reaches the handler as `None`,
+/// while a body that IS present has to deserialize into `T`. A literal `null`
+/// does not, so the extractor refuses the request before the handler runs.
+/// Utoipa spells the optional body as `required: false` plus
+/// `oneOf [{$ref T}, {type: "null"}]`, which publishes a value the server
+/// rejects — a generated client that honours the document sends `null` where
+/// the API wants an omitted body.
+///
+/// The rewrite collapses that `null` branch on an OPTIONAL body only. A
+/// required body keeps its shape: there the handler asked for the body, and a
+/// `null` branch is a value it opted into. Every JSON media type of the body
+/// is handled, and only a two-branch `oneOf` with exactly one `null` member
+/// collapses; a real union stays untouched.
+fn normalize_optional_request_bodies(spec: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    fn optional_payload(schema: &Value) -> Option<Value> {
+        let branches = schema.get("oneOf").and_then(Value::as_array)?;
+        if branches.len() != 2 {
+            return None;
+        }
+        let mut nullable = 0usize;
+        let mut payload = None;
+        for branch in branches {
+            if branch.get("type").and_then(Value::as_str) == Some("null") {
+                nullable += 1;
+            } else {
+                payload = Some(branch.clone());
+            }
+        }
+        if nullable != 1 {
+            return None;
+        }
+        payload
+    }
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let Some(body) = operation
+                .get_mut("requestBody")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            // `required` absent and `required: false` both mean optional.
+            if body.get("required").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(content) = body.get_mut("content").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (media_type, media) in content.iter_mut() {
+                let base = media_type.split(';').next().unwrap_or(media_type).trim();
+                if base != "application/json" && !base.ends_with("+json") {
+                    continue;
+                }
+                let Some(schema) = media.get_mut("schema") else {
+                    continue;
+                };
+                if let Some(payload) = optional_payload(schema) {
+                    *schema = payload;
+                }
+            }
+        }
+    }
+}
+
 /// Spells a nullable request-body type as branches, so a format survives.
 ///
 /// `type: ["string", "null"]` is valid JSON Schema and every generator reads
@@ -4133,6 +4219,7 @@ fn build_openapi_json() -> serde_json::Value {
     document_auth_responses(&mut value);
     document_media_type_rejection(&mut value);
     normalize_url_parameters(&mut value);
+    normalize_optional_request_bodies(&mut value);
     normalize_nullable_schemas(&mut value);
     refine_request_fields(&mut value);
     refine_conditional_rules(&mut value);
@@ -4279,6 +4366,84 @@ mod scope_publication_tests {
         assert!(
             offenders.is_empty(),
             "URL parameters that still admit null: {offenders:#?}"
+        );
+    }
+
+    /// The two operations whose handler takes `Option<Json<RefreshRequest>>`
+    /// publish an OPTIONAL body, not a nullable one. A literal `null` never
+    /// reaches those handlers: axum's optional JSON extractor returns `None`
+    /// for an absent body and refuses one that cannot deserialize into
+    /// `RefreshRequest`, `null` included. The document must not offer the
+    /// value the server rejects.
+    #[test]
+    fn optional_auth_bodies_are_optional_not_nullable() {
+        let spec = doc();
+        for path in ["/api/v1/auth/refresh", "/api/v1/auth/logout"] {
+            // A JSON Pointer escapes `/` inside a key as `~1`.
+            let escaped = path.replace('/', "~1");
+            let body = spec
+                .pointer(&format!("/paths/{escaped}/post/requestBody"))
+                .unwrap_or_else(|| panic!("{path} publishes no request body"));
+            assert_ne!(
+                body.get("required").and_then(serde_json::Value::as_bool),
+                Some(true),
+                "{path}: the body is optional, so it must not be required"
+            );
+            let schema = body
+                .pointer("/content/application~1json/schema")
+                .unwrap_or_else(|| panic!("{path} publishes no JSON body schema"));
+            assert_eq!(
+                schema,
+                &serde_json::json!({ "$ref": "#/components/schemas/RefreshRequest" }),
+                "{path}: an optional body is not a nullable one; a literal null is refused \
+                 by the extractor"
+            );
+        }
+        assert!(
+            spec.pointer("/components/schemas/RefreshRequest").is_some(),
+            "the collapsed body must still reference a documented schema"
+        );
+    }
+
+    /// The pass that produces the shape above: an optional body loses its
+    /// `null` branch, a required body keeps every branch it declared.
+    #[test]
+    fn optional_bodies_collapse_a_null_branch_only_when_the_body_is_optional() {
+        let mut spec = serde_json::json!({
+            "paths": {
+                "/optional": {
+                    "post": { "requestBody": {
+                        "content": { "application/json": { "schema": { "oneOf": [
+                            { "$ref": "#/components/schemas/Thing" },
+                            { "type": "null" }
+                        ] } } }
+                    } }
+                },
+                "/required": {
+                    "post": { "requestBody": {
+                        "required": true,
+                        "content": { "application/json": { "schema": { "oneOf": [
+                            { "$ref": "#/components/schemas/Thing" },
+                            { "type": "null" }
+                        ] } } }
+                    } }
+                }
+            }
+        });
+
+        normalize_optional_request_bodies(&mut spec);
+
+        assert_eq!(
+            spec.pointer("/paths/~1optional/post/requestBody/content/application~1json/schema"),
+            Some(&serde_json::json!({ "$ref": "#/components/schemas/Thing" }))
+        );
+        assert_eq!(
+            spec.pointer("/paths/~1required/post/requestBody/content/application~1json/schema"),
+            Some(&serde_json::json!({ "oneOf": [
+                { "$ref": "#/components/schemas/Thing" },
+                { "type": "null" }
+            ] })),
+            "a required body keeps the null branch the handler opted into"
         );
     }
 

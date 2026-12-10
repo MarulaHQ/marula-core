@@ -1,0 +1,78 @@
+{
+  "generated": "2026-01-01T00:00:00.000Z",
+  "webUrl": "http://localhost:3000",
+  "apiUrl": "http://localhost:8080",
+  "matrix": {
+    "roles": ["owner", "technician", "portal"],
+    "widths": ["1440x900", "390x844"],
+    "themes": ["light", "dark"],
+    "surfaces": "critical",
+    "cells": 4
+  },
+  "shots": [
+    {
+      "surface": "approvals",
+      "path": "/approvals",
+      "role": "owner",
+      "theme": "light",
+      "width": "1440x900",
+      "file": "captures/approvals/owner-light-1440x900.png",
+      "status": 200,
+      "landed": "/approvals",
+      "sessionLost": false,
+      "bytes": 68
+    },
+    {
+      "surface": "approvals",
+      "path": "/approvals",
+      "role": "owner",
+      "theme": "dark",
+      "width": "1440x900",
+      "file": "captures/approvals/owner-dark-1440x900.png",
+      "status": 200,
+      "landed": "/approvals",
+      "sessionLost": false,
+      "bytes": 68
+    },
+    {
+      "surface": "approvals",
+      "path": "/approvals",
+      "role": "owner",
+      "theme": "light",
+      "width": "390x844",
+      "file": "captures/approvals/owner-light-390x844.png",
+      "status": 200,
+      "landed": "/approvals",
+      "sessionLost": true,
+      "bytes": 68
+    },
+    {
+      "surface": "billing",
+      "path": "/billing",
+      "role": "technician",
+      "theme": "light",
+      "width": "1440x900",
+      "file": "captures/billing/technician-light-1440x900.png",
+      "status": 200,
+      "landed": "/billing",
+      "sessionLost": false,
+      "bytes": 68
+    }
+  ],
+  "failures": [
+    {
+      "surface": "approvals",
+      "path": "/approvals",
+      "role": "owner",
+      "theme": "dark",
+      "width": "390x844",
+      "error": "Timeout 30000ms exceeded"
+    }
+  ],
+  "skipped": [
+    {
+      "surface": "tickets-id",
+      "reason": "dynamic route: the pack cannot invent a record id, so this surface has findings but no capture"
+    }
+  ]
+}

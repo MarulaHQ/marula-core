@@ -1399,7 +1399,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /api/auth/logout — revokes the refresh session and audits the event. */
+        /**
+         * POST /api/auth/logout — revokes the refresh session and audits the event.
+         * @description The body is OPTIONAL, not nullable: an omitted body falls back to the
+         *     session cookie, and a literal `null` is refused by the extractor.
+         */
         post: operations["handlers_logout"];
         delete?: never;
         options?: never;
@@ -1908,6 +1912,11 @@ export interface paths {
          * POST /api/auth/refresh — rotates the refresh secret as a NEW chain node.
          *     Presenting an already-consumed (rotated/revoked/expired) token proves
          *     replay: the WHOLE chain is revoked and the event is audited.
+         * @description The body is OPTIONAL, not nullable: leaving it out selects the ambient
+         *     session cookie (and the double-submit gate that guards it); a body
+         *     supplies the pair itself. A literal `null` is refused by the extractor
+         *     before this handler runs, which is why the document marks the body
+         *     optional and carries no `null` branch.
          */
         post: operations["handlers_refresh"];
         delete?: never;
@@ -42750,7 +42759,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["RefreshRequest"] | null;
+                "application/json": components["schemas"]["RefreshRequest"];
             };
         };
         responses: {
@@ -43491,7 +43500,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["RefreshRequest"] | null;
+                "application/json": components["schemas"]["RefreshRequest"];
             };
         };
         responses: {

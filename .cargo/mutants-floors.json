@@ -1,0 +1,30 @@
+{
+  "shards": 12,
+  "cycle_packages": [
+    "core-billing",
+    "core-domain"
+  ],
+  "_meta": {
+    "updated": "2026-12-10",
+    "note": "One entry per package the scheduled trend mutates. `cycle_packages` is the scope every shard of a cycle must carry: the nightly run passes exactly these two packages, and the monthly check refuses a shard that recorded another scope (a single-package dispatch is a baseline, not a cycle shard). The nightly run records one shard; the monthly check sums a complete cycle of one inventory and compares each package's score with min_pct. A floor is the measured baseline, not an aspiration: raising it is a deliberate change, argued with the cycle and the numbers in the pull request. `provisional` marks a floor set before a complete cycle existed; the first cycle that measures the package replaces it. The auth tree in core-api is mutated only by the diff pass, which selects from the diff and has no full-package sample, so it carries no floor."
+  },
+  "packages": {
+    "core-billing": {
+      "path": "crates/core-billing/",
+      "min_pct": 80.0,
+      "provisional": true,
+      "basis": "a full run on 2026-12-06 scored 80.3% over 142 viable mutants; the crate has grown from 156 to 361 mutants since, so the first complete cycle confirms or replaces this floor."
+    },
+    "core-domain": {
+      "path": "crates/core-domain/",
+      "min_pct": 86.0,
+      "basis": "a full 243-mutant run on 2026-12-10 (run 48445032989, commit 81ab4580) scored 86.8% over 152 viable mutants (132 caught, 17 missed, 3 timeout; 91 unviable). The floor is rounded down to 86.0."
+    },
+    "core-api": {
+      "path": "crates/core-api/src/auth/",
+      "min_pct": null,
+      "scope": "diff-only",
+      "basis": "the scheduled trend does not pass --package core-api; the auth tree is mutated by the diff pass, so it has no full-package floor."
+    }
+  }
+}

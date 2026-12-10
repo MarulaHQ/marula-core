@@ -78,6 +78,7 @@ upgrade and observability.
 | [`rn-groundwork.md`](rn-groundwork.md) | What the native app foundation shipped and what it reuses |
 | [`e2e-event-type-registry.md`](e2e-event-type-registry.md) | The event-type registry the webhook admin surface reads |
 | [`e2e-inbound-webhook-receiver.md`](e2e-inbound-webhook-receiver.md) | Signed inbound webhooks, and the deduplication rule behind the ingest event |
+| [`qa/README.md`](qa/README.md) | The QA studio: one command builds the review pack, six charters judge what the scripts cannot, and the agent walk writes the verdict |
 
 ## Publish and check the docs
 
