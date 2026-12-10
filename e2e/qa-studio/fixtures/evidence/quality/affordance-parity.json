@@ -1,0 +1,25 @@
+{
+  "generated": "2026-01-01T00:00:00.000Z",
+  "actions": 2,
+  "records": [
+    {
+      "actor": "technician",
+      "surface": "/stock",
+      "control": "receive",
+      "permission": "stock:write",
+      "granted": false,
+      "api_status": 403,
+      "visible": true,
+      "denied": false,
+      "reached": true
+    }
+  ],
+  "findings": [
+    {
+      "check": "role-affordance-leak",
+      "severity": "error",
+      "selector": "/stock:receive",
+      "message": "technician sees receive but /me does not grant stock:write, and the API refuses it (403)"
+    }
+  ]
+}
