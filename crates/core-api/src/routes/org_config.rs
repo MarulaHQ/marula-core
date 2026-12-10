@@ -51,8 +51,10 @@ pub(crate) const RBAC_LEVELS: &[&str] = &[
     "read_only",
 ];
 
-const MAX_POD_ENTRIES: usize = 64;
-const MAX_POD_KEY_LEN: usize = 64;
+// `pub(crate)` for the same reason as `RBAC_LEVELS`: the OpenAPI document
+// states the matrix's bounds, and a second copy of 64 would drift.
+pub(crate) const MAX_POD_ENTRIES: usize = 64;
+pub(crate) const MAX_POD_KEY_LEN: usize = 64;
 /// Safety cap for the stored document; even a fully-populated matrix is
 /// a few KiB, so anything larger is a malformed write, not a config.
 const MAX_CONFIG_BYTES: usize = 32 * 1024;

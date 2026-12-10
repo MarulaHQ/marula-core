@@ -4807,10 +4807,18 @@ fn refine_derived_vocabularies(spec: &mut serde_json::Value) {
         return;
     };
     config.insert("type".into(), json!("object"));
-    config.insert("maxProperties".into(), json!(64));
+    config.insert(
+        "maxProperties".into(),
+        json!(crate::routes::org_config::MAX_POD_ENTRIES),
+    );
     config.insert(
         "propertyNames".into(),
-        json!({ "pattern": "^[a-z0-9_-]{1,64}$" }),
+        json!({
+            "pattern": format!(
+                "^[a-z0-9_-]{{1,{}}}$",
+                crate::routes::org_config::MAX_POD_KEY_LEN
+            )
+        }),
     );
     config.insert(
         "additionalProperties".into(),
