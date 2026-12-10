@@ -22,7 +22,9 @@ name: E2E
 #     breadth runs across N jobs on request; the default is 1, so a dispatch
 #     without the input behaves exactly like the schedule. `visual_update`
 #     captures the linux baseline set and uploads it instead of comparing
-#     (baselines are platform-split, and linux is the CI truth).
+#     (baselines are platform-split, and linux is the CI truth). That dispatch
+#     starts the `visual` job alone: the flow suite and the interaction gate are
+#     gated off so a capture never pays for work it cannot use.
 #   - pull_request labelled `run-e2e` — a reviewer's lever for a change that
 #     touches a flow, a theme pack or the router. The label is the whole gate:
 #     an unlabelled pull request never pays these minutes. `run-e2e-sharded`
@@ -103,11 +105,14 @@ jobs:
     name: E2E — Playwright flows in light + dark + shipped presets, axe baseline (${{ matrix.shard == '1/1' && 'whole suite' || format('shard {0}', matrix.shard) }})
     needs: plan
     # A `labeled` event fires for every label the pull request gains. Only the
-    # one this workflow acts on may start the suite.
+    # one this workflow acts on may start the suite. A `visual_update` dispatch
+    # captures baselines and nothing else, so it must not pay for the flows.
     if: >
-      github.event_name != 'pull_request' ||
-      github.event.label.name == 'run-e2e' ||
-      github.event.label.name == 'run-e2e-sharded'
+      !(github.event_name == 'workflow_dispatch' && inputs.visual_update) && (
+        github.event_name != 'pull_request' ||
+        github.event.label.name == 'run-e2e' ||
+        github.event.label.name == 'run-e2e-sharded'
+      )
     # One shard failing should not cancel the others: the reports are what say
     # which slice broke.
     strategy:
@@ -430,7 +435,11 @@ jobs:
   # has nothing worth gating on.
   interaction-gate:
     name: Interaction gate — every critical-surface control does something
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # A baseline-capture dispatch owns the runner and must not also start this
+    # mutating sweep. A normal dispatch (input false) is unchanged.
+    if: >
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      !(github.event_name == 'workflow_dispatch' && inputs.visual_update)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
