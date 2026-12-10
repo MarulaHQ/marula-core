@@ -3437,6 +3437,18 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
         }
     }
 
+    // A label line prints once: the handler refuses a repeated field token.
+    for component in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
+        if let Some(fields) = spec
+            .pointer_mut(&format!(
+                "/components/schemas/{component}/properties/fields"
+            ))
+            .and_then(Value::as_object_mut)
+        {
+            fields.insert("uniqueItems".into(), Value::from(true));
+        }
+    }
+
     for (schema, property) in NON_ZERO_INTEGER_FIELDS {
         if let Some(pointer) = target(spec, schema, property, "integer") {
             if let Some(integer) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
@@ -3604,6 +3616,449 @@ fn document_validation_responses(spec: &mut serde_json::Value) {
     }
 }
 
+/// One acceptance rule a request schema cannot state.
+///
+/// The widened sweep generates schema-valid bodies and holds the response to
+/// the HTTP contract, so a refusal that reads server state, a sibling field or
+/// a value the request cannot carry reads as a contract violation. JSON Schema
+/// cannot express an active service account, a grantable capability catalog,
+/// an organization's provider allowlist, a live share link, two currencies
+/// that must differ, the registry behind a report spec, or a byte minimum.
+///
+/// This table publishes each rule on the operation that applies it, and
+/// `scripts/schemathesis.sh` reads the extension: the operation is kept out of
+/// `positive_data_acceptance` (the check that treats the refusal as a
+/// violation) and runs every other check. The extension is the contract; the
+/// sweep does not hold a second list.
+///
+/// `kind` is the vocabulary a reader can branch on: `server_state` (a row the
+/// handler looks up), `cross_field` (two members that must agree),
+/// `closed_vocabulary` (a value the server defines), `remote_content` (bytes
+/// the handler fetches) and `byte_length` (a bound JSON Schema counts in
+/// characters). `status` is the refusal the operation already documents.
+struct Precondition {
+    operation: &'static str,
+    kind: &'static str,
+    rule: &'static str,
+    status: u16,
+}
+
+const PRECONDITIONS: &[Precondition] = &[
+    // Residuals #237 recorded: the rule reads state or a second member.
+    Precondition {
+        operation: "api_keys_create",
+        kind: "server_state",
+        rule: "The referenced service account must exist in this organization and \
+               be active.",
+        status: 422,
+    },
+    Precondition {
+        operation: "agent_proposals_create",
+        kind: "server_state",
+        rule: "`capability` must be one the platform grants, and `for_user` must \
+               name a member of this organization.",
+        status: 422,
+    },
+    Precondition {
+        operation: "fx_rates_record",
+        kind: "cross_field",
+        rule: "Base and quote must be different currencies, and the rate must fit \
+               the pair's fraction limit after parsing.",
+        status: 422,
+    },
+    Precondition {
+        operation: "imports_create_template",
+        kind: "closed_vocabulary",
+        rule: "Every `mapping` target must be a canonical column for the declared \
+               `entity_kind`.",
+        status: 422,
+    },
+    Precondition {
+        operation: "kb_resolve_embed",
+        kind: "server_state",
+        rule: "`url` must match an enabled embed provider of this organization.",
+        status: 422,
+    },
+    Precondition {
+        operation: "label_templates_create",
+        kind: "closed_vocabulary",
+        rule: "`fields` and `barcode_token` must be tokens the chosen `purpose` \
+               can print; a `custom` size needs both dimensions within 10–300 mm.",
+        status: 422,
+    },
+    Precondition {
+        operation: "label_templates_preview",
+        kind: "closed_vocabulary",
+        rule: "`fields` and `barcode_token` must be tokens the chosen `purpose` \
+               can print; a `custom` size needs both dimensions within 10–300 mm.",
+        status: 422,
+    },
+    // Tail operations the wider budget reached.
+    Precondition {
+        operation: "handlers_register",
+        kind: "byte_length",
+        rule: "`email` must be at least five bytes long. The handler counts \
+               bytes; JSON Schema counts characters, so no `minLength` states it.",
+        status: 422,
+    },
+    Precondition {
+        operation: "connectors_test",
+        kind: "server_state",
+        rule: "The organization must hold a provisioned configuration for `kind`, \
+               with a `webhook_url` the egress policy approves.",
+        status: 422,
+    },
+    Precondition {
+        operation: "sign_off_consents_create",
+        kind: "server_state",
+        rule: "A current consent wording must already be configured for the \
+               organization; the new version is appended after it.",
+        status: 422,
+    },
+    Precondition {
+        operation: "plugin_distribution_stage_registry",
+        kind: "remote_content",
+        rule: "The registry entry, and the artifact when one is named, must be \
+               fetchable by the server and verify against their pinned digests \
+               and signatures.",
+        status: 422,
+    },
+    Precondition {
+        operation: "plugin_distribution_stage_skill",
+        kind: "remote_content",
+        rule: "A community skill's bytes must be fetchable by the server and \
+               match the claimed digest.",
+        status: 422,
+    },
+    Precondition {
+        operation: "report_definitions_create",
+        kind: "closed_vocabulary",
+        rule: "`spec` must pass the report registry: an authorable view, columns \
+               of that view, values typed for their column, at most 8 filters, 3 \
+               dimensions and 4 measures, and no duplicate filter. A `card` must \
+               be drawable.",
+        status: 422,
+    },
+    Precondition {
+        operation: "report_schedules_create",
+        kind: "server_state",
+        rule: "`report_definition_id` must name a definition of this organization, \
+               every recipient must be a staff user of it, and `timezone` must be \
+               an IANA zone.",
+        status: 422,
+    },
+    Precondition {
+        operation: "report_run_spec",
+        kind: "cross_field",
+        rule: "`to` must not precede `from`, the inclusive span may not exceed 366 \
+               days, `spec` must pass the report registry, and a supplied `card` \
+               must be drawable from the run.",
+        status: 422,
+    },
+    Precondition {
+        operation: "secrets_share_links_claim",
+        kind: "server_state",
+        rule: "`token` must name a live share link of this organization; unknown, \
+               revoked, already claimed and expired links are refused.",
+        status: 422,
+    },
+    Precondition {
+        operation: "sla_calendars_create",
+        kind: "cross_field",
+        rule: "`calendar.timezone` must be an IANA zone, each window must open \
+               before it closes, holidays must be `YYYY-MM-DD`, and maintenance \
+               windows must end after they start.",
+        status: 422,
+    },
+    Precondition {
+        operation: "templates_create",
+        kind: "closed_vocabulary",
+        rule: "`kind` selects the closed variable and placeholder vocabulary; \
+               `variables[].key` and every placeholder in `subject`, `body` and \
+               `html` must belong to it.",
+        status: 422,
+    },
+];
+
+/// Publishes [`PRECONDITIONS`] on the operations they belong to.
+fn document_preconditions(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let Some(id) = operation.get("operationId").and_then(Value::as_str) else {
+                continue;
+            };
+            let published: Vec<Value> = PRECONDITIONS
+                .iter()
+                .filter(|precondition| precondition.operation == id)
+                .map(|precondition| {
+                    json!({
+                        "kind": precondition.kind,
+                        "rule": precondition.rule,
+                        "status": precondition.status,
+                    })
+                })
+                .collect();
+            if !published.is_empty() {
+                operation.insert("x-marula-preconditions".into(), Value::Array(published));
+            }
+        }
+    }
+}
+
+/// The mutable operation object for one operation id, wherever it is mounted.
+fn operation_mut<'a>(
+    spec: &'a mut serde_json::Value,
+    id: &str,
+) -> Option<&'a mut serde_json::Value> {
+    let paths = spec.get_mut("paths")?.as_object_mut()?;
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            if operation
+                .get("operationId")
+                .and_then(serde_json::Value::as_str)
+                == Some(id)
+            {
+                return Some(operation);
+            }
+        }
+    }
+    None
+}
+
+/// Adds an `if`/`then` clause to a component's `allOf`.
+///
+/// The derive cannot state a rule whose trigger is a sibling member: a weekly
+/// schedule needs its weekday, a `custom` label needs both dimensions, a
+/// rejection needs its reason code. OpenAPI 3.1 is JSON Schema 2020-12, which
+/// can, so the composition is published rather than left to prose a generator
+/// cannot read.
+fn require_when(
+    spec: &mut serde_json::Value,
+    component: &str,
+    condition: serde_json::Value,
+    consequence: serde_json::Value,
+) {
+    use serde_json::{json, Value};
+
+    let Some(schema) = spec
+        .pointer_mut(&format!("/components/schemas/{component}"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let clauses = schema.entry("allOf").or_insert_with(|| json!([]));
+    if let Some(clauses) = clauses.as_array_mut() {
+        clauses.push(json!({ "if": condition, "then": consequence }));
+    }
+}
+
+/// The Rust `White_Space` set, for optional padding around trimmed content.
+const WS_PATTERN: &str =
+    "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
+
+/// States the sibling rules the derive cannot express.
+fn refine_conditional_rules(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    // An ordinary API key needs at least one scope; a key bound to a service
+    // account takes the account's own permissions and must send none. The
+    // scope vocabulary is closed, so both the list and its items are stated.
+    if let Some(items) = spec
+        .pointer_mut("/components/schemas/CreateApiKeyRequest/properties/scopes/items")
+        .and_then(Value::as_object_mut)
+    {
+        let names: Vec<Value> = crate::api_scopes::names().map(|name| json!(name)).collect();
+        items.insert("enum".into(), Value::Array(names));
+    }
+    require_when(
+        spec,
+        "CreateApiKeyRequest",
+        json!({
+            "anyOf": [
+                { "not": { "required": ["service_account_id"] } },
+                { "properties": { "service_account_id": { "type": "null" } } }
+            ]
+        }),
+        json!({ "properties": { "scopes": { "minItems": 1 } } }),
+    );
+    require_when(
+        spec,
+        "CreateApiKeyRequest",
+        json!({
+            "required": ["service_account_id"],
+            "properties": { "service_account_id": { "not": { "type": "null" } } }
+        }),
+        json!({ "properties": { "scopes": { "maxItems": 0 } } }),
+    );
+
+    // A rejection carries its reason; an approval must not carry one.
+    for (decision, consequence) in [
+        (
+            "reject",
+            json!({
+                "required": ["reason_code"],
+                "properties": { "reason_code": { "type": "string" } }
+            }),
+        ),
+        (
+            "approve",
+            json!({ "properties": { "reason_code": { "type": "null" } } }),
+        ),
+    ] {
+        require_when(
+            spec,
+            "BulkDecisionRequest",
+            json!({ "properties": { "decision": { "const": decision } }, "required": ["decision"] }),
+            consequence,
+        );
+    }
+
+    // A weekly schedule needs its weekday, a monthly one its day.
+    for component in ["CreateReportScheduleRequest", "UpdateReportScheduleRequest"] {
+        for (cadence, field) in [("weekly", "day_of_week"), ("monthly", "day_of_month")] {
+            let mut properties = serde_json::Map::new();
+            properties.insert(field.to_string(), json!({ "type": "integer" }));
+            require_when(
+                spec,
+                component,
+                json!({ "properties": { "cadence": { "const": cadence } }, "required": ["cadence"] }),
+                json!({ "required": [field], "properties": properties }),
+            );
+        }
+    }
+
+    // A custom label size needs both dimensions, within the domain bound.
+    for component in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
+        require_when(
+            spec,
+            component,
+            json!({ "properties": { "size_preset": { "const": "custom" } }, "required": ["size_preset"] }),
+            json!({
+                "required": ["width_mm", "height_mm"],
+                "properties": {
+                    "width_mm": { "type": "number", "minimum": 10, "maximum": 300 },
+                    "height_mm": { "type": "number", "minimum": 10, "maximum": 300 },
+                }
+            }),
+        );
+    }
+
+    // An update proposal names the row it proposes to change. `op` is read
+    // after trimming, so the condition matches the trimmed value.
+    require_when(
+        spec,
+        "CreateProposalRequest",
+        json!({
+            "required": ["op"],
+            "properties": {
+                "op": { "pattern": format!("^{padding}*update{padding}*$", padding = WS_PATTERN) }
+            }
+        }),
+        json!({
+            "required": ["entity_id"],
+            "properties": { "entity_id": { "type": "string", "format": "uuid" } }
+        }),
+    );
+
+    // A manual skill upload carries its manifest; a community pull is fetched
+    // over https.
+    require_when(
+        spec,
+        "StageSkillRequest",
+        json!({ "properties": { "source_kind": { "const": "manual_upload" } }, "required": ["source_kind"] }),
+        json!({
+            "required": ["manifest"],
+            "properties": { "manifest": { "not": { "type": "null" } } }
+        }),
+    );
+    require_when(
+        spec,
+        "StageSkillRequest",
+        json!({ "properties": { "source_kind": { "const": "skill_community" } }, "required": ["source_kind"] }),
+        json!({
+            "required": ["source_url"],
+            "properties": {
+                "source_url": {
+                    "pattern": format!("^{padding}*https://[^\\s]+{padding}*$", padding = WS_PATTERN)
+                }
+            }
+        }),
+    );
+}
+
+/// Gives the flat type body its own component.
+///
+/// `POST /api/taxonomy/types` and `POST /api/taxonomy/categories` share
+/// `CreateTaxonomyNodeRequest`, but the handler refuses any `parent_id` on a
+/// type (types are flat). A rule the generator cannot read is not a contract,
+/// so the type operation points at a component without the member.
+fn publish_flat_type_body(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    let Some(mut flat) = spec
+        .pointer("/components/schemas/CreateTaxonomyNodeRequest")
+        .and_then(Value::as_object)
+        .cloned()
+    else {
+        return;
+    };
+    if let Some(properties) = flat.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.remove("parent_id");
+    }
+    if let Some(required) = flat.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|name| name.as_str() != Some("parent_id"));
+    }
+    let Some(schemas) = spec
+        .pointer_mut("/components/schemas")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    schemas.insert("CreateTaxonomyTypeRequest".into(), Value::Object(flat));
+
+    let Some(operation) = operation_mut(spec, "taxonomy_create_type") else {
+        return;
+    };
+    let Some(content) = operation
+        .get_mut("requestBody")
+        .and_then(|body| body.get_mut("content"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for media in content.values_mut() {
+        if let Some(schema) = media.get_mut("schema") {
+            *schema = json!({ "$ref": "#/components/schemas/CreateTaxonomyTypeRequest" });
+        }
+    }
+}
+
 /// The document builds ONCE per process, on a dedicated thread with a
 /// generous stack. Utoipa's generated builder recurses per component, and
 /// at roughly a thousand schemas its frames exceed a tokio worker's 2 MiB
@@ -3640,7 +4095,10 @@ fn build_openapi_json() -> serde_json::Value {
     normalize_url_parameters(&mut value);
     normalize_nullable_schemas(&mut value);
     refine_request_fields(&mut value);
+    refine_conditional_rules(&mut value);
+    publish_flat_type_body(&mut value);
     document_validation_responses(&mut value);
+    document_preconditions(&mut value);
     strip_build_history(&mut value);
     value
 }
@@ -4723,6 +5181,468 @@ mod write_body_schema_tests {
             assert!(
                 pattern.contains("(:[0-5]?[0-9]|:60)?"),
                 "{schema} second: optional, same width, Chrono's leap second: {pattern}"
+            );
+        }
+    }
+}
+
+/// Contract tests for the rules the document states as operation preconditions
+/// and for the sibling rules the conditional pass publishes.
+#[cfg(test)]
+mod precondition_tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn document() -> Value {
+        openapi_json()
+    }
+
+    /// One operation object by its id, cloned so the caller owns it.
+    fn operation(spec: &Value, id: &str) -> Value {
+        let paths = spec["paths"].as_object().expect("the document has paths");
+        for item in paths.values() {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !matches!(
+                    method.as_str(),
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+                ) {
+                    continue;
+                }
+                if operation.get("operationId").and_then(Value::as_str) == Some(id) {
+                    return operation.clone();
+                }
+            }
+        }
+        panic!("the document publishes operation {id}");
+    }
+
+    fn component(name: &str) -> Value {
+        document()
+            .pointer(&format!("/components/schemas/{name}"))
+            .unwrap_or_else(|| panic!("schema {name} is published"))
+            .clone()
+    }
+
+    /// The string branch of a possibly nullable property.
+    fn string_branch<'a>(property: &'a Value, name: &str) -> &'a Value {
+        if property.get("type").and_then(Value::as_str) == Some("string") {
+            return property;
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(branches) = property.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if branch.get("type").and_then(Value::as_str) == Some("string") {
+                        return branch;
+                    }
+                }
+            }
+        }
+        panic!("{name} publishes a string branch")
+    }
+
+    fn published_preconditions(spec: &Value) -> Vec<(String, Value)> {
+        let mut found = Vec::new();
+        let paths = spec["paths"].as_object().expect("the document has paths");
+        for item in paths.values() {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !matches!(
+                    method.as_str(),
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+                ) {
+                    continue;
+                }
+                let Some(entry) = operation.get("x-marula-preconditions") else {
+                    continue;
+                };
+                let id = operation
+                    .get("operationId")
+                    .and_then(Value::as_str)
+                    .expect("an operation carries an id")
+                    .to_string();
+                found.push((id, entry.clone()));
+            }
+        }
+        found
+    }
+
+    /// The `if`/`then` clause whose condition pins `property` to `value`.
+    fn condition<'a>(schema: &'a Value, property: &str, value: &str) -> Option<&'a Value> {
+        schema
+            .get("allOf")
+            .and_then(Value::as_array)
+            .and_then(|clauses| {
+                clauses.iter().find(|clause| {
+                    clause
+                        .pointer(&format!("/if/properties/{property}/const"))
+                        .and_then(Value::as_str)
+                        == Some(value)
+                })
+            })
+    }
+
+    /// True when the clause's `then` requires `field`.
+    fn requires(clause: &Value, field: &str) -> bool {
+        clause
+            .pointer("/then/required")
+            .and_then(Value::as_array)
+            .is_some_and(|required| required.iter().any(|name| name.as_str() == Some(field)))
+    }
+
+    #[test]
+    fn every_precondition_is_published_and_documents_its_status() {
+        let spec = document();
+        let published = published_preconditions(&spec);
+        assert!(!published.is_empty(), "the table publishes preconditions");
+
+        let table: Vec<&str> = PRECONDITIONS
+            .iter()
+            .map(|precondition| precondition.operation)
+            .collect();
+        for (id, entries) in &published {
+            assert!(
+                table.contains(&id.as_str()),
+                "{id} carries an extension no table entry publishes"
+            );
+            let entries = entries.as_array().expect("the extension is an array");
+            assert!(!entries.is_empty(), "{id} has at least one precondition");
+            let responses = operation(&spec, id)["responses"]
+                .as_object()
+                .expect("the operation documents its responses")
+                .clone();
+            for entry in entries {
+                let kind = entry["kind"].as_str().expect("a precondition names a kind");
+                assert!(
+                    [
+                        "server_state",
+                        "cross_field",
+                        "closed_vocabulary",
+                        "remote_content",
+                        "byte_length"
+                    ]
+                    .contains(&kind),
+                    "{id} uses a known precondition kind, got {kind}"
+                );
+                let rule = entry["rule"]
+                    .as_str()
+                    .expect("a precondition states a rule");
+                assert!(!rule.trim().is_empty(), "{id} states a rule");
+                let status = entry["status"]
+                    .as_u64()
+                    .expect("a precondition names a status");
+                assert!(
+                    responses.contains_key(&status.to_string()),
+                    "{id} documents the {status} its precondition answers"
+                );
+            }
+        }
+
+        for precondition in PRECONDITIONS {
+            assert!(
+                published
+                    .iter()
+                    .any(|(id, _)| id.as_str() == precondition.operation),
+                "{} is in the table but not in the document",
+                precondition.operation
+            );
+        }
+    }
+
+    #[test]
+    fn the_widened_sweeps_operations_publish_a_precondition() {
+        let spec = document();
+        for id in [
+            // residuals #237 recorded
+            "api_keys_create",
+            "agent_proposals_create",
+            "fx_rates_record",
+            "imports_create_template",
+            "kb_resolve_embed",
+            "label_templates_create",
+            "label_templates_preview",
+            // tail from the wider budget
+            "handlers_register",
+            "connectors_test",
+            "sign_off_consents_create",
+            "plugin_distribution_stage_registry",
+            "plugin_distribution_stage_skill",
+            "report_definitions_create",
+            "report_schedules_create",
+            "report_run_spec",
+            "secrets_share_links_claim",
+            "sla_calendars_create",
+            "templates_create",
+        ] {
+            let published = operation(&spec, id);
+            assert!(
+                published.get("x-marula-preconditions").is_some(),
+                "{id} states the rule its schema cannot"
+            );
+        }
+    }
+
+    #[test]
+    fn the_flat_type_body_has_no_parent() {
+        let spec = document();
+        let flat = component("CreateTaxonomyTypeRequest");
+        assert!(
+            flat.pointer("/properties/parent_id").is_none(),
+            "a type body does not advertise a parent"
+        );
+        let type_operation = operation(&spec, "taxonomy_create_type");
+        let reference = type_operation
+            .pointer("/requestBody/content/application~1json/schema/$ref")
+            .and_then(Value::as_str);
+        assert_eq!(
+            reference,
+            Some("#/components/schemas/CreateTaxonomyTypeRequest"),
+            "the type operation points at its own body"
+        );
+        assert!(
+            component("CreateTaxonomyNodeRequest")
+                .pointer("/properties/parent_id")
+                .is_some(),
+            "the category body keeps the parent"
+        );
+    }
+
+    #[test]
+    fn sibling_rules_are_published_as_conditions() {
+        let key = component("CreateApiKeyRequest");
+        assert!(
+            key.pointer("/properties/scopes/items/enum")
+                .and_then(Value::as_array)
+                .is_some_and(|names| !names.is_empty()),
+            "the scope vocabulary is published on the items"
+        );
+        let clauses = key
+            .get("allOf")
+            .and_then(Value::as_array)
+            .expect("the api-key conditions are published");
+        assert!(
+            clauses.iter().any(|clause| clause
+                .pointer("/then/properties/scopes/minItems")
+                .and_then(Value::as_u64)
+                == Some(1)),
+            "a plain key needs a scope"
+        );
+        assert!(
+            clauses.iter().any(|clause| clause
+                .pointer("/then/properties/scopes/maxItems")
+                .and_then(Value::as_u64)
+                == Some(0)),
+            "a service-account key sends none"
+        );
+
+        let decision = component("BulkDecisionRequest");
+        assert_eq!(
+            decision
+                .pointer("/properties/decision/pattern")
+                .and_then(Value::as_str),
+            Some("^(approve|reject)$")
+        );
+        assert!(
+            string_branch(
+                decision
+                    .get("properties")
+                    .and_then(|p| p.get("reason_code"))
+                    .expect("reason_code"),
+                "reason_code"
+            )
+            .get("pattern")
+            .and_then(Value::as_str)
+            .is_some_and(|pattern| pattern.contains("missing_notes")),
+            "the reason vocabulary is published"
+        );
+        let reject = condition(&decision, "decision", "reject").expect("a rejection condition");
+        assert!(
+            requires(reject, "reason_code"),
+            "a rejection names its reason"
+        );
+        let approve = condition(&decision, "decision", "approve").expect("an approval condition");
+        assert_eq!(
+            approve
+                .pointer("/then/properties/reason_code/type")
+                .and_then(Value::as_str),
+            Some("null"),
+            "an approval carries no reason"
+        );
+
+        for schema in ["CreateReportScheduleRequest", "UpdateReportScheduleRequest"] {
+            let schedule = component(schema);
+            let weekly = condition(&schedule, "cadence", "weekly")
+                .unwrap_or_else(|| panic!("{schema} states the weekly shape"));
+            assert!(requires(weekly, "day_of_week"));
+            let monthly = condition(&schedule, "cadence", "monthly")
+                .unwrap_or_else(|| panic!("{schema} states the monthly shape"));
+            assert!(requires(monthly, "day_of_month"));
+        }
+
+        for schema in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
+            let label = component(schema);
+            assert_eq!(
+                label
+                    .pointer("/properties/fields/uniqueItems")
+                    .and_then(Value::as_bool),
+                Some(true),
+                "{schema} prints a field line once"
+            );
+            let custom = condition(&label, "size_preset", "custom")
+                .unwrap_or_else(|| panic!("{schema} states the custom size"));
+            assert!(requires(custom, "width_mm") && requires(custom, "height_mm"));
+            assert_eq!(
+                custom
+                    .pointer("/then/properties/width_mm/minimum")
+                    .and_then(Value::as_f64),
+                Some(10.0)
+            );
+            assert_eq!(
+                custom
+                    .pointer("/then/properties/height_mm/maximum")
+                    .and_then(Value::as_f64),
+                Some(300.0)
+            );
+        }
+
+        let skill = component("StageSkillRequest");
+        let manual =
+            condition(&skill, "source_kind", "manual_upload").expect("a manual upload condition");
+        assert!(
+            requires(manual, "manifest"),
+            "a manual upload carries its manifest"
+        );
+        let community = condition(&skill, "source_kind", "skill_community")
+            .expect("a community pull condition");
+        assert!(
+            community
+                .pointer("/then/properties/source_url/pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("https://")),
+            "a community pull is fetched over https"
+        );
+
+        let proposal = component("CreateProposalRequest");
+        let update = proposal
+            .get("allOf")
+            .and_then(Value::as_array)
+            .and_then(|clauses| {
+                clauses
+                    .iter()
+                    .find(|clause| clause.pointer("/if/properties/op/pattern").is_some())
+            })
+            .expect("an update-proposal condition");
+        assert!(
+            requires(update, "entity_id"),
+            "an update proposal names the row it changes"
+        );
+    }
+
+    #[test]
+    fn the_tail_request_bounds_are_published() {
+        let checkout = component("CreateCheckoutRequest");
+        assert_eq!(
+            checkout
+                .pointer("/properties/due_at/format")
+                .and_then(Value::as_str),
+            Some("date-time"),
+            "due_at is an RFC 3339 instant, not an unconstrained string"
+        );
+
+        let kit = component("CreateKitRequest");
+        assert!(
+            kit.pointer("/properties/name/pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("{0,198}")),
+            "the kit name is trimmed and bounded at 200 characters"
+        );
+        assert_eq!(
+            string_branch(
+                kit.get("properties")
+                    .and_then(|p| p.get("note"))
+                    .expect("note"),
+                "note"
+            )
+            .get("maxLength")
+            .and_then(Value::as_u64),
+            Some(500)
+        );
+
+        let token = component("ClaimShareLinkRequest");
+        let pattern = token
+            .pointer("/properties/token/pattern")
+            .and_then(Value::as_str);
+        assert!(
+            pattern.is_some_and(|pattern| pattern.contains("{0,126}")),
+            "the claim token is bounded at 128 trimmed characters: {pattern:?}"
+        );
+
+        for schema in [
+            "CreateReportDefinitionRequest",
+            "UpdateReportDefinitionRequest",
+        ] {
+            let field = component(schema);
+            let description = string_branch(
+                field
+                    .get("properties")
+                    .and_then(|p| p.get("description"))
+                    .expect("description"),
+                "description",
+            );
+            assert_eq!(
+                description.get("maxLength").and_then(Value::as_u64),
+                Some(2000),
+                "{schema} publishes the description bound"
+            );
+        }
+
+        let template = component("CreateTemplateRequest");
+        for (property, expected) in [
+            (
+                "kind",
+                "(ticket|note|email|kb|quote_invoice|project|workflow)",
+            ),
+            ("slug", "{0,63}"),
+            ("body", "{0,63998}"),
+        ] {
+            let pattern = template
+                .pointer(&format!("/properties/{property}/pattern"))
+                .and_then(Value::as_str);
+            assert!(
+                pattern.is_some_and(|pattern| pattern.contains(expected)),
+                "CreateTemplateRequest.{property} states its rule: {pattern:?}"
+            );
+        }
+        let html = string_branch(
+            template
+                .get("properties")
+                .and_then(|p| p.get("html"))
+                .expect("html"),
+            "html",
+        );
+        assert_eq!(html.get("maxLength").and_then(Value::as_u64), Some(64_000));
+        let variable = component("TemplateVariableView");
+        assert!(
+            variable
+                .pointer("/properties/label/pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("{0,126}")),
+            "a variable label is trimmed and bounded"
+        );
+    }
+
+    #[test]
+    fn the_reachable_statuses_are_documented() {
+        let spec = document();
+        for id in ["timers_pause", "timers_resume", "stock_transfer"] {
+            let published = operation(&spec, id);
+            assert!(
+                published.pointer("/responses/404").is_some(),
+                "{id} documents the 404 a missing row answers"
             );
         }
     }
