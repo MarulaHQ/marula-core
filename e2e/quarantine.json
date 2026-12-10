@@ -1,0 +1,12 @@
+{
+  "_note": "Tests the team knows are red, each with an owner, a reason and an expiry. The spec carries @quarantine:<id> in the test title; the hook in e2e/helpers/quarantine.ts turns a live entry into a visible skip and fails the run when the entry expires or has no owner. `node e2e/check-e2e-registry.mjs` is the gate.",
+  "entries": [
+    {
+      "id": "canary",
+      "spec": "e2e/flows/quarantine-canary.spec.ts",
+      "owner": "e2e-flows",
+      "reason": "Canary: this test fails on purpose, and a live entry is the only reason the suite stays green. If it runs, the registry, the tag or the hook regressed. Keep it while both mechanisms are in use.",
+      "expires": "2027-12-31"
+    }
+  ]
+}
