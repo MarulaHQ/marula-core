@@ -33,6 +33,12 @@
 # the diff selects, so passing `--shard` there is rejected rather than silently
 # dropping half the question.
 #
+# Every run also writes `packages.json` and one `packages-trend.tsv` row per
+# package, attributed through the path prefixes in `.cargo/mutants-floors.json`.
+# A shard is a contiguous slice of the sorted mutant list, not a sample of every
+# package, so those rows are inputs to the monthly floor check, which sums a
+# complete cycle; they are not a per-package verdict on their own.
+#
 # A run stopped by SIGINT/SIGTERM publishes the outcomes already written as a
 # trend row marked `partial`. cargo-mutants appends caught/missed/timeout/
 # unviable lists as each mutant finishes, so the counts survive a cancel even
@@ -272,6 +278,54 @@ outcomes=$((viable + unviable))
 pct="n/a"
 if [ "$viable" -gt 0 ]; then
   pct=$(awk -v c="$caught" -v v="$viable" 'BEGIN { printf "%.1f", 100 * c / v }')
+fi
+
+# A per-package row next to the aggregate trend. The monthly floor check reads
+# a complete cycle of these through the artifacts, so the attribution happens
+# here, where the outcome lists and the floors file are both local. A run that
+# produced no outcome writes no row: an empty package set would read as a
+# measured zero.
+FLOORS=${MARULA_MUTANTS_FLOORS:-$ROOT/.cargo/mutants-floors.json}
+PACKAGES=$OUT/packages.json
+if [ "$outcomes" -gt 0 ]; then
+  if python3 "$ROOT/scripts/mutants-packages.py" --out "$RESULTS" --floors "$FLOORS" \
+      >"$PACKAGES" 2>"$OUT/packages.err"; then
+    PTrend="$(dirname "$OUT")/packages-trend.tsv"
+    if [ ! -s "$PTrend" ]; then
+      printf 'date\tcommit\tshard\tpackage\tcaught\tmissed\ttimeout\tunviable\tviable\tmutants_pct\n' >>"$PTrend"
+    fi
+    python3 - "$PACKAGES" "$STAMP" "$(git rev-parse --short HEAD)" "$SHARD" >>"$PTrend" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    data = json.load(handle)
+for package, counts in sorted(data.get("packages", {}).items()):
+    print(
+        "\t".join(
+            str(value)
+            for value in (
+                sys.argv[2],
+                sys.argv[3],
+                sys.argv[4],
+                package,
+                counts["caught"],
+                counts["missed"],
+                counts["timeout"],
+                counts["unviable"],
+                counts["viable"],
+                "n/a" if counts["mutants_pct"] is None else counts["mutants_pct"],
+            )
+        )
+    )
+PY
+    unmapped=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("unmapped", [])))' "$PACKAGES")
+    if [ "$unmapped" != "0" ]; then
+      echo "[mutants] warning: $unmapped outcome(s) matched no package in $FLOORS; see $PACKAGES" >&2
+    fi
+  else
+    echo "[mutants] warning: could not attribute outcomes to packages (see $OUT/packages.err); the aggregate row is still recorded." >&2
+  fi
 fi
 
 TREND="$(dirname "$OUT")/trend.tsv"
