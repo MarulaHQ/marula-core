@@ -177,17 +177,23 @@ def check(artifacts: Path, floors_path: Path, report_dir: Path | None = None) ->
             + "): a shard that ran before a mutant was added or removed is not "
             "part of the same cycle."
         )
-    elif best and not inventories[0]:
+    elif best and inventories[0] in ("", "-"):
         reasons.append(
-            "The selected shards record no mutant inventory, so they cannot prove "
-            "they ran against the same source."
+            "The selected shards record no usable mutant inventory, so they cannot "
+            "prove they ran against the same source. `-` is what a run writes when "
+            "it could not list its mutants."
         )
     if reasons:
         details["status"] = "incomplete"
+        bullets = list(reasons)
+        if skipped:
+            # Named here too: when a shard index is missing, a baseline of
+            # another scope is often the run that was there instead of it.
+            bullets.append("Not counted (another package scope): " + "; ".join(skipped) + ".")
         markdown = (
             "# Mutation floor check\n\n"
             f"No complete {shards}-shard cycle over {'+'.join(scope)} yet.\n\n"
-            + "\n".join(f"- {reason}" for reason in reasons)
+            + "\n".join(f"- {bullet}" for bullet in bullets)
             + "\n\nNothing is compared until one complete cycle exists on one inventory.\n"
         )
         if report_dir is not None:
@@ -439,6 +445,16 @@ def self_test() -> None:
         assert details["inventories"] == ["inv-1", "inv-2"], details
         (artifacts / "20260104T000000Z").rename(root / "mixed")
 
+        # A run that could not list its mutants records `-`, and the workflow
+        # warning is easy to miss: `-` is a missing identity, not a shared one.
+        _write_run(artifacts, "20260109T000000Z", "0/2", counts_zero, inventory="-")
+        _write_run(artifacts, "20260110T000000Z", "1/2", counts_one, inventory="-")
+        rc, markdown, details = check(artifacts, floors)
+        assert rc == 3, (rc, markdown)
+        assert details["inventories"] == ["-"], details
+        (artifacts / "20260109T000000Z").rename(root / "no-inventory-0")
+        (artifacts / "20260110T000000Z").rename(root / "no-inventory-1")
+
         # A single-package dispatch is a baseline, never a cycle shard. A newer
         # one does not displace the scheduled shard for the same index...
         _write_run(artifacts, "20260105T000000Z", "1/2", counts_one, scope="beta")
@@ -452,6 +468,9 @@ def self_test() -> None:
         assert rc == 3, (rc, markdown)
         assert details["missing"] == [1], details
         assert details["skipped"] == ["1/2 20260105T000000Z scope beta"], details
+        # The workflow summary is the Markdown, so an incomplete cycle says it
+        # there, not only in the JSON report.
+        assert "Not counted (another package scope)" in markdown, markdown
         (root / "scheduled").rename(artifacts / "20260102T000000Z")
         (artifacts / "20260105T000000Z").rename(root / "baseline")
 
