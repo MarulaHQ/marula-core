@@ -3332,18 +3332,28 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
     /// it: on the component, beside a flattened sibling (`allOf`), or inside a
     /// nullable branch (`oneOf`).
     fn property_schema_mut<'a>(value: &'a mut Value, name: &str) -> Option<&'a mut Value> {
-        let map = value.as_object_mut()?;
-        if let Some(properties) = map.get_mut("properties").and_then(Value::as_object_mut) {
-            if let Some(property) = properties.get_mut(name) {
-                return Some(property);
-            }
+        if !value.is_object() {
+            return None;
+        }
+        let direct = value
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| properties.contains_key(name));
+        if direct {
+            return value.get_mut("properties")?.as_object_mut()?.get_mut(name);
         }
         for key in ["allOf", "oneOf", "anyOf"] {
-            if let Some(branches) = map.get_mut(key).and_then(Value::as_array_mut) {
-                for branch in branches {
-                    if let Some(found) = property_schema_mut(branch, name) {
-                        return Some(found);
-                    }
+            let present = value
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|branches| !branches.is_empty());
+            if !present {
+                continue;
+            }
+            let branches = value.get_mut(key)?.as_array_mut()?;
+            for branch in branches {
+                if let Some(found) = property_schema_mut(branch, name) {
+                    return Some(found);
                 }
             }
         }
