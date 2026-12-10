@@ -107,7 +107,7 @@ spec:
               command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
             initialDelaySeconds: 5
             periodSeconds: 5
-          resources: {{- toYaml .Values.resources | nindent 12 }}
+          resources: {{- toYaml (default .Values.resources .Values.postgresql.resources) | nindent 12 }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

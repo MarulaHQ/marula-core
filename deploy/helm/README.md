@@ -33,6 +33,12 @@ self-host install also sets:
 - `nodeSelector`, `tolerations` and `affinity` are the same placement, expressed
   for the scheduler. All four application workloads read them.
 
+It also carries the tenant's size, because a hosted tenant has a class quota and
+the chart's evaluation defaults do not fit inside one: `resources` on coreApi,
+worker, web, postgresql and redis, `postgresql.storage.size`, and
+`objectStore.localSize`. Every one of them is optional and falls back to the
+self-host value above, so a plain `helm install` renders what it always did.
+
 `values.schema.json` closes the root and every block whose keys this chart
 reads: the workload and database settings, `secrets`, `email`, `objectStore`,
 `garage`, `mailpit`, `otel`, `migrations`, `service`, `pooler`, the disruption

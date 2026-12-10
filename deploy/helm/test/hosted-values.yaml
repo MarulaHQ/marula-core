@@ -7,6 +7,7 @@
 # repository at `services/reconciler/test/fixtures/hosted-values.yaml`. Host
 # names and digests are placeholders; the point is the document, not the values.
 existingSecret: "tenant-acme-secrets"
+existingSecret: "tenant-acme-secrets"
 images:
   registry: "ghcr.io/marulahq"
   pullPolicy: "IfNotPresent"
@@ -28,10 +29,31 @@ images:
     digest: "sha256:4444444444444444444444444444444444444444444444444444444444444444"
 coreApi:
   replicaCount: 1
+  resources:
+    requests:
+      cpu: "150m"
+      memory: "307Mi"
+    limits:
+      cpu: "300m"
+      memory: "614Mi"
 worker:
   replicaCount: 1
+  resources:
+    requests:
+      cpu: "90m"
+      memory: "184Mi"
+    limits:
+      cpu: "180m"
+      memory: "368Mi"
 web:
   replicaCount: 1
+  resources:
+    requests:
+      cpu: "85m"
+      memory: "143Mi"
+    limits:
+      cpu: "170m"
+      memory: "286Mi"
   nextPublicApiUrl: "https://acme.marula.example"
 ingress:
   enabled: true
@@ -43,7 +65,26 @@ postgresql:
   database: "tenant_acme"
   ownerUser: "tenant_acme"
   appUser: "marula_app"
+  resources:
+    requests:
+      cpu: "110m"
+      memory: "307Mi"
+    limits:
+      cpu: "220m"
+      memory: "614Mi"
+  storage:
+    size: "6Gi"
 redis:
   deploy: true
+  resources:
+    requests:
+      cpu: "25m"
+      memory: "81Mi"
+    limits:
+      cpu: "50m"
+      memory: "162Mi"
+objectStore:
+  mode: "local"
+  localSize: "4Gi"
 nodeSelector:
   "marula.io/tenancy": "shared"

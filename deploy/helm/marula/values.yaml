@@ -92,6 +92,10 @@ postgresql:
   ownerPassword: ""
   appUser: marula_app
   appPassword: ""
+  # Same per-service envelope as coreApi above. Unset, the chart-wide
+  # `resources` applies; a hosted tenant sets it so the database's request fits
+  # inside the tenant's class quota rather than the evaluation default.
+  resources: {}
   storage:
     className: ""
     size: 20Gi
@@ -124,6 +128,9 @@ redis:
   deploy: true
   image: dhi.io/valkey:8.1.10
   imageDigest: "sha256:3caa5e36670b3eb234fd3d958452431c802c6a8de22a8abf747ec72b532582f2"
+  # Same per-service envelope as coreApi. Unset, the chart-wide `resources`
+  # applies.
+  resources: {}
   # When deploy: false, set externalUrl (redis://host:6379/0).
   externalUrl: ""
 
@@ -314,6 +321,11 @@ mailpit:
 objectStore:
   mode: local
   localDir: /data/objects
+  # The claim behind local mode. Hosted tenants carry a storage envelope of
+  # their own (a pooled tenant gets the class quota and nothing more), so the
+  # size has to be set by the caller rather than baked in here; the default is
+  # the self-host evaluation size.
+  localSize: 10Gi
   s3:
     endpoint: ""
     bucket: marula
