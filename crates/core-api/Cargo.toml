@@ -67,6 +67,7 @@ core-routing = { path = "../core-routing" }
 mapbox-routing = { path = "../../plugins/connectors/mapbox" }
 core-otel = { path = "../core-otel" }
 core-store = { path = "../core-store" }
+core-tls = { path = "../core-tls" }
 # Wave 49 lane R4 (all-in-one mode): one core-api process can host the
 # worker loops for a demo/tiny install. The edge is acyclic — the worker
 # crate does not depend on core-api (it reaches the API's internal surface

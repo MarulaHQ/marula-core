@@ -13,6 +13,7 @@ core-mail = { path = "../core-mail" }
 core-otel = { path = "../core-otel" }
 core-reports = { path = "../core-reports" }
 core-store = { path = "../core-store" }
+core-tls = { path = "../core-tls" }
 anyhow = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true }

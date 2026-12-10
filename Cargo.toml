@@ -24,6 +24,7 @@ members = [
     "crates/core-projects",
     "crates/core-reports",
     "crates/core-store",
+    "crates/core-tls",
     "crates/mcp-server",
     "crates/worker",
     "crates/plugin-host",
@@ -178,7 +179,7 @@ repository = "https://github.com/MarulaHQ/marula-core"
 tokio = { version = "1", features = ["full"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 axum = { version = "0.8" }
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "chrono", "json", "migrate"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 utoipa = { version = "6", features = ["axum_extras", "uuid", "chrono"] }
@@ -223,6 +224,11 @@ totp-rs = { version = "6", default-features = false, features = ["otpauth"] }
 webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
 webauthn-rs-core = "0.5"
 aes-gcm = "0.11"
+# Hybrid post-quantum key exchange for every rustls client in the process.
+# `prefer-post-quantum` puts X25519MLKEM768 first in the aws-lc-rs provider;
+# the ring provider has no ML-KEM, which is why core-tls installs aws-lc-rs
+# before any client is built.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # `stream` is declared here because we stream response bodies ourselves
 # (`core-api` reads chunks to enforce size caps and to relay SSE). It used to
 # arrive transitively: object_store 0.12 depended on reqwest 0.12 and its
