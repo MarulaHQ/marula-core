@@ -2140,6 +2140,7 @@ pub async fn adjust(
     request_body = TransferRequest,
     responses(
         (status = 200, body = MovementMutationResponse),
+        (status = 404, description = "item or location not visible in scope (rls_sparse)"),
         (status = 409, description = "insufficient stock or invalid movement"),
         (status = 422, description = "validation failure")
     )

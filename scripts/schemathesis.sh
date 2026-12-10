@@ -19,8 +19,8 @@
 #
 # Stages, in order:
 #   1. read-only, tenant A — GET/HEAD, examples + coverage + fuzzing.
-#   2. gaps, tenant A — the operations whose acceptance rule a schema cannot
-#      state, run with every check except `positive_data_acceptance`.
+#   2. gaps, tenant A — the read operations whose acceptance rule a schema
+#      cannot state, run with every check except `positive_data_acceptance`.
 #   3. read-only, tenant B — the same operations under a second organization.
 #      A seeded row from tenant A leaking through a collection endpoint shows up
 #      as a 200 here. ID-specific IDORs are the authorization matrix's job:
@@ -28,15 +28,24 @@
 #   4. gaps, tenant B.
 #   5. (only with --widen) full contract, tenant A — every method and phase,
 #      stateful included, minus the gap operations. This one writes.
-#   6. gaps widened, tenant A — the gap operations with every phase, skipping
-#      only `positive_data_acceptance`.
-#   7. (only with --widen) full contract, tenant B.
-#   8. gaps widened, tenant B.
+#   6. gaps widened, tenant A — the read gap operations with every phase,
+#      skipping only `positive_data_acceptance`.
+#   7. (only with --widen) write preconditions, tenant A — every operation that
+#      publishes `x-marula-preconditions` in the served document, every phase,
+#      skipping only `positive_data_acceptance`. The rule reads state, a second
+#      member or fetched bytes, so no generated body can satisfy it; the
+#      extension is the document's statement of what the operation requires.
+#      The operation still runs every other check.
+#   8. (only with --widen) full contract, tenant B.
+#   9. gaps widened, tenant B.
+#  10. write preconditions, tenant B.
 #
 # Every stage writes a JUnit + JSON report under
 # design/qa-q4-contract/schemathesis/<utc-stamp>/ and one line in summary.tsv.
-# A failing stage does not stop the later stages: the point of a sweep is the
-# whole list, and the script exits non-zero at the end if any stage failed.
+# The write-precondition rules are recorded in preconditions.tsv beside it, so a
+# skipped check is named rather than silent. A failing stage does not stop the
+# later stages: the point of a sweep is the whole list, and the script exits
+# non-zero at the end if any stage failed.
 #
 # Usage:
 #   scripts/schemathesis.sh                 # read-only, both tenants
@@ -44,6 +53,7 @@
 #   scripts/schemathesis.sh --read-only     # explicit default
 #   MARULA_SCHEMATHESIS_MAX_TIME=300 scripts/schemathesis.sh
 #   MARULA_SCHEMATHESIS_GAP_TIME=60  scripts/schemathesis.sh
+#   MARULA_SCHEMATHESIS_WRITE_GAP_TIME=600 scripts/schemathesis.sh --widen
 #
 # Replaying a finding: pass `--seed <n>` to this script (it forwards the seed
 # to every stage) and re-run with the same stack; Schemathesis is deterministic
@@ -58,6 +68,10 @@ MAX_TIME=${MARULA_SCHEMATHESIS_MAX_TIME:-600}
 # them only delays the run. Kept as its own knob so a deep local pass can raise
 # it without changing every stage.
 GAP_TIME=${MARULA_SCHEMATHESIS_GAP_TIME:-120}
+# A write gap reads and writes real rows, and there are more of them than the
+# read gaps, so they get their own, larger floor. Each stage mints a fresh
+# token first; the budget stays under the 15-minute access-token life.
+WRITE_GAP_TIME=${MARULA_SCHEMATHESIS_WRITE_GAP_TIME:-300}
 MAX_EXAMPLES=${MARULA_SCHEMATHESIS_MAX_EXAMPLES:-20}
 MAX_FAILURES=${MARULA_SCHEMATHESIS_MAX_FAILURES:-25}
 SEED=${MARULA_SCHEMATHESIS_SEED:-20261205}
@@ -66,7 +80,7 @@ OWNER_PASSWORD=${MARULA_SCHEMATHESIS_OWNER_PASSWORD:-demo-password-123}
 WRITES=0
 
 usage() {
-  sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,60p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -340,6 +354,86 @@ for id in "${ACCEPTED_INPUT_GAPS[@]}"; do
   fi
 done
 
+# Write operations whose acceptance rule the document states as a precondition.
+#
+# The rule reads server state, a sibling member, fetched bytes or a byte
+# length, so no generated body can satisfy it and `positive_data_acceptance`
+# will keep reporting a correct refusal. The document is the source of truth:
+# `x-marula-preconditions` on the operation carries a machine-readable `kind`,
+# the `rule`, and the `status` the handler answers. The extension is validated
+# here (shape, kind vocabulary, and a documented status) and the named
+# operations run in their own widened stage. They keep every other check.
+precondition_tsv=$(curl -sS -m 10 "$API_URL/openapi.json" | python3 -c '
+import json, sys
+
+doc = json.load(sys.stdin)
+methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+kinds = {"server_state", "cross_field", "closed_vocabulary", "remote_content", "byte_length"}
+failed = False
+
+for item in doc.get("paths", {}).values():
+    for method, op in item.items():
+        if method not in methods or not isinstance(op, dict):
+            continue
+        if op.get("operationId") is None and "x-marula-preconditions" not in op:
+            continue
+        preconditions = op.get("x-marula-preconditions")
+        if preconditions is None:
+            continue
+        op_id = op.get("operationId") or ""
+        if not op_id:
+            print("x-marula-preconditions on an operation without an id", file=sys.stderr)
+            failed = True
+            continue
+        if not isinstance(preconditions, list) or not preconditions:
+            print(f"{op_id}: x-marula-preconditions must be a non-empty array", file=sys.stderr)
+            failed = True
+            continue
+        responses = op.get("responses") or {}
+        for entry in preconditions:
+            if not isinstance(entry, dict):
+                print(f"{op_id}: a precondition must be an object", file=sys.stderr)
+                failed = True
+                continue
+            kind = entry.get("kind")
+            rule = entry.get("rule")
+            status = entry.get("status")
+            if kind not in kinds:
+                print(f"{op_id}: precondition kind {kind!r} is not one of {sorted(kinds)}", file=sys.stderr)
+                failed = True
+                continue
+            if not isinstance(rule, str) or not rule.strip() or "\t" in rule or "\n" in rule:
+                print(f"{op_id}: a precondition needs a one-line rule", file=sys.stderr)
+                failed = True
+                continue
+            if not isinstance(status, int) or isinstance(status, bool):
+                print(f"{op_id}: precondition status {status!r} is not an integer", file=sys.stderr)
+                failed = True
+                continue
+            if str(status) not in responses:
+                print(f"{op_id}: precondition status {status} is not a documented response", file=sys.stderr)
+                failed = True
+                continue
+            print(f"{op_id}\t{kind}\t{status}\t{rule}")
+
+if failed:
+    sys.exit(1)
+')
+write_gap_ids=()
+write_gap_excludes=()
+write_gap_includes=()
+if [ -n "$precondition_tsv" ]; then
+  printf 'operation\tkind\tstatus\trule\n' >"$OUT/preconditions.tsv"
+  while IFS=$'\t' read -r id kind status rule; do
+    [ -n "$id" ] || continue
+    write_gap_ids+=("$id")
+    write_gap_excludes+=(--exclude-operation-id "$id")
+    write_gap_includes+=(--include-operation-id "$id")
+    printf '%s\t%s\t%s\t%s\n' "$id" "$kind" "$status" "$rule" >>"$OUT/preconditions.tsv"
+    echo "[schemathesis] documented precondition ($kind, $status): $id — $rule"
+  done <<<"$precondition_tsv"
+fi
+
 run_stage read-only a "$token_a" "$MAX_TIME" "${read_only[@]}" "${gap_excludes[@]}"
 # The access token lives 15 minutes and read-only can spend ten of them. Mint a
 # fresh one for the gaps stage rather than let its last minutes test an expired
@@ -382,7 +476,8 @@ if [ "$WRITES" = "1" ]; then
     echo "[schemathesis] error: owner re-login failed before the widened stage" >&2
     exit 1
   fi
-  run_stage widen a "$token_a" "$MAX_TIME" "${full[@]}" "${gap_excludes[@]}"
+  run_stage widen a "$token_a" "$MAX_TIME" "${full[@]}" "${gap_excludes[@]}" \
+    "${write_gap_excludes[@]+"${write_gap_excludes[@]}"}"
   # The gap operations were excluded above, so without this stage they would
   # never see the stateful phase the widened run promises. Run them with every
   # phase; the one check they cannot satisfy is the only one skipped.
@@ -393,13 +488,26 @@ if [ "$WRITES" = "1" ]; then
   fi
   run_stage gaps-widen a "$token_a" "$GAP_TIME" "${full[@]}" "${gap_includes[@]}" \
     --exclude-checks positive_data_acceptance
+  if [ "${#write_gap_ids[@]}" -gt 0 ]; then
+    # A published precondition is not an exclusion: the operation runs here
+    # with every check but the one whose expectation is wrong, so a server
+    # error, an undocumented status or a schema-violating body still reports.
+    token_a=$(login "$OWNER_EMAIL" "$OWNER_PASSWORD")
+    if [ -z "$token_a" ]; then
+      echo "[schemathesis] error: owner re-login failed before the write-gap stage" >&2
+      exit 1
+    fi
+    run_stage write-gaps a "$token_a" "$WRITE_GAP_TIME" "${full[@]}" "${write_gap_includes[@]}" \
+      --exclude-checks positive_data_acceptance
+  fi
   if [ -n "$token_b" ]; then
     token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
     if [ -z "$token_b" ]; then
       echo "[schemathesis] error: tenant B re-login failed before the widened stage" >&2
       exit 1
     fi
-    run_stage widen b "$token_b" "$MAX_TIME" "${full[@]}" "${gap_excludes[@]}"
+    run_stage widen b "$token_b" "$MAX_TIME" "${full[@]}" "${gap_excludes[@]}" \
+      "${write_gap_excludes[@]+"${write_gap_excludes[@]}"}"
     token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
     if [ -z "$token_b" ]; then
       echo "[schemathesis] error: tenant B re-login failed before the widened gaps stage" >&2
@@ -407,6 +515,15 @@ if [ "$WRITES" = "1" ]; then
     fi
     run_stage gaps-widen b "$token_b" "$GAP_TIME" "${full[@]}" "${gap_includes[@]}" \
       --exclude-checks positive_data_acceptance
+    if [ "${#write_gap_ids[@]}" -gt 0 ]; then
+      token_b=$(login "$TENANT_B_EMAIL" "$TENANT_B_PASSWORD")
+      if [ -z "$token_b" ]; then
+        echo "[schemathesis] error: tenant B re-login failed before the write-gap stage" >&2
+        exit 1
+      fi
+      run_stage write-gaps b "$token_b" "$WRITE_GAP_TIME" "${full[@]}" "${write_gap_includes[@]}" \
+        --exclude-checks positive_data_acceptance
+    fi
   fi
 fi
 

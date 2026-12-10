@@ -280,7 +280,8 @@ pub async fn start(
 /// the reason on the segment.
 #[utoipa::path(operation_id = "timers_pause", post, path = "/api/timers/pause", tag = "timers", security(("bearer" = [])),
     request_body = PauseTimerRequest,
-    responses((status = 200, body = core_domain::entities::TimerSession)))]
+    responses((status = 200, body = core_domain::entities::TimerSession),
+              (status = 404, description = "session not visible in scope (rls_sparse)")))]
 pub async fn pause(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -332,7 +333,8 @@ pub async fn pause(
 /// POST /api/timers/resume — resumes a paused session with a new segment.
 #[utoipa::path(operation_id = "timers_resume", post, path = "/api/timers/resume", tag = "timers", security(("bearer" = [])),
     request_body = PauseTimerRequest,
-    responses((status = 200, body = core_domain::entities::TimerSession)))]
+    responses((status = 200, body = core_domain::entities::TimerSession),
+              (status = 404, description = "session not visible in scope (rls_sparse)")))]
 pub async fn resume(
     State(state): State<AppState>,
     extensions: Extensions,

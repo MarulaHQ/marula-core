@@ -62,7 +62,14 @@ fn require_reader(principal: &core_domain::entities::Principal) -> ApiResult<()>
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct TemplateVariableView {
+    /// A key from the kind's closed vocabulary.
     pub key: String,
+    /// Trimmed and required, 1..=128 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 128,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,126}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub label: String,
 }
 
@@ -160,20 +167,44 @@ pub struct TemplateKindVocabulary {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+// The project-template create body already owns `CreateTemplateRequest`.
+#[schema(as = RosterTemplateCreateRequest)]
 pub struct CreateTemplateRequest {
+    /// One of `ticket`, `note`, `email`, `kb`, `quote_invoice`, `project`,
+    /// `workflow`; it selects the closed variable vocabulary.
+    #[schema(pattern = "^(ticket|note|email|kb|quote_invoice|project|workflow)$")]
     pub kind: String,
     /// URL-safe unique slug within org + kind (typed 409
-    /// `template_slug_taken` otherwise).
+    /// `template_slug_taken` otherwise): 1..=64 lowercase alphanumerics,
+    /// dashes or underscores, starting alphanumeric.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[a-z0-9][a-z0-9_-]{0,63}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub slug: String,
+    /// Trimmed and required, 1..=128 characters.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,126}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// `null` or a non-empty subject; never the empty string.
     #[serde(default)]
+    #[schema(min_length = 1)]
     pub subject: Option<String>,
+    /// Trimmed and required, 1..=64000 characters.
+    #[schema(
+        min_length = 1,
+        max_length = 64000,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,63998}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub body: String,
-    /// The optional branded HTML part (email kind). Placeholders must be
-    /// inside the kind's closed vocabulary, like the text body.
+    /// The optional branded HTML part (email kind), at most 64000
+    /// characters. Placeholders must be inside the kind's closed vocabulary,
+    /// like the text body.
     #[serde(default)]
+    #[schema(max_length = 64000)]
     pub html: Option<String>,
     /// Declared variables; every key must be inside the kind's closed
     /// vocabulary (typed 400 `template_unknown_variable` otherwise).
@@ -186,8 +217,19 @@ pub struct CreateTemplateRequest {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+// The project-template fork body already owns `ForkTemplateRequest`.
+#[schema(as = RosterTemplateForkRequest)]
 pub struct ForkTemplateRequest {
+    /// Same grammar and bound as `POST /api/templates`'s slug.
+    #[schema(
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[a-z0-9][a-z0-9_-]{0,63}[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub slug: String,
+    /// Trimmed and required, 1..=128 characters.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,126}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     /// Instant-first autosave parameters (IF1): idempotency key.
     #[serde(flatten, default)]
@@ -196,16 +238,32 @@ pub struct ForkTemplateRequest {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateTemplateRequest {
+    /// Trimmed and required when present, 1..=128 characters.
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        max_length = 128,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,126}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// A non-empty subject when present.
     #[serde(default)]
+    #[schema(min_length = 1)]
     pub subject: Option<String>,
+    /// Trimmed and required when present, 1..=64000 characters.
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        max_length = 64000,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,63998}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub body: Option<String>,
-    /// Same PATCH semantics as `subject`: absent keeps the stored value.
+    /// Same PATCH semantics as `subject`: absent keeps the stored value; at
+    /// most 64000 characters.
     #[serde(default)]
+    #[schema(max_length = 64000)]
     pub html: Option<String>,
     #[serde(default)]
     pub variables: Option<Vec<TemplateVariableView>>,
@@ -282,7 +340,7 @@ fn validate_slug(slug: &str) -> ApiResult<()> {
 }
 
 fn validate_name(name: &str) -> ApiResult<()> {
-    if name.trim().is_empty() || name.len() > 128 {
+    if name.trim().is_empty() || name.chars().count() > 128 {
         return Err(ApiError::Validation(
             "template name is required (1..=128 characters)".into(),
         ));
@@ -295,7 +353,7 @@ fn validate_name(name: &str) -> ApiResult<()> {
 fn validate_variables(kind: TemplateKind, vars: &[TemplateVariableView]) -> ApiResult<()> {
     let keys: Vec<String> = vars.iter().map(|v| v.key.clone()).collect();
     for v in vars {
-        if v.label.trim().is_empty() || v.label.len() > 128 {
+        if v.label.trim().is_empty() || v.label.chars().count() > 128 {
             return Err(ApiError::Validation(
                 "each template variable needs a label (1..=128 characters)".into(),
             ));
@@ -416,7 +474,7 @@ pub async fn create(
     let name = req.name.trim().to_string();
     validate_slug(&slug)?;
     validate_name(&name)?;
-    if req.body.trim().is_empty() || req.body.len() > 64_000 {
+    if req.body.trim().is_empty() || req.body.chars().count() > 64_000 {
         return Err(ApiError::Validation(
             "template body is required (1..=64000 characters)".into(),
         ));
@@ -433,7 +491,7 @@ pub async fn create(
         // text like any other: its placeholders must live in the same
         // closed vocabulary, so the enqueue renderer can never meet an
         // unknown key in stored markup.
-        if html.len() > 64_000 {
+        if html.chars().count() > 64_000 {
             return Err(ApiError::Validation(
                 "template html must be null or at most 64000 characters".into(),
             ));
@@ -725,7 +783,7 @@ pub async fn update(
         let body = req.body.clone().unwrap_or_else(|| before.body.clone());
         // PATCH semantics match `subject`: absent keeps the stored part.
         let html = req.html.clone().or_else(|| before.html.clone());
-        if body.trim().is_empty() || body.len() > 64_000 {
+        if body.trim().is_empty() || body.chars().count() > 64_000 {
             return Err(ApiError::Validation(
                 "template body is required (1..=64000 characters)".into(),
             ));
@@ -735,7 +793,7 @@ pub async fn update(
                 "subject must be null or non-empty".into(),
             ));
         }
-        if html.as_deref().is_some_and(|h| h.len() > 64_000) {
+        if html.as_deref().is_some_and(|h| h.chars().count() > 64_000) {
             return Err(ApiError::Validation(
                 "template html must be null or at most 64000 characters".into(),
             ));
