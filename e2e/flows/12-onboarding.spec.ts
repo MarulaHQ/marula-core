@@ -81,7 +81,7 @@ function userRailStep(step: (typeof USER_STEP_ORDER)[number]): number {
   return USER_STEP_ORDER.indexOf(step) + 1;
 }
 
-test("org wizard skip path: 'skip for now' records nothing and stays resumable", async ({
+test("org wizard skip path: 'skip for now' records nothing and stays resumable @surface:onboarding", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -130,7 +130,7 @@ test("org wizard skip path: 'skip for now' records nothing and stays resumable",
   expect(skipped?.dismissed).toBe(false);
 });
 
-test("'never show this again' is a recorded choice that survives reload", async ({
+test("'never show this again' is a recorded choice that survives reload @surface:onboarding", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -183,7 +183,7 @@ test("'never show this again' is a recorded choice that survives reload", async 
   }
 });
 
-test("resume banner: visible while unresolved, quiet after 'Later', never silent on reload", async ({
+test("resume banner: visible while unresolved, quiet after 'Later', never silent on reload @surface:onboarding", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -209,7 +209,7 @@ test("resume banner: visible while unresolved, quiet after 'Later', never silent
   }
 });
 
-test("per-user first-run: orientation completes, defaults persist, skips stick", async ({
+test("per-user first-run: orientation completes, defaults persist, skips stick @surface:onboarding", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -305,7 +305,7 @@ async function openAiStep(page: import("@playwright/test").Page): Promise<void> 
   await expect(page.getByTestId("wizard-step-6")).toBeVisible({ timeout: 30_000 });
 }
 
-test("AI setup: renders for the owner with the honest gaps, gates the technician out", async ({
+test("AI setup: renders for the owner with the honest gaps, gates the technician out @surface:onboarding", async ({
   browser,
   authedPage,
   ownerTokens,
@@ -347,7 +347,7 @@ test("AI setup: renders for the owner with the honest gaps, gates the technician
   await ctx.close();
 });
 
-test("AI setup: a key saves with test-connection feedback and leaves nothing behind", async ({
+test("AI setup: a key saves with test-connection feedback and leaves nothing behind @surface:onboarding", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -391,7 +391,7 @@ test("AI setup: a key saves with test-connection feedback and leaves nothing beh
   expect(after.configured_providers).not.toContain(provider);
 });
 
-test("AI setup: the chat default persists through the org pick", async ({
+test("AI setup: the chat default persists through the org pick @surface:onboarding", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -467,7 +467,7 @@ test("AI setup: the chat default persists through the org pick", async ({
   }
 });
 
-test("AI setup: 'Not now' skips without saving anything", async ({ authedPage, ownerTokens }) => {
+test("AI setup: 'Not now' skips without saving anything @surface:onboarding", async ({ authedPage, ownerTokens }) => {
   const post = authedFetch(ownerTokens.access_token);
   const get = authedFetch(ownerTokens.access_token);
   await post("/onboarding/reset/org", { method: "POST", body: {} });

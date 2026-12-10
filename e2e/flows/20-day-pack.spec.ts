@@ -88,7 +88,7 @@ interface CheckoutDetail {
   lines: { stock_item_id: string }[];
 }
 
-test("the day pack groups trips, ticks plan notes, and checks out from /today", async ({
+test("the day pack groups trips, ticks plan notes, and checks out from /today @surface:scheduling @surface:stock", async ({
   authedPage,
   ownerTokens,
 }, testInfo) => {

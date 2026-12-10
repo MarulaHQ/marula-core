@@ -9,7 +9,7 @@
 import { expect, test } from "../helpers/harness";
 import { API_URL } from "../helpers/api";
 
-test.describe("tickets list x-total-count", () => {
+test.describe("tickets list x-total-count", { tag: "@surface:tickets" }, () => {
   test("the header answers the filter's denominator and CORS exposes it", async ({ request, ownerTokens }) => {
     const response = await request.get(`${API_URL}/api/v1/tickets?limit=1&offset=0`, {
       headers: { authorization: `Bearer ${ownerTokens.access_token}` },

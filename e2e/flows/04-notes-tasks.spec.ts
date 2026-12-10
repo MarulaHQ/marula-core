@@ -15,7 +15,7 @@ async function openTicket(authedPage: any, ownerTokens: any) {
   return ticket;
 }
 
-test("post a client-visible note and see it on the timeline", async ({ authedPage, ownerTokens }) => {
+test("post a client-visible note and see it on the timeline @surface:tickets", async ({ authedPage, ownerTokens }) => {
   const ticket = await openTicket(authedPage, ownerTokens);
   await authedPage.getByTestId("detail-tab-notes").click();
   await expect(authedPage.getByTestId("notes-composer")).toBeVisible({ timeout: 15_000 });
@@ -30,7 +30,7 @@ test("post a client-visible note and see it on the timeline", async ({ authedPag
   await expect(authedPage.getByText(body).first()).toBeVisible({ timeout: 20_000 });
 });
 
-test("add a task and check it off (tri-state)", async ({ authedPage, ownerTokens }) => {
+test("add a task and check it off (tri-state) @surface:tickets", async ({ authedPage, ownerTokens }) => {
   const ticket = await openTicket(authedPage, ownerTokens);
   // Wave 15 lane 7: the task panel lives under the Details tab on the
   // workbench-v2 surface (same TasksPanel testids, prefix "tab-").

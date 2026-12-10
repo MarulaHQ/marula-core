@@ -6,7 +6,7 @@
 // regress into a free-text-only registry.
 import { expect, test } from "../helpers/harness";
 
-test("the catalog renders families and the sensitive reads start disabled", async ({
+test("the catalog renders families and the sensitive reads start disabled @surface:settings", async ({
   authedPage,
 }) => {
   await authedPage.goto("/settings/agent-platform");
@@ -28,7 +28,7 @@ test("the catalog renders families and the sensitive reads start disabled", asyn
   ).not.toBeChecked();
 });
 
-test("granting a family from the catalog writes the grant and revoking removes it", async ({
+test("granting a family from the catalog writes the grant and revoking removes it @surface:settings", async ({
   authedPage,
 }) => {
   await authedPage.goto("/settings/agent-platform");

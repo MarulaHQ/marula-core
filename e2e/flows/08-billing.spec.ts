@@ -2,7 +2,7 @@
 import { expect, test } from "../helpers/harness";
 import { authedFetch } from "../helpers/api";
 
-test("billing page renders unbilled candidates + invoices", async ({ authedPage }) => {
+test("billing page renders unbilled candidates + invoices @surface:billing", async ({ authedPage }) => {
   await authedPage.goto("/billing");
   // The heading and the empty-state copy share a stem, so name the role.
   await expect(
@@ -10,7 +10,7 @@ test("billing page renders unbilled candidates + invoices", async ({ authedPage 
   ).toBeVisible({ timeout: 30_000 });
 });
 
-test("credit notes page renders and issues a credit note against demo data", async ({
+test("credit notes page renders and issues a credit note against demo data @surface:billing", async ({
   authedPage,
   ownerTokens,
 }) => {

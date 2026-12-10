@@ -1,0 +1,267 @@
+{
+  "_note": "Changed-path map for the Playwright suite. A changed path matches a surface's globs; the specs that run are the ones carrying @surface:<id>. A path under watch.roots that matches no surface is reported by e2e/select-specs.mjs, never dropped. Surfaces may overlap; the selector unions their specs, and over-selecting is safe while under-selecting is not.",
+  "watch": {
+    "roots": ["apps/web/app/**", "apps/web/components/**", "e2e/flows/**"],
+    "note": "Only product-facing trees need a surface. A Rust crate or a docs page is outside the browser suite; e2e/helpers and the Playwright config are in shared.paths because they reach every spec."
+  },
+  "shared": {
+    "paths": [
+      "packages/**",
+      "apps/web/lib/**",
+      "apps/web/app/layout.tsx",
+      "apps/web/app/*.css",
+      "apps/web/next.config.mjs",
+      "apps/web/postcss.config.mjs",
+      "apps/web/vitest.config.ts",
+      "apps/web/package.json",
+      "apps/web/tsconfig.json",
+      "e2e/helpers/**",
+      "e2e/playwright.config.ts",
+      "e2e/global-setup.ts",
+      "package.json",
+      "pnpm-lock.yaml"
+    ],
+    "reason": "A change here reaches every surface, so the selector returns the whole suite instead of a plausible-looking subset that measures the wrong tree."
+  },
+  "surfaces": [
+    {
+      "id": "auth",
+      "description": "Sign-in, session entry, password and link flows.",
+      "paths": [
+        "apps/web/app/accept-invite/**",
+        "apps/web/app/login/**",
+        "apps/web/app/magic-link/**",
+        "apps/web/app/mfa/**",
+        "apps/web/app/password-reset/**",
+        "apps/web/app/passwords/**",
+        "apps/web/app/sso/**",
+        "apps/web/app/verify-email/**",
+        "apps/web/app/s/**",
+        "apps/web/app/portal/login/**",
+        "apps/web/components/auth/**",
+        "apps/web/components/secret-share.tsx"
+      ]
+    },
+    {
+      "id": "tickets",
+      "description": "Ticket surfaces: boards, the workspace, notes, tasks, and the row contracts the list reads.",
+      "paths": [
+        "apps/web/app/tickets/**",
+        "apps/web/app/boards/**",
+        "apps/web/app/today/**",
+        "apps/web/app/portal/tickets/**",
+        "apps/web/components/tickets/**",
+        "apps/web/components/ticket-*.tsx",
+        "apps/web/components/ticket-workspace/**",
+        "apps/web/components/workbench-v2/**",
+        "apps/web/components/notes/**",
+        "apps/web/components/attachments/**",
+        "apps/web/components/insight/**"
+      ]
+    },
+    {
+      "id": "approvals",
+      "description": "Time approvals: the reviewer queue and its write paths.",
+      "paths": ["apps/web/app/approvals/**"]
+    },
+    {
+      "id": "scheduling",
+      "description": "Calendar sync, dispatch and travel, the day pack, and route-aware today.",
+      "paths": [
+        "apps/web/app/calendar/**",
+        "apps/web/app/dispatch/**",
+        "apps/web/app/today/**",
+        "apps/web/app/portal/schedule/**",
+        "apps/web/components/calendar-sync-panel.tsx",
+        "apps/web/components/routing-strip.tsx",
+        "apps/web/components/today/**"
+      ]
+    },
+    {
+      "id": "scorecards",
+      "description": "Per-technician scorecards over the aggregated read model.",
+      "paths": ["apps/web/app/scorecards/**"]
+    },
+    {
+      "id": "billing",
+      "description": "Billing and contracts: invoices, credit notes, verification, money authoring, portal money.",
+      "paths": [
+        "apps/web/app/billing/**",
+        "apps/web/app/contracts/**",
+        "apps/web/app/settings/fx/**",
+        "apps/web/app/settings/taxonomy/**",
+        "apps/web/app/portal/invoices/**",
+        "apps/web/app/portal/quotes/**",
+        "apps/web/components/money/**",
+        "apps/web/components/money.tsx",
+        "apps/web/components/money.css",
+        "apps/web/components/ticket-money.tsx"
+      ]
+    },
+    {
+      "id": "reports",
+      "description": "The report builder, saved reports, dashboards, and the widgets they draw.",
+      "paths": [
+        "apps/web/app/reports/**",
+        "apps/web/app/dashboards/**",
+        "apps/web/components/reports/**",
+        "apps/web/components/report-*.tsx",
+        "apps/web/components/dashboards/**",
+        "apps/web/components/charts/**"
+      ]
+    },
+    {
+      "id": "settings",
+      "description": "Org and user settings, team directory, tags, and the agent-platform catalog.",
+      "paths": [
+        "apps/web/app/settings/**",
+        "apps/web/components/settings/**",
+        "apps/web/components/settings-pending-panel.tsx",
+        "apps/web/components/ai/**"
+      ]
+    },
+    {
+      "id": "inventory",
+      "description": "Inventory records and the guided merge workbench, assets and custody ledgers.",
+      "paths": [
+        "apps/web/app/inventory/**",
+        "apps/web/app/assets/**",
+        "apps/web/components/assets-stock/**"
+      ]
+    },
+    {
+      "id": "stock",
+      "description": "Stock levels, movements, tools and loans.",
+      "paths": [
+        "apps/web/app/stock/**",
+        "apps/web/components/stock/**",
+        "apps/web/app/settings/inventory/**",
+        "apps/web/app/settings/toolboxes/**"
+      ]
+    },
+    {
+      "id": "purchasing",
+      "description": "Vendors, purchase orders, and the sales quote path into them.",
+      "paths": [
+        "apps/web/app/purchasing/**",
+        "apps/web/app/sales/**",
+        "apps/web/components/purchasing/**"
+      ]
+    },
+    {
+      "id": "projects",
+      "description": "Projects: the plan grid, timeline, templates, portfolio, and the portal view.",
+      "paths": [
+        "apps/web/app/projects/**",
+        "apps/web/app/portal/projects/**",
+        "apps/web/components/projects/**",
+        "apps/web/components/project-*.tsx"
+      ]
+    },
+    {
+      "id": "onboarding",
+      "description": "First-run onboarding, the welcome wizard, and its recorded choices.",
+      "paths": [
+        "apps/web/app/onboarding/**",
+        "apps/web/app/welcome/**",
+        "apps/web/components/onboarding/**"
+      ]
+    },
+    {
+      "id": "help",
+      "description": "Contextual help, the ? panel and its tours.",
+      "paths": ["apps/web/components/help/**"]
+    },
+    {
+      "id": "keyboard",
+      "description": "Shortcut overlay, cheat sheet, and the command palette.",
+      "paths": ["apps/web/components/shortcuts/**", "apps/web/components/command-palette/**"]
+    },
+    {
+      "id": "labels",
+      "description": "Label design and print, plus the keyboard-wedge scan bar.",
+      "paths": [
+        "apps/web/components/labels/**",
+        "apps/web/components/scan/**",
+        "apps/web/app/settings/labels/**"
+      ]
+    },
+    {
+      "id": "time",
+      "description": "Time categories and the capture-time taxonomy on today.",
+      "paths": [
+        "apps/web/app/settings/time-categories/**",
+        "apps/web/app/today/**",
+        "apps/web/components/timer-dock.tsx"
+      ]
+    },
+    {
+      "id": "plugins",
+      "description": "Plugin install, consent, marketplace, and the agent-platform surface.",
+      "paths": [
+        "apps/web/app/settings/plugins/**",
+        "apps/web/app/settings/agent-platform/**"
+      ]
+    },
+    {
+      "id": "theme",
+      "description": "Appearance, saved surface preferences, and the pre-paint theme bootstrap.",
+      "paths": [
+        "apps/web/app/settings/appearance/**",
+        "apps/web/app/settings/preferences/**",
+        "apps/web/components/theme-bootstrap.tsx",
+        "apps/web/components/appearance-sync.tsx"
+      ]
+    },
+    {
+      "id": "shell",
+      "description": "App shell: top bar, nav rail, counters, popouts, multi-window and response isolation.",
+      "paths": [
+        "apps/web/app/page.tsx",
+        "apps/web/app/portal/layout.tsx",
+        "apps/web/app/portal/page.tsx",
+        "apps/web/components/shell/**",
+        "apps/web/components/app-header.tsx",
+        "apps/web/components/board-nav.tsx",
+        "apps/web/components/notification-dock.tsx",
+        "apps/web/components/brand.tsx",
+        "apps/web/components/popout/**",
+        "apps/web/components/record-window.tsx",
+        "apps/web/components/records/**",
+        "apps/web/components/instant/**",
+        "apps/web/components/toast-host.tsx",
+        "apps/web/components/local-time.tsx",
+        "apps/web/components/signature-pad.tsx",
+        "apps/web/components/entities/**"
+      ]
+    },
+    {
+      "id": "sweep",
+      "description": "Surfaces covered by the breadth and accessibility sweeps rather than a flow of their own, plus the suite's own meta specs.",
+      "paths": [
+        "apps/web/app/alerts/**",
+        "apps/web/app/audit/**",
+        "apps/web/app/automations/**",
+        "apps/web/app/clients/**",
+        "apps/web/app/dev/**",
+        "apps/web/app/documents/**",
+        "apps/web/app/imports/**",
+        "apps/web/app/kb/**",
+        "apps/web/app/portal/**",
+        "apps/web/app/provenance/**",
+        "apps/web/app/search/**",
+        "apps/web/app/share/**",
+        "apps/web/components/a11y/**",
+        "apps/web/components/knowledge/**",
+        "apps/web/components/portal/**",
+        "e2e/quality/**",
+        "e2e/quarantine.json",
+        "e2e/surface-map.json",
+        "e2e/select-specs.mjs",
+        "e2e/check-e2e-registry.mjs",
+        "e2e/axe-baseline.json",
+        "e2e/README.md"
+      ]
+    }
+  ]
+}
