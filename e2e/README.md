@@ -261,7 +261,7 @@ a fallback, but the run is not the targeted one until the map learns the path.
 
 `node e2e/check-e2e-registry.mjs` is the gate the e2e job runs before it boots
 the stack: every entry and spec tag is valid, no entry has expired, every spec
-declares exactly one known surface, every surface is used by a spec, and every
+declares at least one known surface, every surface is used by a spec, and every
 tracked file under the watch roots is classified. Its `--self-test` proves each
 failure on a temporary tree. The selector has its own `--self-test` for the
 changed-path rules.

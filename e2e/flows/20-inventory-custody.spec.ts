@@ -29,7 +29,7 @@ async function pickOption(page: Page, trigger: ReturnType<Page["getByTestId"]>, 
   await page.getByRole("option", { name: option }).click();
 }
 
-test("the custody view counts the unit it just received @surface:inventory", async ({ authedPage, ownerTokens }) => {
+test("the custody view counts the unit it just received @surface:inventory @surface:stock", async ({ authedPage, ownerTokens }) => {
   const post = <T>(path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)<T>(path, { method: "POST", body });
   const run = Date.now() % 1000000;
@@ -133,7 +133,7 @@ test("a client's e-waste is received, disposed and closed @surface:inventory", a
   await expect(authedPage.getByRole("dialog")).toContainText("closed", { timeout: 20_000 });
 });
 
-test("a credit note names the contract line it corrects @surface:inventory", async ({ authedPage, ownerTokens }) => {
+test("a credit note names the contract line it corrects @surface:inventory @surface:billing", async ({ authedPage, ownerTokens }) => {
   const post = <T>(path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)<T>(path, { method: "POST", body });
   const run = Date.now() % 1000000;

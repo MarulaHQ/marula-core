@@ -57,6 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/setup-node@v7
         with:
@@ -87,6 +88,7 @@ jobs:
           fi
           list=$(node -e 'const n = Number(process.argv[1]); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => (i + 1) + "/" + n)))' "$shards")
           echo "shards=$list" >> "$GITHUB_OUTPUT"
+          echo "count=$shards" >> "$GITHUB_OUTPUT"
           echo "running $shards shard(s): $list"
 
   e2e:
@@ -291,9 +293,13 @@ jobs:
   # account matrix overwrites the file) and applies the budget once.
   flake-budget:
     name: Flake budget — one verdict across every shard
-    needs: e2e
+    needs: [plan, e2e]
     if: always() && (needs.e2e.result == 'success' || needs.e2e.result == 'failure')
     runs-on: ubuntu-latest
+    env:
+      # The plan job is the only source of how many shards were launched. A
+      # shard that dies before writing a report cannot hide behind the rest.
+      EXPECTED_SHARDS: ${{ needs.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -305,7 +311,7 @@ jobs:
           path: e2e/test-results/shards
           merge-multiple: true
       - name: Aggregate the flow reports
-        run: node e2e/flake-budget.ts e2e/test-results/shards
+        run: node e2e/flake-budget.ts e2e/test-results/shards "$EXPECTED_SHARDS"
 
   # The interaction gate: every control on the critical staff surfaces is
   # clicked once, and a control that stays enabled and changes nothing fails

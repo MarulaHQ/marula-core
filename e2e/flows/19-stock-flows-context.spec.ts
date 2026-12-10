@@ -128,7 +128,7 @@ test("the ticket's parts & shipping panel completes use, ship with a label, and 
   });
 });
 
-test("a stockroom wedge burst stages the item and the picker attaches it to a ticket @surface:stock", async ({
+test("a stockroom wedge burst stages the item and the picker attaches it to a ticket @surface:stock @surface:purchasing @surface:labels", async ({
   authedPage,
   ownerTokens,
 }) => {

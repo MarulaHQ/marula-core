@@ -28,7 +28,7 @@ interface Client {
   name: string;
 }
 
-test("create an item, receive stock, threshold it into the low banner, see the ledger @surface:stock", async ({
+test("create an item, receive stock, threshold it into the low banner, see the ledger @surface:stock @surface:inventory", async ({
   authedPage,
   ownerTokens,
 }) => {

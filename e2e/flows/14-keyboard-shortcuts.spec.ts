@@ -87,7 +87,7 @@ test("palette chord Cmd/Ctrl+K opens the unified search overlay @surface:keyboar
   await expect(authedPage).toHaveURL(/\/search(\?.*)?$/);
 });
 
-test("Alt+N on /clients opens the new-client dialog exactly like the button @surface:keyboard", async ({ authedPage }) => {
+test("Alt+N on /clients opens the new-client dialog exactly like the button @surface:keyboard @surface:sweep", async ({ authedPage }) => {
   await authedPage.goto("/clients");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   // The profile read settles before any chord expectation.

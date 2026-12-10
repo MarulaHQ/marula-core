@@ -19,7 +19,7 @@ interface Ticket {
   id: string;
 }
 
-test("a keyboard-wedge burst fills a ticket parts line without submitting or stealing focus @surface:labels", async ({
+test("a keyboard-wedge burst fills a ticket parts line without submitting or stealing focus @surface:labels @surface:tickets", async ({
   authedPage,
   ownerTokens,
 }) => {

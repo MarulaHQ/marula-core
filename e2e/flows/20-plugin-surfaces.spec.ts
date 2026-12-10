@@ -216,7 +216,7 @@ test("consent shows surface declarations; approving registers the action kind @s
   await enableAndAssertPicker();
 });
 
-test("field editor lists plugin validators @surface:plugins", async ({ authedPage, ownerTokens }) => {
+test("field editor lists plugin validators @surface:plugins @surface:tickets", async ({ authedPage, ownerTokens }) => {
   const f = await api(ownerTokens.access_token);
   const slug = `e2e-validator-${Date.now() % 100000}`;
   await f("/plugins/catalog", {

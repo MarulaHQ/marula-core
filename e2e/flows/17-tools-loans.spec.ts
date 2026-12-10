@@ -61,7 +61,7 @@ function tomorrow(): string {
   return localDatePlus(1);
 }
 
-test("check a tool out to me and check it back in @surface:stock", async ({ authedPage, ownerTokens }) => {
+test("check a tool out to me and check it back in @surface:stock @surface:inventory", async ({ authedPage, ownerTokens }) => {
   const post = (path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)(path, { method: "POST", body });
   const { item, location, serial } = await stageTool(post, Date.now() % 1000000);

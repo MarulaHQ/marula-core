@@ -16,7 +16,7 @@
 import { expect, test } from "../helpers/harness";
 import { apiLogin } from "../helpers/api";
 
-test("login page bootstraps the theme pre-paint and signs the demo owner in @surface:auth", async ({ page }, testInfo) => {
+test("login page bootstraps the theme pre-paint and signs the demo owner in @surface:auth @surface:theme", async ({ page }, testInfo) => {
   // The login route is the first screen a prospect ever sees, so the test
   // seeds the preference each theme project stands for and asserts the KIT's
   // settled literal for that direction — `dark` for a dark preference,

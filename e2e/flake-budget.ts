@@ -41,8 +41,9 @@ function* walkSpecs(suites: ReportSuite[], project = ""): Generator<ReportCase &
 
 function main(): number {
   const dir = process.argv[2];
+  const expected = Number(process.argv[3] ?? 0);
   if (!dir) {
-    console.error("[flake-budget] usage: node e2e/flake-budget.ts <report-dir>");
+    console.error("[flake-budget] usage: node e2e/flake-budget.ts <report-dir> [expected-shards]");
     return 1;
   }
   const files = fs.existsSync(dir)
@@ -52,8 +53,18 @@ function main(): number {
     console.error(`[flake-budget] no flow reports in ${dir} — the matrix produced none`);
     return 1;
   }
+  // One shard that dies before writing a report must not turn into a PASS on
+  // the survivors. The plan job tells this job how many shards it launched.
+  if (expected > 0 && files.length !== expected) {
+    console.error(
+      `[flake-budget] expected ${expected} shard report(s), found ${files.length} — ` +
+        `a shard did not produce a report, so the budget covers an incomplete run`,
+    );
+    return 1;
+  }
 
   let tests = 0;
+  let results = 0;
   let unexpected = 0;
   let skipped = 0;
   let flakyTotal = 0;
@@ -69,9 +80,16 @@ function main(): number {
       return 1;
     }
     const specs = [...walkSpecs(report.suites ?? [])];
+    // `tests` is a declaration count (one per spec). The execution counters
+    // below come from Playwright's result stats, so they share one unit: a
+    // declaration skipped in two projects is two results.
     tests += specs.length;
-    unexpected += report.stats?.unexpected ?? 0;
-    skipped += report.stats?.skipped ?? 0;
+    const reportExpected = report.stats?.expected ?? 0;
+    const reportUnexpected = report.stats?.unexpected ?? 0;
+    const reportSkipped = report.stats?.skipped ?? 0;
+    unexpected += reportUnexpected;
+    skipped += reportSkipped;
+    results += reportExpected + reportUnexpected + reportSkipped + (report.stats?.flaky ?? 0);
     // Playwright counts a test that needed a retry as flaky even when the
     // retry ends skipped, which is the budget's intent: it needed a retry.
     // Fall back to the local count only when a report has no stats block.
@@ -93,8 +111,9 @@ function main(): number {
   }
 
   console.log(
-    `[flake-budget] ${files.length} reports, ${tests} tests, ${flakyTotal} flaky ` +
-      `(budget ${FLAKE_BUDGET}), max retries used ${worstRetry}/${MAX_RETRIES}, ${unexpected} failures`,
+    `[flake-budget] ${files.length} reports, ${tests} specs, ${results} results, ` +
+      `${flakyTotal} flaky (budget ${FLAKE_BUDGET}), max retries used ${worstRetry}/${MAX_RETRIES}, ` +
+      `${unexpected} failures`,
   );
   for (const line of flaky) console.log(`  flaky: ${line}`);
 
@@ -106,7 +125,7 @@ function main(): number {
     console.error("[flake-budget] FAIL — reports parsed but contain no tests");
     return 1;
   }
-  if (tests - skipped - unexpected <= 0) {
+  if (results - skipped <= 0) {
     console.error("[flake-budget] FAIL — no test ran to an outcome across the matrix");
     return 1;
   }

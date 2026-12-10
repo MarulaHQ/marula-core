@@ -94,7 +94,7 @@ test("tour cap: one auto-started tour per session, then suppression @surface:hel
   await expect(authedPage.getByTestId("tour-overlay")).toHaveCount(0);
 });
 
-test("tour suppression persists across reload via the user setting @surface:help", async ({
+test("tour suppression persists across reload via the user setting @surface:help @surface:theme", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -220,7 +220,7 @@ test("the help panel offers the tour only where one can run @surface:help", asyn
 // the account's tour state is reset once around the whole walk. Record ids
 // are read from the API rather than by clicking a list row: visiting the
 // list first would spend the session's one auto-start on its own tour.
-test("every tour walks its surface, step by step @surface:help", async (
+test("every tour walks its surface, step by step @surface:help @surface:projects @surface:tickets @surface:approvals @surface:scheduling @surface:purchasing @surface:inventory", async (
   { authedPage, ownerTokens },
   testInfo,
 ) => {
