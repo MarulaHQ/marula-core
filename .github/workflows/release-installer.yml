@@ -127,6 +127,58 @@ jobs:
           echo "tagged=$TAGGED" >> "$GITHUB_OUTPUT"
           echo "release version $VERSION (tagged=$TAGGED)"
 
+  # A release tag is a credential. RELEASING.md requires an annotated, signed
+  # tag, and the trust anchor is committed in release-keys/allowed_signers. This
+  # job makes the pipeline check the tag before images, archives, the manifest
+  # or the release page exist. A run without a tag says the check is skipped
+  # deliberately and passes, so pull requests and rehearsals still run.
+  verify-tag:
+    name: Verify the release tag
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether this run carries a tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "No tag on this run; release-tag verification is skipped deliberately." >> "$GITHUB_STEP_SUMMARY"
+            echo "tagged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "tagged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the annotated, signed tag
+        if: steps.tag.outputs.tagged == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          type=$(git cat-file -t "${GITHUB_REF_NAME}")
+          if [ "$type" != "tag" ]; then
+            echo "::error::${GITHUB_REF_NAME} is a lightweight tag; a release needs an annotated, signed tag"
+            exit 1
+          fi
+          if ! verified=$(git -c gpg.ssh.allowedSignersFile=release-keys/allowed_signers verify-tag "${GITHUB_REF_NAME}" 2>&1); then
+            printf '%s\n' "$verified"
+            echo "::error::${GITHUB_REF_NAME} did not verify against release-keys/allowed_signers"
+            exit 1
+          fi
+          printf '%s\n' "$verified"
+          fingerprint=$(printf '%s\n' "$verified" | grep -Eo 'SHA256:[A-Za-z0-9+/=]+' | head -n 1)
+          if [ -z "$fingerprint" ]; then
+            echo "::error::the tag verified but its signer fingerprint was not printed"
+            exit 1
+          fi
+          echo "Verified ${GITHUB_REF_NAME}, signed by ${fingerprint}." >> "$GITHUB_STEP_SUMMARY"
+
   # The scripts are cheap to check and are the part a PR can get wrong, so
   # they are checked on every run, before any runner spends minutes building.
   scripts:
@@ -215,7 +267,7 @@ jobs:
   # without a tag.
   images:
     name: Images
-    needs: [version]
+    needs: [version, verify-tag]
     if: ${{ needs.version.outputs.tagged == 'true' || (github.event_name == 'workflow_dispatch' && github.event.inputs.images == 'true') }}
     permissions:
       # The called workflow pushes to GHCR, and a called workflow can never hold
@@ -237,8 +289,8 @@ jobs:
     # its own `release.json`, because a user can download and install that
     # archive without the release set. A skipped images job (any run that is not
     # a tag and did not ask for them) does not hold the build back.
-    needs: [version, images]
-    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.images.result == 'success' || needs.images.result == 'skipped') }}
+    needs: [version, verify-tag, images]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.verify-tag.result == 'success' && (needs.images.result == 'success' || needs.images.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
@@ -746,7 +798,7 @@ jobs:
   # checksum list is not something the bootstrap will accept.
   publish:
     name: Manifest and signatures
-    needs: [version, build, offline, images]
+    needs: [version, verify-tag, build, offline, images]
     # `always()` plus explicit result checks, because `needs:` alone would skip
     # this job whenever a neighbour was skipped (a manual run that did not ask
     # for the offline bundle still gets a manifest and a signature, and a run
@@ -756,7 +808,7 @@ jobs:
     # digest map, and a manifest without digests describes a bundle that can only
     # be installed offline. That is a degraded release, so it is refused rather
     # than published quietly.
-    if: ${{ always() && needs.build.result == 'success' && (needs.offline.result == 'success' || needs.offline.result == 'skipped') && (needs.images.result == 'success' || needs.images.result == 'skipped') && (needs.version.outputs.tagged == 'true' || (github.event_name == 'workflow_dispatch' && github.event.inputs.sign == 'true')) }}
+    if: ${{ always() && needs.verify-tag.result == 'success' && needs.build.result == 'success' && (needs.offline.result == 'success' || needs.offline.result == 'skipped') && (needs.images.result == 'success' || needs.images.result == 'skipped') && (needs.version.outputs.tagged == 'true' || (github.event_name == 'workflow_dispatch' && github.event.inputs.sign == 'true')) }}
     # The signing secret is an ENVIRONMENT secret, so this job declares the
     # environment that holds it. The environment carries required reviewers and a
     # tag-only deployment policy; without this line the secret resolves as empty
@@ -952,7 +1004,7 @@ jobs:
   # needs, never a published page with placeholder prose.
   attach:
     name: Attach the assets to the release
-    needs: [version, publish]
+    needs: [version, verify-tag, publish]
     if: ${{ needs.version.outputs.tagged == 'true' && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
