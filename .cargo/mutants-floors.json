@@ -1,8 +1,12 @@
 {
   "shards": 12,
+  "cycle_packages": [
+    "core-billing",
+    "core-domain"
+  ],
   "_meta": {
     "updated": "2026-12-10",
-    "note": "One entry per package the scheduled trend mutates. The nightly run records one shard; the monthly check sums a complete cycle and compares each package's score with min_pct. A floor is the measured baseline, not an aspiration: raising it is a deliberate change, argued with the cycle and the numbers in the pull request. `provisional` marks a floor set before a complete cycle existed; the first cycle that measures the package replaces it. The auth tree in core-api is mutated only by the diff pass, which selects from the diff and has no full-package sample, so it carries no floor."
+    "note": "One entry per package the scheduled trend mutates. `cycle_packages` is the scope every shard of a cycle must carry: the nightly run passes exactly these two packages, and the monthly check refuses a shard that recorded another scope (a single-package dispatch is a baseline, not a cycle shard). The nightly run records one shard; the monthly check sums a complete cycle of one inventory and compares each package's score with min_pct. A floor is the measured baseline, not an aspiration: raising it is a deliberate change, argued with the cycle and the numbers in the pull request. `provisional` marks a floor set before a complete cycle existed; the first cycle that measures the package replaces it. The auth tree in core-api is mutated only by the diff pass, which selects from the diff and has no full-package sample, so it carries no floor."
   },
   "packages": {
     "core-billing": {

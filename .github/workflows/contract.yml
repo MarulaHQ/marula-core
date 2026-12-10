@@ -308,7 +308,9 @@ jobs:
             # One shard per night, picked from the UTC day number; a full
             # sweep takes 12 nights. Never split one run across concurrent
             # jobs: the shared target dir and test database are the race that
-            # removed parallelism.
+            # removed parallelism. These two packages are `cycle_packages` in
+            # `.cargo/mutants-floors.json`; a shard that records another scope
+            # is not part of the cycle, so change both together.
             shard=$(./scripts/mutants-shard.sh)
             echo "mutation shard $shard"
             exec ./scripts/mutants-diff.sh --full --package core-domain --package core-billing --shard "$shard"
@@ -362,9 +364,13 @@ jobs:
   # One shard a night cannot answer a per-package question: shards are
   # contiguous slices of the sorted mutant list, so a package can be missing
   # from a shard entirely. This job waits for a complete cycle, sums the twelve
-  # artifacts per package, and compares the result with the floors file. It runs
-  # once a month because that is the cadence at which a cycle is worth reading,
-  # not because the nightly rows are not useful: they are the inputs.
+  # artifacts per package, and compares the result with the floors file. A
+  # shard counts only when its trend row records the cycle's package scope and
+  # every shard shares one mutant inventory; a single-package baseline and a
+  # shard that ran before a mutant was added or removed are reported, never
+  # summed. It runs once a month because that is the cadence at which a cycle is
+  # worth reading, not because the nightly rows are not useful: they are the
+  # inputs.
   mutants-floor:
     name: Contract — mutation floor over the completed cycle
     if: github.event_name == 'schedule' && github.event.schedule == '0 5 1 * *'
@@ -391,6 +397,9 @@ jobs:
           mkdir -p .floor-artifacts
           # A scheduled shard lands on main. A pull-request artifact is on its
           # branch and selects from that diff, so it is not part of the cycle.
+          # A manual dispatch on main is on main too: the checker keeps it only
+          # when the row it uploaded records the cycle's package scope, so a
+          # single-package baseline is downloaded and then not counted.
           # The API returns newest first.
           gh api --paginate \
             "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=contract-mutants&per_page=100" \
@@ -401,8 +410,9 @@ jobs:
             [ -n "$id" ] || continue
             if gh run download "$id" -n contract-mutants -D ".floor-artifacts/$id" >/dev/null 2>&1; then
               n=$((n + 1))
-              # A cycle is 12 shards; 24 leaves room for a re-run of a shard.
-              if [ "$n" -ge 24 ]; then
+              # A cycle is 12 shards; 36 leaves room for a re-run of a shard and
+              # for single-package baselines, which the checker reads and skips.
+              if [ "$n" -ge 36 ]; then
                 break
               fi
             fi
@@ -429,7 +439,7 @@ jobs:
           exit 0
       - name: Note an incomplete cycle
         if: steps.floor.outputs.rc == '3'
-        run: echo "::notice::No complete cycle yet; the next monthly run checks the cycle that just closed."
+        run: echo "::notice::No complete cycle yet; the next monthly run checks the cycle that just closed. Missing shards, a mixed mutant inventory and a shard that ran with another package scope are listed in the report."
       - name: Open or update the floor issue
         if: steps.floor.outputs.rc == '1'
         run: |
@@ -441,7 +451,11 @@ jobs:
           else
             gh issue create --title "$title" --body-file "$body"
           fi
-      - name: Fail below the floor or on a configuration gap
+      # Exit 1 is below a floor, exit 2 is a report the checker could not turn
+      # into a verdict: an unparsable shard, an unmapped mutant path, or a
+      # floored package with no measured score. Neither may read as a pass, so
+      # neither closes the issue.
+      - name: Fail below the floor, or on an unmeasured or unreadable result
         if: steps.floor.outputs.rc == '1' || steps.floor.outputs.rc == '2'
         run: |
           echo "::error::the mutation floor check did not pass; see the step summary and the floor report"
@@ -452,6 +466,6 @@ jobs:
           title="Mutation floor below target"
           number=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
-            gh issue comment "$number" --body "The current complete cycle is at or above every floor. Closing."
+            gh issue comment "$number" --body "The current complete cycle is at or above every floor, and every floored package has a measured score. Closing."
             gh issue close "$number"
           fi

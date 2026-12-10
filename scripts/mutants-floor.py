@@ -8,16 +8,24 @@ a complete cycle (one complete run for every ``k/N`` the floors file names),
 sums the outcome lists of those runs per package, and compares the result with
 ``.cargo/mutants-floors.json``.
 
+Every shard of a cycle must describe the same run: the same package scope (the
+``cycle_packages`` the floors file names) and the same mutant inventory (the
+digest the trend run records over the whole sorted mutant list). A shard from
+another scope, or from before a mutant was added or removed, is not a member of
+the cycle even when its ``k/N`` is one of the twelve.
+
 Exit codes:
 
-* 0 — every package with a floor is at or above it
+* 0 — every package with a floor is measured at or above it
 * 1 — at least one package is below its floor
-* 2 — a configuration gap (a mutant path matches no package, or the floors
-  file cannot be read) or a shard that cannot be parsed
-* 3 — the cycle is incomplete; there is nothing to compare yet
+* 2 — a configuration gap (a mutant path matches no package, the floors file
+  cannot be read, or ``cycle_packages`` is missing), a shard that cannot be
+  parsed, or a floored package with no measured score
+* 3 — the cycle is incomplete (missing shard, mixed inventory, another scope);
+  there is nothing to compare yet
 
-Only a complete, unsharded cycle produces a verdict. A missing or partial shard
-is reported, never filled with a zero.
+Only a complete cycle on one inventory produces a verdict. A missing, partial
+or foreign shard is reported, never filled with a zero.
 """
 from __future__ import annotations
 
@@ -64,10 +72,19 @@ def discover(root: Path) -> list[tuple[dict[str, str], Path]]:
 
 
 def select_cycle(
-    runs: list[tuple[dict[str, str], Path]], shards: int
-) -> dict[int, tuple[dict[str, str], Path]]:
-    """Keep the newest complete run for each shard index of one cycle."""
+    runs: list[tuple[dict[str, str], Path]], shards: int, scope: list[str]
+) -> tuple[dict[int, tuple[dict[str, str], Path]], list[str]]:
+    """Keep the newest complete run for each shard index, on the cycle's scope.
+
+    A trend row records the ``--package`` scope it ran with. Only a row whose
+    scope is exactly the cycle's can stand in for a scheduled shard: a
+    single-package dispatch is a useful baseline, but it covers half of the
+    cycle. Rows left out for another scope are returned so the report can name
+    them instead of silently ignoring them.
+    """
+    expected = set(scope)
     best: dict[int, tuple[dict[str, str], Path]] = {}
+    skipped: list[str] = []
     for row, out_dir in runs:
         if row.get("status") != "complete":
             continue
@@ -77,10 +94,16 @@ def select_cycle(
         index, total = int(match.group(1)), int(match.group(2))
         if total != shards or not 0 <= index < shards:
             continue
+        recorded = row.get("scope", "")
+        if not recorded or set(recorded.split("+")) != expected:
+            skipped.append(
+                f"{row.get('shard')} {row.get('date')} scope {recorded or 'unrecorded'}"
+            )
+            continue
         current = best.get(index)
         if current is None or row.get("date", "") > current[0].get("date", ""):
             best[index] = (row, out_dir)
-    return best
+    return best, skipped
 
 
 def table(results: list[dict], shards: int, dates: str, unmapped: int, errors: list[str]) -> str:
@@ -119,18 +142,53 @@ def table(results: list[dict], shards: int, dates: str, unmapped: int, errors: l
 def check(artifacts: Path, floors_path: Path, report_dir: Path | None = None) -> tuple[int, str, dict]:
     floors = json.loads(floors_path.read_text())
     shards = int(floors["shards"])
-    runs = discover(artifacts)
-    best = select_cycle(runs, shards)
-    missing = [index for index in range(shards) if index not in best]
-
-    details: dict = {"shards": shards, "missing": missing}
-    if missing:
-        details["status"] = "incomplete"
-        names = ", ".join(f"{index}/{shards}" for index in missing)
+    scope = [str(name) for name in floors.get("cycle_packages", [])]
+    if not scope:
         markdown = (
             "# Mutation floor check\n\n"
-            f"No complete {shards}-shard cycle yet. Missing shard(s): {names}.\n\n"
-            "Nothing is compared until every shard of the cycle has a complete row.\n"
+            "`.cargo/mutants-floors.json` does not name `cycle_packages`, so there is no\n"
+            "scope to compare a cycle against. Nothing is compared.\n"
+        )
+        details = {"shards": shards, "status": "config", "cycle_packages": []}
+        if report_dir is not None:
+            write_report(report_dir, markdown, details)
+        return 2, markdown, details
+
+    runs = discover(artifacts)
+    best, skipped = select_cycle(runs, shards, scope)
+    missing = [index for index in range(shards) if index not in best]
+    inventories = sorted({row.get("inventory", "") for row, _ in best.values()})
+
+    details: dict = {
+        "shards": shards,
+        "scope": scope,
+        "missing": missing,
+        "skipped": skipped,
+        "inventories": inventories,
+    }
+    reasons = []
+    if missing:
+        names = ", ".join(f"{index}/{shards}" for index in missing)
+        reasons.append(f"Missing shard(s): {names}.")
+    if best and len(inventories) > 1:
+        reasons.append(
+            "Selected shards ran against different mutant inventories ("
+            + ", ".join(inventories)
+            + "): a shard that ran before a mutant was added or removed is not "
+            "part of the same cycle."
+        )
+    elif best and not inventories[0]:
+        reasons.append(
+            "The selected shards record no mutant inventory, so they cannot prove "
+            "they ran against the same source."
+        )
+    if reasons:
+        details["status"] = "incomplete"
+        markdown = (
+            "# Mutation floor check\n\n"
+            f"No complete {shards}-shard cycle over {'+'.join(scope)} yet.\n\n"
+            + "\n".join(f"- {reason}" for reason in reasons)
+            + "\n\nNothing is compared until one complete cycle exists on one inventory.\n"
         )
         if report_dir is not None:
             write_report(report_dir, markdown, details)
@@ -156,9 +214,16 @@ def check(artifacts: Path, floors_path: Path, report_dir: Path | None = None) ->
                 total[key] += int(counts.get(key, 0))
         unmapped.extend(data.get("unmapped", []))
 
+    floored = [
+        name
+        for name, spec in floors.get("packages", {}).items()
+        if spec.get("min_pct") is not None
+    ]
     results = []
-    for package in sorted(totals):
-        c = totals[package]
+    for package in sorted(set(totals) | set(floored)):
+        # A floored package with no outcome in the cycle is unmeasured, not
+        # absent: the floor cannot be evaluated, which is not a pass.
+        c = totals.get(package, {key: 0 for key in COUNT_KEYS})
         viable = c["caught"] + c["missed"] + c["timeout"]
         score = round(100.0 * c["caught"] / viable, 1) if viable else None
         spec = floors.get("packages", {}).get(package, {})
@@ -167,7 +232,9 @@ def check(artifacts: Path, floors_path: Path, report_dir: Path | None = None) ->
             status = "no floor"
             delta = None
         elif score is None:
-            status = "no verdict"
+            # Every mutant unviable (or none seen): there is no measured score
+            # to compare, so the floor has no verdict.
+            status = "unmeasured"
             delta = None
         else:
             delta = round(score - float(floor), 1)
@@ -192,9 +259,28 @@ def check(artifacts: Path, floors_path: Path, report_dir: Path | None = None) ->
     date_text = f"{dates[0]} to {dates[-1]}" if len(dates) > 1 else dates[0]
     markdown = table(results, shards, date_text, len(unmapped), errors)
     below = [row for row in results if row["status"] == "below floor"]
+    unmeasured = [row for row in results if row["status"] == "unmeasured"]
+    if unmeasured:
+        markdown += (
+            "\nA floored package with no measured score is not passing: "
+            + ", ".join(row["package"] for row in unmeasured)
+            + ".\n"
+        )
+    if skipped:
+        # A baseline of another scope is not part of the cycle, and is named
+        # rather than dropped: it may be the reason a shard index is missing.
+        markdown += "\nNot counted (another package scope): " + "; ".join(skipped) + ".\n"
+    if errors or unmapped:
+        status, rc = "config", 2
+    elif below:
+        status, rc = "below", 1
+    elif unmeasured:
+        status, rc = "unmeasured", 2
+    else:
+        status, rc = "ok", 0
     details.update(
         {
-            "status": "below" if below else ("config" if (errors or unmapped) else "ok"),
+            "status": status,
             "cycle": {
                 "shards": [
                     {
@@ -202,6 +288,8 @@ def check(artifacts: Path, floors_path: Path, report_dir: Path | None = None) ->
                         "date": row.get("date"),
                         "commit": row.get("commit"),
                         "status": row.get("status"),
+                        "scope": row.get("scope"),
+                        "inventory": row.get("inventory"),
                     }
                     for row, _ in (best[index] for index in sorted(best))
                 ]
@@ -214,11 +302,7 @@ def check(artifacts: Path, floors_path: Path, report_dir: Path | None = None) ->
     if report_dir is not None:
         write_report(report_dir, markdown, details)
 
-    if errors or unmapped:
-        return 2, markdown, details
-    if below:
-        return 1, markdown, details
-    return 0, markdown, details
+    return rc, markdown, details
 
 
 def write_report(report_dir: Path, markdown: str, details: dict) -> None:
@@ -233,12 +317,20 @@ def _write_run(
     shard: str,
     counts: dict[str, dict[str, int]],
     extra_path: str | None = None,
+    scope: str = "alpha+beta",
+    inventory: str = "inv-1",
 ) -> None:
     run = parent / stamp
     out = run / stamp / "mutants.out"
     out.mkdir(parents=True)
-    header = "date\tcommit\tbase\tcaught\tmissed\ttimeout\tunviable\tviable\tmutants_pct\tstatus\tshard\n"
-    (run / "trend.tsv").write_text(header + f"{stamp}\tabc123\torigin/main\t0\t0\t0\t0\t0\tn/a\tcomplete\t{shard}\n")
+    header = (
+        "date\tcommit\tbase\tcaught\tmissed\ttimeout\tunviable\tviable\t"
+        "mutants_pct\tstatus\tshard\tscope\tinventory\n"
+    )
+    (run / "trend.tsv").write_text(
+        header
+        + f"{stamp}\tabc123\torigin/main\t0\t0\t0\t0\t0\tn/a\tcomplete\t{shard}\t{scope}\t{inventory}\n"
+    )
     for kind, per_package in counts.items():
         text = ""
         for package, number in per_package.items():
@@ -271,17 +363,35 @@ def self_test() -> None:
         _write_run(artifacts, "20260102T000000Z", "1/2", counts_one)
 
         floors = root / "floors.json"
+
+        def write_floors(alpha: float, beta: float) -> None:
+            floors.write_text(
+                json.dumps(
+                    {
+                        "shards": 2,
+                        "cycle_packages": ["alpha", "beta"],
+                        "packages": {
+                            "alpha": {"path": "crates/alpha/", "min_pct": alpha},
+                            "beta": {"path": "crates/beta/", "min_pct": beta},
+                        },
+                    }
+                )
+            )
+
+        # Without a declared cycle scope there is no shard to compare against.
         floors.write_text(
             json.dumps(
                 {
                     "shards": 2,
-                    "packages": {
-                        "alpha": {"path": "crates/alpha/", "min_pct": 60.0},
-                        "beta": {"path": "crates/beta/", "min_pct": 70.0},
-                    },
+                    "packages": {"alpha": {"path": "crates/alpha/", "min_pct": 60.0}},
                 }
             )
         )
+        rc, markdown, details = check(artifacts, floors)
+        assert rc == 2, (rc, markdown)
+        assert details["status"] == "config", details
+
+        write_floors(60.0, 70.0)
         rc, markdown, details = check(artifacts, floors)
         assert rc == 0, (rc, markdown)
         by_package = {row["package"]: row for row in details["packages"]}
@@ -290,17 +400,7 @@ def self_test() -> None:
         assert by_package["beta"]["score"] == 75.0, by_package["beta"]
 
         # A package below its floor fails the check, with a negative delta.
-        floors.write_text(
-            json.dumps(
-                {
-                    "shards": 2,
-                    "packages": {
-                        "alpha": {"path": "crates/alpha/", "min_pct": 70.0},
-                        "beta": {"path": "crates/beta/", "min_pct": 70.0},
-                    },
-                }
-            )
-        )
+        write_floors(70.0, 70.0)
         rc, markdown, details = check(artifacts, floors)
         assert rc == 1, (rc, markdown)
         alpha = {row["package"]: row for row in details["packages"]}["alpha"]
@@ -326,6 +426,68 @@ def self_test() -> None:
         rc, markdown, details = check(artifacts, floors)
         assert rc == 2, (rc, markdown)
         assert details["unmapped"], details
+        (artifacts / "20260103T000000Z").rename(root / "unmapped")
+        (root / "moved").rename(artifacts / "20260102T000000Z")
+        write_floors(60.0, 70.0)
+
+        # A shard that ran against another mutant inventory is not a cycle
+        # shard, even though its k/N is one of the twelve.
+        _write_run(artifacts, "20260104T000000Z", "1/2", counts_one, inventory="inv-2")
+        rc, markdown, details = check(artifacts, floors)
+        assert rc == 3, (rc, markdown)
+        assert details["status"] == "incomplete", details
+        assert details["inventories"] == ["inv-1", "inv-2"], details
+        (artifacts / "20260104T000000Z").rename(root / "mixed")
+
+        # A single-package dispatch is a baseline, never a cycle shard. A newer
+        # one does not displace the scheduled shard for the same index...
+        _write_run(artifacts, "20260105T000000Z", "1/2", counts_one, scope="beta")
+        rc, markdown, details = check(artifacts, floors)
+        assert rc == 0, (rc, markdown)
+        assert details["skipped"], details
+        # ...and without the scheduled row the index stays missing, so the
+        # cycle covers two packages or it covers none.
+        (artifacts / "20260102T000000Z").rename(root / "scheduled")
+        rc, markdown, details = check(artifacts, floors)
+        assert rc == 3, (rc, markdown)
+        assert details["missing"] == [1], details
+        assert details["skipped"] == ["1/2 20260105T000000Z scope beta"], details
+        (root / "scheduled").rename(artifacts / "20260102T000000Z")
+        (artifacts / "20260105T000000Z").rename(root / "baseline")
+
+        # A floored package with only unviable outcomes has no measured score:
+        # an error, not a pass that closes the floor issue.
+        counts_alpha = {
+            "caught": {"alpha": 3},
+            "missed": {"alpha": 0},
+            "timeout": {},
+            "unviable": {},
+        }
+        counts_unviable = {
+            "caught": {},
+            "missed": {},
+            "timeout": {},
+            "unviable": {"beta": 2},
+        }
+        (artifacts / "20260101T000000Z").rename(root / "old-0")
+        (artifacts / "20260102T000000Z").rename(root / "old-1")
+        _write_run(artifacts, "20260106T000000Z", "0/2", counts_alpha)
+        _write_run(artifacts, "20260107T000000Z", "1/2", counts_unviable)
+        rc, markdown, details = check(artifacts, floors)
+        assert rc == 2, (rc, markdown)
+        by_package = {row["package"]: row for row in details["packages"]}
+        assert by_package["alpha"]["status"] == "ok", by_package["alpha"]
+        assert by_package["beta"]["status"] == "unmeasured", by_package["beta"]
+        assert by_package["beta"]["score"] is None, by_package["beta"]
+        assert "beta" in markdown, markdown
+
+        # The same holds when the cycle never saw the floored package at all.
+        (artifacts / "20260107T000000Z").rename(root / "unviable")
+        _write_run(artifacts, "20260108T000000Z", "1/2", counts_alpha)
+        rc, markdown, details = check(artifacts, floors)
+        assert rc == 2, (rc, markdown)
+        by_package = {row["package"]: row for row in details["packages"]}
+        assert by_package["beta"]["status"] == "unmeasured", by_package["beta"]
     print("mutants-floor: self-test ok")
 
 

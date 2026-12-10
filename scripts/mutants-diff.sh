@@ -39,6 +39,12 @@
 # package, so those rows are inputs to the monthly floor check, which sums a
 # complete cycle; they are not a per-package verdict on their own.
 #
+# The `trend.tsv` row also records the package scope it ran with and a digest of
+# the whole mutant list it ran against. The floor check reads both: a cycle only
+# sums shards that share one scope (the scheduled two-package run, not a
+# single-package baseline) and one inventory, so a shard that ran before a
+# mutant was added or removed cannot be counted as part of the cycle.
+#
 # A run stopped by SIGINT/SIGTERM publishes the outcomes already written as a
 # trend row marked `partial`. cargo-mutants appends caught/missed/timeout/
 # unviable lists as each mutant finishes, so the counts survive a cancel even
@@ -89,24 +95,52 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   exit 1
 fi
 
-# Read the shard out of the arguments for the trend row. cargo-mutants gets the
-# flag unchanged; this only records which slice the row describes.
+# Read the shard and the package scope out of the arguments for the trend row.
+# cargo-mutants gets the flags unchanged; this only records which slice and which
+# packages the row describes. The monthly floor check compares the scope with
+# the cycle's, so a row from a single-package baseline can never stand in for a
+# scheduled shard.
 SHARD="-"
+SCOPE_ARGS=()
+packages=()
 want_shard=0
+want_package=0
 for arg in "$@"; do
   if [ "$want_shard" = "1" ]; then
     SHARD=$arg
     want_shard=0
     continue
   fi
+  if [ "$want_package" = "1" ]; then
+    packages+=("$arg")
+    SCOPE_ARGS+=(--package "$arg")
+    want_package=0
+    continue
+  fi
   case "$arg" in
     --shard) want_shard=1 ;;
     --shard=*) SHARD=${arg#--shard=} ;;
+    --package) want_package=1 ;;
+    --package=*)
+      packages+=("${arg#--package=}")
+      SCOPE_ARGS+=("$arg")
+      ;;
+    *) SCOPE_ARGS+=("$arg") ;;
   esac
 done
 if [ "$want_shard" = "1" ]; then
   echo "[mutants] --shard needs a k/N value." >&2
   exit 2
+fi
+if [ "$want_package" = "1" ]; then
+  echo "[mutants] --package needs a package name." >&2
+  exit 2
+fi
+# `-` means no --package flag: the run followed examine_globs over the whole
+# workspace, so it has no cycle scope to share.
+SCOPE="-"
+if [ "${#packages[@]}" -gt 0 ]; then
+  SCOPE=$(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u | tr '\n' '+' | sed 's/+$//')
 fi
 if [ "$SHARD" != "-" ]; then
   if [ "$FULL" != "1" ]; then
@@ -135,10 +169,11 @@ OUT=$EVIDENCE/mutants/$STAMP
 mkdir -p "$(dirname "$OUT")"
 
 DIFF=$(mktemp "${TMPDIR:-/tmp}/marula-mutants-diff.XXXXXX")
+LIST=""
 SCRATCH=""
 # shellcheck disable=SC2329 # invoked by the EXIT trap below
 cleanup() {
-  rm -f "$DIFF"
+  rm -f "$DIFF" "$LIST"
   if [ -n "$SCRATCH" ] && [ -d "$SCRATCH" ]; then
     git worktree remove --force "$SCRATCH" >/dev/null 2>&1 \
       || echo "[mutants] warning: could not remove the scratch worktree at $SCRATCH" >&2
@@ -174,6 +209,38 @@ else
   git diff --stat "$BASE...HEAD" | tail -1
 fi
 echo "[mutants] worktree $SCRATCH, target cache $TARGET, evidence $OUT"
+
+# The monthly floor check sums a cycle of shards, which is sound only when every
+# shard ran against the same mutant inventory. Record a digest of the run's whole
+# mutant list, taken without --shard: `--list` parses the source and builds
+# nothing, and adding or removing a mutant changes the digest, so the check can
+# refuse to sum shards from different sources. A full run's list is the cycle's
+# inventory; a diff run selects from its diff and has no cycle to share.
+INVENTORY="-"
+if [ "$FULL" = "1" ]; then
+  mkdir -p "$OUT"
+  LIST=$(mktemp "${TMPDIR:-/tmp}/marula-mutants-list.XXXXXX")
+  list_cmd=(cargo mutants --list --colors=never)
+  # bash 3.2 expands an empty array as unbound under `set -u`.
+  if [ "${#SCOPE_ARGS[@]}" -gt 0 ]; then
+    list_cmd+=("${SCOPE_ARGS[@]}")
+  fi
+  if ( cd "$SCRATCH" && exec "${list_cmd[@]}" ) >"$LIST" 2>"$OUT/mutants-list.err"; then
+    INVENTORY=$(python3 - "$LIST" <<'PY'
+import hashlib
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+    names = sorted({line.strip() for line in handle if line.strip()})
+digest = hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()[:16]
+print(f"{len(names)}:{digest}")
+PY
+)
+    cp "$LIST" "$OUT/mutants-list.txt"
+  else
+    echo "[mutants] warning: could not list the mutants for an inventory identity (see $OUT/mutants-list.err); this run cannot supply a cycle shard." >&2
+  fi
+fi
 
 # A cancelled job reaches this script as SIGINT or SIGTERM. Forward it to
 # cargo-mutants and its subprocess groups, and keep the shell alive long
@@ -332,15 +399,16 @@ TREND="$(dirname "$OUT")/trend.tsv"
 # One writer for both statuses so a complete and a partial row cannot drift.
 publish_trend() {
   status=$1
-  header=$'date\tcommit\tbase\tcaught\tmissed\ttimeout\tunviable\tviable\tmutants_pct\tstatus\tshard'
+  header=$'date\tcommit\tbase\tcaught\tmissed\ttimeout\tunviable\tviable\tmutants_pct\tstatus\tshard\tscope\tinventory'
   if [ -s "$TREND" ] && [ "$(head -1 "$TREND")" != "$header" ]; then
     mv "$TREND" "$(dirname "$OUT")/trend-legacy-$STAMP.tsv"
     echo "[mutants] moved the previous trend columns to trend-legacy-$STAMP.tsv" >&2
   fi
   [ -s "$TREND" ] || printf '%s\n' "$header" >>"$TREND"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$STAMP" "$(git rev-parse --short HEAD)" "$BASE" \
-    "$caught" "$missed" "$timeout" "$unviable" "$viable" "$pct" "$status" "$SHARD" >>"$TREND"
+    "$caught" "$missed" "$timeout" "$unviable" "$viable" "$pct" "$status" \
+    "$SHARD" "$SCOPE" "$INVENTORY" >>"$TREND"
 }
 
 # A trend line only exists for a run that produced a verdict. Exit 4 (failing
