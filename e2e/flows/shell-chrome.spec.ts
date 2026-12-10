@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 const CAPTURES = evidenceDir("captures");
 
-test("the top bar and rail hold the pack's composition", async ({ authedPage }, testInfo) => {
+test("the top bar and rail hold the pack's composition @surface:shell", async ({ authedPage }, testInfo) => {
   const theme = testInfo.project.name === "dark" ? "dark" : "light";
   await authedPage.goto("/tickets");
   const bar = authedPage.getByTestId("top-bar");

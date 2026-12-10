@@ -49,7 +49,7 @@ interface ActionResponse {
   mutation: { seq: number };
 }
 
-test("workspace groups by ticket, adjustments need a reason, sign-off re-checks itself", async ({
+test("workspace groups by ticket, adjustments need a reason, sign-off re-checks itself @surface:billing", async ({
   authedPage,
   ownerTokens,
 }) => {

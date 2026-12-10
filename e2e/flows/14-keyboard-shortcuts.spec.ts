@@ -6,7 +6,7 @@
 import { expect, test } from "../helpers/harness";
 import { authedFetch } from "../helpers/api";
 
-test("hold-Alt overlay renders while held and dismisses on release", async ({ authedPage }) => {
+test("hold-Alt overlay renders while held and dismisses on release @surface:keyboard", async ({ authedPage }) => {
   await authedPage.goto("/tickets");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   // The profile read settles before any chord expectation.
@@ -23,7 +23,7 @@ test("hold-Alt overlay renders while held and dismisses on release", async ({ au
   await expect(overlay).toHaveCount(0);
 });
 
-test("overlay inventory changes with the surface (new rows on /clients, none on /reports)", async ({
+test("overlay inventory changes with the surface (new rows on /clients, none on /reports) @surface:keyboard", async ({
   authedPage,
 }) => {
   await authedPage.goto("/clients");
@@ -46,7 +46,7 @@ test("overlay inventory changes with the surface (new rows on /clients, none on 
   await authedPage.keyboard.up("Alt");
 });
 
-test("? opens the full cheat-sheet dialog; Escape closes", async ({ authedPage }) => {
+test("? opens the full cheat-sheet dialog; Escape closes @surface:keyboard", async ({ authedPage }) => {
   await authedPage.goto("/tickets");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   // The profile read settles before any chord expectation.
@@ -61,7 +61,7 @@ test("? opens the full cheat-sheet dialog; Escape closes", async ({ authedPage }
   await expect(authedPage.getByTestId("shortcut-cheatsheet")).toHaveCount(0);
 });
 
-test("nav jump Alt+1 and Alt+2 follow the rail order", async ({ authedPage }) => {
+test("nav jump Alt+1 and Alt+2 follow the rail order @surface:keyboard", async ({ authedPage }) => {
   await authedPage.goto("/tickets");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   // The profile read settles before any chord expectation.
@@ -72,7 +72,7 @@ test("nav jump Alt+1 and Alt+2 follow the rail order", async ({ authedPage }) =>
   await expect(authedPage).toHaveURL(/\/tickets(\?.*)?$/);
 });
 
-test("palette chord Cmd/Ctrl+K opens the unified search overlay", async ({ authedPage }) => {
+test("palette chord Cmd/Ctrl+K opens the unified search overlay @surface:keyboard", async ({ authedPage }) => {
   await authedPage.goto("/tickets");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   // The profile read settles before any chord expectation.
@@ -87,7 +87,7 @@ test("palette chord Cmd/Ctrl+K opens the unified search overlay", async ({ authe
   await expect(authedPage).toHaveURL(/\/search(\?.*)?$/);
 });
 
-test("Alt+N on /clients opens the new-client dialog exactly like the button", async ({ authedPage }) => {
+test("Alt+N on /clients opens the new-client dialog exactly like the button @surface:keyboard @surface:sweep", async ({ authedPage }) => {
   await authedPage.goto("/clients");
   await expect(authedPage.getByTestId("top-bar")).toBeVisible({ timeout: 30_000 });
   // The profile read settles before any chord expectation.
@@ -103,7 +103,7 @@ test("Alt+N on /clients opens the new-client dialog exactly like the button", as
   await expect(dialog.getByText("New client", { exact: true })).toBeVisible();
 });
 
-test("all_off profile silences chords and the overlay; ? reference still works", async ({
+test("all_off profile silences chords and the overlay; ? reference still works @surface:keyboard", async ({
   authedPage,
   ownerTokens,
 }) => {

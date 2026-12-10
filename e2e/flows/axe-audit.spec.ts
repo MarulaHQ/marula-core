@@ -15,7 +15,7 @@ import { test } from "../helpers/harness";
 import { SURFACES, runAudit } from "../helpers/axe";
 import { evidenceDir } from "../helpers/evidence";
 
-test.describe("axe full-matrix audit", () => {
+test.describe("axe full-matrix audit", { tag: "@surface:sweep" }, () => {
   test("evidence lands in this lane's own evidence dir", () => {
     // The full-matrix test below only writes; this makes the destination
     // visible in the run output so a clobbering regression is obvious.

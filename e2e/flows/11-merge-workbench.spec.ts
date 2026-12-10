@@ -38,7 +38,7 @@ function suffix(): string {
   return String(Date.now() % 1000000);
 }
 
-test("workbench devices queue: defer/restore, reject, accept + undo (split)", async ({
+test("workbench devices queue: defer/restore, reject, accept + undo (split) @surface:inventory", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -120,7 +120,7 @@ test("workbench devices queue: defer/restore, reject, accept + undo (split)", as
     .toBe("rejected");
 });
 
-test("workbench devices queue: accept folds and the split undoes it", async ({
+test("workbench devices queue: accept folds and the split undoes it @surface:inventory", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -207,7 +207,7 @@ test("workbench devices queue: accept folds and the split undoes it", async ({
   await expect(ledgerRow.getByRole("button", { name: "Undo (split)" })).toHaveCount(0);
 });
 
-test("workbench contacts queue: accept folds and the ledger card undoes", async ({
+test("workbench contacts queue: accept folds and the ledger card undoes @surface:inventory", async ({
   authedPage,
   ownerTokens,
 }) => {
