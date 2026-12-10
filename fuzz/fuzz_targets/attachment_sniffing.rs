@@ -8,8 +8,9 @@
 //!
 //! Input layout (NUL-separated, so corpus files stay readable):
 //! `filename \0 declared_content_type \0 total_size \0 head`
-//! The size is decimal; when absent it is the input length. The head is
-//! truncated to
+//! The size is decimal; when absent it is the input length. The head keeps
+//! every byte, including embedded NULs, because a real upload's body can carry
+//! them and the sniffer has to reject that class. The head is then truncated to
 //! `MAGIC_HEAD_LEN`, matching every caller.
 #![no_main]
 
@@ -23,7 +24,9 @@ fn next<'a>(parts: &mut impl Iterator<Item = &'a [u8]>) -> &'a [u8] {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let mut parts = data.split(|byte| *byte == 0);
+    // Split into at most four fields: the head is the remainder, so NUL bytes
+    // inside it survive to `validate_upload` instead of starting a fifth field.
+    let mut parts = data.splitn(4, |byte| *byte == 0);
     let filename = String::from_utf8_lossy(next(&mut parts));
     let declared = String::from_utf8_lossy(next(&mut parts));
     let size_field = next(&mut parts);
