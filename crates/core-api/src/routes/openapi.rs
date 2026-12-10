@@ -3328,6 +3328,28 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
         Some(format!("{base}{property_path}{branch_path}"))
     }
 
+    /// The schema object for the named property, wherever the derive placed
+    /// it: on the component, beside a flattened sibling (`allOf`), or inside a
+    /// nullable branch (`oneOf`).
+    fn property_schema_mut<'a>(value: &'a mut Value, name: &str) -> Option<&'a mut Value> {
+        let map = value.as_object_mut()?;
+        if let Some(properties) = map.get_mut("properties").and_then(Value::as_object_mut) {
+            if let Some(property) = properties.get_mut(name) {
+                return Some(property);
+            }
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = map.get_mut(key).and_then(Value::as_array_mut) {
+                for branch in branches {
+                    if let Some(found) = property_schema_mut(branch, name) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     for (schema, property) in NON_EMPTY_OBJECT_FIELDS {
         if let Some(pointer) = target(spec, schema, property, "object") {
             if let Some(object) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
@@ -3439,12 +3461,10 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
 
     // A label line prints once: the handler refuses a repeated field token.
     for component in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
-        if let Some(fields) = spec
-            .pointer_mut(&format!(
-                "/components/schemas/{component}/properties/fields"
-            ))
-            .and_then(Value::as_object_mut)
-        {
+        let Some(schema) = spec.pointer_mut(&format!("/components/schemas/{component}")) else {
+            continue;
+        };
+        if let Some(fields) = property_schema_mut(schema, "fields").and_then(Value::as_object_mut) {
             fields.insert("uniqueItems".into(), Value::from(true));
         }
     }
@@ -4028,26 +4048,42 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
 fn publish_flat_type_body(spec: &mut serde_json::Value) {
     use serde_json::{json, Value};
 
+    /// Removes the member from every place the derive may have put it. A
+    /// struct with a flattened field keeps its own properties under `allOf`,
+    /// so the top level is not the only candidate.
+    fn remove_property(value: &mut Value, name: &str) {
+        let Some(map) = value.as_object_mut() else {
+            return;
+        };
+        if let Some(properties) = map.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.remove(name);
+        }
+        if let Some(required) = map.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|entry| entry.as_str() != Some(name));
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = map.get_mut(key).and_then(Value::as_array_mut) {
+                for branch in branches {
+                    remove_property(branch, name);
+                }
+            }
+        }
+    }
+
     let Some(mut flat) = spec
         .pointer("/components/schemas/CreateTaxonomyNodeRequest")
-        .and_then(Value::as_object)
         .cloned()
     else {
         return;
     };
-    if let Some(properties) = flat.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.remove("parent_id");
-    }
-    if let Some(required) = flat.get_mut("required").and_then(Value::as_array_mut) {
-        required.retain(|name| name.as_str() != Some("parent_id"));
-    }
+    remove_property(&mut flat, "parent_id");
     let Some(schemas) = spec
         .pointer_mut("/components/schemas")
         .and_then(Value::as_object_mut)
     else {
         return;
     };
-    schemas.insert("CreateTaxonomyTypeRequest".into(), Value::Object(flat));
+    schemas.insert("CreateTaxonomyTypeRequest".into(), flat);
 
     let Some(operation) = operation_mut(spec, "taxonomy_create_type") else {
         return;
@@ -5250,6 +5286,24 @@ mod precondition_tests {
         panic!("{name} publishes a string branch")
     }
 
+    /// A property may sit on the component, beside a flattened sibling
+    /// (`allOf`), or inside a nullable branch (`oneOf`).
+    fn find_property<'a>(schema: &'a Value, name: &str) -> Option<&'a Value> {
+        if let Some(property) = schema.pointer(&format!("/properties/{name}")) {
+            return Some(property);
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if let Some(property) = find_property(branch, name) {
+                        return Some(property);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn published_preconditions(spec: &Value) -> Vec<(String, Value)> {
         let mut found = Vec::new();
         let paths = spec["paths"].as_object().expect("the document has paths");
@@ -5399,7 +5453,7 @@ mod precondition_tests {
         let spec = document();
         let flat = component("CreateTaxonomyTypeRequest");
         assert!(
-            flat.pointer("/properties/parent_id").is_none(),
+            find_property(&flat, "parent_id").is_none(),
             "a type body does not advertise a parent"
         );
         let type_operation = operation(&spec, "taxonomy_create_type");
@@ -5412,9 +5466,7 @@ mod precondition_tests {
             "the type operation points at its own body"
         );
         assert!(
-            component("CreateTaxonomyNodeRequest")
-                .pointer("/properties/parent_id")
-                .is_some(),
+            find_property(&component("CreateTaxonomyNodeRequest"), "parent_id").is_some(),
             "the category body keeps the parent"
         );
     }
@@ -5494,8 +5546,8 @@ mod precondition_tests {
         for schema in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
             let label = component(schema);
             assert_eq!(
-                label
-                    .pointer("/properties/fields/uniqueItems")
+                find_property(&label, "fields")
+                    .and_then(|fields| fields.get("uniqueItems"))
                     .and_then(Value::as_bool),
                 Some(true),
                 "{schema} prints a field line once"
@@ -5554,8 +5606,8 @@ mod precondition_tests {
     fn the_tail_request_bounds_are_published() {
         let checkout = component("CreateCheckoutRequest");
         assert_eq!(
-            checkout
-                .pointer("/properties/due_at/format")
+            find_property(&checkout, "due_at")
+                .and_then(|due_at| due_at.get("format"))
                 .and_then(Value::as_str),
             Some("date-time"),
             "due_at is an RFC 3339 instant, not an unconstrained string"
@@ -5563,26 +5615,22 @@ mod precondition_tests {
 
         let kit = component("CreateKitRequest");
         assert!(
-            kit.pointer("/properties/name/pattern")
+            find_property(&kit, "name")
+                .and_then(|name| name.get("pattern"))
                 .and_then(Value::as_str)
                 .is_some_and(|pattern| pattern.contains("{0,198}")),
             "the kit name is trimmed and bounded at 200 characters"
         );
         assert_eq!(
-            string_branch(
-                kit.get("properties")
-                    .and_then(|p| p.get("note"))
-                    .expect("note"),
-                "note"
-            )
-            .get("maxLength")
-            .and_then(Value::as_u64),
+            string_branch(find_property(&kit, "note").expect("note"), "note")
+                .get("maxLength")
+                .and_then(Value::as_u64),
             Some(500)
         );
 
         let token = component("ClaimShareLinkRequest");
-        let pattern = token
-            .pointer("/properties/token/pattern")
+        let pattern = find_property(&token, "token")
+            .and_then(|token| token.get("pattern"))
             .and_then(Value::as_str);
         assert!(
             pattern.is_some_and(|pattern| pattern.contains("{0,126}")),
@@ -5595,10 +5643,7 @@ mod precondition_tests {
         ] {
             let field = component(schema);
             let description = string_branch(
-                field
-                    .get("properties")
-                    .and_then(|p| p.get("description"))
-                    .expect("description"),
+                find_property(&field, "description").expect("description"),
                 "description",
             );
             assert_eq!(
@@ -5617,26 +5662,20 @@ mod precondition_tests {
             ("slug", "{0,63}"),
             ("body", "{0,63998}"),
         ] {
-            let pattern = template
-                .pointer(&format!("/properties/{property}/pattern"))
+            let pattern = find_property(&template, property)
+                .and_then(|field| field.get("pattern"))
                 .and_then(Value::as_str);
             assert!(
                 pattern.is_some_and(|pattern| pattern.contains(expected)),
                 "CreateTemplateRequest.{property} states its rule: {pattern:?}"
             );
         }
-        let html = string_branch(
-            template
-                .get("properties")
-                .and_then(|p| p.get("html"))
-                .expect("html"),
-            "html",
-        );
+        let html = string_branch(find_property(&template, "html").expect("html"), "html");
         assert_eq!(html.get("maxLength").and_then(Value::as_u64), Some(64_000));
         let variable = component("TemplateVariableView");
         assert!(
-            variable
-                .pointer("/properties/label/pattern")
+            find_property(&variable, "label")
+                .and_then(|label| label.get("pattern"))
                 .and_then(Value::as_str)
                 .is_some_and(|pattern| pattern.contains("{0,126}")),
             "a variable label is trimmed and bounded"
