@@ -263,9 +263,10 @@ jobs:
         with:
           # Matrix children cannot share one artifact name: the default run
           # keeps `e2e-artifacts`, a shard set suffixes its job index.
-          name: e2e-artifacts${{ matrix.shard == '1/1' && '' || format('-{0}', strategy.job-index) }}
+          name: ${{ matrix.shard == '1/1' && 'e2e-artifacts' || format('e2e-artifacts-{0}', strategy.job-index) }}
           path: |
             e2e/test-results/
+            test-results/
             playwright-report/
             .kilo/e2e-logs/
           retention-days: 7

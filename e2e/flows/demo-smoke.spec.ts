@@ -157,24 +157,30 @@ test("demo path: the billing ledger renders and an invoice run previews @surface
 
   const issue = dialog.getByRole("button", { name: /Issue invoices/ });
   if (billable) {
-    // A billable window states its total and enables the issue action. If the
-    // dialog copy were matched again, this named assertion is the one that
-    // fails, not a strict-mode error two frames later.
+    // A billable window states its total and enables the issue action.
     await expect(previewLine, "a billable preview must state the window total").toHaveText(
       /^[1-9]\d* billable contract.*\btotal\b/i,
     );
     await expect(issue, `a billable preview (${previewText}) must enable Issue invoices`).toBeEnabled();
-    await issue.click();
-    await expect(dialog, "the invoice run dialog must close after the issue call").toBeHidden({
-      timeout: 30_000,
-    });
   } else {
     await expect(previewLine, "an empty window must say so on the result line").toHaveText(
       /^0 billable contracts?\b.*nothing billable in this window\./i,
     );
     await expect(issue, `an empty preview (${previewText}) must leave Issue invoices disabled`).toBeDisabled();
-    await dialog.getByRole("button", { name: "Cancel" }).click();
   }
+
+  // This test PREVIEWS; it does not issue. Issuing mutates the shared demo
+  // window, and the second theme's run then hits uq_invoice_lines_fixed_fee and
+  // gets a sanitized conflict, so a test that issued would depend on which
+  // project ran first (issue #235). The billing flows stage their own records
+  // for the write path. Here the dialog must close on Cancel and leave the
+  // ledger where it started.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog, "Cancel must close the invoice run dialog").toBeHidden();
+  await expect(
+    authedPage.getByRole("heading", { name: "Unbilled candidates", exact: true }),
+    "the ledger must still be the surface after the composer closes",
+  ).toBeVisible();
 });
 
 /** The client's half: the portal is its own sand-themed app with its own
