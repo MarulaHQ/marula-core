@@ -36,7 +36,7 @@ import {
   Textarea,
 } from "@marula-core/ui";
 import type { components } from "@marula-core/sdk";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api } from "../../lib/api";
 import { rejectionText } from "../../lib/error-copy";
@@ -157,6 +157,9 @@ export function MovementDialog({
   const [stockCostRefusal, setStockCostRefusal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The live selection, so a refusal that resolves after the user moved on
+   * is not installed against a different item. */
+  const selectedItemRef = useRef<string>("");
 
   const itemOptions = useMemo<ItemOption[]>(() => {
     const base: ItemOption[] = items.map((i) => ({
@@ -217,6 +220,7 @@ export function MovementDialog({
     if (!open) return;
     setKind(initialKind);
     setItemId(initialItemId ?? "");
+    selectedItemRef.current = initialItemId ?? "";
     setItemFilter("");
     setScannedItem(null);
     setFromLocationId("");
@@ -256,7 +260,10 @@ export function MovementDialog({
     if (resolvedItemId === null || resolvedItemId === undefined || resolvedItemId === "") {
       return;
     }
+    selectedItemRef.current = resolvedItemId;
     setItemId(resolvedItemId);
+    setStockCostRefusal(false);
+    setError(null);
     setScannedItem({
       id: resolvedItemId,
       name: resolution.display_name !== "" ? resolution.display_name : "Scanned item",
@@ -333,6 +340,7 @@ export function MovementDialog({
     setError(null);
     setStockCostRefusal(false);
     const billableForSubmit = overrides?.billable ?? billable;
+    const submittedItemId = itemId;
     if (itemId === "") {
       setError("Pick an item.");
       return;
@@ -458,8 +466,10 @@ export function MovementDialog({
     setBusy(false);
     if (result.ok === false) {
       if (kind === "consume" && isNoStockedCostRefusal(result)) {
-        setStockCostRefusal(true);
-        setError(NO_STOCKED_COST_COPY);
+        if (selectedItemRef.current === submittedItemId) {
+          setStockCostRefusal(true);
+          setError(NO_STOCKED_COST_COPY);
+        }
       } else {
         setError(rejectionText(result, "The movement was refused."));
       }
@@ -528,6 +538,7 @@ export function MovementDialog({
             <Select
               value={itemId}
               onValueChange={(value) => {
+                selectedItemRef.current = value;
                 setItemId(value);
                 setSerialId("");
                 setScannedSerial(null);

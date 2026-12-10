@@ -27,6 +27,13 @@ const ITEM = {
   last_unit_cost_minor: null,
 } as unknown as components["schemas"]["StockItemView"];
 
+const ITEM_B = {
+  ...ITEM,
+  id: "00000000-0000-4000-8000-000000000011",
+  name: "Faceplate (2 port)",
+  sku: "FP-2",
+} as unknown as components["schemas"]["StockItemView"];
+
 const LOCATION = {
   id: "00000000-0000-4000-8000-000000000020",
   name: "Main shelf",
@@ -214,6 +221,82 @@ describe("MovementDialog ticket consume billing", () => {
     expect(
       mock.lastBody<{ billable?: boolean }>("POST", "/api/v1/stock/consume").billable,
     ).toBe(false);
+    expect(screen.queryByTestId("movement-error")).toBeNull();
+  });
+
+  it("clears the stocked-cost remedy when a scan selects another item", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    mock.on("POST", "/api/v1/stock/consume", () => ({
+      status: 409,
+      json: {
+        error: {
+          code: 409,
+          reason: "conflict",
+          message: "this item has no stocked cost; receive it with a unit cost",
+        },
+      },
+    }));
+    renderDialog(ticketConsume());
+
+    await pickUseLocation();
+    fireEvent.click(screen.getByTestId("movement-save"));
+    await screen.findByTestId("movement-record-not-billable");
+
+    mock.on("POST", "/api/v1/scan/resolve", () => ({
+      json: {
+        ...RESOLUTION,
+        input: "FP-2",
+        entity_id: ITEM_B.id,
+        stock_item_id: ITEM_B.id,
+        display_name: ITEM_B.name,
+        secondary: "FP-2",
+      },
+    }));
+    const input = screen.getByTestId("scan-input");
+    input.focus();
+    typeBurst(input, "FP-2");
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/scan/resolve")).toHaveLength(1);
+    });
+
+    expect(screen.queryByTestId("movement-record-not-billable")).toBeNull();
+    expect(screen.queryByTestId("movement-error")).toBeNull();
+  });
+
+  it("ignores a refusal that resolves after the item selection changed", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mock.on("POST", "/api/v1/stock/consume", async () => {
+      await gate;
+      return {
+        status: 409,
+        json: {
+          error: {
+            code: 409,
+            reason: "conflict",
+            message: "this item has no stocked cost; receive it with a unit cost",
+          },
+        },
+      };
+    });
+    renderDialog({ ...ticketConsume(), items: [ITEM, ITEM_B] });
+
+    await pickUseLocation();
+    fireEvent.click(screen.getByTestId("movement-save"));
+
+    fireEvent.click(screen.getByLabelText("Item"));
+    fireEvent.click(await screen.findByRole("option", { name: ITEM_B.name }));
+    release?.();
+
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/stock/consume")).toHaveLength(1);
+    });
+    expect(screen.queryByTestId("movement-record-not-billable")).toBeNull();
     expect(screen.queryByTestId("movement-error")).toBeNull();
   });
 
