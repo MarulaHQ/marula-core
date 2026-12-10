@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 
 **Marula Core API 0.7.3** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**800 paths · 1061 operations · 1676 schemas.**
+**800 paths · 1061 operations · 1679 schemas.**
 
 ## accounting
 
@@ -1487,7 +1487,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `POST` | `/api/v1/taxonomy/categories/{id}/reparent` <a id="taxonomy_reparent_category"></a> | POST /api/taxonomy/categories/{id}/reparent — move a SUBCATEGORY under a different root. Roots cannot be reparented (that would grow a third level or orphan children). | [ReparentCategoryRequest](#schema-reparentcategoryrequest) |
 | `POST` | `/api/v1/taxonomy/categories/{id}/retire` <a id="taxonomy_retire_category"></a> | POST /api/taxonomy/categories/{id}/retire — soft-retire a root or subcategory. Idempotent like the type surface. | [RetireTaxonomyNodeRequest](#schema-retiretaxonomynoderequest) |
 | `GET` | `/api/v1/taxonomy/types` <a id="taxonomy_list_types"></a> | GET /api/taxonomy/types — the org's ticket types; active-only unless `include_retired`. | — |
-| `POST` | `/api/v1/taxonomy/types` <a id="taxonomy_create_type"></a> | POST /api/taxonomy/types — create a ticket type. | [CreateTaxonomyNodeRequest](#schema-createtaxonomynoderequest) |
+| `POST` | `/api/v1/taxonomy/types` <a id="taxonomy_create_type"></a> | POST /api/taxonomy/types — create a ticket type. | [CreateTaxonomyTypeRequest](#schema-createtaxonomytyperequest) |
 | `PATCH` | `/api/v1/taxonomy/types/{id}` <a id="taxonomy_update_type"></a> | PATCH /api/taxonomy/types/{id} — rename / edit description / re-sort. Behavior-neutral: nothing keys off these trees. | [UpdateTaxonomyNodeRequest](#schema-updatetaxonomynoderequest) |
 | `POST` | `/api/v1/taxonomy/types/{id}/retire` <a id="taxonomy_retire_type"></a> | POST /api/taxonomy/types/{id}/retire — soft-retire: pickers hide the node, existing tickets keep their reference. Idempotent: retiring an already-retired node returns its current state. | [RetireTaxonomyNodeRequest](#schema-retiretaxonomynoderequest) |
 
@@ -1496,11 +1496,11 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | Method | Path | Operation | Request body |
 |---|---|---|---|
 | `GET` | `/api/v1/templates` <a id="templates_list"></a> | GET /api/templates — the org's templates (shipped defaults first, then org-owned rows), optionally filtered by kind. | — |
-| `POST` | `/api/v1/templates` <a id="templates_create"></a> | POST /api/templates — create an org-owned template (shipped defaults are seed data; fork them instead of copying by hand). | [CreateTemplateRequest](#schema-createtemplaterequest) |
+| `POST` | `/api/v1/templates` <a id="templates_create"></a> | POST /api/templates — create an org-owned template (shipped defaults are seed data; fork them instead of copying by hand). | [RosterTemplateCreateRequest](#schema-rostertemplatecreaterequest) |
 | `DELETE` | `/api/v1/templates/{id}` <a id="templates_delete"></a> | DELETE /api/templates/{id} — remove an org-owned template. Shipped defaults are immutable (typed 409 `template_immutable`). | — |
 | `GET` | `/api/v1/templates/{id}` <a id="templates_get"></a> | GET /api/templates/{id} | — |
 | `PATCH` | `/api/v1/templates/{id}` <a id="templates_update"></a> | PATCH /api/templates/{id} — edit an org-owned template's content. Shipped defaults are immutable (typed 409 `template_immutable`): fork first, edit the fork. | [UpdateTemplateRequest](#schema-updatetemplaterequest) |
-| `POST` | `/api/v1/templates/{id}/fork` <a id="templates_fork"></a> | POST /api/templates/{id}/fork — duplicate a template (typically a shipped default) into a mutable org-owned copy. The origin row is untouched. | [ForkTemplateRequest](#schema-forktemplaterequest) |
+| `POST` | `/api/v1/templates/{id}/fork` <a id="templates_fork"></a> | POST /api/templates/{id}/fork — duplicate a template (typically a shipped default) into a mutable org-owned copy. The origin row is untouched. | [RosterTemplateForkRequest](#schema-rostertemplateforkrequest) |
 | `POST` | `/api/v1/templates/{id}/render` <a id="templates_render"></a> | POST /api/templates/{id}/render — resolve the template's typed variables against real entity context and return the rendered subject/body. Out-of-vocabulary placeholders are typed 400s, never silent empties (KB3). | [RenderTemplateRequest](#schema-rendertemplaterequest) |
 | `POST` | `/api/v1/templates/{id}/restore` <a id="templates_restore"></a> | POST /api/templates/{id}/restore — reset a shipped default's content to the canonical copy (KB4: presets stay canonical, orgs fork). Org-owned rows and forks are org-owned data and are never restorable. | [RestoreTemplateRequest](#schema-restoretemplaterequest) |
 
@@ -2113,6 +2113,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-createtagrequest"></a>`CreateTagRequest` | composite |  |
 | <a id="schema-createtaskrequest"></a>`CreateTaskRequest` | composite |  |
 | <a id="schema-createtaxonomynoderequest"></a>`CreateTaxonomyNodeRequest` | composite |  |
+| <a id="schema-createtaxonomytyperequest"></a>`CreateTaxonomyTypeRequest` | composite |  |
 | <a id="schema-createtemplaterequest"></a>`CreateTemplateRequest` | object |  |
 | <a id="schema-createticketlinkrequest"></a>`CreateTicketLinkRequest` | composite |  |
 | <a id="schema-createticketrequest"></a>`CreateTicketRequest` | composite |  |
@@ -2951,6 +2952,8 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-roleview"></a>`RoleView` | object | One org role row (preset or custom). `permissions` is the raw matrix vocabulary: `{"matrix": {"module", "action"}}` entries plus bare special strings (`"financial:read"`, `"special:manage_users"`, …). |
 | <a id="schema-rollupbillview"></a>`RollupBillView` | object |  |
 | <a id="schema-rollupcostlineview"></a>`RollupCostLineView` | object |  |
+| <a id="schema-rostertemplatecreaterequest"></a>`RosterTemplateCreateRequest` | composite |  |
+| <a id="schema-rostertemplateforkrequest"></a>`RosterTemplateForkRequest` | composite |  |
 | <a id="schema-routingdayquery"></a>`RoutingDayQuery` | object |  |
 | <a id="schema-routingdayview"></a>`RoutingDayView` | object |  |
 | <a id="schema-routingprofile"></a>`RoutingProfile` | object | The routing-capability declaration a provider pack carries. Closed vocabularies only; a pack cannot declare a capability or mode the seam does not speak. |
@@ -3386,4 +3389,4 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 34 operation groups; schema count 1676 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 34 operation groups; schema count 1679 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

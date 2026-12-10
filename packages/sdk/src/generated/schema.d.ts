@@ -18630,9 +18630,12 @@ export interface components {
             decision: string;
             entry_ids: string[];
             note?: string | null;
-            /** @description Typed rejection vocabulary (`missing_notes`, `wrong_ticket`, ...). */
+            /**
+             * @description Typed rejection vocabulary (`missing_notes`, `wrong_ticket`, ...);
+             *     only a rejection may carry one.
+             */
             reason_code?: string | null;
-        };
+        } & (unknown & unknown);
         BulkDecisionResponse: {
             results: components["schemas"]["BulkDecisionItem"][];
         };
@@ -19689,7 +19692,10 @@ export interface components {
             auto_merge_threshold: number;
         };
         ClaimShareLinkRequest: {
-            /** @description The one-time token, verbatim from the create response. */
+            /**
+             * @description The one-time token, verbatim from the create response: 1..=128
+             *     characters after trimming.
+             */
             token: string;
         };
         /** @description One class and the account it posts to. */
@@ -21016,10 +21022,10 @@ export interface components {
              *     conditional, so the schema states neither and the operation
              *     documents the 422 both produce.
              */
-            scopes: string[];
+            scopes: ("tickets:read" | "tickets:write" | "tickets_correspondence:read" | "clients:read" | "clients:write" | "migration:read" | "migration:write" | "dispatch:read" | "dispatch:write" | "documents:read" | "documents:write" | "voip:write" | "org_usage:read" | "rag:read" | "rag:write" | "org_custom_domain:read" | "org_custom_domain:manage" | "org_suspension:read" | "observability:read" | "directory_groups:read" | "directory_groups:write")[];
             /** @description Bind the key to a service account, making it that agent. */
             service_account_id?: string | null;
-        };
+        } & (unknown & unknown);
         CreateAppointmentRequest: {
             client_id?: string | null;
             /** Format: date-time */
@@ -21161,6 +21167,7 @@ export interface components {
         CreateCalendarRequest: {
             /** @description Timezone/windows/holidays/maintenance document. */
             calendar: components["schemas"]["BusinessCalendar"];
+            /** @description Trimmed and required. */
             name: string;
         };
         CreateCalendarZoneRequest: {
@@ -21223,7 +21230,10 @@ export interface components {
         };
         /** @description POST /api/tool-checkouts. */
         CreateCheckoutRequest: components["schemas"]["MutationParams"] & {
-            /** @description When the tools are due back (RFC 3339). */
+            /**
+             * Format: date-time
+             * @description When the tools are due back (RFC 3339).
+             */
             due_at: string;
             /** Format: uuid */
             from_location_id: string;
@@ -21529,7 +21539,9 @@ export interface components {
         /** @description POST /api/tool-kits. */
         CreateKitRequest: components["schemas"]["MutationParams"] & {
             code?: string | null;
+            /** @description Trimmed and required, 1..=200 characters. */
             name: string;
+            /** @description Optional note; at most 500 characters. */
             note?: string | null;
         };
         CreateKnowledgeLinkRequest: {
@@ -21569,7 +21581,7 @@ export interface components {
             /** @description A known preset, or `custom` with both dimensions. */
             size_preset: string;
             width_mm?: number | null;
-        };
+        } & unknown;
         CreateLayoutRequest: components["schemas"]["MutationParams"] & {
             description?: string;
             fields?: components["schemas"]["LayoutField"][];
@@ -21721,7 +21733,8 @@ export interface components {
         CreateProposalRequest: {
             /**
              * @description Agent provenance (§5). Optional: the machine identity defaults to
-             *     the caller's (`api-key:<id>` / `user:<id>`).
+             *     the caller's (`api-key:<id>` / `user:<id>`). Empty or absent takes the
+             *     default; a supplied value is trimmed and may be at most 200 characters.
              */
             agent_ref?: string | null;
             /**
@@ -21750,7 +21763,7 @@ export interface components {
             skill_slug?: string | null;
             skill_version?: number | null;
             tool?: string | null;
-        };
+        } & unknown;
         /** @description POST /api/agent-proposals response: the stored proposal. */
         CreateProposalResponse: {
             proposal: components["schemas"]["AgentProposalView"];
@@ -21823,6 +21836,7 @@ export interface components {
         /** @description POST /api/report-definitions body. */
         CreateReportDefinitionRequest: components["schemas"]["MutationParams"] & {
             card?: components["schemas"]["CardSpec"] | null;
+            /** @description Free-form note stored beside the definition; at most 2000 characters. */
             description?: string | null;
             /** @description Org-unique display name, 1..=200 characters after trimming. */
             name: string;
@@ -21857,7 +21871,7 @@ export interface components {
             timezone: string;
             /** @description Trailing-day window per run (1..=366); default 30. */
             window_days?: number | null;
-        };
+        } & unknown & unknown;
         CreateRuleRequest: {
             /** @description Action documents (see AutomationAction schema). */
             actions: unknown;
@@ -22127,7 +22141,7 @@ export interface components {
         };
         CreateTaxonomyNodeRequest: components["schemas"]["MutationParams"] & {
             description?: string | null;
-            /** @description Trimmed and required. */
+            /** @description Trimmed and required, 1..=120 characters. */
             name: string;
             /**
              * @description Subcategory parent (categories only): must be a ROOT category of
@@ -22136,6 +22150,15 @@ export interface components {
             parent_id?: string | null;
             /** Format: int32 */
             sort_order?: number;
+        };
+        CreateTaxonomyTypeRequest: components["schemas"]["MutationParams"] & {
+            description?: string | null;
+            /** @description Trimmed and required, 1..=120 characters. */
+            name: string;
+            /** Format: int32 */
+            sort_order?: number;
+        } & {
+            parent_id?: null;
         };
         CreateTemplateRequest: {
             description?: string | null;
@@ -30993,7 +31016,7 @@ export interface components {
             /** @description A known preset, or `custom` with both dimensions. */
             size_preset: string;
             width_mm?: number | null;
-        };
+        } & unknown;
         PreviewPhase: {
             /** Format: int64 */
             effort_minutes: number;
@@ -34282,6 +34305,43 @@ export interface components {
             ticket_id: string;
             ticket_number: string;
         };
+        RosterTemplateCreateRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required, 1..=64000 characters. */
+            body: string;
+            description?: string;
+            /**
+             * @description The optional branded HTML part (email kind), at most 64000
+             *     characters. Placeholders must be inside the kind's closed vocabulary,
+             *     like the text body.
+             */
+            html?: string | null;
+            /**
+             * @description One of `ticket`, `note`, `email`, `kb`, `quote_invoice`, `project`,
+             *     `workflow`; it selects the closed variable vocabulary.
+             */
+            kind: string;
+            /** @description Trimmed and required, 1..=128 characters. */
+            name: string;
+            /**
+             * @description URL-safe unique slug within org + kind (typed 409
+             *     `template_slug_taken` otherwise): 1..=64 lowercase alphanumerics,
+             *     dashes or underscores, starting alphanumeric.
+             */
+            slug: string;
+            /** @description `null` or a non-empty subject; never the empty string. */
+            subject?: string | null;
+            /**
+             * @description Declared variables; every key must be inside the kind's closed
+             *     vocabulary (typed 400 `template_unknown_variable` otherwise).
+             */
+            variables?: components["schemas"]["TemplateVariableView"][];
+        };
+        RosterTemplateForkRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required, 1..=128 characters. */
+            name: string;
+            /** @description Same grammar and bound as `POST /api/templates`'s slug. */
+            slug: string;
+        };
         RoutingDayQuery: {
             /**
              * Format: date
@@ -36170,7 +36230,7 @@ export interface components {
              *     scheme is required by the schema. Trimmed and required.
              */
             source_url: string;
-        };
+        } & (unknown & unknown);
         /**
          * @description The kind of a pipeline stage. `won` / `lost` are terminal outcomes;
          *     deals on such a stage are closed.
@@ -36968,7 +37028,9 @@ export interface components {
             version: number;
         };
         TemplateVariableView: {
+            /** @description A key from the kind's closed vocabulary. */
             key: string;
+            /** @description Trimmed and required, 1..=128 characters. */
             label: string;
         };
         /** @description One version of a template, as a surface reads it. */
@@ -38777,7 +38839,7 @@ export interface components {
             time_of_day: string;
             timezone: string;
             window_days?: number | null;
-        };
+        } & unknown & unknown;
         UpdateRoleRequest: components["schemas"]["MutationParams"] & {
             name?: string | null;
             permissions?: string[] | null;
@@ -38905,16 +38967,23 @@ export interface components {
         };
         UpdateTaxonomyNodeRequest: components["schemas"]["MutationParams"] & {
             description?: string | null;
+            /** @description Trimmed and required, 1..=120 characters. */
             name: string;
             /** Format: int32 */
             sort_order?: number;
         };
         UpdateTemplateRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required when present, 1..=64000 characters. */
             body?: string | null;
             description?: string | null;
-            /** @description Same PATCH semantics as `subject`: absent keeps the stored value. */
+            /**
+             * @description Same PATCH semantics as `subject`: absent keeps the stored value; at
+             *     most 64000 characters.
+             */
             html?: string | null;
+            /** @description Trimmed and required when present, 1..=128 characters. */
             name?: string | null;
+            /** @description A non-empty subject when present. */
             subject?: string | null;
             variables?: components["schemas"]["TemplateVariableView"][] | null;
         };
@@ -70571,6 +70640,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description item or location not visible in scope (rls_sparse) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description insufficient stock or invalid movement */
             409: {
                 headers: {
@@ -70951,7 +71027,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateTaxonomyNodeRequest"];
+                "application/json": components["schemas"]["CreateTaxonomyTypeRequest"];
             };
         };
         responses: {
@@ -71105,7 +71181,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateTemplateRequest"];
+                "application/json": components["schemas"]["RosterTemplateCreateRequest"];
             };
         };
         responses: {
@@ -71279,7 +71355,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ForkTemplateRequest"];
+                "application/json": components["schemas"]["RosterTemplateForkRequest"];
             };
         };
         responses: {
@@ -74081,6 +74157,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description session not visible in scope (rls_sparse) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -74108,6 +74191,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description session not visible in scope (rls_sparse) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
