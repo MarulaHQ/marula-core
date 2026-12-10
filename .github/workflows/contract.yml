@@ -80,11 +80,11 @@ jobs:
     # OS, not the distro, so a target dir built on 26.04 must not be restored
     # on 24.04.
     runs-on: ubuntu-24.04
-    # Ten stages in the widened path: read-only and widen at 600 s each, the
-    # two read-gap stages at 120 s, and the two write-precondition stages at
-    # 300 s each. The boot can take ~24 minutes from a cache that cannot hold
-    # the 26 GB target, so 120 leaves headroom for the stages and the artifact
-    # upload.
+    # Ten stages in the widened path: four 600 s stages (read-only and widen,
+    # one of each per tenant), two 120 s read-gap stages, and two 300 s
+    # write-precondition stages. The boot can take ~24 minutes from a cache
+    # that cannot hold the 26 GB target, so 120 leaves headroom for the stages
+    # and the artifact upload.
     timeout-minutes: 120
     env:
       # A 2-core runner is below the `standard` embedding tier's floor, and
