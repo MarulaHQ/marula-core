@@ -4017,7 +4017,10 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
             "required": ["source_url"],
             "properties": {
                 "source_url": {
-                    "pattern": format!("^{padding}*https://[^\\s]+{padding}*$", padding = WS_PATTERN)
+                    "pattern": format!(
+                        "^{padding}*[Hh][Tt][Tt][Pp][Ss]://[^\\s]+{padding}*$",
+                        padding = WS_PATTERN
+                    )
                 }
             }
         }),
@@ -4062,6 +4065,15 @@ fn publish_flat_type_body(spec: &mut serde_json::Value) {
         return;
     };
     remove_property(&mut flat, "parent_id");
+    // Removing the declaration is not a prohibition: the object stays open.
+    // The handler accepts an absent or null parent on a type and refuses any
+    // other value, so state that rather than leaving the member unconstrained.
+    if let Some(map) = flat.as_object_mut() {
+        let clauses = map.entry("allOf").or_insert_with(|| json!([]));
+        if let Some(clauses) = clauses.as_array_mut() {
+            clauses.push(json!({ "properties": { "parent_id": { "type": "null" } } }));
+        }
+    }
     let Some(schemas) = spec
         .pointer_mut("/components/schemas")
         .and_then(Value::as_object_mut)
@@ -5437,9 +5449,12 @@ mod precondition_tests {
     fn the_flat_type_body_has_no_parent() {
         let spec = document();
         let flat = component("CreateTaxonomyTypeRequest");
-        assert!(
-            find_property(&flat, "parent_id").is_none(),
-            "a type body does not advertise a parent"
+        assert_eq!(
+            find_property(&flat, "parent_id")
+                .and_then(|parent| parent.get("type"))
+                .and_then(Value::as_str),
+            Some("null"),
+            "a type body accepts only a null parent"
         );
         let type_operation = operation(&spec, "taxonomy_create_type");
         let reference = type_operation
@@ -5567,8 +5582,8 @@ mod precondition_tests {
             community
                 .pointer("/then/properties/source_url/pattern")
                 .and_then(Value::as_str)
-                .is_some_and(|pattern| pattern.contains("https://")),
-            "a community pull is fetched over https"
+                .is_some_and(|pattern| pattern.contains("[Hh][Tt][Tt][Pp][Ss]://")),
+            "a community pull is fetched over https, whatever the scheme case"
         );
 
         let proposal = component("CreateProposalRequest");
@@ -5655,15 +5670,48 @@ mod precondition_tests {
                 "CreateTemplateRequest.{property} states its rule: {pattern:?}"
             );
         }
+        let body = find_property(&template, "body").expect("body");
+        assert_eq!(
+            body.get("maxLength").and_then(Value::as_u64),
+            Some(64_000),
+            "the raw body is bounded where the handler counts it"
+        );
+        assert!(
+            find_property(&template, "name")
+                .and_then(|name| name.get("maxLength"))
+                .is_none(),
+            "create trims the name before counting, so the raw name is unbounded"
+        );
         let html = string_branch(find_property(&template, "html").expect("html"), "html");
         assert_eq!(html.get("maxLength").and_then(Value::as_u64), Some(64_000));
+
+        let update = component("UpdateTemplateRequest");
+        for (field, limit) in [("body", 64_000), ("name", 128)] {
+            assert_eq!(
+                string_branch(
+                    find_property(&update, field).unwrap_or_else(|| panic!("{field} is published")),
+                    field,
+                )
+                .get("maxLength")
+                .and_then(Value::as_u64),
+                Some(limit),
+                "the PATCH {field} bounds the raw string the handler counts"
+            );
+        }
+
         let variable = component("TemplateVariableView");
+        let label = find_property(&variable, "label").expect("label");
         assert!(
-            find_property(&variable, "label")
-                .and_then(|label| label.get("pattern"))
+            label
+                .get("pattern")
                 .and_then(Value::as_str)
                 .is_some_and(|pattern| pattern.contains("{0,126}")),
             "a variable label is trimmed and bounded"
+        );
+        assert_eq!(
+            label.get("maxLength").and_then(Value::as_u64),
+            Some(128),
+            "the raw label is bounded where the handler counts it"
         );
     }
 
