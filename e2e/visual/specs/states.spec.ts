@@ -12,6 +12,7 @@ import {
   authedFetch,
   DEMO_SERVICE_DESK_BOARD_ID,
   type DemoTicket,
+  type TokenPair,
 } from "../../helpers/api";
 import { VISUAL_STATES, themeFor, type VisualFixtures } from "../lib/states";
 import { openVisualPage, settle, shoot } from "../lib/visual";
@@ -29,11 +30,17 @@ import { openVisualPage, settle, shoot } from "../lib/visual";
  * Resolved once per worker and only when a state declares `requires: "ticket"`
  * — a stack with no ticket cannot fail the eleven states that declare neither.
  */
+let ownerTokens: Promise<TokenPair> | null = null;
+function theOwnerTokens(): Promise<TokenPair> {
+  ownerTokens ??= apiLogin();
+  return ownerTokens;
+}
+
 let fixtures: Promise<VisualFixtures> | null = null;
 function theFixtures(): Promise<VisualFixtures> {
   if (fixtures !== null) return fixtures;
   const created = (async (): Promise<VisualFixtures> => {
-    const tokens = await apiLogin();
+    const tokens = await theOwnerTokens();
     const request = authedFetch(tokens.access_token);
     const board = `/tickets?limit=100&board_id=${DEMO_SERVICE_DESK_BOARD_ID}`;
     const open = (await request<DemoTicket[]>(board)).find((ticket) => ticket.category !== "closed");
@@ -52,15 +59,58 @@ function theFixtures(): Promise<VisualFixtures> {
   return created;
 }
 
+/**
+ * The ledger row the two money states read.
+ *
+ * A seeded org already has invoices, so this does nothing. Only an org with an
+ * empty ledger runs an invoice run over the last two months, which is the one
+ * API that creates invoices. That run bills every unbilled contract, so it is
+ * deliberately unreachable on a seeded stack: it would change the candidate
+ * list the money baseline shows. When the run still produces nothing (no
+ * billable contract in the window), the fixture says so instead of letting the
+ * state time out on a row that cannot exist.
+ */
+let invoiceFixture: Promise<void> | null = null;
+function theInvoiceFixture(): Promise<void> {
+  if (invoiceFixture !== null) return invoiceFixture;
+  const created = (async (): Promise<void> => {
+    const tokens = await theOwnerTokens();
+    const request = authedFetch(tokens.access_token);
+    const ledger = (): Promise<Array<{ id: string }>> => request("/invoices");
+    if ((await ledger()).length > 0) return;
+
+    const to = new Date();
+    const from = new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth() - 2, 1));
+    const iso = (date: Date): string => date.toISOString().slice(0, 10);
+    await request("/billing/invoice-runs", {
+      method: "POST",
+      body: { from: iso(from), to: iso(to) },
+    });
+    if ((await ledger()).length === 0) {
+      throw new Error(
+        "the org has no invoices and no billable contract in the last two months, " +
+          "so the money states have no ledger row to read",
+      );
+    }
+  })();
+  invoiceFixture = created;
+  return created;
+}
+
 for (const state of VISUAL_STATES) {
   test(state.id, async ({ browser }, testInfo) => {
     const theme = themeFor(testInfo.project.name);
     testInfo.annotations.push({ type: "state", description: state.proves });
 
-    const path =
-      state.requires === "ticket"
-        ? state.path(await theFixtures())
-        : state.path();
+    let path: string;
+    if (state.requires === "ticket") {
+      path = state.path(await theFixtures());
+    } else if (state.requires === "invoice") {
+      await theInvoiceFixture();
+      path = state.path();
+    } else {
+      path = state.path();
+    }
 
     const { page, close } = await openVisualPage(browser, theme, {
       width: state.width,

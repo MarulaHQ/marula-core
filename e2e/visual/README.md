@@ -111,6 +111,13 @@ Widths are CSS pixels. Every state is captured in both themes.
 | `money-wide` | `/billing` | 1440x900 | Money cluster: unbilled candidates and the invoice ledger. |
 | `money-narrow` | `/billing` | 700x900 | The ledgers at 700px keep their amount columns. |
 
+A state that reads a seeded row declares `requires`. The driver selects a
+seeded row and creates one only when the collection is empty: a ticket for the
+workspace states and the kanban, an invoice for the money states. The invoice
+run is the one API that creates invoices, and it is unreachable on a seeded
+stack because the ledger already has rows; running it there would bill every
+unbilled contract and change the money baseline.
+
 ### Decisions checked as states, not widths
 
 `workspace-classic-stacked` runs at 820px, above the `767px` CSS breakpoint.

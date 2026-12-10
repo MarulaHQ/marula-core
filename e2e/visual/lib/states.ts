@@ -56,13 +56,20 @@ export interface TicketVisualState extends VisualStateBase {
   path: (fixtures: VisualFixtures) => string;
 }
 
-/** A state whose route is fixed. */
+/** A state whose assertion reads the invoice ledger. The driver guarantees at
+ *  least one ledger row, creating one only when the org has no invoices. */
+export interface InvoiceVisualState extends VisualStateBase {
+  requires: "invoice";
+  path: () => string;
+}
+
+/** A state whose route is fixed and whose assertion reads no staged row. */
 export interface TicketlessVisualState extends VisualStateBase {
   requires?: undefined;
   path: () => string;
 }
 
-export type VisualState = TicketVisualState | TicketlessVisualState;
+export type VisualState = TicketVisualState | InvoiceVisualState | TicketlessVisualState;
 
 /** The rail's own width, in CSS pixels. */
 async function railWidth(page: Page): Promise<number | undefined> {
@@ -307,6 +314,7 @@ export const VISUAL_STATES: readonly VisualState[] = [
   // ── Money cluster ─────────────────────────────────────────────────────────
   {
     id: "money-wide",
+    requires: "invoice",
     path: () => "/billing",
     width: 1440,
     height: 900,
@@ -314,11 +322,14 @@ export const VISUAL_STATES: readonly VisualState[] = [
     proves: "The money cluster at desktop width: unbilled candidates and the invoice ledger.",
     assert: async (page) => {
       await expect(page.getByText("Unbilled candidates", { exact: true })).toBeVisible();
-      expect(await page.locator("table").count()).toBeGreaterThan(0);
+      // The candidates card is visible before the invoice read returns, so the
+      // ledger table is awaited rather than counted once.
+      await expect(page.getByTestId("billing-ledger").locator("table")).toBeVisible();
     },
   },
   {
     id: "money-narrow",
+    requires: "invoice",
     path: () => "/billing",
     width: 700,
     height: 900,
