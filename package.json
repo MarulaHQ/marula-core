@@ -29,7 +29,10 @@
     "quality:report": "node scripts/quality-report.mjs",
     "e2e:flows": "playwright test --config=e2e/playwright.config.ts --project=light --project=dark --project=warm-preset-light --project=warm-preset-dark --project=high-contrast-preset-light --project=high-contrast-preset-dark",
     "e2e:quality": "playwright test --config=e2e/playwright.config.ts --project=quality --workers=4",
-    "e2e:roles": "playwright test --config=e2e/playwright.config.ts --project=roles --workers=4"
+    "e2e:roles": "playwright test --config=e2e/playwright.config.ts --project=roles --workers=4",
+    "e2e:visual": "playwright test --config=e2e/visual/playwright.config.ts",
+    "e2e:visual:update": "playwright test --config=e2e/visual/playwright.config.ts --update-snapshots",
+    "e2e:visual:self-test": "playwright test --config=e2e/visual/self-test.config.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

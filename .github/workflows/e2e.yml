@@ -10,22 +10,26 @@ name: E2E
 # asked for on a single pull request without paying for the perf, scale,
 # upgrade and scanner legs that have nothing to do with a diff.
 #
-# Three triggers, four jobs: `plan` resolves the shard matrix, `e2e` runs the
-# slices, and `flake-budget` applies the whole-run retry budget once to their
-# combined reports. `interaction-gate` keeps its own clock.
+# Three triggers, five jobs: `plan` resolves the shard matrix, `e2e` runs the
+# slices, `flake-budget` applies the whole-run retry budget once to their
+# combined reports, `interaction-gate` keeps its own clock, and `visual`
+# compares the committed screenshot baselines on its own stack.
 #   - schedule — daily at 05:30 UTC. The flow job catches what the per-push
 #     gates cannot see: layout, focus order, contrast, a theme pack, a flow that
-#     only breaks with a real stack behind it. The interaction gate opens the
-#     same clock, because it clicks every control and needs its own stack.
+#     only breaks with a real stack behind it. The interaction gate and the
+#     visual baselines open the same clock, because both need their own stack.
 #   - workflow_dispatch — ask for it by name. `shards` splits the flow and
 #     breadth runs across N jobs on request; the default is 1, so a dispatch
-#     without the input behaves exactly like the schedule.
+#     without the input behaves exactly like the schedule. `visual_update`
+#     captures the linux baseline set and uploads it instead of comparing
+#     (baselines are platform-split, and linux is the CI truth).
 #   - pull_request labelled `run-e2e` — a reviewer's lever for a change that
 #     touches a flow, a theme pack or the router. The label is the whole gate:
 #     an unlabelled pull request never pays these minutes. `run-e2e-sharded`
 #     is the same lever at four shards, for a change broad enough that one job
-#     is the wrong shape. The interaction gate is not on this trigger: it
-#     mutates, so it rides the schedule only.
+#     is the wrong shape. `run-e2e-visual` runs the baseline comparison only.
+#     The interaction gate is not on this trigger: it mutates, so it rides the
+#     schedule only.
 #
 # Sharding is never the default. A pull request with plain `run-e2e`, and every
 # scheduled run, pass `1/1` through the matrix and skip the `--shard` flag, so
@@ -42,6 +46,10 @@ on:
         description: "Split the flow and breadth runs across N jobs (1 = whole suite, max 16)"
         type: number
         default: 1
+      visual_update:
+        description: "Capture the linux visual baselines and upload them instead of comparing"
+        type: boolean
+        default: false
   pull_request:
     types: [labeled]
 
@@ -312,6 +320,105 @@ jobs:
           merge-multiple: true
       - name: Aggregate the flow reports
         run: node e2e/flake-budget.ts e2e/test-results/shards "$EXPECTED_SHARDS"
+
+  # Visual regression baselines: 16 states x 2 themes against committed PNGs.
+  # The comparison has no retries (a pixel diff is not a flake) and runs one
+  # worker (the states share the demo owner's preferences and the org's rows).
+  # It boots its own stack and builds its own web bundle, so it never shares a
+  # database with a flow run.
+  #
+  # The comparator self-test runs FIRST: it proves the pixel comparison on two
+  # committed static fixtures and needs no stack, so a broken comparator fails
+  # in seconds instead of after the build. Baselines are platform-split and
+  # this job runs on linux, which is the CI truth; `visual_update` captures the
+  # linux set and uploads it for a maintainer to review and commit.
+  visual:
+    name: Visual baselines — 16 states in light + dark
+    if: >
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'run-e2e-visual')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      # Same reason as the e2e job: a 2-core runner is below the `standard`
+      # embedding tier's floor, and the stack inherits this from the job.
+      MARULA_EMBEDDING_TIER: minimal
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reclaim runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          echo "--- after reclaim ---"
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install the workspace
+        run: pnpm install --frozen-lockfile
+      - name: Cache the Playwright browser
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Chromium for the comparison
+        run: pnpm exec playwright install --with-deps chromium
+      # Two static fixtures, no server, no database: the reference must match
+      # its baseline and a page shifted by one pixel must fail against it. A
+      # comparator that stopped comparing pixels cannot reach the stack boot.
+      - name: Prove the comparator (no stack)
+        run: pnpm e2e:visual:self-test
+      # Its own stack: the states log in as the demo owner and reset that
+      # user's surface preferences, so they must not share a flow run's rows.
+      - name: Boot the seeded demo stack (migrate → seed-demo → core-api)
+        run: ./scripts/e2e-stack.sh up
+      - name: Build the web app for the baselines
+        run: pnpm e2e:build-web
+      - name: Compare the baselines
+        if: inputs.visual_update != true
+        run: pnpm e2e:visual
+      # A dispatch with `visual_update` writes the linux set and uploads it.
+      # The mac set is never touched, and nothing here commits: a maintainer
+      # reviews the PNGs and commits the platform the change belongs to.
+      - name: Capture the linux baselines
+        if: inputs.visual_update == true
+        run: pnpm e2e:visual:update
+      - name: Upload the captured linux baselines
+        if: inputs.visual_update == true
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-baselines-linux
+          path: e2e/visual/__screenshots__/linux
+          retention-days: 14
+          if-no-files-found: error
+      # expected / actual / diff per failed state, plus the HTML report that
+      # puts all three side by side. This is the readable diff the suite owes.
+      - name: Upload the visual diff artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-artifacts
+          path: |
+            e2e/test-results/visual/
+            e2e/test-results/visual-report/
+            .kilo/e2e-logs/
+          retention-days: 14
+      - name: Tear the stack down
+        if: always()
+        run: |
+          if [ -f e2e/.e2e-stack.env ]; then
+            ./scripts/e2e-stack.sh down
+          else
+            echo "no e2e/.e2e-stack.env: the stack never recorded a run, nothing to tear down"
+          fi
 
   # The interaction gate: every control on the critical staff surfaces is
   # clicked once, and a control that stays enabled and changes nothing fails

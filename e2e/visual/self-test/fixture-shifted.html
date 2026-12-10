@@ -1,0 +1,82 @@
+<!doctype html>
+<!--
+  Comparator self-test fixture — the one-pixel-shifted clone.
+
+  Identical to `fixture.html` in every declaration except `.stage { left }`:
+  25px here, 24px there. That single pixel is the whole point: the self-test
+  asserts this page FAILS against the reference baseline, so a comparator that
+  silently stopped comparing pixels cannot pass the lane.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Visual comparator fixture (shifted)</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 480px;
+        height: 320px;
+        background: #0f1115;
+      }
+      .stage {
+        position: absolute;
+        left: 25px;
+        top: 24px;
+        width: 432px;
+        height: 272px;
+        background: #e8e4dc;
+      }
+      .row {
+        position: absolute;
+        left: 16px;
+        display: flex;
+        gap: 12px;
+      }
+      .row-a {
+        top: 16px;
+      }
+      .row-b {
+        top: 132px;
+      }
+      .block {
+        width: 96px;
+        height: 96px;
+      }
+      .a1 {
+        background: #1f2937;
+      }
+      .a2 {
+        background: #b45309;
+      }
+      .a3 {
+        background: #f5f5f4;
+      }
+      .panel {
+        position: absolute;
+        left: 16px;
+        top: 244px;
+        width: 400px;
+        height: 20px;
+        border: 1px solid #4b5563;
+        background: #fafaf9;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <div class="row row-a">
+        <div class="block a1"></div>
+        <div class="block a2"></div>
+        <div class="block a3"></div>
+      </div>
+      <div class="row row-b">
+        <div class="block a3"></div>
+        <div class="block a1"></div>
+        <div class="block a2"></div>
+      </div>
+      <div class="panel"></div>
+    </div>
+  </body>
+</html>
