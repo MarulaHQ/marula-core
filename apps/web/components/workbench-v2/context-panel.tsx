@@ -255,7 +255,7 @@ export function WbContextPanel({ clientId, contactId, ticketId, ticketNumber, ti
           {clientLoaded && client !== null ? (
             <>
               <div className="text-[13px] font-semibold" style={{ color: "var(--m-text)" }}>{client.name}</div>
-              <Link href={`/clients/${client.id}`} className="text-[11px] underline" style={{ color: "var(--m-accent)" }}>
+              <Link href={`/clients/${client.id}`} className="text-[11px] underline" style={{ color: "var(--m-accent-text)" }}>
                 Open client record ↗
               </Link>
             </>
@@ -290,7 +290,7 @@ export function WbContextPanel({ clientId, contactId, ticketId, ticketNumber, ti
               <div className="text-[11px]" style={{ color: "var(--m-text-muted)" }}>
                 {assets[0].kind} · {assets[0].status}
               </div>
-              <Link href="/assets" className="text-[11px] underline" style={{ color: "var(--m-accent)" }}>
+              <Link href="/assets" className="text-[11px] underline" style={{ color: "var(--m-accent-text)" }}>
                 View inventory ↗
               </Link>
             </>

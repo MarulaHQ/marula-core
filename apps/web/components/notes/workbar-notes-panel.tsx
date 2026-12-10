@@ -690,7 +690,7 @@ function NoteRow({ comment, authorName, inSession, staggerIndex }: NoteRowProps)
         </p>
         <p className="m-0 flex items-center gap-2 pt-0.5 text-[10px]" style={{ color: "var(--m-text-muted)" }}>
           <span>●</span>
-          <span className={isMachine ? "workbar-machine-pill" : ""} style={isMachine ? { color: "var(--m-accent)" } : undefined}>
+          <span className={isMachine ? "workbar-machine-pill" : ""} style={isMachine ? { color: "var(--m-accent-text)" } : undefined}>
             {isMachine ? "auto · task" : authorName}
           </span>
           <LocalTime

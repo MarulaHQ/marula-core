@@ -283,7 +283,7 @@ function FieldDialog({
                           ✓
                         </span>
                       )}
-                      <span className="pr-4 text-sm font-semibold" style={{ color: active ? "var(--m-accent)" : "var(--m-text)" }}>
+                      <span className="pr-4 text-sm font-semibold" style={{ color: active ? "var(--m-accent-text)" : "var(--m-text)" }}>
                         {k.glyph} {k.label}
                       </span>
                       <span className="text-[10px]" style={{ color: "var(--m-text-muted)" }}>
@@ -637,7 +637,7 @@ export default function BoardFieldsPage() {
                     <span
                       aria-hidden
                       className="grid h-7 w-7 shrink-0 place-items-center rounded-[var(--m-radius-control)] text-sm"
-                      style={{ background: "var(--m-accent-soft)", color: "var(--m-accent)" }}
+                      style={{ background: "var(--m-accent-soft)", color: "var(--m-accent-text)" }}
                     >
                       {meta.glyph}
                     </span>

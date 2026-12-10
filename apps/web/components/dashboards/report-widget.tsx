@@ -199,7 +199,7 @@ export function ReportWidget({
             href={buildWidgetDeepLink(def)}
             data-testid={`widget-drill-${def.id}`}
             className="rounded-[var(--m-radius-control)] px-2 py-1 text-[11px] hover:underline"
-            style={{ color: "var(--m-accent)" }}
+            style={{ color: "var(--m-accent-text)" }}
             aria-label={`Open ${def.title} in the report builder`}
           >
             Builder
@@ -691,7 +691,7 @@ function UnansweredTicketsTable({
                 <a
                   href={`/tickets/${r.ticket_id}`}
                   className="hover:underline"
-                  style={{ color: "var(--m-accent)" }}
+                  style={{ color: "var(--m-accent-text)" }}
                 >
                   {r.ticket_number}
                 </a>

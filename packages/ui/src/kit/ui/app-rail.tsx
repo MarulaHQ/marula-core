@@ -25,7 +25,10 @@ export function AppRail({ expanded = false, onExpandedChange, className, childre
 }
 
 const tile = "relative flex h-11 shrink-0 items-center rounded-[12px] text-muted-foreground no-underline hover:bg-muted"
-const tileSize = (expanded: boolean) => (expanded ? "w-auto justify-start gap-3 px-3 font-medium" : "w-11 justify-center")
+// Expanded rows fill the rail so every item shares one width and left edge.
+// Without `w-full` a row falls back to content width and the parent's
+// `justify-center` indents it against the grouped rows.
+const tileSize = (expanded: boolean) => (expanded ? "w-full justify-start gap-3 px-3 font-medium" : "w-11 justify-center")
 
 /** A destination. Collapsed it needs its name for screen readers, so `label` is always required. Only Tickets carries a count.
  *  With `asChild`, the child (a router link, e.g. next/link) is cloned and carries the rail content, so client-side

@@ -443,7 +443,7 @@ export function WbAgentPanel({ ticket, comments, namesByUser, open, onClose, tak
       className="m-wb-agent flex min-h-0 shrink-0 flex-col overflow-hidden border-l"
     >
       <div className="flex items-center gap-2 border-b px-4" style={{ borderColor: "var(--m-border)", height: 49 }}>
-        <span aria-hidden style={{ display: "inline-flex", color: "var(--m-accent)" }}>
+        <span aria-hidden style={{ display: "inline-flex", color: "var(--m-accent-text)" }}>
           <Icon name="spark" size={15} />
         </span>
         <span className="text-[14px] font-bold" style={{ color: "var(--m-text)" }}>Agent</span>

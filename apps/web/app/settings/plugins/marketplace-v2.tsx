@@ -57,7 +57,7 @@ function Stars({
           data-testid={`rate-${star}`}
           className="px-0.5 text-[16px] leading-none transition-opacity duration-100"
           style={{
-            color: star <= value ? "var(--m-accent)" : "var(--m-border-strong, var(--m-border))",
+            color: star <= value ? "var(--m-accent-text)" : "var(--m-border-strong, var(--m-border))",
             opacity: disabled ? 0.5 : 1,
             cursor: onPick ? "pointer" : "default",
           }}
@@ -72,7 +72,7 @@ function Stars({
 function ScoreBadge({ count, average }: { count: number; average: number | null | undefined }) {
   return (
     <span className="flex items-center gap-1.5 text-[12px]" style={{ color: "var(--m-text-secondary)" }} data-testid="rating-summary">
-      <span aria-hidden="true" style={{ color: "var(--m-accent)" }}>★</span>
+      <span aria-hidden="true" style={{ color: "var(--m-accent-text)" }}>★</span>
       {average === undefined || average === null
         ? "no ratings"
         : `${average.toFixed(1)} · ${count} rating${count === 1 ? "" : "s"}`}

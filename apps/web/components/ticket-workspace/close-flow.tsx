@@ -409,7 +409,7 @@ function CloseFlowInner({
                   className="rounded-[var(--m-radius-container)] border px-2 py-0.5 text-[11px]"
                   style={{
                     borderColor: finalKind === value ? "var(--m-accent)" : "var(--m-border)",
-                    color: finalKind === value ? "var(--m-accent)" : "var(--m-text-muted)",
+                    color: finalKind === value ? "var(--m-accent-text)" : "var(--m-text-muted)",
                   }}
                   data-testid={`close-note-kind-${value}`}
                   onClick={() => setFinalKind(value)}
@@ -475,7 +475,7 @@ function CloseFlowInner({
                     className="rounded-[var(--m-radius-container)] border px-2 py-1 text-xs"
                     style={{
                       borderColor: nextStatusId === s.id ? "var(--m-accent)" : "var(--m-border)",
-                      color: nextStatusId === s.id ? "var(--m-accent)" : undefined,
+                      color: nextStatusId === s.id ? "var(--m-accent-text)" : undefined,
                     }}
                     data-testid={`close-status-${s.id}`}
                     onClick={() => setNextStatusId(s.id)}

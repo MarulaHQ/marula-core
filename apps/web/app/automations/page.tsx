@@ -1698,7 +1698,7 @@ function TestRunResult({
           <div className="flex items-center gap-2 text-[12px]">
             <Link
               href={`/tickets/${d.ticketId}`}
-              className="font-medium underline decoration-[var(--m-border)] underline-offset-2 hover:text-[var(--m-accent)]"
+              className="font-medium underline decoration-[var(--m-border)] underline-offset-2 hover:text-[var(--m-accent-text)]"
             >
               #{d.number}
             </Link>

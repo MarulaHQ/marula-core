@@ -1021,7 +1021,7 @@ export function TicketWorkspaceClassic(): ReactNode {
         <span style={{ color: "var(--m-text-muted)" }}>
           Classic workspace — kept for comparison during the workbench-v2 transition.
         </span>
-        <Link href={`/tickets/${ticketId}`} className="underline" style={{ color: "var(--m-accent)" }}>
+        <Link href={`/tickets/${ticketId}`} className="underline" style={{ color: "var(--m-accent-text)" }}>
           Open the new workbench
         </Link>
       </div>

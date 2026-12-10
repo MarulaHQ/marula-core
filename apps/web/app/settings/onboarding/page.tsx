@@ -120,7 +120,7 @@ export default function OnboardingSettingsPage() {
         description="First-run flows for the org and its members. Every step carries skip controls ('skip for now' records nothing and stays resumable; 'never show this again' sticks)."
       >
         {saved !== null && (
-          <span className="text-[12px]" style={{ color: "var(--m-accent)" }} data-testid="onboarding-saved-note">
+          <span className="text-[12px]" style={{ color: "var(--m-accent-text)" }} data-testid="onboarding-saved-note">
             {saved}
           </span>
         )}
@@ -144,7 +144,7 @@ export default function OnboardingSettingsPage() {
                 className="grid h-4 w-4 place-items-center rounded-full text-[10px]"
                 style={{
                   border: `1.5px solid ${s.done ? "var(--m-accent)" : s.dismissed ? "var(--m-border)" : "var(--m-border)"}`,
-                  color: s.done ? "var(--m-accent)" : "var(--m-text-muted)",
+                  color: s.done ? "var(--m-accent-text)" : "var(--m-text-muted)",
                 }}
               >
                 {s.done || s.dismissed ? "✓" : ""}
