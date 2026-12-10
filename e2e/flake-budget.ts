@@ -55,6 +55,8 @@ function main(): number {
 
   let tests = 0;
   let unexpected = 0;
+  let skipped = 0;
+  let flakyTotal = 0;
   let worstRetry = 0;
   const flaky: string[] = [];
 
@@ -69,6 +71,11 @@ function main(): number {
     const specs = [...walkSpecs(report.suites ?? [])];
     tests += specs.length;
     unexpected += report.stats?.unexpected ?? 0;
+    skipped += report.stats?.skipped ?? 0;
+    // Playwright counts a test that needed a retry as flaky even when the
+    // retry ends skipped, which is the budget's intent: it needed a retry.
+    // Fall back to the local count only when a report has no stats block.
+    let reportFlaky = 0;
     for (const spec of specs) {
       const runs = (spec.tests ?? [{ results: spec.results }]).map((test) => ({
         status: test.results?.at(-1)?.status ?? "unknown",
@@ -76,15 +83,17 @@ function main(): number {
       }));
       for (const run of runs) {
         if (run.status === "passed" && run.attempts > 1) {
+          reportFlaky += 1;
           flaky.push(`${file} — ${spec.project} — ${spec.title}`);
           worstRetry = Math.max(worstRetry, run.attempts - 1);
         }
       }
     }
+    flakyTotal += report.stats?.flaky ?? reportFlaky;
   }
 
   console.log(
-    `[flake-budget] ${files.length} reports, ${tests} tests, ${flaky.length} flaky ` +
+    `[flake-budget] ${files.length} reports, ${tests} tests, ${flakyTotal} flaky ` +
       `(budget ${FLAKE_BUDGET}), max retries used ${worstRetry}/${MAX_RETRIES}, ${unexpected} failures`,
   );
   for (const line of flaky) console.log(`  flaky: ${line}`);
@@ -97,8 +106,12 @@ function main(): number {
     console.error("[flake-budget] FAIL — reports parsed but contain no tests");
     return 1;
   }
-  if (flaky.length > FLAKE_BUDGET) {
-    console.error(`[flake-budget] FAIL — ${flaky.length} retried tests exceed the budget of ${FLAKE_BUDGET}`);
+  if (tests - skipped - unexpected <= 0) {
+    console.error("[flake-budget] FAIL — no test ran to an outcome across the matrix");
+    return 1;
+  }
+  if (flakyTotal > FLAKE_BUDGET) {
+    console.error(`[flake-budget] FAIL — ${flakyTotal} retried tests exceed the budget of ${FLAKE_BUDGET}`);
     return 1;
   }
   console.log("[flake-budget] PASS");

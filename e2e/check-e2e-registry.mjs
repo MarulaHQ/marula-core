@@ -49,6 +49,21 @@ function listSpecs(root) {
 }
 
 /**
+ * True only when the spec imports the shared `test` binding from the harness.
+ * Importing a helper (`seedAuth`, `loginContext`) is not enough: a spec that
+ * uses Playwright's own `test` beside a harness helper would bypass the
+ * quarantine fixture.
+ */
+function importsHarnessTest(source) {
+  const match = /import\s*\{([^}]*)\}\s*from\s*"\.\.\/helpers\/harness"/.exec(source);
+  if (!match) return false;
+  return match[1]
+    .split(",")
+    .map((part) => part.trim())
+    .some((part) => part === "test" || /^test\s+as\s+\w+$/.test(part));
+}
+
+/**
  * Every problem with one checkout, as readable lines. `today` is injectable so
  * the self-test can age an entry without touching the clock.
  */
@@ -73,6 +88,9 @@ export function check(root = REPO, { today = new Date().toISOString().slice(0, 1
   const knownIds = new Set(entries.map((entry) => entry.id));
 
   for (const entry of entries) {
+    // A malformed entry already produced its problem lines; do not turn it
+    // into a crash while reading the fields it may not have.
+    if (typeof entry.id !== "string" || typeof entry.spec !== "string") continue;
     if (isExpired(entry, today)) {
       problems.push(
         `e2e/quarantine.json: "${entry.id}" expired on ${entry.expires} ` +
@@ -110,7 +128,7 @@ export function check(root = REPO, { today = new Date().toISOString().slice(0, 1
 
   for (const name of specs) {
     const source = specSources.get(name);
-    const usesSharedTest = source.includes('from "../helpers/harness"');
+    const usesSharedTest = importsHarnessTest(source);
     const usesQuarantineTest =
       source.includes('quarantineTest as test') && source.includes('from "../helpers/quarantine"');
     if (!usesSharedTest && !usesQuarantineTest) {
@@ -241,6 +259,21 @@ function selfTest() {
     writeFileSync(path.join(specsDir, "two.spec.ts"), 'import { test } from "@playwright/test";\ntest("two @surface:tickets", () => {});\n');
   }, "cannot skip it");
   rmSync(path.join(specsDir, "two.spec.ts"), { force: true });
+
+  run("a spec that imports a harness helper but not its test fails", () => {
+    writeFileSync(
+      path.join(specsDir, "two.spec.ts"),
+      'import { test } from "@playwright/test";\nimport { seedAuth } from "../helpers/harness";\ntest("two @surface:tickets", () => {});\n',
+    );
+  }, "cannot skip it");
+  rmSync(path.join(specsDir, "two.spec.ts"), { force: true });
+
+  run("a malformed entry is reported without crashing", () => {
+    writeFileSync(
+      path.join(root, "e2e", "quarantine.json"),
+      JSON.stringify({ entries: [{ id: "known", owner: "x", reason: "r", expires: "2099-01-01", spec: 123 }] }),
+    );
+  }, '"spec" must be');
 
   run("an unknown surface tag fails", () => {
     writeFileSync(path.join(specsDir, "two.spec.ts"), 'test("two @surface:ghost", () => {});\n');

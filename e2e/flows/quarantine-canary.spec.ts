@@ -7,6 +7,8 @@
 // the entry is dropped, the tag stops parsing, the hook stops installing, or
 // the entry expires, this spec is red instead of a quiet gap. The nightly can
 // record a known failure the same way: add an entry with an owner and a date.
+// The quarantine tag is a whitespace-delimited token, so the @surface tag
+// after it cannot extend the id.
 import { test } from "../helpers/harness";
 
 test("the quarantine registry skips this test with its owner and expiry @quarantine:canary @surface:sweep", () => {

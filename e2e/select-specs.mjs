@@ -45,12 +45,20 @@ function parseArgs(argv) {
     else if (arg === "--paths") {
       while (argv[i + 1] && !argv[i + 1].startsWith("--")) options.paths.push(argv[(i += 1)]);
     } else if (arg === "--all") options.all = true;
-    else if (arg === "--format") options.format = argv[(i += 1)] || "lines";
+    else if (arg === "--format") {
+      const value = argv[i + 1];
+      if (!value || value.startsWith("--")) throw new Error("--format needs a value: lines, args or json");
+      options.format = value;
+      i += 1;
+    }
     else if (arg === "--allow-unclassified") options.allowUnclassified = true;
     else if (arg === "--cov" || arg === "--coverage") options.coverage = true;
     else if (arg === "--self-test") options.selfTest = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
     else throw new Error(`unknown argument: ${arg}`);
+  }
+  if (!["lines", "args", "json"].includes(options.format)) {
+    throw new Error(`--format must be lines, args or json (got "${options.format}")`);
   }
   return options;
 }
@@ -82,13 +90,14 @@ export function readSpecSurfaces(root = REPO) {
 function changedPathsFromGit(base) {
   // A ref, not an option: `--base --output=...` would otherwise reach `git
   // diff` as a flag. The selector is developer-run, but the shape is cheap to
-  // refuse.
+  // refuse. `--no-renames` reports the old path and the new one as a delete
+  // plus an add, so a file moved out of a surface still selects that surface.
+  // `-z` keeps a path with a newline intact.
   if (!base || base.startsWith("-")) {
     throw new Error("--base <ref> is required when --paths is not given, and must not start with '-'");
   }
-  return git(["diff", "--name-only", `${base}...HEAD`])
-    .split("\n")
-    .map((line) => line.trim())
+  return git(["diff", "--name-only", "--no-renames", "-z", `${base}...HEAD`])
+    .split("\0")
     .filter(Boolean);
 }
 

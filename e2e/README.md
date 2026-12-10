@@ -214,8 +214,9 @@ re-logs in only when the token is about to expire.
 
 A red test that the team already knows about goes in `e2e/quarantine.json`
 instead of staying red or being deleted. Each entry names its `spec`, an `owner`,
-a `reason` and an `expires` date. The test title carries `@quarantine:<id>`. An
-auto fixture in `e2e/helpers/quarantine.ts`, carried by the shared `test` in
+a `reason` and an `expires` date. The test title carries `@quarantine:<id>`. An entry matches that tag, never the
+title, so retitling a test cannot move its quarantine. An auto fixture in
+`e2e/helpers/quarantine.ts`, carried by the shared `test` in
 `e2e/helpers/harness.ts`, turns a live entry into a visible skip:
 
 - the skip reason names the owner and the expiry date.
@@ -240,6 +241,8 @@ proves the mechanism on a fixture without committing a fake entry.
 
 Every spec declares at least one surface in a title or describe tag, for example
 `@surface:stock` or `test.describe("...", { tag: "@surface:billing" }, ...)`.
+The selector reads the tag from the spec source, so a describe-level tag
+classifies the whole file.
 `e2e/surface-map.json` maps product globs to those ids, and
 `e2e/select-specs.mjs` turns changed paths into the specs a run should execute:
 
