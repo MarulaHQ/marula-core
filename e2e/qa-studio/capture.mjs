@@ -199,6 +199,39 @@ async function settle(page) {
   await page.waitForTimeout(250);
 }
 
+/**
+ * Grow the viewport to the app shell's own scroll height before a full-page
+ * screenshot.
+ *
+ * The shell is `h-dvh` with the page body inside a scrolling `<main>`, so
+ * `fullPage` measures the document (one viewport) and the below-fold content is
+ * cut: at 390 the Today scroller is 2810px inside a 788px box, and the capture
+ * ended at the fold with blank space under it. Growing the height does not
+ * change the width, so the responsive layout under review is unchanged; the
+ * fixed dock simply sits at the bottom of the taller frame. The caller restores
+ * the real viewport after the screenshot so the next cell is captured at the
+ * width's actual height.
+ */
+async function growToContent(page, width, height) {
+  let current = height;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const overflow = await page.evaluate(() => {
+      let most = 0;
+      for (const el of document.querySelectorAll("main, [role=main]")) {
+        const style = getComputedStyle(el);
+        if (!/(auto|scroll)/.test(style.overflowY)) continue;
+        most = Math.max(most, el.scrollHeight - el.clientHeight);
+      }
+      return most;
+    });
+    if (overflow <= 4) break;
+    current = Math.min(current + overflow + 48, 10_000);
+    await page.setViewportSize({ width, height: current });
+    await page.waitForTimeout(250);
+  }
+  return current;
+}
+
 async function captureRole({ browser, role, surfaces, widths, themes, urls, out, options, tourIds, shots, failures }) {
   const portal = role === "portal";
   const seeds = portal ? [PORTAL] : SEEDED_STAFF;
@@ -257,6 +290,7 @@ async function captureRole({ browser, role, surfaces, widths, themes, urls, out,
             try {
               const response = await page.goto(surface.path, { waitUntil: "domcontentloaded", timeout: 30_000 });
               await settle(page);
+              const captureHeight = options.viewportOnly ? heightPx : await growToContent(page, widthPx, heightPx);
               await page.screenshot({ path: absolute, fullPage: !options.viewportOnly });
               const landed = new URL(page.url()).pathname;
               const sessionLost = landed === "/login" || landed === "/portal/login";
@@ -272,6 +306,7 @@ async function captureRole({ browser, role, surfaces, widths, themes, urls, out,
                 sessionLost,
                 bytes: statSync(absolute).size,
                 durationMs: Date.now() - started,
+                captureHeight,
               });
             } catch (error) {
               failures.push({
@@ -282,6 +317,10 @@ async function captureRole({ browser, role, surfaces, widths, themes, urls, out,
                 width,
                 error: error instanceof Error ? error.message : String(error),
               });
+            } finally {
+              if (!options.viewportOnly) {
+                await page.setViewportSize({ width: widthPx, height: heightPx }).catch(() => {});
+              }
             }
             if (!options.quiet) {
               const done = shots.length + failures.length;
@@ -455,6 +494,7 @@ async function capturePublic({ ctx, surface, themes, widths, out, options, failu
         );
         const response = await page.goto(surface.path, { waitUntil: "domcontentloaded", timeout: 30_000 });
         await settle(page);
+        const captureHeight = options.viewportOnly ? heightPx : await growToContent(page, widthPx, heightPx);
         await page.screenshot({ path: absolute, fullPage: !options.viewportOnly });
         shots.push({
           surface: surface.id,
@@ -467,6 +507,7 @@ async function capturePublic({ ctx, surface, themes, widths, out, options, failu
           landed: new URL(page.url()).pathname,
           sessionLost: false,
           bytes: statSync(absolute).size,
+          captureHeight,
         });
       } catch (error) {
         failures.push({
