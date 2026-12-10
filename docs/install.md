@@ -373,8 +373,9 @@ If you used the wizard, it has already applied and the install is in
 ./marula doctor --dir /srv/marula        # plan-path install
 ```
 
-The doctor reads `marula.env` and checks the host, Docker, the required values,
-the ports and the embedding model. It exits non-zero when a check fails. On a
+The doctor reads `install.json` for the shape, `marula.env` for the values, and
+checks the host, Docker, the required values, the ports and the embedding model.
+It exits non-zero when a check fails. On a
 box you know is undersized, `--allow-unfit` waives the host-floors check and
 prints `waived by --allow-unfit` with the floors it missed, and the summary
 counts it as waived rather than passed. Every other check still fails on its
@@ -583,11 +584,14 @@ and the worker dial Postgres directly, and one instance's connections fit
 inside the 100 a stock Postgres allows. Turn the profile on when you add a
 second API instance, and in the env file point the host inside
 `MARULA_APP_DATABASE_URL` and `MARULA_WORKER_APP_DATABASE_URL` at
-`pgbouncer:6432`, with `MARULA_DB_STATEMENT_CACHE=0`, at the same time. This is a
+`pgbouncer:6432`, with `MARULA_DB_STATEMENT_CACHE=0`, at the same time. Once
+those URLs name the pooler, the installer's plan starts the profile and both
+pooler services with the stack, so a later upgrade keeps them. This is a
 `split` setting. Both overlays set the database URLs themselves and point them
-at Postgres, and a service-level value wins over the env file: on those shapes
-the profile starts a pooler that nothing dials until those values are overridden
-too. The `all-in-one` overlay pins `DATABASE_URL` and
+at Postgres, and a service-level value wins over the env file. The installer's
+plan does not start the pooler on those shapes, because nothing would dial it;
+if you start the profile yourself there, it runs a pooler nothing uses until
+you override those values too. The `all-in-one` overlay pins `DATABASE_URL` and
 `MARULA_WORKER_DATABASE_URL`; the `demo` overlay pins `DATABASE_URL` and
 `MARULA_LISTEN_DATABASE_URL` on `core-api` and on the separate `worker`.
 [`deploy/README.md`](../deploy/README.md) has the connection arithmetic and
@@ -630,21 +634,26 @@ carry a **Breaking & deprecated** section even when it is empty.
 
 Two things about the install you already run are settled before step 3.
 
-**Name the shape.** Without `--profile`, the installer recommends again from
-this host, and it does not read the shape back from `marula.env`: an
-`all-in-one` install can come back as `split`. Pass the shape you have:
-`--profile split`, `--profile all-in-one`, or `--profile demo`.
+**The installer keeps what the install is.** It reads `install.json` and
+`marula.env` before it plans, so the shape, the image source, the restart policy
+and every value in `marula.env` stay put. The new release's `release.json`
+supplies the new image digests; the record's digests are the fallback when no
+bundle is beside the installer. A registry prefix recorded for a mirror stays
+the source. An install that predates `install.json` is adopted from
+`marula.env`, `marula.images.yml` and `marula.restart.yml`, so its shape,
+values, image source and restart policy survive too. A value the new release's
+catalogue does not describe is kept in the file and named in the plan's notes
+instead of being dropped. Pass `--profile` only when you mean to change the
+shape: a shape change rebuilds the old shape's tuned values from the new
+profile, and the plan names every value it rebuilt.
 
-**Settle a pooled install.** If `MARULA_APP_DATABASE_URL` or
-`MARULA_WORKER_APP_DATABASE_URL` in `marula.env` points at `pgbouncer:6432`,
-decide now. Either start the pooler on the running stack so it is up when the
-new services are created (`marula_compose --profile pooler up -d pgbouncer`),
-or change the host in both URLs to `postgres:5432`
-(removing the two keys has the same effect) to take the direct default. Pooled
-URLs without the profile are the one combination that starts a stack the
-application cannot use: core-api exits instead of serving. A pooled install is a
-`split` install, because the `all-in-one` and `demo` overlays set the database
-URLs themselves.
+**A pooled install stays pooled.** When `MARULA_APP_DATABASE_URL` or
+`MARULA_WORKER_APP_DATABASE_URL` names `pgbouncer:6432`, the plan includes the
+`pooler` compose profile and starts `pgbouncer` and `pooler-auth` with the rest
+of the stack. The URLs keep the value they had. On `all-in-one` and `demo` the
+overlay sets the database URLs on the service itself, so the plan names the
+pooled value as not dialed instead of starting a pooler nothing reaches. A
+pooled install is a `split` install for that reason.
 
 <!-- coderabbit-ai-generated:v1 -->
 
@@ -667,13 +676,13 @@ URLs themselves.
    already use:
 
    ```sh
-   ./install.sh --dir /srv/marula --images registry --profile split --apply
+   ./install.sh --dir /srv/marula --images registry --apply
    ```
 
-   `split` is the default shape; pass the profile you named above when it is
-   `all-in-one` or `demo`. The plan reads the existing `marula.env` first, so
-   the eight values stay put and the new images replace the old ones.
-   Migrations run before the API starts, and the command returns when the
+   The plan reads `install.json` and the existing `marula.env` first, so the
+   shape, the image source, the restart policy and every value stay put while
+   the new images replace the old ones. Pass `--profile` only to change the
+   shape. Migrations run before the API starts, and the command returns when the
    containers are up.
 
 4. Run `./marula doctor --dir /srv/marula` and open the workspace.

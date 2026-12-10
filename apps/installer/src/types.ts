@@ -140,6 +140,8 @@ export interface Plan {
   raw: string;
   steps: PlanStep[];
   manual: string[];
+  /** What the plan noticed and did not decide: a dropped lever, a rebuilt shape. */
+  notes: string[];
   config: ConfigRow[];
   generated: string[];
   /** Floors this host misses, when a developer install planned past them. */

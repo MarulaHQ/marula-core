@@ -200,6 +200,10 @@ pub struct PlanView {
     pub raw: String,
     pub steps: Vec<StepView>,
     pub manual: Vec<String>,
+    /// What the plan noticed and did not decide: a shape change rebuilding
+    /// tuned values, a lever this build dropped. The review screen shows these
+    /// above the step list, because they are the sentences that change a yes.
+    pub notes: Vec<String>,
     pub config: Vec<EnvView>,
     /// Secrets this run generates (not reused from an existing file).
     pub generated: Vec<String>,
@@ -862,6 +866,8 @@ fn plan_view(
                 }
             } else if profile.is_some_and(|shipped| shipped.sets.contains_key(name.as_str())) {
                 "profile"
+            } else if kept {
+                "kept"
             } else {
                 "default"
             };
@@ -905,6 +911,7 @@ fn plan_view(
         raw: plan.render(),
         steps,
         manual: plan.manual.clone(),
+        notes: plan.notes.clone(),
         config,
         generated,
         unmet_floors: Vec::new(),
@@ -1022,6 +1029,36 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    #[test]
+    fn a_carried_value_is_attributed_to_the_install_and_notes_reach_the_wire() {
+        let session = session();
+        std::fs::write(
+            session.dir.join("marula.env"),
+            "MARULA_ALL_IN_ONE=1\nPUBLIC_BASE_URL=https://marula.example\nFUTURE_LEVER=on\n",
+        )
+        .expect("an existing env");
+
+        let plan = session
+            .plan("all-in-one", &BTreeMap::new())
+            .expect("all-in-one plans on a 16 GB host");
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "PUBLIC_BASE_URL")
+            .expect("the carried value is in the table");
+        assert_eq!(row.value, "https://marula.example");
+        assert_eq!(row.source, "kept");
+
+        assert!(
+            plan.notes.iter().any(|note| note.contains("FUTURE_LEVER")),
+            "{:?}",
+            plan.notes
+        );
+        let wire = serde_json::to_string(&plan).expect("serialisable");
+        assert!(wire.contains("FUTURE_LEVER"), "notes reach the renderer");
         let _ = std::fs::remove_dir_all(&session.dir);
     }
 

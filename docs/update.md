@@ -66,11 +66,41 @@ The signature is detached ed25519 over the manifest's exact bytes, hex encoded,
 verified against the public keys you pass. It is the same verifier that checks
 plugin artifacts, so the project has one answer to "is this signature good?".
 
+## What an update keeps
+
+The update reads `install.json` and `marula.env` before it plans. It keeps the
+shape, the image source, the restart policy and every value the new release
+still publishes: `PUBLIC_BASE_URL`, `CORS_ORIGIN`, the embedding choice, and the
+rest. It never changes shape. The new release's `release.json` supplies the new
+image digests, and a prefix recorded for a mirror stays the source; the record's
+digests are the fallback when no bundle is beside the update. An install with no
+record is adopted from `marula.env`, `marula.images.yml` and
+`marula.restart.yml`, so its shape, values, image source and restart policy stay
+too. A value the new release dropped is kept in `marula.env` and named in the
+update's output, not removed.
+
+`--set NAME=value` changes one value during the update and nothing else. A
+pooled install keeps its pooler: when the database URLs name `pgbouncer:6432`,
+the plan starts the `pooler` profile with the stack.
+
+For example:
+
+```sh
+marula update --apply --manifest marula.json --signature marula.json.sig \
+  --key release.pub --set CORS_ORIGIN=https://app.example
+```
+
+A registry install needs the release's `release.json` beside the update, or in
+the install directory. That file names the new images' digests. Without it the
+update refuses before the backup, because updating the version while keeping the
+previous images is not an update.
+
 ## What `--apply` does, in order
 
 1. Verifies the manifest's signature. Refuses without one.
 2. Backs up the files the install owns into `<dir>/backups/<version>-<stamp>/`:
-   `marula.env`, the compose files beside it, and the `VERSION` marker.
+   `marula.env`, the compose files beside it, `marula.images.yml`,
+   `marula.restart.yml`, the install record and the `VERSION` marker.
 3. Builds the plan through the same deployment target the installer used, so an
    update and a first install cannot disagree about what a working install is.
 4. Applies it.
@@ -84,9 +114,10 @@ update rolled back: the doctor reports the install is not healthy after the upda
 the files were restored from /srv/marula/backups/0.9.0-20261028T091500Z: /srv/marula/marula.env
 ```
 
-**Rollback restores files, not data.** It puts the install's configuration and
-compose files back. It does not restore the database or the object store, and it
-says so rather than implying otherwise. A release that changes the schema needs a
+**Rollback restores files, not data.** It puts the install's configuration,
+compose files, generated image and restart overrides, and install record back.
+It does not restore the database or the object store, and it says so rather than
+implying otherwise. A release that changes the schema needs a
 database backup taken before the update, and the plan's "still yours to do" line
 keeps naming the backup destination for exactly that reason.
 

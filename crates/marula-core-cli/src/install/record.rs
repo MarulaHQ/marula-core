@@ -4,9 +4,10 @@
 //! removal do not have to guess from whatever happens to be in the directory.
 //!
 //! The record holds no secret value. It holds the profile, the target, the
-//! version, the image and restart choices, the Compose project and file, and a
-//! SHA-256 for each file the install wrote. A hash can prove a file changed; it
-//! cannot reconstruct a deleted secret, and this module does not pretend it can.
+//! version, the image source and its digests, the restart choice, the Compose
+//! project and file, and a SHA-256 for each file the install wrote. A hash can
+//! prove a file changed; it cannot reconstruct a deleted secret, and this module
+//! does not pretend it can.
 //!
 //! The record is written by the plan, after the stack starts, and is included in
 //! an update's backup. An install from an earlier release is `Adopted`, not
@@ -37,6 +38,13 @@ pub struct InstallRecord {
     pub target: String,
     pub version: String,
     pub images: ImageSource,
+    /// Where a registry install pulls from. `None` for a build install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_base: Option<String>,
+    /// One digest per application service, as `sha256:<hex>`. Empty for a
+    /// build install, because a build has no digest to record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub image_digests: BTreeMap<String, String>,
     pub restart: RestartPolicy,
     pub compose_project: String,
     pub compose_file: String,
@@ -47,8 +55,9 @@ pub struct InstallRecord {
 impl InstallRecord {
     /// The record a successful plan writes.
     ///
-    /// One argument per recorded field. A builder would hide the shape this is
-    /// meant to make explicit.
+    /// One argument per recorded field a plan always knows. The image base and
+    /// digests are filled after this call, because only a registry install has
+    /// them. A builder would hide the shape this is meant to make explicit.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -68,6 +77,8 @@ impl InstallRecord {
             target: target.to_string(),
             version: version.to_string(),
             images,
+            image_base: None,
+            image_digests: BTreeMap::new(),
             restart,
             compose_project: plan::COMPOSE_PROJECT.to_string(),
             compose_file: absolute_dir(compose_file).display().to_string(),
@@ -182,6 +193,266 @@ pub fn detect(dir: &Path, fallback_version: &str) -> Detection {
         profile: profile.to_string(),
         version,
     }
+}
+
+/// What an existing install chose, so a later plan can keep it.
+///
+/// The record carries the shape and the image decisions. `marula.env` carries
+/// the values. `baseline` reads both once, so `install --apply` and `update`
+/// agree about what this install already is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Baseline {
+    /// `recorded`, `adopted`, or `None` when the directory holds no install.
+    pub source: Option<&'static str>,
+    pub profile: Option<String>,
+    pub version: Option<String>,
+    pub images: Option<ImageSource>,
+    pub image_base: Option<String>,
+    pub image_digests: BTreeMap<String, String>,
+    pub restart: Option<RestartPolicy>,
+    pub env: BTreeMap<String, String>,
+    /// Why this install cannot be read. A caller refuses rather than guessing
+    /// over a record it does not understand.
+    pub refusal: Option<String>,
+}
+
+/// The registry location and digests a plan should use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImageChoices {
+    pub base: Option<String>,
+    pub digests: BTreeMap<String, String>,
+}
+
+impl Baseline {
+    /// Fills a selection with what the install already chose.
+    ///
+    /// Explicit flags and `--set` apply afterwards and win. The image base and
+    /// digests are deliberately *not* copied here: a release bundle's digests
+    /// are newer than the record's, and the caller has to resolve the bundle
+    /// before deciding which to use. Use [`merge_images`] for that.
+    pub fn apply_to(&self, selection: &mut crate::install::plan::Selection) {
+        if let Some(images) = self.images {
+            selection.images = images;
+        }
+        if let Some(restart) = self.restart {
+            selection.restart = restart;
+        }
+        selection.installed_profile = self.profile.clone();
+    }
+}
+
+/// Merges the three places an image identity can come from.
+///
+/// The prefix is a location the operator chose: an explicit `--image-base` wins,
+/// then the record (a mirror stays a mirror), then the bundle. A digest is the
+/// release's content: an explicit `--image-digest` wins, then the bundle (this
+/// update's images), then the record (the fallback when no bundle is present).
+/// Reading the bundle's digest only after the record's is what makes an upgrade
+/// actually change the images.
+#[must_use]
+pub fn merge_images(
+    explicit_base: Option<String>,
+    explicit_digests: &[(String, String)],
+    record: &Baseline,
+    bundle: Option<crate::install::release::Images>,
+) -> ImageChoices {
+    let mut choices = ImageChoices {
+        base: explicit_base.or_else(|| record.image_base.clone()),
+        digests: record.image_digests.clone(),
+    };
+    if let Some(bundle) = bundle {
+        if choices.base.is_none() {
+            choices.base = Some(bundle.base);
+        }
+        for (service, digest) in bundle.digests {
+            choices.digests.insert(service, digest);
+        }
+    }
+    for (service, digest) in explicit_digests {
+        choices.digests.insert(service.clone(), digest.clone());
+    }
+    choices
+}
+
+/// Reads what this directory already holds.
+///
+/// An adopted install has a profile but no record, so its image source and
+/// restart policy are unknown. The caller keeps the documented defaults there;
+/// guessing a registry install from an env file that does not name one is the
+/// kind of guess that fails during the pull.
+#[must_use]
+pub fn baseline(dir: &Path, fallback_version: &str) -> Baseline {
+    let env = std::fs::read_to_string(dir.join("marula.env"))
+        .map(|text| crate::install::doctor::parse_env_file(&text))
+        .unwrap_or_default();
+    match detect(dir, fallback_version) {
+        Detection::Recorded(record) => Baseline {
+            source: Some("recorded"),
+            profile: Some(record.profile),
+            version: Some(record.version),
+            images: Some(record.images),
+            image_base: record
+                .image_base
+                .map(|base| base.trim().to_string())
+                .filter(|base| !base.is_empty()),
+            image_digests: record.image_digests,
+            restart: Some(record.restart),
+            env,
+            refusal: None,
+        },
+        Detection::Adopted { profile, version } => {
+            let (images, image_base, image_digests) = match adopted_images(dir) {
+                Ok(found) => found,
+                Err(reason) => {
+                    return Baseline {
+                        env,
+                        refusal: Some(reason),
+                        ..Baseline::default()
+                    }
+                }
+            };
+            Baseline {
+                source: Some("adopted"),
+                profile: Some(profile),
+                version: Some(version),
+                images,
+                image_base,
+                image_digests,
+                restart: adopted_restart(dir),
+                env,
+                refusal: None,
+            }
+        }
+        Detection::None => Baseline {
+            env,
+            ..Baseline::default()
+        },
+        Detection::Refused { reason } => Baseline {
+            env,
+            refusal: Some(reason),
+            ..Baseline::default()
+        },
+    }
+}
+
+/// The image source, registry prefix and digests an install left behind.
+type AdoptedImages = (
+    Option<ImageSource>,
+    Option<String>,
+    BTreeMap<String, String>,
+);
+
+/// The image decisions an install without a record left behind.
+///
+/// A registry install writes `marula.images.yml` beside `marula.env`. Reading
+/// it back is what lets an install from before `install.json` update by digest
+/// instead of falling back to a build the release bundle cannot run. A file that
+/// exists but does not describe images is refused: guessing `build` there is the
+/// failure this function exists to prevent.
+fn adopted_images(dir: &Path) -> Result<AdoptedImages, String> {
+    let path = dir.join("marula.images.yml");
+    if !path.is_file() {
+        return Ok((None, None, BTreeMap::new()));
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("{} is not readable: {error}", path.display()))?;
+    let mut base: Option<String> = None;
+    let mut digests = BTreeMap::new();
+    let mut service: Option<String> = None;
+    for line in text.lines() {
+        if !line.starts_with("  ") {
+            service = None;
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix("  ")
+            .filter(|rest| !rest.starts_with(' '))
+            .and_then(|rest| rest.strip_suffix(':'))
+        {
+            let name = name.trim();
+            if !name.is_empty() {
+                service = Some(name.to_string());
+            }
+            continue;
+        }
+        let Some(current) = service.as_deref() else {
+            continue;
+        };
+        let Some(reference) = line.trim_start().strip_prefix("image:") else {
+            continue;
+        };
+        let reference = reference.trim();
+        let (repository, digest) = reference.split_once('@').ok_or_else(|| {
+            format!(
+                "{} names {reference:?}, which has no digest: a registry install pins one",
+                path.display()
+            )
+        })?;
+        if !is_sha256_digest(digest) {
+            return Err(format!(
+                "{} names {digest:?} for {current}, which is not sha256:<64 hex>",
+                path.display()
+            ));
+        }
+        let (registry, image) = repository.rsplit_once('/').ok_or_else(|| {
+            format!(
+                "{} names {reference:?}, which has no registry",
+                path.display()
+            )
+        })?;
+        let suffix = format!("-{current}");
+        let stem = image.strip_suffix(&suffix).ok_or_else(|| {
+            format!(
+                "{} names {image:?} for {current}, which is not `<prefix>{suffix}`",
+                path.display()
+            )
+        })?;
+        let candidate = format!("{registry}/{stem}");
+        match &base {
+            Some(seen) if seen != &candidate => {
+                return Err(format!(
+                    "{} mixes registries: {seen} and {candidate}",
+                    path.display()
+                ))
+            }
+            Some(_) => {}
+            None => base = Some(candidate),
+        }
+        digests.insert(current.to_string(), digest.to_string());
+    }
+    if digests.is_empty() {
+        return Err(format!(
+            "{} names no application image; remove it or pass --images explicitly",
+            path.display()
+        ));
+    }
+    Ok((Some(ImageSource::Registry), base, digests))
+}
+
+/// The restart policy an install without a record left behind.
+///
+/// `marula.restart.yml` is one block per long-running service, all written with
+/// the same policy. A file that disagrees with itself is not a decision, so it
+/// returns `None` and the caller keeps the default.
+fn adopted_restart(dir: &Path) -> Option<RestartPolicy> {
+    let text = std::fs::read_to_string(dir.join("marula.restart.yml")).ok()?;
+    let mut policies = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("restart:"))
+        .map(|value| value.trim().trim_matches('"'))
+        .filter(|value| !value.is_empty());
+    let first = RestartPolicy::parse(policies.next()?)?;
+    if policies.all(|value| RestartPolicy::parse(value) == Some(first)) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+fn is_sha256_digest(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// The files a plan wrote under `dir`, as a relative path and a hash.
@@ -362,6 +633,248 @@ mod tests {
         let record = record(&dir);
         std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("write");
         assert_eq!(detect(&dir, "9.9.9"), Detection::Recorded(record));
+    }
+
+    #[test]
+    fn a_baseline_fills_the_shape_and_leaves_images_for_the_bundle() {
+        let dir = dir("baseline-selection");
+        let mut record = record(&dir);
+        record.images = ImageSource::Registry;
+        record.image_base = Some("ghcr.io/marulahq/marula".to_string());
+        record.image_digests.insert(
+            "core-api".to_string(),
+            "sha256:2222222222222222222222222222222222222222222222222222222222222222".to_string(),
+        );
+        record.restart = RestartPolicy::No;
+        std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("write");
+
+        let baseline = baseline(&dir, "9.9.9");
+        let mut selection = crate::install::plan::Selection::new("split", &dir);
+        baseline.apply_to(&mut selection);
+
+        assert_eq!(selection.images, ImageSource::Registry);
+        assert_eq!(selection.restart, RestartPolicy::No);
+        assert_eq!(selection.installed_profile.as_deref(), Some("split"));
+        // The image location and digests stay on the baseline until the caller
+        // has resolved the new release's bundle.
+        assert!(selection.image_base.is_none());
+        assert!(selection.image_digests.is_empty());
+        assert_eq!(
+            baseline.image_base.as_deref(),
+            Some("ghcr.io/marulahq/marula")
+        );
+        assert_eq!(
+            baseline.image_digests.get("core-api").map(String::as_str),
+            Some("sha256:2222222222222222222222222222222222222222222222222222222222222222")
+        );
+    }
+
+    #[test]
+    fn a_bundle_replaces_the_recorded_digests_and_keeps_a_mirror() {
+        let baseline = Baseline {
+            image_base: Some("mirror.example/marula".to_string()),
+            image_digests: BTreeMap::from([("core-api".to_string(), "sha256:0000".to_string())]),
+            ..Baseline::default()
+        };
+        let bundle = crate::install::release::Images {
+            base: "ghcr.io/marulahq/marula".to_string(),
+            digests: BTreeMap::from([
+                ("core-api".to_string(), "sha256:1111".to_string()),
+                ("web".to_string(), "sha256:2222".to_string()),
+            ]),
+        };
+
+        let choices = merge_images(None, &[], &baseline, Some(bundle));
+        // A mirror stays the source; the new release's content replaces the
+        // recorded digest, and a service the record never saw is added.
+        assert_eq!(choices.base.as_deref(), Some("mirror.example/marula"));
+        assert_eq!(
+            choices.digests.get("core-api").map(String::as_str),
+            Some("sha256:1111")
+        );
+        assert_eq!(
+            choices.digests.get("web").map(String::as_str),
+            Some("sha256:2222")
+        );
+    }
+
+    #[test]
+    fn an_explicit_image_choice_wins_over_the_bundle_and_the_record() {
+        let baseline = Baseline {
+            image_base: Some("mirror.example/marula".to_string()),
+            image_digests: BTreeMap::from([("core-api".to_string(), "sha256:0000".to_string())]),
+            ..Baseline::default()
+        };
+        let bundle = crate::install::release::Images {
+            base: "ghcr.io/marulahq/marula".to_string(),
+            digests: BTreeMap::from([("core-api".to_string(), "sha256:1111".to_string())]),
+        };
+
+        let explicit = [("core-api".to_string(), "sha256:3333".to_string())];
+        let choices = merge_images(
+            Some("ghcr.io/other/marula".to_string()),
+            &explicit,
+            &baseline,
+            Some(bundle),
+        );
+        assert_eq!(choices.base.as_deref(), Some("ghcr.io/other/marula"));
+        assert_eq!(
+            choices.digests.get("core-api").map(String::as_str),
+            Some("sha256:3333")
+        );
+    }
+
+    #[test]
+    fn without_a_bundle_the_record_is_the_fallback() {
+        let baseline = Baseline {
+            image_base: Some("mirror.example/marula".to_string()),
+            image_digests: BTreeMap::from([("core-api".to_string(), "sha256:0000".to_string())]),
+            ..Baseline::default()
+        };
+        let choices = merge_images(None, &[], &baseline, None);
+        assert_eq!(choices.base.as_deref(), Some("mirror.example/marula"));
+        assert_eq!(
+            choices.digests.get("core-api").map(String::as_str),
+            Some("sha256:0000")
+        );
+    }
+
+    #[test]
+    fn an_adopted_registry_install_is_read_from_its_override_files() {
+        let dir = dir("adopted-registry");
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=secret\nDATABASE_URL=postgres://marula_app:secret@postgres:5432/marula\n",
+        )
+        .expect("env");
+        std::fs::write(
+            dir.join("marula.images.yml"),
+            "services:\n  core-api:\n    image: ghcr.io/marulahq/marula-core-api@sha256:3333333333333333333333333333333333333333333333333333333333333333\n    pull_policy: always\n    build: !reset null\n  web:\n    image: ghcr.io/marulahq/marula-web@sha256:4444444444444444444444444444444444444444444444444444444444444444\n    pull_policy: always\n    build: !reset null\n",
+        )
+        .expect("images");
+        std::fs::write(
+            dir.join("marula.restart.yml"),
+            "services:\n  core-api:\n    restart: \"no\"\n  worker:\n    restart: \"no\"\n",
+        )
+        .expect("restart");
+
+        let baseline = baseline(&dir, "9.9.9");
+        assert_eq!(baseline.source, Some("adopted"));
+        assert_eq!(baseline.images, Some(ImageSource::Registry));
+        assert_eq!(
+            baseline.image_base.as_deref(),
+            Some("ghcr.io/marulahq/marula")
+        );
+        assert_eq!(
+            baseline.image_digests.get("core-api").map(String::as_str),
+            Some("sha256:3333333333333333333333333333333333333333333333333333333333333333")
+        );
+        assert_eq!(baseline.restart, Some(RestartPolicy::No));
+    }
+
+    #[test]
+    fn an_adopted_registry_install_with_a_broken_override_is_refused() {
+        let dir = dir("adopted-broken-images");
+        std::fs::write(dir.join("marula.env"), "MARULA_ALL_IN_ONE=1\n").expect("env");
+        std::fs::write(
+            dir.join("marula.images.yml"),
+            "services:\n  core-api:\n    image: ghcr.io/marulahq/marula-core-api:latest\n",
+        )
+        .expect("images");
+
+        let baseline = baseline(&dir, "9.9.9");
+        assert!(baseline.refusal.is_some(), "{baseline:?}");
+        assert!(
+            baseline
+                .refusal
+                .as_deref()
+                .is_some_and(|reason| reason.contains("no digest")),
+            "{baseline:?}"
+        );
+    }
+
+    #[test]
+    fn an_explicit_flag_applied_after_a_baseline_wins() {
+        let dir = dir("baseline-explicit");
+        let mut record = record(&dir);
+        record.images = ImageSource::Registry;
+        record.restart = RestartPolicy::Always;
+        std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("write");
+
+        let baseline = baseline(&dir, "9.9.9");
+        let mut selection = crate::install::plan::Selection::new("split", &dir);
+        // The caller's order: keep the install, then apply what this run says.
+        baseline.apply_to(&mut selection);
+        selection.images = ImageSource::Build;
+        selection.restart = RestartPolicy::No;
+
+        assert_eq!(selection.images, ImageSource::Build);
+        assert_eq!(selection.restart, RestartPolicy::No);
+    }
+
+    #[test]
+    fn an_older_record_without_image_fields_still_reads() {
+        let dir = dir("older-record");
+        let text = record(&dir).to_json().expect("json");
+        // The fields are additive and optional, so a record written before they
+        // existed must not be refused as an unknown shape.
+        assert!(!text.contains("image_base"));
+        std::fs::write(dir.join(FILE_NAME), text).expect("write");
+        assert!(matches!(detect(&dir, "9.9.9"), Detection::Recorded(_)));
+    }
+
+    #[test]
+    fn a_registry_record_keeps_its_base_and_digests() {
+        let dir = dir("registry");
+        let mut record = record(&dir);
+        record.images = ImageSource::Registry;
+        record.image_base = Some("ghcr.io/marulahq/marula".to_string());
+        record.image_digests.insert(
+            "core-api".to_string(),
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+        );
+        std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("write");
+
+        let baseline = baseline(&dir, "9.9.9");
+        assert_eq!(baseline.source, Some("recorded"));
+        assert_eq!(baseline.images, Some(ImageSource::Registry));
+        assert_eq!(
+            baseline.image_base.as_deref(),
+            Some("ghcr.io/marulahq/marula")
+        );
+        assert_eq!(
+            baseline.image_digests.get("core-api").map(String::as_str),
+            Some("sha256:1111111111111111111111111111111111111111111111111111111111111111")
+        );
+        assert_eq!(baseline.restart, Some(RestartPolicy::Always));
+    }
+
+    #[test]
+    fn an_adopted_install_names_its_profile_and_keeps_its_values() {
+        let dir = dir("adopted-baseline");
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_ALL_IN_ONE=1\nPUBLIC_BASE_URL=https://marula.example\n",
+        )
+        .expect("env");
+        let baseline = baseline(&dir, "9.9.9");
+        assert_eq!(baseline.source, Some("adopted"));
+        assert_eq!(baseline.profile.as_deref(), Some("all-in-one"));
+        assert_eq!(
+            baseline.env.get("PUBLIC_BASE_URL").map(String::as_str),
+            Some("https://marula.example")
+        );
+        assert_eq!(baseline.images, None);
+        assert_eq!(baseline.restart, None);
+    }
+
+    #[test]
+    fn an_empty_directory_has_no_baseline() {
+        let dir = dir("empty-baseline");
+        let baseline = baseline(&dir, "9.9.9");
+        assert_eq!(baseline.source, None);
+        assert!(baseline.profile.is_none());
+        assert!(baseline.env.is_empty());
     }
 
     #[test]

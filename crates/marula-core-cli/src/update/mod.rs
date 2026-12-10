@@ -238,6 +238,11 @@ pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
         "deploy/docker-compose.all-in-one.yml",
         "VERSION",
         crate::install::record::FILE_NAME,
+        // The plan rewrites these on every apply. A rollback that restored the
+        // env and the record but left the new digests or restart policy in place
+        // would report an undo it did not perform.
+        "marula.images.yml",
+        "marula.restart.yml",
     ] {
         let path = dir.join(name);
         if path.is_file() {
@@ -451,6 +456,7 @@ mod tests {
                 source: "profiles.split".to_string(),
             }],
             manual: vec!["the backup destination".to_string()],
+            notes: Vec::new(),
             secret_names: vec!["MARULA_SECRET_KEY".to_string()],
         }
     }
@@ -529,6 +535,43 @@ mod tests {
             !record.exists(),
             "the record did not exist before the update, so a rollback removes it"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rollback_restores_the_generated_overrides() {
+        let dir = scratch();
+        std::fs::write(dir.join("marula.images.yml"), "old images\n").expect("old images");
+        std::fs::write(dir.join("marula.restart.yml"), "old restart\n").expect("old restart");
+        let backup = backup(&dir, "0.9.0").expect("a backup");
+
+        std::fs::write(dir.join("marula.images.yml"), "new images\n").expect("new images");
+        std::fs::write(dir.join("marula.restart.yml"), "new restart\n").expect("new restart");
+        restore(&backup).expect("restore");
+
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.images.yml")).expect("images"),
+            "old images\n",
+            "the previous digests come back with the env and the record"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.restart.yml")).expect("restart"),
+            "old restart\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rollback_removes_an_override_the_update_created() {
+        let dir = scratch();
+        let backup = backup(&dir, "0.9.0").expect("a backup");
+
+        std::fs::write(dir.join("marula.images.yml"), "new images\n").expect("new images");
+        std::fs::write(dir.join("marula.restart.yml"), "new restart\n").expect("new restart");
+        restore(&backup).expect("restore");
+
+        assert!(!dir.join("marula.images.yml").exists());
+        assert!(!dir.join("marula.restart.yml").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
