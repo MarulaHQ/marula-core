@@ -1,0 +1,83 @@
+name: Fuzz
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Fuzzing runs on a clock, never on a pull request.
+#
+# A target explores as many inputs as five minutes allow, so the result says
+# "nothing crashed in this window", not "this diff is safe". Keeping it off the
+# merge path also keeps the merge path honest: a red fuzz job starts an
+# investigation, it does not block a change.
+#
+# Triggers:
+#   - schedule 04:45 UTC — every target, five minutes each, in parallel.
+#   - workflow_dispatch — rerun one selection by hand; `seconds` shortens the
+#     window for a smoke run.
+#
+# The nightly toolchain is pinned in fuzz/rust-toolchain.toml and read by
+# scripts/fuzz.sh, so this file carries no second copy of the date. Crash inputs
+# are uploaded from fuzz/artifacts/<target>/ on failure; a crash worth keeping
+# moves into fuzz/corpus/<target>/ as a regression seed.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  schedule:
+    - cron: "45 4 * * *" # ~04:45 UTC, offset from the contract and e2e sweeps
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per target (default 300)"
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    # Build plus the five-minute run; a fuzz build of these targets is small
+    # because the harness links core-domain only.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - import_parsers
+          - webhook_receiver
+          - attachment_sniffing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "fuzz -> target"
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Run ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+          # A dispatch input is maintainer-controlled, but it reaches the shell
+          # through the environment, never interpolated into the command.
+          FUZZ_SECONDS: ${{ github.event.inputs.seconds || '300' }}
+        run: |
+          # A dispatch may shorten the window, never lengthen it: five minutes
+          # is the budget this job exists to spend.
+          case "$FUZZ_SECONDS" in
+            "" | *[!0-9]*) FUZZ_SECONDS=300 ;;
+          esac
+          if [ "$FUZZ_SECONDS" -lt 1 ] || [ "$FUZZ_SECONDS" -gt 300 ]; then
+            FUZZ_SECONDS=300
+          fi
+          scripts/fuzz.sh "$TARGET"
+      - name: Upload crash inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-crashes-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+          retention-days: 30
