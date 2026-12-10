@@ -7,14 +7,15 @@ Docker daemon or a signature database.
 
 | File | Trigger | Jobs | State |
 | --- | --- | --- | --- |
-| `ci.yml` | pull request, push to `main` | `boundary`, `rust`, `frontend`, `ui-gates`, `token-conformance`, `migrations`, `upgrade-scope`, `upgrade-matrix`, `openapi-pins`, `container-lint`, `container-security`, `rls-pool-reads`, `rls-coverage`, `rust-contract` | **enabled 2026-10-31** — the 2026-10-29 pause is over by user direction, so the merge-blocking set runs again. Renaming the file is still the switch; adding `.disabled` parks it without deleting it. While it was off, nothing on a pull request was red and the pages that cite it as enforcement (`docs/perf.md`, `docs/theme.md`, `docs/upgrade-compatibility-policy.md`, `docs/tech-stack.md`) described a gate that was not running |
+| `ci.yml` | pull request, push to `main` | `boundary`, `rust`, `frontend`, `ui-gates`, `token-conformance`, `migrations`, `upgrade-scope`, `upgrade-matrix`, `openapi-pins`, `container-lint`, `container-security`, `rls-pool-reads`, `rls-coverage`, `rust-contract` | **enabled 2026-10-31** — the 2026-10-29 pause is over by user direction, so the merge-blocking set runs again. Renaming the file is still the switch. Adding `.disabled` parks it without deleting it. While it was off, nothing on a pull request was red and the pages that cite it as enforcement (`docs/perf.md`, `docs/theme.md`, `docs/upgrade-compatibility-policy.md`, `docs/tech-stack.md`) described a gate that was not running |
 | `installer-lint.yml` | pull request and push to `main` touching `installer/`, `apps/installer/`, `crates/`, `plugins/`, `.cargo/`, `rust-toolchain.toml`, `Cargo.toml` or `Cargo.lock`, manual dispatch | `installer` | enabled — `ci.yml` excludes the Tauri member because its GTK/WebKit header install is network-bound (42s once, then 589s, 809s, 1135s) for exactly one test. This file is where that clippy and that test still run. It is not a required status check, which is what makes a path-filtered trigger safe: a skipped required check never reports and blocks the pull request forever. The cost is stated rather than hidden: the install still runs on any change in the crate's dependency graph (which is most Rust changes), so the gain is one install per push instead of two, in a job that does not gate the merge and does not sit on the critical path |
 | `nightly.yml.disabled` | schedule 05:30 UTC, manual dispatch | `perf-smoke`, `perf-load-budget`, `perf-scale-100k`, `domain-coverage`, `clamd-live` | parked — the heavy scheduled set, by user direction 2026-10-21: minutes, not doubt |
-| `e2e.yml` | schedule 05:30 UTC, pull request labelled `run-e2e`, manual dispatch | `e2e` | **enabled 2026-11-15** — the Playwright suite owns its triggers. It ran only on the night schedule while it lived in `nightly.yml`, which meant a flow regression waited a day and a reviewer had no way to ask for the suite on the pull request in front of them. The label is the gate: an unlabelled pull request pays nothing |
-| `contract.yml` | schedule 04:15 UTC (read-only sweep), schedule 06:00 UTC nightly (one mutation shard; a full sweep takes 12 nights), pull request touching money or policy (mutation), pull request labelled `run-contract` or `run-mutants`, manual dispatch | `schemathesis`, `mutants`, `mutants-scope` | **enabled 2026-12-05** — Schemathesis holds the served OpenAPI document to the HTTP contract, and mutation testing asks whether any test notices a one-expression change. The sweep needs a booted disposable stack; the mutation job needs only a database and rebuilds the mutated package per mutant. So the sweep runs nightly, the mutation trend runs one shard nightly, and either can be asked for on a label or a path-scoped diff. Neither is a merge gate: the sweep is expected to reach zero findings and stay there, and survivors are published as a trend |
-| `native.yml` | pull request touching `native/`, `packages/ui-native/`, `packages/sdk/`, the lockfile or workspace manifests; schedule 05:45 UTC; manual dispatch | `native-checks`, `maestro-ios` | **enabled 2026-12-04** — `native-checks` (typecheck, lint, unit, Expo web export, ubuntu minutes) is back on the pull-request path, path-filtered and not a required check, so a skipped run cannot block a merge. `maestro-ios` keeps its `if: github.event_name != 'pull_request'` guard: the macOS simulator lane runs nightly and at lane close only |
+| `e2e.yml` | schedule 05:30 UTC, pull request labelled `run-e2e` or `run-e2e-sharded`, manual dispatch (`shards`, `visual_update`) | `plan`, `e2e`, `flake-budget`, `visual`, `interaction-gate` | **enabled 2026-11-15** — the Playwright suite owns its triggers. It ran only on the night schedule while it lived in `nightly.yml`, which meant a flow regression waited a day and a reviewer had no way to ask for the suite on the pull request in front of them. The label is the gate: an unlabelled pull request pays nothing. `plan` resolves the shard matrix, `e2e` runs the flow and breadth slices, and `flake-budget` applies one retry budget to the combined reports. `run-e2e-sharded` is the same lever at four shards, and the `shards` dispatch input picks 1 to 16. `visual` compares the linux screenshot baselines on the schedule and through the `run-e2e-visual` label, and a `visual_update` dispatch captures and uploads them instead. `interaction-gate` clicks every control on its own stack and rides the schedule and a manual dispatch, never a label |
+| `qa-studio.yml` | manual dispatch only (`surfaces`, `roles`, `widths`, `themes`, `skip_collect`, `skip_capture`) | `studio` | **enabled 2026-12-10** — one dispatch boots the seeded demo stack, runs the account matrix and the breadth sweep, takes the screenshot matrix and uploads the review pack (`pack.html`, `pack.json`, `walk.md` and the captures) with the service logs uploaded on failure. It has no push, pull-request or schedule trigger: it is tens of minutes of work and it decides nothing about a merge |
+| `contract.yml` | schedule 04:15 UTC (read-only sweep), schedule 06:00 UTC nightly (one mutation shard, and a full sweep takes 12 nights), pull request touching money or policy (mutation), pull request labelled `run-contract` or `run-mutants`, manual dispatch | `schemathesis`, `mutants`, `mutants-scope` | **enabled 2026-12-05** — Schemathesis holds the served OpenAPI document to the HTTP contract, and mutation testing asks whether any test notices a one-expression change. The sweep needs a booted disposable stack. The mutation job needs only a database and rebuilds the mutated package per mutant. So the sweep runs nightly, the mutation trend runs one shard nightly, and either can be asked for on a label or a path-scoped diff. Neither is a merge gate: the sweep is expected to reach zero findings and stay there, and survivors are published as a trend |
+| `native.yml` | pull request touching `native/`, `packages/ui-native/`, `packages/sdk/`, the lockfile or workspace manifests; schedule 05:45 UTC; manual dispatch | `native-checks`, `maestro-ios` | **enabled 2026-12-04** — `native-checks` (typecheck, lint, unit, Expo web export, ubuntu minutes) is back on the pull-request path, path-filtered and not a required check, so a skipped run cannot block a merge. `maestro-ios` keeps its `if: github.event_name != 'pull_request'` guard, so the macOS simulator lane runs nightly and at lane close only |
 | `changesets.yml` | push to `main` | `version` | enabled |
-| `release-installer.yml` | `v*.*.*` tag, pull request touching the installer, manual dispatch | `version`, `scripts`, `build` (one leg per platform), `offline` (Linux legs), `publish` | enabled — builds, signs and checksums the release artifacts onto the run; attaching them to a release page is the maintainer's step |
+| `release-installer.yml` | `v*.*.*` tag, pull request touching the installer, manual dispatch | `version`, `scripts`, `build` (one leg per platform), `offline` (Linux legs), `publish` | enabled — builds, signs and checksums the release artifacts onto the run. Attaching them to a release page is the maintainer's step |
 | `dco.yml` | pull request | `sign-off` | enabled |
 | `preview.yml.disabled` | none | `teardown`, `preview` | disabled — needs a host, DNS, TLS and deploy credentials that no workflow can create |
 | `release.yml.disabled` | none | `images`, `scan`, `chart` | disabled — pushes artifacts to a registry and a release page, which is the maintainer's publishing decision |
@@ -40,8 +41,8 @@ hold a merge.
 
 The E2E suite breaks that pattern and is honest about it: it boots Docker inside
 the job and it is the most expensive thing here, but it also catches things no
-per-push gate can. It lives in its own file so the schedule and the `run-e2e`
-label are its only triggers.
+per-push gate can. It lives in its own file so the schedule, the `run-e2e` and
+`run-e2e-sharded` labels and a manual dispatch are its triggers.
 
 ## Where the slow gates went
 
@@ -56,20 +57,20 @@ argument for the split is cost and none of them was expensive for the reason the
 split exists:
 
 - **`api-live-conformance`** is now the last two steps of `rust-contract`, not a
-  job. The test binary and the database are already there; a separate job would
+  job. The test binary and the database are already there, so a separate job would
   rebuild both to ask the same question. It is the third golden layer, and the
   only one that can see a route served without being in the derived document.
 - **`container-security`** (trivy config over `deploy/`) sits beside
   `container-lint`. The policy bundle costs about a minute, and a Dockerfile
   edited in a pull request deserves the answer a Dockerfile gets. Trivy does not
-  read compose files; pointed at one it reports `Detected config files num=0`.
+  read compose files. Pointed at one it reports `Detected config files num=0`.
   So `scripts/check-compose-hardening.mjs` covers those, and its `--self-test` is
   what stops it becoming a check that cannot fail. It reads compose with the
   `yaml` parser, which is why `container-security` installs the workspace.
 - **`upgrade-matrix`** runs on every pull request that touches
   `crates/core-db/{migrations,src}/`, `crates/marula-core-cli/src/` or
   `fixtures/upgrades/`, and on every push to `main`. `upgrade-scope` computes
-  that from a two-dot diff against the base branch; a push to `main` has no base
+  that from a two-dot diff against the base branch. A push to `main` has no base
   and always runs, because a merge is exactly where the forward path from a
   shipped release can break.
 
@@ -83,7 +84,8 @@ Add the `run-e2e` label. The job starts on the `labeled` event, so the same
 label added twice does nothing and an unlabelled pull request is unchanged. It
 is worth spending the minutes when a change touches a flow under `e2e/flows/`,
 a theme pack, the router, or anything that only misbehaves with a real stack and
-a real browser behind it.
+a real browser behind it. `run-e2e-sharded` is the same lever at four shards,
+for a change broad enough that one job is the wrong shape.
 
 The suite builds core-api and the worker in release and a Next standalone
 bundle, so it is the most expensive thing this repository runs. Two facts are
@@ -99,7 +101,7 @@ Add the `run-contract` label to run Schemathesis against the stack the job
 boots. The read-only stages run first, then the write and stateful stages,
 because the label is the second key the script needs before it mutates
 anything. Spend the minutes when a change touches `crates/core-api/src/routes/`
-or the OpenAPI document; that is where a schema and a handler drift apart.
+or the OpenAPI document. That is where a schema and a handler drift apart.
 
 The diff-scoped mutation pass needs no label when the change reaches the
 decision layer: a pull request touching `crates/core-domain/src/money.rs`,
@@ -116,7 +118,7 @@ either race records another mutant's verdict. It boots `gate-db.sh`, not the
 demo stack: the tests create their own organization and run the migrations, so a
 migrated Postgres and Valkey are enough, and the release build of core-api and
 the worker is not paid for. Survivors do not fail the job. The nightly schedule
-runs the same tool over the money, scheduling, and billing crates without a
+runs the same tool over the money, scheduling and billing crates without a
 diff, one shard per night: the scope is about 604 mutants at roughly 129 seconds
 each, and a shard of about 50 fits the 240-minute job clock with room for the
 cold baseline build. The shard is picked from the UTC day number, so a full
@@ -137,10 +139,10 @@ finding to triage, and a survivor is a test gap to record or close.
 
 ## The runner image is pinned on purpose
 
-Every job that uses `rust-cache` — `rust`, `rust-tests-core-api`,
-`rust-tests-rest`, `rust-contract`, `upgrade-matrix`, `rls-coverage`,
-`schemathesis`, `mutants` — runs on `ubuntu-24.04`, along with `installer-lint`
-and `e2e`. The label moved to Ubuntu 26.04 on 2026-10-19 and was still serving
+Every job that uses `rust-cache` runs on `ubuntu-24.04` (`rust`,
+`rust-tests-core-api`, `rust-tests-rest`, `rust-contract`, `upgrade-matrix`,
+`rls-coverage`, `schemathesis`, `mutants`), along with `installer-lint` and
+`e2e`. The label moved to Ubuntu 26.04 on 2026-10-19 and was still serving
 mixed builds of it: one run landed on `ubuntu26/20261111.82`, which came up with
 no Ubuntu archive sources, so `apt-get update` fetched only the Microsoft
 repository and every distro package failed as "Unable to locate". The same step
@@ -149,7 +151,7 @@ passed eighty minutes earlier on `ubuntu26/20261111.196`.
 `rust` and `rust-tests-rest` no longer install distro packages: the GTK and
 WebKit headers went with `installer` excluded, so `ci.yml` has no `apt-get
 install` left. Per push, `installer-lint.yml` is the only workflow that installs
-anything; `e2e` still pulls Playwright's browser dependencies, but only on its
+anything. `e2e` still pulls Playwright's browser dependencies, but only on its
 schedule or the `run-e2e` label.
 
 The cache-using jobs stay on 24.04 regardless of the archive question. A
@@ -178,7 +180,7 @@ gh api repos/MarulaHQ/marula-core/rulesets/26448788 \
 ```
 
 Either keep the name, or update the ruleset in the same change. The names in
-that list are the contract; the job ids in `ci.yml` are not.
+that list are the contract. The job ids in `ci.yml` are not.
 
 ## A green workflow is not the same as a working one
 These files were written and validated on a laptop. A workflow's behaviour is
