@@ -131,17 +131,18 @@ const DATE_LIKE = new RegExp(
 /** Text whose VALUE changes its WIDTH: countdowns the server recomputes from
  *  the clock on every request. Hiding (not masking) is the only stable option:
  *  a mask keeps the box, so a shrinking countdown still reflows the row. */
-const COUNTDOWN = /^((\d+[mhd](\s+\d+[mhd])?)\s+(left|over)|(Overdue|Breached)\b.*|.*\bSLA\s+(remaining|over|breached|paused).*)$/;
+const COUNTDOWN =
+  /^(.*\d+[mhd](\s+\d+[mhd])?\s+(left|over|remaining)|.*SLA\s+(remaining|over|breached|paused).*|(Overdue|Breached)\b.*)$/;
 
 /**
  * Mark the elements this suite cannot compare, in one pass.
  *
- * `data-visual-mask="time"` (painted over): a `<time>` element or a leaf whose
- * whole text is a relative or absolute reading. The demo seed writes dates
- * relative to the moment the stack booted (`crates/core-db/src/demo.rs`), so
- * an absolute date changes every day and a "9m ago" reading changes with the
- * gap between boot and this run. Masking removes the text and keeps the box,
- * so the surrounding layout is still compared.
+ * `data-visual-hide="time"` (invisible): a `<time>` element or a leaf whose
+ * whole text is a date or clock reading. The demo seed writes dates relative
+ * to the moment the stack booted (`crates/core-db/src/demo.rs`), so an
+ * absolute date changes every day and a "9m ago" reading changes with the gap
+ * between boot and this run. The box is kept so grid placement and column
+ * widths do not move; only the glyphs leave the comparison.
  *
  * `data-visual-hide="volatile"` (display:none): a countdown or SLA reading.
  * The server recomputes minutes remaining at request time, so the label both
@@ -160,9 +161,15 @@ export async function markVolatile(page: Page): Promise<void> {
         if (text.length > 0 && text.length <= 32 && count.test(text)) {
           element.setAttribute("data-visual-hide", "volatile");
         }
-        if (element.children.length > 0) continue; // leaf text only for masks
+        // The SLA ring paints the remaining fraction as a conic gradient. Its
+        // value is time-derived like the countdown, and crossing a bucket
+        // (240/60 minutes) redraws it, so it is hidden with the same reason.
+        if ((element.getAttribute("style") ?? "").includes("conic-gradient")) {
+          element.setAttribute("data-visual-hide", "volatile");
+        }
+        if (element.children.length > 0) continue; // leaf text only
         if (element.tagName === "TIME" || rel.test(text) || date.test(text)) {
-          element.setAttribute("data-visual-mask", "time");
+          element.setAttribute("data-visual-hide", "time");
         }
       }
     },
@@ -174,20 +181,64 @@ export async function markVolatile(page: Page): Promise<void> {
   );
 }
 
+const CAPTURE = { animations: "disabled", caret: "hide", scale: "css" } as const;
+
+/**
+ * Wait until two consecutive full captures are byte-identical.
+ *
+ * A widget that mounts after the readiness selector (an unread badge, the
+ * presence list, a font that swaps late) can be mid-transition at capture
+ * time. `animations: "disabled"` finishes what exists when the screenshot
+ * starts, not what mounted a frame earlier, and the residue shows up as a
+ * handful of one-unit colour differences on icon strokes. Comparing two
+ * frames makes "settled" a measurement instead of a guess. If the page never
+ * settles the loop falls through: the comparison then reports the instability
+ * as a real diff instead of hiding it.
+ */
+async function stableFrame(page: Page): Promise<void> {
+  let previous: Buffer | null = null;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const current = await page.screenshot(CAPTURE);
+    if (previous !== null && previous.equals(current)) return;
+    previous = current;
+    await page.waitForTimeout(120);
+  }
+}
+
+/** Mark the volatile elements; idempotent, so a second pass catches nodes
+ *  that mounted after the readiness selector. */
+async function applyVolatility(page: Page, hide: readonly string[]): Promise<void> {
+  await markVolatile(page);
+  // Time labels are made INVISIBLE, not removed: a `<time>` can be a grid
+  // child (the timeline's first column), and `display:none` would shift every
+  // later child into the wrong track. The box stays, so grid placement and
+  // column widths do not move, and no glyph pixel reaches the comparison.
+  // Countdowns are REMOVED instead, because their width drives the row they
+  // sit in (a flex pill next to a status badge); keeping an invisible pill of
+  // changing width would still move its neighbour.
+  await page.addStyleTag({
+    content: `${['[data-visual-hide="time"]', ...hide].join(",")} { visibility: hidden !important; }`,
+  });
+  await page.addStyleTag({
+    content: '[data-visual-hide="volatile"] { display: none !important; }',
+  });
+}
+
 /** Capture one state with the suite's comparison contract. */
 export async function shoot(
   page: Page,
   name: string,
   options: { hide?: readonly string[]; tolerance?: VisualTolerance } = {},
 ): Promise<void> {
-  await markVolatile(page);
-  const hide = ['[data-visual-hide="volatile"]', ...(options.hide ?? [])];
-  await page.addStyleTag({
-    content: `${hide.join(",")} { display: none !important; }`,
-  });
+  const hide = options.hide ?? [];
+  // Two passes around the first stable frame: the marks that are already true
+  // are cheap, and the second pass covers a widget that mounted while the
+  // first frame pair settled.
+  await applyVolatility(page, hide);
+  await stableFrame(page);
+  await applyVolatility(page, hide);
+  await stableFrame(page);
+
   const { reason: _reason, ...budget } = options.tolerance ?? {};
-  await expect(page).toHaveScreenshot(name, {
-    ...budget,
-    mask: [page.locator('[data-visual-mask="time"]')],
-  });
+  await expect(page).toHaveScreenshot(name, budget);
 }

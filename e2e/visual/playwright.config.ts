@@ -56,6 +56,17 @@ const WEB_PORT = STACK_ENV.E2E_WEB_PORT ?? process.env.E2E_WEB_PORT ?? "3000";
 const WEB_URL = STACK_ENV.E2E_WEB_URL ?? process.env.E2E_WEB_URL ?? `http://localhost:${WEB_PORT}`;
 const CI = Boolean(process.env.CI);
 
+// Deterministic raster, not a looser comparison. Two Chromium launches painted
+// a stroke that crosses a raster-tile seam with one unit of antialiasing
+// difference, which is invisible to a reader and fatal to a zero-threshold
+// comparison. Partial raster reuses tiles painted before the mask mutation and
+// the seam then moves between runs; Skia's CPU-specific fast paths are chosen
+// per process. Both flags are raster determinism only: `maxDiffPixels` stays 0
+// and `threshold` stays 0.
+const LAUNCH_OPTIONS = {
+  args: ["--disable-partial-raster", "--disable-skia-runtime-opts"],
+};
+
 export default defineConfig({
   testDir: ".",
   // Only the state specs. `self-test/` belongs to self-test.config.ts.
@@ -110,6 +121,7 @@ export default defineConfig({
       name: "light",
       use: {
         ...devices["Desktop Chrome"],
+        launchOptions: LAUNCH_OPTIONS,
         viewport: { width: 1440, height: 900 },
         deviceScaleFactor: 1,
         locale: "en-US",
@@ -122,6 +134,7 @@ export default defineConfig({
       name: "dark",
       use: {
         ...devices["Desktop Chrome"],
+        launchOptions: LAUNCH_OPTIONS,
         viewport: { width: 1440, height: 900 },
         deviceScaleFactor: 1,
         locale: "en-US",

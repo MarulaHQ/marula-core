@@ -141,21 +141,23 @@ region, and a table inside it, instead of trusting the width to imply them.
   would otherwise depend on which test ran first.
 - One worker, no retries.
 
-### Masked and hidden elements
+### Removed before capture
 
-Masking is limited to text seeded relative to the stack's boot time. The seed
+Volatile text is limited to what is seeded relative to the stack's boot time. The seed
 writes dates as offsets from the moment `seed-demo` ran
 (`crates/core-db/src/demo.rs`), so absolute dates change every day and
 "9m ago" changes with the gap between boot and the test.
 
-- `data-visual-mask="time"` — painted over: every `<time>` element and every
-  leaf whose whole text is a date or a clock time in any shape the kit draws
-  ("3d ago", "Thursday, December 8", "18 Oct 2026, 14:33", "09:00"). The box
-  stays, so the surrounding layout is still compared.
-- `data-visual-hide="volatile"` — removed from layout: SLA and countdown
+- `data-visual-hide="time"` — removed from the capture: every `<time>` element
+  and every leaf whose whole text is a date or a clock time in any shape the
+  kit draws ("3d ago", "Thursday, December 8", "18 Oct 2026, 14:33", "09:00").
+  The label is removed rather than painted over, because its box width follows
+  its text ("3h ago" is narrower than "13d ago") and a painted box would carry
+  that variance into the comparison.
+- `data-visual-hide="volatile"` — removed from the capture: SLA and countdown
   labels, whose value the server recomputes from the clock on every request.
-  A mask keeps the box, and a shrinking countdown ("2h 05m left" to
-  "1h 58m left") would still reflow the row, so this one is hidden instead.
+  The same width rule applies ("2h 05m left" and "1h 58m left" are different
+  widths), and a shrinking countdown would reflow its row.
 
 Everything else is compared: names, statuses, amounts, column widths, rail
 width, pane direction.
