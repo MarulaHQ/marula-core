@@ -68,7 +68,7 @@ async fn seed_is_deterministic_and_re_runs_never_double_apply() {
 
     let report = demo::seed(&db.app, &opts()).await.expect("first seed");
     assert_eq!(report.org_id, DEMO_ORG_ID);
-    assert_eq!(report.tickets, 60);
+    assert_eq!(report.tickets, 66);
     assert_eq!(report.users, 4);
     assert_eq!(report.clients, 3);
     assert_eq!(report.boards, 2);
@@ -85,8 +85,275 @@ async fn seed_is_deterministic_and_re_runs_never_double_apply() {
 
     // Nothing was written by the refused run.
     assert_eq!(count(&db, "SELECT count(*) FROM orgs").await, 1);
-    assert_eq!(count(&db, "SELECT count(*) FROM tickets").await, 60);
+    assert_eq!(count(&db, "SELECT count(*) FROM tickets").await, 66);
     assert_eq!(count(&db, "SELECT count(*) FROM users").await, 4);
+}
+
+/// The surface-depth sweep's own conformance test.
+///
+/// The counts elsewhere in this file pin the pre-existing story. This one
+/// pins the sections added for the demo walk-through: an empty dispatch
+/// queue, planning panel, travel tab, knowledge record type or settings
+/// library must fail here rather than pass silently as "zero rows written".
+#[tokio::test]
+async fn demo_depth_surfaces_are_populated() {
+    let (db, _guard) = fresh_demo_db().await;
+    // The helper already reset; re-run it for the report the dev surface
+    // returns, then assert the row shape independently.
+    let report = demo::reset(&db.app, &opts()).await.expect("reset+reseed");
+
+    // The report's own depth block is what the CLI summary prints.
+    assert_eq!(report.depth.unassigned_tickets, 6);
+    assert_eq!(report.depth.planning_allocations, 5);
+    assert_eq!(report.depth.work_next_entries, 10);
+    assert_eq!(report.depth.travel_drafts, 3);
+    assert_eq!(report.depth.scheduling_groups, 2);
+    assert_eq!(report.depth.user_skills, 11);
+    assert_eq!(report.depth.knowledge_records, 19);
+    assert_eq!(report.depth.config_rows, 7);
+    assert_eq!(report.depth.workflow_runs, 6);
+    assert_eq!(report.depth.reply_snippets, 3);
+    assert_eq!(report.depth.label_templates, 3);
+    assert_eq!(report.depth.fx_rates, 6);
+    assert_eq!(report.depth.ewaste_intakes, 2);
+    assert_eq!(report.depth.vendor_rentals, 2);
+    assert_eq!(report.depth.ticket_links, 2);
+    assert!(
+        report.depth.email_templates > 0,
+        "the demo org must carry the shipped email templates"
+    );
+
+    // Dispatch: the queue the board is built around, the planning panels,
+    // the scheduling tab and the travel tab.
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM tickets WHERE assignee_id IS NULL"
+        )
+        .await,
+        6
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM dispatch_queue_entries").await,
+        2
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM dispatch_work_next_queue").await,
+        10
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM project_phase_allocations").await,
+        5
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM travel_entry_drafts").await,
+        3
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM travel_entry_drafts WHERE status = 'submitted'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM scheduling_groups").await,
+        2
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM scheduling_group_members").await,
+        4
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM meeting_types").await, 3);
+    assert_eq!(count(&db, "SELECT count(*) FROM user_skills").await, 11);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM ticket_required_skills").await,
+        5
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM on_call_blocks").await, 2);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM calendar_exclusions").await,
+        2
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM dispatch_status_updates").await,
+        3
+    );
+    // The enum columns are the reason the seed needed a typed cast; a text
+    // bind would fail the whole run, so pin the values it produced.
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM appointments WHERE kind = 'internal'"
+        )
+        .await,
+        3
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM availability_windows").await,
+        20
+    );
+
+    // Knowledge: every record type the hub and its sub-pages read.
+    assert_eq!(count(&db, "SELECT count(*) FROM knowledge_racks").await, 2);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_rack_devices").await,
+        7
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_networks").await,
+        4
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_subnets").await,
+        5
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_ip_reservations").await,
+        4
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_procedures").await,
+        4
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_procedure_steps").await,
+        14
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_domains").await,
+        4
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM knowledge_client_settings").await,
+        3
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM knowledge_domains
+              WHERE ssl_expiry IS NOT NULL AND ssl_expiry < current_date + 60"
+        )
+        .await,
+        3
+    );
+
+    // Inventory: identity, source links, interfaces and the merge queue.
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM config_source_links").await,
+        4
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM ci_interfaces").await, 3);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM ci_merge_candidates").await,
+        3
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM ci_merge_candidates WHERE status = 'pending'"
+        )
+        .await,
+        2
+    );
+    let enriched_assets = count(
+        &db,
+        "SELECT count(*) FROM device_assets WHERE identity_keys <> '{}'::jsonb",
+    )
+    .await;
+    assert!(
+        enriched_assets >= 6,
+        // The four named assets plus the two feed duplicates at minimum; a
+        // deployment may enrich further assets from its own schema defaults.
+        "expected at least 6 assets with identity keys, got {enriched_assets}"
+    );
+
+    // Projects and portfolio.
+    assert_eq!(count(&db, "SELECT count(*) FROM projects").await, 3);
+    assert_eq!(count(&db, "SELECT count(*) FROM project_phases").await, 9);
+    assert_eq!(count(&db, "SELECT count(*) FROM project_tasks").await, 18);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM project_task_deps").await,
+        7
+    );
+
+    // Automation run ledger.
+    assert_eq!(count(&db, "SELECT count(*) FROM workflow_runs").await, 6);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM workflow_run_steps").await,
+        10
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM workflow_runs WHERE status = 'failed'"
+        )
+        .await,
+        1
+    );
+
+    // Settings libraries and the vault trees.
+    assert_eq!(count(&db, "SELECT count(*) FROM label_templates").await, 3);
+    assert_eq!(count(&db, "SELECT count(*) FROM fx_rates").await, 6);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM settings WHERE key LIKE 'reply_snippet:%'"
+        )
+        .await,
+        3
+    );
+    assert!(count(&db, "SELECT count(*) FROM templates").await > 0);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM secret_records WHERE client_id IS NOT NULL"
+        )
+        .await,
+        2
+    );
+
+    // Custody and rentals.
+    assert_eq!(count(&db, "SELECT count(*) FROM ewaste_intakes").await, 2);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM ewaste_intake_lines").await,
+        3
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM ewaste_dispositions").await,
+        1
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM ewaste_events").await, 5);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM ewaste_intake_lines WHERE destruction_status = 'pending'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM vendor_rentals").await, 2);
+    let class_movements = count(&db, "SELECT count(*) FROM inventory_class_movements").await;
+    assert!(
+        class_movements >= 3,
+        // Three custody legs are seeded on top of whatever the loan and
+        // receipt write paths already posted.
+        "expected at least 3 inventory class movements, got {class_movements}"
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM ticket_links").await, 2);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM search_index WHERE entity_kind = 'ticket'"
+        )
+        .await,
+        66
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM report_definitions").await,
+        3
+    );
 }
 
 #[tokio::test]
@@ -95,15 +362,18 @@ async fn reset_reseed_loop_converges_to_the_same_shape() {
 
     // The lock helper already reset once; a second reset must converge.
     let second = demo::reset(&db.app, &opts()).await.expect("reset+reseed");
-    assert_eq!(second.tickets, 60);
+    assert_eq!(second.tickets, 66);
     assert_eq!(second.org_id, DEMO_ORG_ID);
 
     // The wipe really cascaded, then the seed rebuilt everything.
     assert_eq!(count(&db, "SELECT count(*) FROM orgs").await, 1);
-    assert_eq!(count(&db, "SELECT count(*) FROM tickets").await, 60);
-    assert_eq!(count(&db, "SELECT count(*) FROM time_entries").await, 34);
+    assert_eq!(count(&db, "SELECT count(*) FROM tickets").await, 66);
+    assert_eq!(count(&db, "SELECT count(*) FROM time_entries").await, 35);
     assert_eq!(count(&db, "SELECT count(*) FROM invoices").await, 4);
     assert_eq!(count(&db, "SELECT count(*) FROM invoice_payments").await, 1);
+    // Two consecutive resets must survive the append-only FX book (0259's
+    // erasure exemption); the second reset is the assertion.
+    assert_eq!(count(&db, "SELECT count(*) FROM fx_rates").await, 6);
     assert_eq!(count(&db, "SELECT count(*) FROM kb_articles").await, 6);
     // The remaining PSA surfaces, now populated.
     assert_eq!(count(&db, "SELECT count(*) FROM attachments").await, 5);
@@ -114,8 +384,8 @@ async fn reset_reseed_loop_converges_to_the_same_shape() {
     assert_eq!(count(&db, "SELECT count(*) FROM email_messages").await, 6);
     assert_eq!(count(&db, "SELECT count(*) FROM email_outbound").await, 3);
     assert_eq!(count(&db, "SELECT count(*) FROM csat_surveys").await, 3);
-    assert_eq!(count(&db, "SELECT count(*) FROM secret_records").await, 4);
-    assert_eq!(count(&db, "SELECT count(*) FROM secret_folders").await, 5);
+    assert_eq!(count(&db, "SELECT count(*) FROM secret_records").await, 6);
+    assert_eq!(count(&db, "SELECT count(*) FROM secret_folders").await, 7);
     assert_eq!(
         count(&db, "SELECT count(*) FROM contract_change_orders").await,
         2
@@ -145,16 +415,17 @@ async fn reset_reseed_loop_converges_to_the_same_shape() {
         count(&db, "SELECT count(*) FROM board_portal_exposure").await,
         3
     );
-    // The eight `asset_specs` rows plus the three the client loans
-    // instantiate through the real write path.
-    assert_eq!(count(&db, "SELECT count(*) FROM device_assets").await, 11);
+    // The eight `asset_specs` rows, the three the client loans instantiate
+    // through the real write path, two feed duplicates for the merge queue and
+    // two vendor-rented units for the rental pool.
+    assert_eq!(count(&db, "SELECT count(*) FROM device_assets").await, 15);
     // SLA state: the non-closed hand-built tickets, the per-field-seat
     // spread over the bulk queue, and one guaranteed row per priority tier.
     // Every open tier therefore renders a live countdown, which is what the
     // ticket board's pills need.
     assert_eq!(
         count(&db, "SELECT count(*) FROM ticket_sla_state").await,
-        25
+        31
     );
     for tier in ["p1", "p2", "p3", "p4"] {
         let live = sqlx::query_scalar::<_, i64>(
@@ -173,16 +444,16 @@ async fn reset_reseed_loop_converges_to_the_same_shape() {
         count(&db, "SELECT count(*) FROM document_versions").await,
         2
     );
-    // Nine steps: seven dated, two deliberately undated so the plan has an
-    // honest "not dated yet" group to draw.
-    assert_eq!(count(&db, "SELECT count(*) FROM project_tasks").await, 9);
+    // Eighteen steps: sixteen dated, two deliberately undated so the plan has
+    // an honest "not dated yet" group to draw.
+    assert_eq!(count(&db, "SELECT count(*) FROM project_tasks").await, 18);
     assert_eq!(
         count(
             &db,
             "SELECT count(*) FROM project_tasks WHERE start_at IS NOT NULL"
         )
         .await,
-        7
+        16
     );
     // The calendar pair, the kickoff baseline and one published template
     // version are what the plan, timeline and templates surfaces read.
@@ -213,9 +484,22 @@ async fn reset_reseed_loop_converges_to_the_same_shape() {
         .await,
         2
     );
-    assert_eq!(count(&db, "SELECT count(*) FROM appointments").await, 3);
+    assert_eq!(count(&db, "SELECT count(*) FROM appointments").await, 16);
     assert_eq!(count(&db, "SELECT count(*) FROM alert_incidents").await, 2);
-    assert_eq!(count(&db, "SELECT count(*) FROM report_schedules").await, 1);
+    assert_eq!(count(&db, "SELECT count(*) FROM report_schedules").await, 2);
+    // The monthly schedule stores the first-of-month slot it advertises,
+    // not "seven days from whenever the seed ran".
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM report_schedules
+              WHERE cadence = 'monthly'
+                AND extract(day FROM next_run_at) = 1
+                AND extract(hour FROM next_run_at) = 9"
+        )
+        .await,
+        1
+    );
     assert_eq!(count(&db, "SELECT count(*) FROM webhooks").await, 1);
     // Field-ops fixtures (promoted from the assets-stock lane's capture
     // script): two vendors, three purchase orders (two ordered, one draft),

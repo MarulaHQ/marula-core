@@ -1534,6 +1534,50 @@ fn print_seed_summary(report: &core_db::demo::DemoSeedReport) {
             ),
         ),
         ("time categories", report.time_categories.to_string()),
+        (
+            "dispatch depth (unassigned / allocations / up-next)",
+            format!(
+                "{} / {} / {}",
+                report.depth.unassigned_tickets,
+                report.depth.planning_allocations,
+                report.depth.work_next_entries
+            ),
+        ),
+        (
+            "travel drafts / scheduling groups / skills",
+            format!(
+                "{} / {} / {}",
+                report.depth.travel_drafts,
+                report.depth.scheduling_groups,
+                report.depth.user_skills
+            ),
+        ),
+        (
+            "knowledge records / config rows / email templates",
+            format!(
+                "{} / {} / {}",
+                report.depth.knowledge_records,
+                report.depth.config_rows,
+                report.depth.email_templates
+            ),
+        ),
+        (
+            "runs / snippets / labels / fx rates",
+            format!(
+                "{} / {} / {} / {}",
+                report.depth.workflow_runs,
+                report.depth.reply_snippets,
+                report.depth.label_templates,
+                report.depth.fx_rates
+            ),
+        ),
+        (
+            "e-waste intakes / vendor rentals / ticket links",
+            format!(
+                "{} / {} / {}",
+                report.depth.ewaste_intakes, report.depth.vendor_rentals, report.depth.ticket_links
+            ),
+        ),
     ];
     println!();
     println!("demo org seeded");
