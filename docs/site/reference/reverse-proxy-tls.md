@@ -146,7 +146,8 @@ add a `curves` directive to a Caddyfile unless the list keeps
 group. Do not set `GODEBUG=tlsmlkem=0` either: it turns the group off at the
 TLS library.
 
-Check a running edge with a client that supports the group (OpenSSL 3.5+):
+Check a running edge with a client that supports the group (OpenSSL 3.5+). In
+Direct mode the public endpoint is the edge:
 
 ```sh
 openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" \
@@ -155,6 +156,17 @@ openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" \
 ```
 
 It prints `Negotiated TLS1.3 group: X25519MLKEM768` when the edge offers it.
+
+With the orange cloud on, `$DOMAIN` resolves to Cloudflare, so that command
+checks Cloudflare's handshake rather than the Caddy origin. Check the origin
+from a host the origin firewall admits (the allowlist in "Origin lockdown"
+below):
+
+```sh
+openssl s_client -connect "$ORIGIN_IP:443" -servername "$DOMAIN" \
+  -groups X25519MLKEM768 -tls1_3 </dev/null 2>/dev/null \
+  | grep 'Negotiated TLS1.3 group'
+```
 
 Behind the Helm chart the controller terminates TLS. An ingress-nginx built on
 OpenSSL 3.5 or later needs its ECDH curve list to include `X25519MLKEM768`. A

@@ -32,11 +32,20 @@ pub struct ProviderAlreadyInstalled {
 /// while looking healthy. The caller stops at boot rather than serving traffic
 /// with a silently downgraded handshake.
 pub fn install() -> Result<(), ProviderAlreadyInstalled> {
-    if let Err(existing) = rustls::crypto::aws_lc_rs::default_provider().install_default() {
-        let first = existing
-            .kx_groups
-            .first()
-            .map(|group| format!("{:?}", group.name()))
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        // `install_default` hands back the provider it was asked to install,
+        // not the one that won. Read the process default so the diagnostic
+        // names the provider that is actually in use.
+        let first = rustls::crypto::CryptoProvider::get_default()
+            .and_then(|provider| {
+                provider
+                    .kx_groups
+                    .first()
+                    .map(|group| format!("{:?}", group.name()))
+            })
             .unwrap_or_else(|| "none".to_owned());
         return Err(ProviderAlreadyInstalled { first });
     }
@@ -65,5 +74,16 @@ mod tests {
             .kx_groups
             .iter()
             .any(|group| group.name() == REQUIRED_KX_GROUP));
+    }
+
+    /// The rejection path names the provider that actually won.
+    /// `install_default` returns the provider it was asked to install, so
+    /// reading that error would report aws-lc-rs even when ring is the
+    /// installed one.
+    #[test]
+    fn error_names_the_installed_provider() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let err = install().expect_err("a second provider must be rejected");
+        assert_eq!(err.first, "X25519");
     }
 }
