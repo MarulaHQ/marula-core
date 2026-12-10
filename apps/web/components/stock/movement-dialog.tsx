@@ -157,13 +157,13 @@ export function MovementDialog({
   const [stockCostRefusal, setStockCostRefusal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  /** The live selection and a version that advances on each pick, so a
-   * refusal that resolves after the user moved on (including A → B → A) is
-   * not installed against the current item. */
-  const itemSelectionRef = useRef<{ itemId: string; version: number }>({
-    itemId: "",
-    version: 0,
-  });
+  /** The item the dialog currently has selected, for same-item scan checks. */
+  const selectedItemRef = useRef<string>("");
+  /** Advances whenever the form would submit something different: a new
+   * item, a movement-kind change, or a fresh open. A rejection that resolves
+   * after the form moved on (including A → B → A, or consume → adjust) is not
+   * installed against the current form. */
+  const formRevisionRef = useRef(0);
 
   const itemOptions = useMemo<ItemOption[]>(() => {
     const base: ItemOption[] = items.map((i) => ({
@@ -224,10 +224,8 @@ export function MovementDialog({
     if (!open) return;
     setKind(initialKind);
     setItemId(initialItemId ?? "");
-    itemSelectionRef.current = {
-      itemId: initialItemId ?? "",
-      version: itemSelectionRef.current.version + 1,
-    };
+    selectedItemRef.current = initialItemId ?? "";
+    formRevisionRef.current += 1;
     setItemFilter("");
     setScannedItem(null);
     setFromLocationId("");
@@ -267,14 +265,12 @@ export function MovementDialog({
     if (resolvedItemId === null || resolvedItemId === undefined || resolvedItemId === "") {
       return;
     }
-    const changedItem = resolvedItemId !== itemSelectionRef.current.itemId;
-    itemSelectionRef.current = {
-      itemId: resolvedItemId,
-      version: itemSelectionRef.current.version + (changedItem ? 1 : 0),
-    };
+    const changedItem = resolvedItemId !== selectedItemRef.current;
+    selectedItemRef.current = resolvedItemId;
     setItemId(resolvedItemId);
     // A scan of the same item leaves the refusal and its retry in place.
     if (changedItem) {
+      formRevisionRef.current += 1;
       setStockCostRefusal(false);
       setError(null);
     }
@@ -354,7 +350,7 @@ export function MovementDialog({
     setError(null);
     setStockCostRefusal(false);
     const billableForSubmit = overrides?.billable ?? billable;
-    const submittedSelectionVersion = itemSelectionRef.current.version;
+    const submittedRevision = formRevisionRef.current;
     if (itemId === "") {
       setError("Pick an item.");
       return;
@@ -479,11 +475,12 @@ export function MovementDialog({
     });
     setBusy(false);
     if (result.ok === false) {
+      // The form moved on while this request was in flight, so its rejection
+      // no longer describes what the dialog would submit.
+      if (formRevisionRef.current !== submittedRevision) return;
       if (kind === "consume" && isNoStockedCostRefusal(result)) {
-        if (itemSelectionRef.current.version === submittedSelectionVersion) {
-          setStockCostRefusal(true);
-          setError(NO_STOCKED_COST_COPY);
-        }
+        setStockCostRefusal(true);
+        setError(NO_STOCKED_COST_COPY);
       } else {
         setError(rejectionText(result, "The movement was refused."));
       }
@@ -516,6 +513,7 @@ export function MovementDialog({
                   role="tab"
                   aria-selected={kind === entry.kind}
                   onClick={() => {
+                    formRevisionRef.current += 1;
                     setKind(entry.kind);
                     setStockCostRefusal(false);
                     setError(null);
@@ -552,10 +550,8 @@ export function MovementDialog({
             <Select
               value={itemId}
               onValueChange={(value) => {
-                itemSelectionRef.current = {
-                  itemId: value,
-                  version: itemSelectionRef.current.version + 1,
-                };
+                selectedItemRef.current = value;
+                formRevisionRef.current += 1;
                 setItemId(value);
                 setSerialId("");
                 setScannedSerial(null);

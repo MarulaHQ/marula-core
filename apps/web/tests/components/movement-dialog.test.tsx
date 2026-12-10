@@ -368,6 +368,40 @@ describe("MovementDialog ticket consume billing", () => {
     expect(screen.queryByTestId("movement-error")).toBeNull();
   });
 
+  it("ignores a refusal that resolves after the movement kind changed", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mock.on("POST", "/api/v1/stock/consume", async () => {
+      await gate;
+      return {
+        status: 409,
+        json: {
+          error: {
+            code: 409,
+            reason: "conflict",
+            message: "this item has no stocked cost; receive it with a unit cost",
+          },
+        },
+      };
+    });
+    renderDialog(ticketConsume());
+
+    await pickUseLocation();
+    fireEvent.click(screen.getByTestId("movement-save"));
+    fireEvent.click(screen.getByTestId("movement-kind-adjust"));
+    release?.();
+
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/stock/consume")).toHaveLength(1);
+    });
+    expect(screen.queryByTestId("movement-record-not-billable")).toBeNull();
+    expect(screen.queryByTestId("movement-error")).toBeNull();
+  });
+
   it("keeps a different consume conflict on the shared refusal path", async () => {
     const mock = mockBackend();
     mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
