@@ -12,8 +12,8 @@ Docker daemon or a signature database.
 | `nightly.yml.disabled` | schedule 05:30 UTC, manual dispatch | `perf-smoke`, `perf-load-budget`, `perf-scale-100k`, `domain-coverage`, `clamd-live` | parked — the heavy scheduled set, by user direction 2026-10-21: minutes, not doubt |
 | `e2e.yml` | schedule 05:30 UTC, pull request labelled `run-e2e` or `run-e2e-sharded`, manual dispatch (`shards`, `visual_update`) | `plan`, `e2e`, `flake-budget`, `visual`, `interaction-gate` | **enabled 2026-11-15** — the Playwright suite owns its triggers. It ran only on the night schedule while it lived in `nightly.yml`, which meant a flow regression waited a day and a reviewer had no way to ask for the suite on the pull request in front of them. The label is the gate: an unlabelled pull request pays nothing. `plan` resolves the shard matrix, `e2e` runs the flow and breadth slices, and `flake-budget` applies one retry budget to the combined reports. `run-e2e-sharded` is the same lever at four shards, and the `shards` dispatch input picks 1 to 16. `visual` compares the linux screenshot baselines on the schedule and through the `run-e2e-visual` label, and a `visual_update` dispatch captures and uploads them instead. `interaction-gate` clicks every control on its own stack and rides the schedule and a manual dispatch, never a label |
 | `qa-studio.yml` | manual dispatch only (`surfaces`, `roles`, `widths`, `themes`, `skip_collect`, `skip_capture`) | `studio` | **enabled 2026-12-10** — one dispatch boots the seeded demo stack, runs the account matrix and the breadth sweep, takes the screenshot matrix and uploads the review pack (`pack.html`, `pack.json`, `walk.md` and the captures) with the service logs uploaded on failure. It has no push, pull-request or schedule trigger: it is tens of minutes of work and it decides nothing about a merge |
-| `contract.yml` | schedule 04:15 UTC (read-only sweep), schedule 06:00 UTC nightly (one mutation shard, and a full sweep takes 12 nights), pull request touching money or policy (mutation), pull request labelled `run-contract` or `run-mutants`, manual dispatch | `schemathesis`, `mutants`, `mutants-scope` | **enabled 2026-12-05** — Schemathesis holds the served OpenAPI document to the HTTP contract, and mutation testing asks whether any test notices a one-expression change. The sweep needs a booted disposable stack. The mutation job needs only a database and rebuilds the mutated package per mutant. So the sweep runs nightly, the mutation trend runs one shard nightly, and either can be asked for on a label or a path-scoped diff. Neither is a merge gate: the sweep is expected to reach zero findings and stay there, and survivors are published as a trend |
-| `native.yml` | pull request touching `native/`, `packages/ui-native/`, `packages/sdk/`, the lockfile or workspace manifests; schedule 05:45 UTC; manual dispatch | `native-checks`, `maestro-ios` | **enabled 2026-12-04** — `native-checks` (typecheck, lint, unit, Expo web export, ubuntu minutes) is back on the pull-request path, path-filtered and not a required check, so a skipped run cannot block a merge. `maestro-ios` keeps its `if: github.event_name != 'pull_request'` guard, so the macOS simulator lane runs nightly and at lane close only |
+| `contract.yml` | schedule 04:15 UTC (read-only sweep), schedule 06:00 UTC nightly (one mutation shard, and a full sweep takes 12 nights), schedule 05:00 UTC on the first of the month (mutation floor over the completed cycle), pull request touching money or policy (mutation), pull request labelled `run-contract` or `run-mutants`, manual dispatch | `schemathesis`, `mutants`, `mutants-scope`, `mutants-floor` | **enabled 2026-12-05** — Schemathesis holds the served OpenAPI document to the HTTP contract, and mutation testing asks whether any test notices a one-expression change. The sweep needs a booted disposable stack. The mutation job needs only a database and rebuilds the mutated package per mutant. So the sweep runs nightly, the mutation trend runs one shard nightly, and either can be asked for on a label or a path-scoped diff. Neither is a merge gate: the sweep is expected to reach zero findings and stay there, and survivors are published as a trend |
+| `native.yml` | pull request touching `native/`, `packages/ui-native/`, `packages/sdk/`, the lockfile or workspace manifests; schedule 05:45 UTC; manual dispatch | `native-checks`, `maestro-ios` | **enabled 2026-12-04** — `native-checks` (typecheck, lint, unit, Expo web export, ubuntu minutes) is back on the pull-request path, path-filtered and not a required check, so a skipped run cannot block a merge. `maestro-ios` keeps its `if: github.event_name != 'pull_request'` guard: the macOS simulator lane runs nightly and at lane close only |
 | `changesets.yml` | push to `main` | `version` | enabled |
 | `release-installer.yml` | `v*.*.*` tag, pull request touching the installer, manual dispatch | `version`, `scripts`, `build` (one leg per platform), `offline` (Linux legs), `publish` | enabled — builds, signs and checksums the release artifacts onto the run. Attaching them to a release page is the maintainer's step |
 | `dco.yml` | pull request | `sign-off` | enabled |
@@ -133,6 +133,22 @@ for a money or policy pull request.
 `run-mutants` forces the pass on a pull request outside those paths.
 `skip-mutants` is the explicit exception inside them, for a diff that is only
 tests or comments and cannot produce a survivor worth measuring.
+
+A shard is a contiguous slice of the sorted mutant list, not a sample of every
+package, so one run says nothing about a package's score. Once a month, on the
+first at 05:00 UTC, `mutants-floor` downloads the recent cycle of scheduled
+artifacts and sums each package's outcomes across the twelve shards. It compares
+the result with `.cargo/mutants-floors.json`: a package below its floor fails
+the job and opens or updates a `Mutation floor below target` issue, and a green
+cycle closes that issue. A floor is the measured baseline, and raising one is a
+deliberate change argued with the cycle's numbers in the pull request. A package
+marked `provisional` has not had a complete cycle since its floor was set.
+
+A manual dispatch with `mutants_full` and `mutants_package` set to one package,
+plus `mutants_shard=0/1`, runs that package in full instead of one slice of the
+trend. That is how a package's floor is measured without waiting for a cycle:
+`core-domain` fits the job clock, while the whole trend scope does not, which is
+why the nightly splits it.
 
 Neither label is required and neither check decides a merge. A red sweep is a
 finding to triage, and a survivor is a test gap to record or close.
