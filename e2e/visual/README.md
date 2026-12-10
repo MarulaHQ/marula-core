@@ -137,8 +137,10 @@ region, and a table inside it, instead of trusting the width to imply them.
 - The rail is seeded collapsed and the user's saved surface preferences are
   reset through the API before navigation, so one state cannot inherit
   another's view, filters or columns.
-- Tours are switched off for the demo owner. A tour modal over the content
-  would otherwise depend on which test ran first.
+- Tours are suppressed inside each browser context from the client-local
+  completed list (`e2e/helpers/tours.ts`). The shared demo owner's
+  `tours.disabled` setting is not written, so a capture leaves the account as
+  it found it.
 - One worker, no retries.
 
 ### Removed before capture
@@ -148,16 +150,21 @@ writes dates as offsets from the moment `seed-demo` ran
 (`crates/core-db/src/demo.rs`), so absolute dates change every day and
 "9m ago" changes with the gap between boot and the test.
 
-- `data-visual-hide="time"` — removed from the capture: every `<time>` element
-  and every leaf whose whole text is a date or a clock time in any shape the
-  kit draws ("3d ago", "Thursday, December 8", "18 Oct 2026, 14:33", "09:00").
-  The label is removed rather than painted over, because its box width follows
-  its text ("3h ago" is narrower than "13d ago") and a painted box would carry
-  that variance into the comparison.
-- `data-visual-hide="volatile"` — removed from the capture: SLA and countdown
-  labels, whose value the server recomputes from the clock on every request.
-  The same width rule applies ("2h 05m left" and "1h 58m left" are different
-  widths), and a shrinking countdown would reflow its row.
+- `data-visual-hide="time"` — hidden with `visibility: hidden`: every `<time>`
+  element and every leaf whose whole text is a date or a clock time in any shape
+  the kit draws ("3d ago", "Thursday, December 8", "18 Oct 2026, 14:33",
+  "09:00"). The box and its intrinsic width stay, so grid placement and column
+  widths do not move, and no glyph pixel reaches the comparison. This does not
+  remove text-width variance by itself; it is safe here because each time
+  element sits in a fixed grid track or at the end of a row, where its own
+  width moves nothing else.
+- `data-visual-hide="volatile"` — removed with `display: none`: SLA and
+  countdown labels, whose value the server recomputes from the clock on every
+  request. Here the width rule does matter ("2h 05m left" and "1h 58m left" are
+  different widths, and the pill sits beside a status badge), so the element is
+  taken out of layout rather than made invisible. An element inside a button,
+  link or menu item is never marked: a control's label is content even when it
+  reads like a countdown.
 
 Everything else is compared: names, statuses, amounts, column widths, rail
 width, pane direction.

@@ -7,18 +7,46 @@
 // missing mask or a region that had not settled. Never widen the tolerance to
 // make a diff go away.
 import { test } from "@playwright/test";
-import { apiLogin, firstDemoTicket } from "../../helpers/api";
+import {
+  apiLogin,
+  authedFetch,
+  DEMO_SERVICE_DESK_BOARD_ID,
+  type DemoTicket,
+} from "../../helpers/api";
 import { VISUAL_STATES, themeFor, type VisualFixtures } from "../lib/states";
 import { openVisualPage, settle, shoot } from "../lib/visual";
 
-/** One API login per worker: the seeded ticket drives three states and its
- *  board drives the kanban, so a per-test login would only add auth-gate load. */
+/**
+ * The ticket the four workspace states read.
+ *
+ * The seeded demo org has an open service-desk ticket, and that ticket is what
+ * the committed baselines show. A stack that was not reseeded may have none
+ * (every ticket closed), so this selects one and, only when the board has
+ * none, creates a fixed-title ticket through the same API. Creation is never
+ * reachable on a seeded stack: the baselines are captured and compared there.
+ *
+ * Resolved once per worker and only when a state declares `requires: "ticket"`
+ * — a stack with no ticket cannot fail the twelve states that never read one.
+ */
 let fixtures: Promise<VisualFixtures> | null = null;
 function theFixtures(): Promise<VisualFixtures> {
   if (fixtures !== null) return fixtures;
-  const created = apiLogin()
-    .then((tokens) => firstDemoTicket(tokens.access_token))
-    .then((ticket) => ({ ticket }));
+  const created = (async (): Promise<VisualFixtures> => {
+    const tokens = await apiLogin();
+    const request = authedFetch(tokens.access_token);
+    const board = `/tickets?limit=100&board_id=${DEMO_SERVICE_DESK_BOARD_ID}`;
+    const open = (await request<DemoTicket[]>(board)).find((ticket) => ticket.category !== "closed");
+    if (open !== undefined) return { ticket: open };
+    const ticket = await request<DemoTicket>("/tickets", {
+      method: "POST",
+      body: {
+        board_id: DEMO_SERVICE_DESK_BOARD_ID,
+        title: "Visual baseline fixture",
+        priority: "p3",
+      },
+    });
+    return { ticket };
+  })();
   fixtures = created;
   return created;
 }
@@ -28,14 +56,18 @@ for (const state of VISUAL_STATES) {
     const theme = themeFor(testInfo.project.name);
     testInfo.annotations.push({ type: "state", description: state.proves });
 
-    const resolved = await theFixtures();
+    const path =
+      state.requires === "ticket"
+        ? state.path(await theFixtures())
+        : state.path();
+
     const { page, close } = await openVisualPage(browser, theme, {
       width: state.width,
       height: state.height,
     });
 
     try {
-      await page.goto(state.path(resolved), {
+      await page.goto(path, {
         waitUntil: "domcontentloaded",
         timeout: 30_000,
       });

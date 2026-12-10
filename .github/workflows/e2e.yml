@@ -413,6 +413,7 @@ jobs:
           name: visual-artifacts
           path: |
             e2e/test-results/visual/
+            e2e/test-results/visual-self-test/
             e2e/test-results/visual-report/
             .kilo/e2e-logs/
           retention-days: 14

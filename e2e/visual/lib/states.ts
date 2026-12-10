@@ -19,16 +19,15 @@
 // `assert` when a decision is what the state exists to prove. Never add a
 // tolerance without a `reason`.
 import { expect, type Page } from "@playwright/test";
-import type { DemoTicket } from "../../helpers/api";
+import { DEMO_SERVICE_DESK_BOARD_ID, type DemoTicket } from "../../helpers/api";
 
 export interface VisualFixtures {
   ticket: DemoTicket;
 }
 
-export interface VisualState {
+interface VisualStateBase {
   /** Baseline file name; also the test title. */
   id: string;
-  path: (fixtures: VisualFixtures) => string;
   width: number;
   height: number;
   /** Visible only once the real content has rendered (not a spinner). */
@@ -46,6 +45,22 @@ export interface VisualState {
   /** One line for the report annotation and the README table. */
   proves: string;
 }
+
+/** A state whose route needs a seeded ticket. Only these resolve one, so a
+ *  stack with no open ticket cannot fail the twelve states that never read
+ *  one. */
+export interface TicketVisualState extends VisualStateBase {
+  requires: "ticket";
+  path: (fixtures: VisualFixtures) => string;
+}
+
+/** A state whose route is fixed. */
+export interface TicketlessVisualState extends VisualStateBase {
+  requires?: undefined;
+  path: () => string;
+}
+
+export type VisualState = TicketVisualState | TicketlessVisualState;
 
 /** The rail's own width, in CSS pixels. */
 async function railWidth(page: Page): Promise<number | undefined> {
@@ -124,7 +139,7 @@ export const VISUAL_STATES: readonly VisualState[] = [
   },
   {
     id: "board-kanban-wide",
-    path: (fixtures) => `/boards/${fixtures.ticket.board_id}`,
+    path: () => `/boards/${DEMO_SERVICE_DESK_BOARD_ID}`,
     width: 1440,
     height: 900,
     ready: '[data-testid="kanban-board"]',
@@ -138,6 +153,7 @@ export const VISUAL_STATES: readonly VisualState[] = [
   // ── Ticket workspace ──────────────────────────────────────────────────────
   {
     id: "workspace-wide",
+    requires: "ticket",
     path: (fixtures) => `/tickets/${fixtures.ticket.id}`,
     width: 1440,
     height: 900,
@@ -149,6 +165,7 @@ export const VISUAL_STATES: readonly VisualState[] = [
   },
   {
     id: "workspace-compact",
+    requires: "ticket",
     path: (fixtures) => `/tickets/${fixtures.ticket.id}`,
     width: 700,
     height: 900,
@@ -161,6 +178,7 @@ export const VISUAL_STATES: readonly VisualState[] = [
   },
   {
     id: "workspace-classic-wide",
+    requires: "ticket",
     path: (fixtures) => `/tickets/classic/${fixtures.ticket.id}`,
     width: 1440,
     height: 900,
@@ -172,6 +190,7 @@ export const VISUAL_STATES: readonly VisualState[] = [
   },
   {
     id: "workspace-classic-stacked",
+    requires: "ticket",
     path: (fixtures) => `/tickets/classic/${fixtures.ticket.id}`,
     // 820 is deliberately ABOVE the 767px CSS breakpoint. The pane row is
     // collapsed because the workspace's own box is under its 768px threshold,
@@ -225,6 +244,38 @@ export const VISUAL_STATES: readonly VisualState[] = [
       await expect(region.locator("table")).toHaveCount(1);
       // Four columns stay four columns: no column is dropped to make the fit.
       await expect(region.locator("thead th")).toHaveCount(4);
+
+      // The decision is "scrolls sideways", not "fits". A hidden overflow
+      // would satisfy the checks above while clipping the last column, so the
+      // computed overflow, the overflow distance and the reachable last
+      // column are all asserted, then the scroll position is reset for the
+      // capture.
+      const overflow = await region.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          overflowX: style.overflowX,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+        };
+      });
+      expect(overflow.overflowX).toMatch(/^(auto|scroll)$/);
+      expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
+
+      const exposed = await region.evaluate((element) => {
+        const last = element.querySelector("thead th:last-child");
+        if (last === null) return null;
+        element.scrollLeft = element.scrollWidth;
+        const regionBox = element.getBoundingClientRect();
+        const lastBox = last.getBoundingClientRect();
+        const revealed = lastBox.right <= regionBox.right + 1 && lastBox.left >= regionBox.left - 1;
+        element.scrollLeft = 0;
+        return { revealed, lastRight: lastBox.right, regionRight: regionBox.right };
+      });
+      expect(exposed, "the grant matrix has no header cells").not.toBeNull();
+      expect(exposed?.revealed, "scrolling right does not expose the last column").toBe(true);
+      // The capture must show the left edge, not wherever the probe left the
+      // scroll container.
+      expect(await region.evaluate((element) => element.scrollLeft)).toBe(0);
     },
   },
 

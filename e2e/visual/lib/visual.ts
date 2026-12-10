@@ -6,9 +6,10 @@
 // before the document boots, and the screenshot waits for fonts plus a quiet
 // window after the state's own readiness selector appears.
 import { expect, type Browser, type Page } from "@playwright/test";
-import { API_URL, WEB_URL } from "../../helpers/api";
+import { WEB_URL } from "../../helpers/api";
 import { loginContext, seedAuth, type Theme } from "../../helpers/harness";
 import { resetSurfacePrefs } from "../../helpers/prefs";
+import { suppressAutoTours } from "../../helpers/tours";
 
 /** Pinned at module load: a test can never straddle a minute boundary. The
  *  demo data is seeded relative to the stack's boot, not to this instant, so
@@ -53,13 +54,12 @@ export async function openVisualPage(
     const page = await ctx.newPage();
     const tokens = await loginContext(ctx);
 
-    // Tours are server state and the demo stack arms them on the first visit;
-    // the flow suite's harness defaults the demo owner to tours-off for the
-    // same reason (e2e/README.md, order independence).
-    await ctx.request.put(`${API_URL}/api/v1/settings/user`, {
-      data: { key: "tours.disabled", value: true },
-      headers: { authorization: `Bearer ${tokens.access_token}` },
-    });
+    // Tours are server state and the demo stack arms them on the first visit.
+    // Suppress them for THIS context from the client-local completed list
+    // (e2e/helpers/tours.ts) instead of writing `tours.disabled` into the
+    // shared demo owner, which nothing would restore (e2e/README.md, order
+    // independence). The app merges that list with the server setting.
+    await suppressAutoTours(page);
     // Saved view/columns/filters are user state; a previous case that ended on
     // a filtered tab would change this baseline.
     await resetSurfacePrefs(tokens.access_token);
@@ -130,9 +130,18 @@ const DATE_LIKE = new RegExp(
 );
 /** Text whose VALUE changes its WIDTH: countdowns the server recomputes from
  *  the clock on every request. Hiding (not masking) is the only stable option:
- *  a mask keeps the box, so a shrinking countdown still reflows the row. */
+ *  a mask keeps the box, so a shrinking countdown still reflows the row.
+ *
+ *  The shape requires a duration, so a real title such as "Overdue review" is
+ *  not a countdown; the interactive guard in `markVolatile` keeps even a
+ *  duration-shaped title visible when it is the label of a button or link. */
 const COUNTDOWN =
-  /^(.*\d+[mhd](\s+\d+[mhd])?\s+(left|over|remaining)|.*SLA\s+(remaining|over|breached|paused).*|(Overdue|Breached)\b.*)$/;
+  /^(.*\d+[mhd](\s+\d+[mhd])?\s+(left|over|remaining)|.*SLA\s+(remaining|over|breached|paused).*)$/;
+
+/** Components that render a time-derived value and expose a stable marker, so
+ *  they are removed by identity instead of by text: the money ageing chip
+ *  ("Overdue 23 days") and the kanban SLA pill. */
+const VOLATILE_SELECTORS = ['[data-testid^="billing-ageing-"]', ".m-sla-pill"];
 
 /**
  * Mark the elements this suite cannot compare, in one pass.
@@ -145,20 +154,34 @@ const COUNTDOWN =
  * widths do not move; only the glyphs leave the comparison.
  *
  * `data-visual-hide="volatile"` (display:none): a countdown or SLA reading.
- * The server recomputes minutes remaining at request time, so the label both
- * moves and resizes; hiding it removes the reflow while every neighbouring
- * element stays in the comparison. The 32-character cap keeps the mark on the
- * pill and never on the row that contains it.
+ * Elements with a stable marker (the money ageing chip, the kanban SLA pill)
+ * are removed by selector. The rest are matched by shape — a duration with
+ * "left", "over" or "remaining", or the SLA label — because the status bar and
+ * the context panel render one without a marker. The server recomputes the
+ * value at request time, so the label both moves and resizes; hiding it
+ * removes the reflow while every neighbouring element stays in the comparison.
+ * The 32-character cap keeps the mark on the reading and never on the row that
+ * contains it.
  */
 export async function markVolatile(page: Page): Promise<void> {
   await page.evaluate(
-    ({ relative, dateLike, countdown }) => {
+    ({ relative, dateLike, countdown, selectors }) => {
       const rel = new RegExp(relative);
       const date = new RegExp(dateLike);
       const count = new RegExp(countdown);
+      for (const element of Array.from(
+        document.querySelectorAll<HTMLElement>(selectors.join(",")),
+      )) {
+        element.setAttribute("data-visual-hide", "volatile");
+      }
       for (const element of Array.from(document.querySelectorAll<HTMLElement>("*"))) {
         const text = (element.textContent ?? "").trim();
-        if (text.length > 0 && text.length <= 32 && count.test(text)) {
+        // A countdown is a passive reading. A control's label is content even
+        // when it looks like one ("Overdue review", a title the kanban draws
+        // in a button), so an interactive ancestor exempts it.
+        const inControl =
+          element.closest("button, a, [role='button'], [role='link'], [role='menuitem']") !== null;
+        if (!inControl && text.length > 0 && text.length <= 32 && count.test(text)) {
           element.setAttribute("data-visual-hide", "volatile");
         }
         // The SLA ring paints the remaining fraction as a conic gradient. Its
@@ -177,6 +200,7 @@ export async function markVolatile(page: Page): Promise<void> {
       relative: RELATIVE_TIME.source,
       dateLike: DATE_LIKE.source,
       countdown: COUNTDOWN.source,
+      selectors: VOLATILE_SELECTORS,
     },
   );
 }
