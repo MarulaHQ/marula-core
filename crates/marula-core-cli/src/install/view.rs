@@ -783,6 +783,12 @@ fn config_rows(
                         .find(|(infra, _)| *infra == name)
                         .map(|(_, reason)| (*reason).to_string())
                 })
+                .or_else(|| {
+                    plan::optional_image_vars()
+                        .iter()
+                        .find(|(variable, _)| *variable == name)
+                        .map(|(_, reason)| (*reason).to_string())
+                })
                 .unwrap_or_default();
             EnvView {
                 name: name.to_string(),
@@ -872,6 +878,12 @@ fn plan_view(
                     plan::infra_requirements()
                         .iter()
                         .find(|(infra, _)| *infra == name)
+                        .map(|(_, reason)| (*reason).to_string())
+                })
+                .or_else(|| {
+                    plan::optional_image_vars()
+                        .iter()
+                        .find(|(variable, _)| *variable == name)
                         .map(|(_, reason)| (*reason).to_string())
                 })
                 .unwrap_or_default();
