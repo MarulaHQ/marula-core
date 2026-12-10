@@ -27,7 +27,7 @@ interface Location {
   name: string;
 }
 
-test("raise an order in the browser, send it, receive with an over-receipt acknowledgement", async ({
+test("raise an order in the browser, send it, receive with an over-receipt acknowledgement @surface:purchasing", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -100,7 +100,7 @@ test("raise an order in the browser, send it, receive with an over-receipt ackno
   await expect(deeplink).toHaveAttribute("href", `https://portal.example.test/orders/${run}`);
 });
 
-test("vendor settings: create, replace contacts, add a portal link", async ({ authedPage, ownerTokens }) => {
+test("vendor settings: create, replace contacts, add a portal link @surface:purchasing", async ({ authedPage, ownerTokens }) => {
   const run = Date.now() % 1000000;
   const vendorName = `E2E Vendor Co ${run}`;
 

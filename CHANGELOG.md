@@ -13,6 +13,12 @@ Every change lands as a reviewed pull request. Contributions follow
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-10
+
+### Fixed
+
+- A hosted tenant can size its database, cache and local object store from its class quota; the chart no longer renders a 20Gi database claim and a fixed 10Gi object-store claim into a namespace that does not permit them.
+
 ## [0.7.2] - 2026-12-09
 
 ### Fixed
@@ -467,7 +473,8 @@ Stage 2, the daily driver: the open-core PSA an MSP runs on.
 - Dispatch with SLA awareness and scheduling.
 - The client portal with tickets, invoices, and the knowledge base.
 
-[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/MarulaHQ/marula-core/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/MarulaHQ/marula-core/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/MarulaHQ/marula-core/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/MarulaHQ/marula-core/compare/v0.6.3...v0.7.0

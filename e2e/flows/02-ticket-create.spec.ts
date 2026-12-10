@@ -5,7 +5,7 @@ import { expect, test } from "../helpers/harness";
 import { authedFetch, DEMO_SERVICE_DESK_BOARD_ID } from "../helpers/api";
 import { openWorkspaceWithRecovery } from "../helpers/workspace";
 
-test("create a ticket from the board and open its workspace", async ({ authedPage }) => {
+test("create a ticket from the board and open its workspace @surface:tickets", async ({ authedPage }) => {
   const suffix = Date.now() % 100000;
   const title = `E2E create flow ${suffix}`;
 
@@ -23,7 +23,7 @@ test("create a ticket from the board and open its workspace", async ({ authedPag
   await expect(authedPage.getByTestId("ticket-status-text")).not.toHaveText("Unknown status");
 });
 
-test("ticket workspace renders tabs, notes composer, and timeline", async ({ authedPage, ownerTokens }) => {
+test("ticket workspace renders tabs, notes composer, and timeline @surface:tickets", async ({ authedPage, ownerTokens }) => {
   const get = authedFetch(ownerTokens.access_token);
   const tickets = (await get<any[]>(`/tickets?limit=50&board_id=${DEMO_SERVICE_DESK_BOARD_ID}`)).filter(
     (t) => t.category !== "closed",

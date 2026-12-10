@@ -88,7 +88,7 @@ interface MeView {
   display_name: string;
 }
 
-test("travel books from the day start, warns on zero transfer, and reconciles mileage", async ({
+test("travel books from the day start, warns on zero transfer, and reconciles mileage @surface:scheduling", async ({
   authedPage,
   ownerTokens,
 }, testInfo) => {

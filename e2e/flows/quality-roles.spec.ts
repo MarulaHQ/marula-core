@@ -13,7 +13,8 @@
 // Mutating setup: this spec mints one user per unseeded preset through the
 // admin API. It runs against the quality stack, and every email is per worker so
 // parallel workers do not collide.
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { expect, type BrowserContext, type Page } from "@playwright/test";
+import { quarantineTest as test } from "../helpers/quarantine";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { API_URL, WEB_URL, apiLogin } from "../helpers/api";
@@ -434,7 +435,7 @@ async function portalLogin(ctx: BrowserContext): Promise<PortalTokens> {
   throw new Error(`seeded portal login failed: ${last}`);
 }
 
-test("portal contact — every static portal route", async ({ browser }) => {
+test("portal contact — every static portal route @surface:sweep", async ({ browser }) => {
   test.setTimeout(120_000);
   const ctx = await browser.newContext({ baseURL: WEB_URL, viewport: { width: 1440, height: 900 } });
   try {
@@ -505,7 +506,7 @@ async function controlVisible(page: Page, locator: ActionLocator): Promise<boole
  *  requires that grant (403 refused, 422 allowed). A control rendered without
  *  the grant is a leak. The baseline records the leaks already open; a new
  *  one, a stale entry, or an expired entry fails the run. */
-test("affordance parity — mapped mutation controls match the enforced permission", async ({ browser }) => {
+test("affordance parity — mapped mutation controls match the enforced permission @surface:sweep", async ({ browser }) => {
   test.setTimeout(600_000);
   const today = new Date().toISOString().slice(0, 10);
   const baseline = new Map(
@@ -713,7 +714,7 @@ test("affordance parity — mapped mutation controls match the enforced permissi
   ).toEqual([]);
 });
 
-test("affordance inventory: every mapped surface is a static staff route", () => {
+test("affordance inventory: every mapped surface is a static staff route @surface:sweep", () => {
   const paths = new Set(
     SURFACES.filter((surface) => !surface.dynamic && surface.auth === "staff").map(
       (surface) => surface.path,
@@ -724,7 +725,7 @@ test("affordance inventory: every mapped surface is a static staff route", () =>
   }
 });
 
-test("affordance baseline validation rejects a removed action or actor", () => {
+test("affordance baseline validation rejects a removed action or actor @surface:sweep", () => {
   // Reproduce the failure mode the guard exists for: drop one action and the
   // five entries that name it, drop one actor and the entry that names it.
   const withoutClients = SURFACE_ACTIONS.filter((action) => action.surface !== "/clients");
@@ -741,7 +742,7 @@ test("affordance baseline validation rejects a removed action or actor", () => {
   expect(validateAffordanceBaseline(AFFORDANCE_BASELINE, SURFACE_ACTIONS, ROLE_ACTORS)).toEqual([]);
 });
 
-test("inventory accounting: every static staff route is covered", () => {
+test("inventory accounting: every static staff route is covered @surface:sweep", () => {
   expect(ROUTES.length).toBeGreaterThan(80);
   expect(ROUTES.every((surface) => !surface.dynamic && surface.auth === "staff")).toBe(true);
   expect(ROUTES.some((surface) => surface.path === "/today")).toBe(true);

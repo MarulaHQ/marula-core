@@ -54,6 +54,12 @@ nobody asked for. The image workflow does not refuse a re-run, because a release
 failed halfway has to be able to push again. The digest manifest, not the tag, is
 what says which build a version actually produced.
 
+## The tag is checked before anything publishes
+
+`RELEASING.md` requires an annotated, signed tag, and `release-keys/allowed_signers` is the committed trust anchor. The `release-installer` workflow now checks that before images, archives, the manifest or the release page exist.
+
+The `verify-tag` job fetches the tag object, refuses a lightweight tag, and runs `git verify-tag` against the allowed signers. A tag that fails never publishes. A pull request or a `workflow_dispatch` without a tag runs the job, writes in the summary that the check is skipped deliberately, and continues.
+
 ## The image digest manifest
 
 A release publishes four container images, and the images run also writes one

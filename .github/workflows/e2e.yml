@@ -10,22 +10,38 @@ name: E2E
 # asked for on a single pull request without paying for the perf, scale,
 # upgrade and scanner legs that have nothing to do with a diff.
 #
-# Three triggers, two jobs:
+# Three triggers, four jobs: `plan` resolves the shard matrix, `e2e` runs the
+# slices, and `flake-budget` applies the whole-run retry budget once to their
+# combined reports. `interaction-gate` keeps its own clock.
 #   - schedule — daily at 05:30 UTC. The flow job catches what the per-push
 #     gates cannot see: layout, focus order, contrast, a theme pack, a flow that
 #     only breaks with a real stack behind it. The interaction gate opens the
 #     same clock, because it clicks every control and needs its own stack.
-#   - workflow_dispatch — ask for it by name.
+#   - workflow_dispatch — ask for it by name. `shards` splits the flow and
+#     breadth runs across N jobs on request; the default is 1, so a dispatch
+#     without the input behaves exactly like the schedule.
 #   - pull_request labelled `run-e2e` — a reviewer's lever for a change that
 #     touches a flow, a theme pack or the router. The label is the whole gate:
-#     an unlabelled pull request never pays these minutes. The interaction gate
-#     is not on this trigger: it mutates, so it rides the schedule only.
+#     an unlabelled pull request never pays these minutes. `run-e2e-sharded`
+#     is the same lever at four shards, for a change broad enough that one job
+#     is the wrong shape. The interaction gate is not on this trigger: it
+#     mutates, so it rides the schedule only.
+#
+# Sharding is never the default. A pull request with plain `run-e2e`, and every
+# scheduled run, pass `1/1` through the matrix and skip the `--shard` flag, so
+# the commands stay what they were before sharding existed. The budget is the
+# same `FLAKE_BUDGET` either way: the aggregate job makes it one verdict.
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
   schedule:
     - cron: "30 5 * * *" # ~05:30 UTC, before the workday pile-up
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "Split the flow and breadth runs across N jobs (1 = whole suite, max 16)"
+        type: number
+        default: 1
   pull_request:
     types: [labeled]
 
@@ -33,22 +49,73 @@ permissions:
   contents: read
 
 jobs:
+  # A dynamic matrix needs a job that emits its values first. It is a few
+  # seconds of shell, and it keeps the default path honest: with no input and no
+  # sharded label the matrix is exactly ["1/1"].
+  plan:
+    name: Plan — shard count
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: plan
+        name: Resolve the shard list
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_SHARDS: ${{ inputs.shards }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            shards="${DISPATCH_SHARDS:-1}"
+          elif [ "$LABEL" = "run-e2e-sharded" ]; then
+            shards=4
+          else
+            shards=1
+          fi
+          case "$shards" in
+            ''|*[!0-9]*)
+              echo "::error::shards must be a whole number"
+              exit 1
+              ;;
+          esac
+          if [ "$shards" -lt 1 ] || [ "$shards" -gt 16 ]; then
+            echo "::error::shards must be between 1 and 16 (got $shards)"
+            exit 1
+          fi
+          list=$(node -e 'const n = Number(process.argv[1]); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => (i + 1) + "/" + n)))' "$shards")
+          echo "shards=$list" >> "$GITHUB_OUTPUT"
+          echo "count=$shards" >> "$GITHUB_OUTPUT"
+          echo "running $shards shard(s): $list"
+
   e2e:
-    name: E2E — Playwright flows in light + dark + shipped presets, axe baseline
+    name: E2E — Playwright flows in light + dark + shipped presets, axe baseline (${{ matrix.shard == '1/1' && 'whole suite' || format('shard {0}', matrix.shard) }})
+    needs: plan
     # A `labeled` event fires for every label the pull request gains. Only the
     # one this workflow acts on may start the suite.
     if: >
       github.event_name != 'pull_request' ||
-      github.event.label.name == 'run-e2e'
+      github.event.label.name == 'run-e2e' ||
+      github.event.label.name == 'run-e2e-sharded'
+    # One shard failing should not cancel the others: the reports are what say
+    # which slice broke.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     # Concurrency belongs to the JOB, not the workflow. Every label starts a
     # workflow run of its own, and the runs for other labels skip this job at
     # the `if` above; at workflow level those runs would share the group and
     # cancel the suite that is actually running. Keyed on the pull request
     # number so two fork branches both called `main` are two suites rather than
     # one, and falling back to `github.ref` for the schedule, where there is no
-    # pull request.
+    # pull request. The shard is part of the key: matrix children are separate
+    # jobs, and without it they would cancel each other.
     concurrency:
-      group: e2e-${{ github.event.pull_request.number || github.ref }}
+      group: e2e-${{ github.event.pull_request.number || github.ref }}-${{ matrix.shard }}
       cancel-in-progress: true
     # Pinned to 24.04 for the reason recorded on `ci.yml`'s `rust` job:
     # `ubuntu-latest` moved to 26.04 and is serving builds of it without Ubuntu
@@ -93,6 +160,15 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      # Stdlib-only, and deliberately before the boot: a quarantine entry with
+      # no owner or an expiry that has passed, a spec without a surface tag, or
+      # a product path no surface classifies fails here in seconds instead of
+      # after the stack build. The selector's self-test proves the changed-path
+      # rules on synthetic paths; no browser or database is involved.
+      - name: Validate the E2E registries
+        run: |
+          node e2e/check-e2e-registry.mjs
+          node e2e/select-specs.mjs --self-test
       - name: Install the workspace
         run: pnpm install --frozen-lockfile
       # The browser binary is the slow half and it rarely moves; the apt
@@ -125,34 +201,74 @@ jobs:
       # are named explicitly so the breadth sweep (its own project, its own
       # worker count) does not run serially inside this step.
       - name: Run the flows in both themes
-        run: pnpm e2e:flows
+        # `--shard` only on request. The matrix passes `1/1` for the default
+        # path and the schedule. The flag goes straight after the script name:
+        # pnpm forwards a literal `--` to the command, and Playwright would read
+        # everything after it as a path filter rather than an option.
+        run: |
+          if [ "${{ matrix.shard }}" = "1/1" ]; then
+            pnpm e2e:flows
+          else
+            pnpm e2e:flows "--shard=${{ matrix.shard }}"
+          fi
       - name: Flake-gate verdict (budget from e2e/helpers/budget.ts)
         if: always()
         run: node e2e/flake-gate.ts
+      # The aggregate budget job reads the flow report, and the account matrix
+      # overwrites `report.json` next. Keep a per-job copy now, and upload it
+      # even when the run is green.
+      - name: Preserve the flow report
+        if: always()
+        run: |
+          if [ -f e2e/test-results/report.json ]; then
+            cp e2e/test-results/report.json "e2e/test-results/flows-report-${{ strategy.job-index }}.json"
+          fi
       # Read-only, parallel-safe, and runs against the same booted stack. The
       # committed baseline decides what passes; new errors fail.
       # The account matrix runs FIRST: the stack's durable auth gate is
       # per-stack and in-memory, and the sweep's ~200 logins can arm it. Run on
       # a clear gate, the matrix's own nine logins are well under the limit.
       - name: Account matrix — every shipped role, every static staff route
+        # Shard 1 only: the matrix mints users and its logins sit close to the
+        # stack's per-IP auth limit, so it is one job's work, not every shard's.
+        if: startsWith(matrix.shard, '1/')
         run: pnpm e2e:roles
       # The roles run writes the same JSON report the gate reads; the sweep
       # below overwrites it, so the verdict has to happen here, before that.
       - name: Flake-gate verdict — account matrix
-        if: always()
+        if: always() && startsWith(matrix.shard, '1/')
         run: node e2e/flake-gate.ts
       - name: Breadth sweep — every static surface, six widths, two themes
-        run: pnpm e2e:quality
+        # A sharded request takes its slice of the sweep too; the default run
+        # omits the flag. Each shard boots its own read-only stack, so the
+        # workers never share one. Same rule as the flow step: no `--`.
+        run: |
+          if [ "${{ matrix.shard }}" = "1/1" ]; then
+            pnpm e2e:quality
+          else
+            pnpm e2e:quality "--shard=${{ matrix.shard }}"
+          fi
       # A boot that never reached a healthy core-api leaves its reason in the
       # service logs, which no other artifact carries: the suite's own reports
       # only exist once Playwright started.
+      - name: Upload the flow report for the budget aggregate
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-flow-report-${{ strategy.job-index }}
+          path: e2e/test-results/flows-report-${{ strategy.job-index }}.json
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-artifacts
+          # Matrix children cannot share one artifact name: the default run
+          # keeps `e2e-artifacts`, a shard set suffixes its job index.
+          name: ${{ matrix.shard == '1/1' && 'e2e-artifacts' || format('e2e-artifacts-{0}', strategy.job-index) }}
           path: |
             e2e/test-results/
+            test-results/
             playwright-report/
             .kilo/e2e-logs/
           retention-days: 7
@@ -170,6 +286,32 @@ jobs:
           else
             echo "no e2e/.e2e-stack.env: the stack never recorded a run, nothing to tear down"
           fi
+
+  # `FLAKE_BUDGET` is a whole-run number. A per-shard gate would let two shards
+  # pass with two and three retries each, which is five — over the budget. This
+  # job downloads every shard's flow report (green or red, uploaded before the
+  # account matrix overwrites the file) and applies the budget once.
+  flake-budget:
+    name: Flake budget — one verdict across every shard
+    needs: [plan, e2e]
+    if: always() && (needs.e2e.result == 'success' || needs.e2e.result == 'failure')
+    runs-on: ubuntu-latest
+    env:
+      # The plan job is the only source of how many shards were launched. A
+      # shard that dies before writing a report cannot hide behind the rest.
+      EXPECTED_SHARDS: ${{ needs.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: e2e-flow-report-*
+          path: e2e/test-results/shards
+          merge-multiple: true
+      - name: Aggregate the flow reports
+        run: node e2e/flake-budget.ts e2e/test-results/shards "$EXPECTED_SHARDS"
 
   # The interaction gate: every control on the critical staff surfaces is
   # clicked once, and a control that stays enabled and changes nothing fails

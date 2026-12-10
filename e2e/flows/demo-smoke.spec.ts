@@ -33,7 +33,7 @@ const PORTAL_PASSWORD = "demo-password-123";
 
 /** The one path: create on the board, note it, take it, stop the clock, and
  *  find the time entry the stop minted. */
-test("demo path: create a ticket, note it, run the timer, land a time entry", async ({
+test("demo path: create a ticket, note it, run the timer, land a time entry @surface:sweep", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -124,7 +124,7 @@ test("demo path: create a ticket, note it, run the timer, land a time entry", as
 });
 
 /** The money half: a prospect opens the ledger and works the invoice run. */
-test("demo path: the billing ledger renders and an invoice run previews", async ({
+test("demo path: the billing ledger renders and an invoice run previews @surface:sweep @surface:billing @surface:tickets", async ({
   authedPage,
 }) => {
   await authedPage.goto("/billing");
@@ -139,25 +139,53 @@ test("demo path: the billing ledger renders and an invoice run previews", async 
   // The run composer: preview a window, then issue when the window is billable.
   await authedPage.getByRole("button", { name: "New invoice run" }).click();
   await authedPage.getByRole("button", { name: "Preview" }).click();
-  // Either branch is honest on a fresh org: N billable contracts, or the typed
-  // "nothing billable" line for a period the seed already billed. The run is
-  // idempotent per window, so a re-run must accept both.
-  await expect(
-    authedPage.getByText(/billable contract|nothing billable in this window/),
-  ).toBeVisible({ timeout: 20_000 });
+  // Match the preview RESULT line, not the dialog's description ("Preview every
+  // billable contract over the window..."). The result always starts with a
+  // count, so the copy cannot satisfy it, and waiting for it means the test
+  // waits for the API instead of passing on the dialog alone. The old locator
+  // matched both and went red only when the preview won the race (issue #235).
+  const dialog = authedPage.getByRole("dialog");
+  // Only paragraphs are searched, and only one starts with a count. This keeps
+  // the dialog description and the ledger's empty-state copy out of the match
+  // even if a future wrapper repeats the same text.
+  const previewLine = dialog.locator("p").filter({ hasText: /^\d+ billable contracts?\b/ });
+  await expect(previewLine, "the invoice run preview must render its result line").toBeVisible({
+    timeout: 20_000,
+  });
+  const previewText = ((await previewLine.textContent()) ?? "").replace(/\s+/g, " ").trim();
+  const billable = /^[1-9]\d* billable contract/.test(previewText);
 
-  const issue = authedPage.getByRole("button", { name: /Issue invoices/ });
-  if (await issue.isEnabled()) {
-    await issue.click();
-    await expect(authedPage.getByRole("dialog")).toBeHidden({ timeout: 30_000 });
+  const issue = dialog.getByRole("button", { name: /Issue invoices/ });
+  if (billable) {
+    // A billable window states its total and enables the issue action.
+    await expect(previewLine, "a billable preview must state the window total").toHaveText(
+      /^[1-9]\d* billable contract.*\btotal\b/i,
+    );
+    await expect(issue, `a billable preview (${previewText}) must enable Issue invoices`).toBeEnabled();
   } else {
-    await authedPage.getByRole("button", { name: "Cancel" }).click();
+    await expect(previewLine, "an empty window must say so on the result line").toHaveText(
+      /^0 billable contracts?\b.*nothing billable in this window\./i,
+    );
+    await expect(issue, `an empty preview (${previewText}) must leave Issue invoices disabled`).toBeDisabled();
   }
+
+  // This test PREVIEWS; it does not issue. Issuing mutates the shared demo
+  // window, and the second theme's run then hits uq_invoice_lines_fixed_fee and
+  // gets a sanitized conflict, so a test that issued would depend on which
+  // project ran first (issue #235). The billing flows stage their own records
+  // for the write path. Here the dialog must close on Cancel and leave the
+  // ledger where it started.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog, "Cancel must close the invoice run dialog").toBeHidden();
+  await expect(
+    authedPage.getByRole("heading", { name: "Unbilled candidates", exact: true }),
+    "the ledger must still be the surface after the composer closes",
+  ).toBeVisible();
 });
 
 /** The client's half: the portal is its own sand-themed app with its own
  *  session, so it gets its own context — never the staff cookie jar. */
-test("demo path: the client portal signs in and reads a ticket", async ({ browser }) => {
+test("demo path: the client portal signs in and reads a ticket @surface:sweep", async ({ browser }) => {
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
@@ -182,7 +210,7 @@ test("demo path: the client portal signs in and reads a ticket", async ({ browse
 
 /** The AI surface: the demo's BYOK slot is wired and answers typed.
  *  The live call is the operator probe's job (scripts/demo-ai-probe.mjs). */
-test("demo path: the BYOK surface renders and its posture is readable", async ({
+test("demo path: the BYOK surface renders and its posture is readable @surface:sweep", async ({
   authedPage,
   ownerTokens,
 }) => {

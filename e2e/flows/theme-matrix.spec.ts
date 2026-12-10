@@ -24,7 +24,7 @@ const CANVAS_BY_PRESET: Record<string, string> = {
   high_contrast: "#ffffff",
 };
 
-test.describe("theme preset matrix (shipped defaults only)", () => {
+test.describe("theme preset matrix (shipped defaults only)", { tag: "@surface:theme" }, () => {
   test("the seeded preset applies pre-paint and restyles the canvas", async ({
     authedPage: page,
   }, testInfo) => {

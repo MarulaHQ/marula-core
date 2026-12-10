@@ -22,7 +22,7 @@ import { expect, test } from "../helpers/harness";
 
 const RULES = ["scrollable-region-focusable", "aria-required-children"];
 
-test.describe("Select popup axe audit", () => {
+test.describe("Select popup axe audit", { tag: "@surface:sweep" }, () => {
   test("an open, scrolling popup trips neither scroll nor ownership rule", async ({
     authedPage,
   }, testInfo) => {

@@ -61,7 +61,7 @@ function tomorrow(): string {
   return localDatePlus(1);
 }
 
-test("check a tool out to me and check it back in", async ({ authedPage, ownerTokens }) => {
+test("check a tool out to me and check it back in @surface:stock @surface:inventory", async ({ authedPage, ownerTokens }) => {
   const post = (path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)(path, { method: "POST", body });
   const { item, location, serial } = await stageTool(post, Date.now() % 1000000);
@@ -94,7 +94,7 @@ test("check a tool out to me and check it back in", async ({ authedPage, ownerTo
   await expect(row).toContainText("In stock", { timeout: 20_000 });
 });
 
-test("issue a loan to a client from stock and return it", async ({ authedPage, ownerTokens }) => {
+test("issue a loan to a client from stock and return it @surface:stock", async ({ authedPage, ownerTokens }) => {
   const post = (path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)(path, { method: "POST", body });
   const get = authedFetch(ownerTokens.access_token);
@@ -138,7 +138,7 @@ test("issue a loan to a client from stock and return it", async ({ authedPage, o
   await expect(row).toContainText("Returned", { timeout: 20_000 });
 });
 
-test("a kit shows member readiness before the checkout", async ({ authedPage, ownerTokens }) => {
+test("a kit shows member readiness before the checkout @surface:stock", async ({ authedPage, ownerTokens }) => {
   const post = (path: string, body?: unknown) =>
     authedFetch(ownerTokens.access_token)(path, { method: "POST", body });
   const run = Date.now() % 1000000;
