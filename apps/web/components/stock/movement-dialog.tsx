@@ -20,6 +20,7 @@
 import {
   Badge,
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
@@ -35,11 +36,12 @@ import {
   Textarea,
 } from "@marula-core/ui";
 import type { components } from "@marula-core/sdk";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api } from "../../lib/api";
 import { rejectionText } from "../../lib/error-copy";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
+import { isNoStockedCostRefusal, NO_STOCKED_COST_COPY } from "../../lib/stock-copy";
 import { formatQtyMilli, parseQtyToMilli } from "../../lib/stock-format";
 import { ScanBar, type ScanEvent } from "../scan/scan-bar";
 
@@ -151,8 +153,17 @@ export function MovementDialog({
   const [ticketIdState, setTicketIdState] = useState<string>("");
   const [ticketFilter, setTicketFilter] = useState("");
   const [availableMilli, setAvailableMilli] = useState<number | null>(null);
+  const [billable, setBillable] = useState(true);
+  const [stockCostRefusal, setStockCostRefusal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The item the dialog currently has selected, for same-item scan checks. */
+  const selectedItemRef = useRef<string>("");
+  /** Advances whenever the form would submit something different: a new
+   * item, a movement-kind change, or a fresh open. A rejection that resolves
+   * after the form moved on (including A → B → A, or consume → adjust) is not
+   * installed against the current form. */
+  const formRevisionRef = useRef(0);
 
   const itemOptions = useMemo<ItemOption[]>(() => {
     const base: ItemOption[] = items.map((i) => ({
@@ -213,6 +224,8 @@ export function MovementDialog({
     if (!open) return;
     setKind(initialKind);
     setItemId(initialItemId ?? "");
+    selectedItemRef.current = initialItemId ?? "";
+    formRevisionRef.current += 1;
     setItemFilter("");
     setScannedItem(null);
     setFromLocationId("");
@@ -230,6 +243,8 @@ export function MovementDialog({
     setTicketIdState(initialTicketId ?? "");
     setTicketFilter("");
     setAvailableMilli(null);
+    setBillable(true);
+    setStockCostRefusal(false);
     setError(null);
     setBusy(false);
   }, [open, initialKind, initialItemId, initialQty, initialClientId, initialTicketId]);
@@ -250,7 +265,15 @@ export function MovementDialog({
     if (resolvedItemId === null || resolvedItemId === undefined || resolvedItemId === "") {
       return;
     }
+    const changedItem = resolvedItemId !== selectedItemRef.current;
+    selectedItemRef.current = resolvedItemId;
     setItemId(resolvedItemId);
+    // A scan of the same item leaves the refusal and its retry in place.
+    if (changedItem) {
+      formRevisionRef.current += 1;
+      setStockCostRefusal(false);
+      setError(null);
+    }
     setScannedItem({
       id: resolvedItemId,
       name: resolution.display_name !== "" ? resolution.display_name : "Scanned item",
@@ -323,8 +346,11 @@ export function MovementDialog({
   const overAvailable =
     outbound && availableMilli !== null && !serialized && qtyMilli > availableMilli;
 
-  async function submit(): Promise<void> {
+  async function submit(overrides?: { billable?: boolean }): Promise<void> {
     setError(null);
+    setStockCostRefusal(false);
+    const billableForSubmit = overrides?.billable ?? billable;
+    const submittedRevision = formRevisionRef.current;
     if (itemId === "") {
       setError("Pick an item.");
       return;
@@ -394,6 +420,7 @@ export function MovementDialog({
               qty_milli: qtyMilli,
               serial_id: serialized ? serialId : null,
               ticket_id: anchoredTicketId,
+              billable: billableForSubmit,
             };
           case "adjust":
             return { ...common, location_id: fromLocationId, qty_milli: qtyMilliSigned() };
@@ -448,7 +475,15 @@ export function MovementDialog({
     });
     setBusy(false);
     if (result.ok === false) {
-      setError(rejectionText(result, "The movement was refused."));
+      // The form moved on while this request was in flight, so its rejection
+      // no longer describes what the dialog would submit.
+      if (formRevisionRef.current !== submittedRevision) return;
+      if (kind === "consume" && isNoStockedCostRefusal(result)) {
+        setStockCostRefusal(true);
+        setError(NO_STOCKED_COST_COPY);
+      } else {
+        setError(rejectionText(result, "The movement was refused."));
+      }
       return;
     }
     onRecorded(recorded ?? ({} as StockMovementView), kind);
@@ -477,7 +512,12 @@ export function MovementDialog({
                   variant={kind === entry.kind ? "primary" : "secondary"}
                   role="tab"
                   aria-selected={kind === entry.kind}
-                  onClick={() => setKind(entry.kind)}
+                  onClick={() => {
+                    formRevisionRef.current += 1;
+                    setKind(entry.kind);
+                    setStockCostRefusal(false);
+                    setError(null);
+                  }}
                   data-testid={`movement-kind-${entry.kind}`}
                 >
                   {entry.label}
@@ -510,9 +550,13 @@ export function MovementDialog({
             <Select
               value={itemId}
               onValueChange={(value) => {
+                selectedItemRef.current = value;
+                formRevisionRef.current += 1;
                 setItemId(value);
                 setSerialId("");
                 setScannedSerial(null);
+                setStockCostRefusal(false);
+                setError(null);
               }}
             >
               <SelectTrigger id="movement-item" data-testid="movement-item">
@@ -699,6 +743,29 @@ export function MovementDialog({
             </div>
           )}
 
+          {kind === "consume" && anchoredTicketId !== null && (
+            <div className="grid gap-1" data-testid="movement-billable-block">
+              <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  checked={billable}
+                  onCheckedChange={(next) => {
+                    setBillable(next === true);
+                    setStockCostRefusal(false);
+                    setError(null);
+                  }}
+                  aria-label="Charge this part to the ticket"
+                  data-testid="movement-billable"
+                />
+                <span>Charge this part to the ticket</span>
+              </label>
+              <FieldHint>
+                {billable
+                  ? "A billable use charges this item's stocked cost to the ticket. If the item has no stocked cost, turn this off to record the use as not billable — the shelf still moves and no cost line is written."
+                  : "No cost line will be written; the shelf still moves and the job's costs stay where they are."}
+              </FieldHint>
+            </div>
+          )}
+
           {kind === "ship-out" && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div className="grid gap-1">
@@ -744,15 +811,36 @@ export function MovementDialog({
 
           {anchoredTicketId !== null && (
             <Badge tone="neutral" className="w-fit" data-testid="movement-ticket-anchor">
-              {chosenTicket !== null
-                ? `Charges ${chosenTicket.label}`
-                : ticketLabel !== undefined
-                  ? `Charges ${ticketLabel}`
-                  : `Charges ticket ${anchoredTicketId.slice(0, 8)}…`}
+              {`${kind === "consume" && !billable ? "Records on" : "Charges"} ${
+                chosenTicket !== null
+                  ? chosenTicket.label
+                  : ticketLabel !== undefined
+                    ? ticketLabel
+                    : `ticket ${anchoredTicketId.slice(0, 8)}…`
+              }`}
             </Badge>
           )}
 
-          {error !== null && <FieldError data-testid="movement-error">{error}</FieldError>}
+          {error !== null && (
+            <div className="grid gap-2" data-testid="movement-error-panel">
+              <FieldError data-testid="movement-error">{error}</FieldError>
+              {stockCostRefusal && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-fit"
+                  disabled={busy}
+                  onClick={() => {
+                    setBillable(false);
+                    void submit({ billable: false });
+                  }}
+                  data-testid="movement-record-not-billable"
+                >
+                  Record as not billable
+                </Button>
+              )}
+            </div>
+          )}
 
           <DialogActions>
             <Button variant="secondary" onClick={() => onOpenChange(false)}>

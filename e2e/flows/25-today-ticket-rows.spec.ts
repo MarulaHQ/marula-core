@@ -32,7 +32,7 @@ interface CreatedArticle {
   title: string;
 }
 
-test.describe("today ticket rows", () => {
+test.describe("today ticket rows", { tag: "@surface:tickets" }, () => {
   test("a staged ticket opens with no 404 and its runbooks open", async ({
     authedPage: page,
     ownerTokens,

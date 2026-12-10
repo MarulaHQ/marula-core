@@ -4,8 +4,8 @@ description: "Stock lives at Stock (/stock). The board reads the same on-hand ro
 
 # How to run stock and use parts
 
-> **Audience:** both — technicians receive and consume parts at the job;
-> admins own the item list and the reorder thresholds.
+> **Audience:** both — technicians receive and consume parts at the job.
+> Admins own the item list and the reorder thresholds.
 
 Stock lives at **Stock** (`/stock`). The board reads the same on-hand rows
 the low-stock alerts use, so the numbers you see here are the numbers
@@ -15,7 +15,7 @@ different surface: it tracks identity and merge state, not quantities.
 ## Prerequisites
 
 - A signed-in session with commercial view permission. Cost fields need
-  `financial:read`; without it the cost columns render as `—` and every
+  `financial:read`. Without it, the cost columns render as `—` and every
   other column still works.
 - At least one location. Stock must land somewhere before it can be
   received.
@@ -49,7 +49,7 @@ its own ledger row and its own unit — three lines receive three units.
 
 When the cost currency differs from the org base currency, the receipt
 locks the exchange rate onto the ledger row (ADR 0002). Later screens
-convert for display; the locked rate never changes.
+convert for display. The locked rate never changes.
 
 ## 3. Parts and shipping on a ticket
 
@@ -59,7 +59,9 @@ panel completes the physical side of the job without a trip to `/stock`:
 - **Use** consumes parts on site. Search the item by name, SKU, or part
   number, or scan its label. Then pick the source location and the
   quantity. The dialog shows what is on hand at that location before you
-  submit, and it refuses a quantity larger than the shelf holds.
+  submit, and it refuses a quantity larger than the shelf holds. It charges
+  the part to the ticket by default. Clear **Charge this part to the ticket**
+  to record the use as not billable.
 - **Ship out** sends goods to the ticket's client. Carrier and tracking
   reference are optional. The receipt that follows carries a **Print
   label** button for the shipped item, or for its serial unit.
@@ -69,7 +71,7 @@ panel completes the physical side of the job without a trip to `/stock`:
 One submit writes the ledger row, anchors the movement to the ticket, and
 the movement appears on the activity timeline under the **Parts** filter
 chip. A billable **Use** also adds the part to the ticket's costs in the same
-commit (below); **Ship out** and **Receive** move stock without posting a
+commit (below). **Ship out** and **Receive** move stock without posting a
 cost.
 
 ### What a use costs the job
@@ -81,14 +83,14 @@ charge.
 
 A billable **Use** against a ticket writes one cost line in the same
 transaction as the ledger row, priced from the item's last unit cost, and it
-reaches the invoice run like any other parts cost. API clients can send
-`billable: false` to record a use as not billable; the native **Use a part**
-flow does not offer that option yet, so a use recorded there is billable. A
-not billable use moves the shelf and writes no line, so the job's costs stay
-where they were.
+reaches the invoice run like any other parts cost. The dialog charges the part
+by default. Clear **Charge this part to the ticket** to record the use as not
+billable. A not billable use moves the shelf and writes no line, so the job's
+costs stay where they were. API clients can send `billable: false` for the same
+result.
 
 A billable use can be reversed once, through the API operation
-`stock_consume_reverse`; the ticket screens do not offer the action yet. The
+`stock_consume_reverse`. The ticket screens do not offer the action yet. The
 reversal puts the quantity back on the shelf and adds a negative line, so the
 job's cost total returns to where it was. A zero-rated use also restores the
 shelf, with no line to offset. Once the cost line is on an invoice, reversal

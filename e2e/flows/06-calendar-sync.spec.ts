@@ -69,14 +69,14 @@ async function cleanConnections(token: string) {
   }
 }
 
-test("panel shows the connect affordance when no connections exist", async ({ authedPage, ownerTokens }) => {
+test("panel shows the connect affordance when no connections exist @surface:scheduling", async ({ authedPage, ownerTokens }) => {
   await cleanConnections(ownerTokens.access_token);
 
   await authedPage.goto("/calendar");
   await expect(authedPage.getByTestId("connect-calendar")).toBeVisible({ timeout: 30_000 });
 });
 
-test("connect an outbound feed, see connection health + one-time feed URL", async ({
+test("connect an outbound feed, see connection health + one-time feed URL @surface:scheduling", async ({
   authedPage,
   ownerTokens,
 }) => {
@@ -106,7 +106,7 @@ test("connect an outbound feed, see connection health + one-time feed URL", asyn
 // where the marker can never widen the rule, so the case states the condition
 // instead of failing the gate or going quietly `fixme`: boot with
 // `E2E_API_PROFILE=debug` and it runs for real.
-test("sync-now against a real local iCal feed reports outcome counters", async ({
+test("sync-now against a real local iCal feed reports outcome counters @surface:scheduling", async ({
   authedPage,
   ownerTokens,
 }) => {

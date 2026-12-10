@@ -23,7 +23,7 @@ async function openFirstProject(page: import("@playwright/test").Page): Promise<
   return true;
 }
 
-test("the plan grid renders rows, columns and the undated group", async ({ authedPage }) => {
+test("the plan grid renders rows, columns and the undated group @surface:projects", async ({ authedPage }) => {
   test.skip(!(await openFirstProject(authedPage)), "seed has no project");
 
   await expect(authedPage.getByRole("tab", { name: /Plan/i })).toBeVisible({ timeout: 30_000 });
@@ -41,7 +41,7 @@ test("the plan grid renders rows, columns and the undated group", async ({ authe
   ).toBeVisible({ timeout: 20_000 });
 });
 
-test("the timeline renders the chart and offers the table equivalent", async ({ authedPage }) => {
+test("the timeline renders the chart and offers the table equivalent @surface:projects", async ({ authedPage }) => {
   test.skip(!(await openFirstProject(authedPage)), "seed has no project");
 
   await authedPage.getByRole("tab", { name: /Timeline/i }).click();
@@ -59,14 +59,14 @@ test("the timeline renders the chart and offers the table equivalent", async ({ 
   }
 });
 
-test("neither surface shows an error state", async ({ authedPage }) => {
+test("neither surface shows an error state @surface:projects", async ({ authedPage }) => {
   test.skip(!(await openFirstProject(authedPage)), "seed has no project");
 
   await expect(authedPage.getByRole("tab", { name: /Plan/i })).toBeVisible({ timeout: 30_000 });
   await expect(authedPage.getByText(/could not load|something went wrong/i)).toHaveCount(0);
 });
 
-test("the plan's rows reorder from the keyboard, and the move can be undone", async ({
+test("the plan's rows reorder from the keyboard, and the move can be undone @surface:projects", async ({
   authedPage,
 }) => {
   test.skip(!(await openFirstProject(authedPage)), "seed has no project");

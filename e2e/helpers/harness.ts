@@ -12,6 +12,7 @@
 import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
 import { API_URL, DEMO_OWNER_EMAIL, DEMO_PASSWORD, WEB_URL, apiLogin, type TokenPair } from "./api";
 import { resetSurfacePrefs } from "./prefs";
+import { quarantineFixtures } from "./quarantine";
 
 export const TOKENS_KEY = "marula-tokens";
 export const TOKENS_EXP_KEY = "marula-tokens-exp";
@@ -36,7 +37,7 @@ type Fixtures = {
   ownerTokens: TokenPair;
 };
 
-export const test = base.extend<Fixtures>({
+const fixturesTest = base.extend<Fixtures>({
   // eslint-disable-next-line no-empty-pattern
   ownerTokens: async ({}, use) => {
     await use(await apiLogin());
@@ -96,6 +97,13 @@ export const test = base.extend<Fixtures>({
     await ctx.close();
   },
 });
+
+// Every spec that imports this `test` carries the quarantine auto fixture, so a
+// live entry in e2e/quarantine.json becomes a visible skip naming its owner and
+// expiry. Specs that import `@playwright/test` directly use `quarantineTest`
+// from the same module, and e2e/check-e2e-registry.mjs fails a spec that does
+// neither.
+export const test = fixturesTest.extend<{ quarantine: void }>(quarantineFixtures);
 
 /**
  * A failed test that ended on the sign-in page is almost always the durable

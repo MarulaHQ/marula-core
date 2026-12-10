@@ -27,7 +27,7 @@ interface TimeEntry {
   unbillable_reason: string | null;
 }
 
-test("seeded taxonomy, admin CRUD/reorder, capture-time rules, read-only chips", async ({
+test("seeded taxonomy, admin CRUD/reorder, capture-time rules, read-only chips @surface:time", async ({
   authedPage,
   ownerTokens,
 }) => {

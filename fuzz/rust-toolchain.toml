@@ -1,0 +1,8 @@
+# The fuzz targets are the one place the repository pins nightly instead of
+# stable: `cargo fuzz` needs `-Zsanitizer`, which stable does not accept.
+# Dated on purpose so a run is reproducible. `scripts/fuzz.sh` reads this file,
+# so a bump happens here and nowhere else.
+[toolchain]
+channel = "nightly-2026-09-22"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

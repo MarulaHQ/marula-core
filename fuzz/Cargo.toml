@@ -1,0 +1,40 @@
+[package]
+name = "marula-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone workspace on purpose: fuzz targets link libFuzzer and only build on
+# nightly, so the product workspace and its lockfile must not see them. Keeping
+# the `[workspace]` table here is what excludes the crate, without a root
+# `Cargo.toml` change.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+core-domain = { path = "../crates/core-domain" }
+serde_json = "1"
+
+[[bin]]
+name = "import_parsers"
+path = "fuzz_targets/import_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webhook_receiver"
+path = "fuzz_targets/webhook_receiver.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "attachment_sniffing"
+path = "fuzz_targets/attachment_sniffing.rs"
+test = false
+doc = false
+bench = false

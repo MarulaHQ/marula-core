@@ -2,7 +2,7 @@
 // aggregated read model with the seeded demo data.
 import { expect, test } from "../helpers/harness";
 
-test("scorecards page renders with demo aggregation data", async ({ authedPage }) => {
+test("scorecards page renders with demo aggregation data @surface:scorecards", async ({ authedPage }) => {
   await authedPage.goto("/scorecards");
   await expect(authedPage.getByRole("heading", { name: "Scorecards" })).toBeVisible({
     timeout: 30_000,
