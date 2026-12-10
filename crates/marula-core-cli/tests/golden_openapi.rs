@@ -132,21 +132,6 @@ fn sdk_snapshot_matches_pin() {
     assert_deep_eq("SDK snapshot", &pin, &sdk);
 }
 
-/// TEMPORARY: writes the derived document to both pins when
-/// `MARULA_OPENAPI_WRITE=1`, so a throwaway CI job can re-pin without booting
-/// a server. Removed before this change lands.
-#[test]
-fn write_pins_when_asked() {
-    if std::env::var("MARULA_OPENAPI_WRITE").as_deref() != Ok("1") {
-        return;
-    }
-    let compact = serde_json::to_string(&core_api::routes::openapi::openapi_json())
-        .expect("serialize the derived document");
-    for pin in [pin_path(), repo_root().join("packages/sdk/openapi.json")] {
-        std::fs::write(&pin, &compact).unwrap_or_else(|e| panic!("write {}: {e}", pin.display()));
-    }
-}
-
 /// Live-server leg: boots nothing itself; when MARULA_API_BASE_URL points
 /// at a running server (CI conformance job), the served spec must equal the
 /// pin byte-for-byte after JSON normalization.
