@@ -103,10 +103,17 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
 /// POST /api/tool-kits.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct CreateKitRequest {
+    /// Trimmed and required, 1..=200 characters.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: String,
     #[serde(default)]
     pub code: Option<String>,
+    /// Optional note; at most 500 characters.
     #[serde(default)]
+    #[schema(max_length = 500)]
     pub note: Option<String>,
     #[serde(flatten, default)]
     pub instant: instant::MutationParams,
@@ -116,6 +123,10 @@ pub struct CreateKitRequest {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct UpdateKitRequest {
     #[serde(default)]
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub name: Option<String>,
     #[serde(default)]
     pub code: Option<Option<String>>,
@@ -826,7 +837,7 @@ pub struct CreateCheckoutRequest {
     #[schema(value_type = uuid::Uuid)]
     pub from_location_id: Uuid,
     /// When the tools are due back (RFC 3339).
-    #[schema(value_type = String)]
+    #[schema(value_type = String, format = "date-time")]
     pub due_at: DateTime<Utc>,
     #[serde(default)]
     pub notes: Option<String>,

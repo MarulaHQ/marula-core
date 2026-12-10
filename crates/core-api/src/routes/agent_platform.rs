@@ -710,9 +710,13 @@ pub struct CreateProposalRequest {
     #[schema(nullable = true, min_length = 1)]
     pub capability: Option<String>,
     /// Agent provenance (§5). Optional: the machine identity defaults to
-    /// the caller's (`api-key:<id>` / `user:<id>`).
+    /// the caller's (`api-key:<id>` / `user:<id>`). Empty or absent takes the
+    /// default; a supplied value is trimmed and may be at most 200 characters.
     #[serde(default)]
-    #[schema(nullable = true)]
+    #[schema(
+        nullable = true,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*(?:[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,198}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?)?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub agent_ref: Option<String>,
     #[serde(default)]
     #[schema(nullable = true)]
