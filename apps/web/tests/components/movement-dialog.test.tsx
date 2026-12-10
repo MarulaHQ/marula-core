@@ -264,6 +264,36 @@ describe("MovementDialog ticket consume billing", () => {
     expect(screen.queryByTestId("movement-error")).toBeNull();
   });
 
+  it("keeps the stocked-cost remedy when a scan resolves the same item", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    mock.on("POST", "/api/v1/stock/consume", () => ({
+      status: 409,
+      json: {
+        error: {
+          code: 409,
+          reason: "conflict",
+          message: "this item has no stocked cost; receive it with a unit cost",
+        },
+      },
+    }));
+    renderDialog(ticketConsume());
+
+    await pickUseLocation();
+    fireEvent.click(screen.getByTestId("movement-save"));
+    await screen.findByTestId("movement-record-not-billable");
+
+    const input = screen.getByTestId("scan-input");
+    input.focus();
+    typeBurst(input, "C6-1M");
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/scan/resolve")).toHaveLength(1);
+    });
+
+    expect(screen.getByTestId("movement-record-not-billable")).toBeInTheDocument();
+    expect(screen.getByTestId("movement-error").textContent).toContain("no stocked cost");
+  });
+
   it("ignores a refusal that resolves after the item selection changed", async () => {
     const mock = mockBackend();
     mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
@@ -291,6 +321,44 @@ describe("MovementDialog ticket consume billing", () => {
 
     fireEvent.click(screen.getByLabelText("Item"));
     fireEvent.click(await screen.findByRole("option", { name: ITEM_B.name }));
+    release?.();
+
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/stock/consume")).toHaveLength(1);
+    });
+    expect(screen.queryByTestId("movement-record-not-billable")).toBeNull();
+    expect(screen.queryByTestId("movement-error")).toBeNull();
+  });
+
+  it("ignores a refusal that resolves after the selection left and returned", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mock.on("POST", "/api/v1/stock/consume", async () => {
+      await gate;
+      return {
+        status: 409,
+        json: {
+          error: {
+            code: 409,
+            reason: "conflict",
+            message: "this item has no stocked cost; receive it with a unit cost",
+          },
+        },
+      };
+    });
+    renderDialog({ ...ticketConsume(), items: [ITEM, ITEM_B] });
+
+    await pickUseLocation();
+    fireEvent.click(screen.getByTestId("movement-save"));
+
+    fireEvent.click(screen.getByLabelText("Item"));
+    fireEvent.click(await screen.findByRole("option", { name: ITEM_B.name }));
+    fireEvent.click(screen.getByLabelText("Item"));
+    fireEvent.click(await screen.findByRole("option", { name: ITEM.name }));
     release?.();
 
     await waitFor(() => {

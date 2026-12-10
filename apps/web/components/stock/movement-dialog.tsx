@@ -157,9 +157,13 @@ export function MovementDialog({
   const [stockCostRefusal, setStockCostRefusal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  /** The live selection, so a refusal that resolves after the user moved on
-   * is not installed against a different item. */
-  const selectedItemRef = useRef<string>("");
+  /** The live selection and a version that advances on each pick, so a
+   * refusal that resolves after the user moved on (including A → B → A) is
+   * not installed against the current item. */
+  const itemSelectionRef = useRef<{ itemId: string; version: number }>({
+    itemId: "",
+    version: 0,
+  });
 
   const itemOptions = useMemo<ItemOption[]>(() => {
     const base: ItemOption[] = items.map((i) => ({
@@ -220,7 +224,10 @@ export function MovementDialog({
     if (!open) return;
     setKind(initialKind);
     setItemId(initialItemId ?? "");
-    selectedItemRef.current = initialItemId ?? "";
+    itemSelectionRef.current = {
+      itemId: initialItemId ?? "",
+      version: itemSelectionRef.current.version + 1,
+    };
     setItemFilter("");
     setScannedItem(null);
     setFromLocationId("");
@@ -260,10 +267,17 @@ export function MovementDialog({
     if (resolvedItemId === null || resolvedItemId === undefined || resolvedItemId === "") {
       return;
     }
-    selectedItemRef.current = resolvedItemId;
+    const changedItem = resolvedItemId !== itemSelectionRef.current.itemId;
+    itemSelectionRef.current = {
+      itemId: resolvedItemId,
+      version: itemSelectionRef.current.version + (changedItem ? 1 : 0),
+    };
     setItemId(resolvedItemId);
-    setStockCostRefusal(false);
-    setError(null);
+    // A scan of the same item leaves the refusal and its retry in place.
+    if (changedItem) {
+      setStockCostRefusal(false);
+      setError(null);
+    }
     setScannedItem({
       id: resolvedItemId,
       name: resolution.display_name !== "" ? resolution.display_name : "Scanned item",
@@ -340,7 +354,7 @@ export function MovementDialog({
     setError(null);
     setStockCostRefusal(false);
     const billableForSubmit = overrides?.billable ?? billable;
-    const submittedItemId = itemId;
+    const submittedSelectionVersion = itemSelectionRef.current.version;
     if (itemId === "") {
       setError("Pick an item.");
       return;
@@ -466,7 +480,7 @@ export function MovementDialog({
     setBusy(false);
     if (result.ok === false) {
       if (kind === "consume" && isNoStockedCostRefusal(result)) {
-        if (selectedItemRef.current === submittedItemId) {
+        if (itemSelectionRef.current.version === submittedSelectionVersion) {
           setStockCostRefusal(true);
           setError(NO_STOCKED_COST_COPY);
         }
@@ -538,7 +552,10 @@ export function MovementDialog({
             <Select
               value={itemId}
               onValueChange={(value) => {
-                selectedItemRef.current = value;
+                itemSelectionRef.current = {
+                  itemId: value,
+                  version: itemSelectionRef.current.version + 1,
+                };
                 setItemId(value);
                 setSerialId("");
                 setScannedSerial(null);
