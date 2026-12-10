@@ -209,6 +209,30 @@
         "appPassword": {
           "type": "string"
         },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            }
+          }
+        },
         "storage": {
           "type": "object",
           "additionalProperties": false,
@@ -265,6 +289,30 @@
         },
         "imageDigest": {
           "type": "string"
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              }
+            }
+          }
         },
         "externalUrl": {
           "type": "string"
@@ -717,6 +765,9 @@
           "type": "string"
         },
         "localDir": {
+          "type": "string"
+        },
+        "localSize": {
           "type": "string"
         },
         "s3": {
