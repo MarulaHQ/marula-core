@@ -20,12 +20,6 @@ name: Fuzz
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
-  # TEMPORARY: the workflow must exist on the default branch before
-  # `workflow_dispatch` can reach it. This branch-scoped push trigger exists
-  # only to run the targets once; it is removed before the pull request lands.
-  push:
-    branches:
-      - test/fuzz-import-webhook-edges
   schedule:
     - cron: "45 4 * * *" # ~04:45 UTC, offset from the contract and e2e sweeps
   workflow_dispatch:
