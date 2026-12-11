@@ -454,4 +454,17 @@ The check verifies presence and shape. It does not judge whether a delta is plau
 
 Both are `Experimental` in the observability contract until a release of history exists.
 
-The baseline for the routes the efficiency work tracks is recorded by the pull request that added the instrument, with the same fixture as every other row in this document.
+### Baseline
+
+Recorded against the 50k fixture on a release build, with `perf-harness bytes`. The representation and wire columns agree because no response is compressed yet, which is the state the compression work starts from.
+
+| Route | Representation bytes | Wire bytes | Encoding |
+|---|---|---|---|
+| `GET /api/v1/tickets?limit=50` | 59,772 | 59,772 | identity |
+| `GET /api/v1/tickets/{id}` | 1,195 | 1,195 | identity |
+| `GET /api/v1/search?q=network&limit=20` | 5,668 | 5,668 | identity |
+| `GET /api/v1/boards/nav` | 193 | 193 | identity |
+| `GET /api/v1/clients` | 236,894 | 236,894 | identity |
+| `GET /openapi.json` | 1,827,065 | 1,827,065 | identity |
+
+The client directory is the number to watch. It is fetched whole to name the clients on a ticket page, and it is larger than everything else a workspace surface reads put together. The list and the detail rows are already close to their field count, so the payload work is mostly about the directory and the documents.
