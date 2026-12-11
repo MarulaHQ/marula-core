@@ -3532,7 +3532,12 @@ const RANGE_INTEGER_FIELDS: [(&str, &str, i64, i64); 2] = [
     ("PutRatingRequest", "rating", 1, 5),
 ];
 
-/// String fields with a maximum length the handler counts in characters.
+/// String fields with a maximum length.
+///
+/// Where the handler counts characters (`chars().count()`), this is the rule.
+/// Where it counts UTF-8 **bytes** (`str::len()`), it is only a necessary
+/// character cap — a value can pass it and still be over the byte bound — so
+/// the byte rule is published as a `byte_length` precondition instead.
 const MAX_CHARS_FIELDS: [(&str, &str, usize); 6] = [
     ("CreateVendorRequest", "name", 200),
     ("CreateVendorRequest", "code", 64),
@@ -4374,6 +4379,27 @@ const PRECONDITIONS: &[Precondition] = &[
                refused rather than stored.",
         status: 422,
     },
+    Precondition {
+        operation: "vendors_create",
+        kind: "byte_length",
+        rule: "`name` is at most 200 UTF-8 bytes and `code` at most 64. The schema \
+               caps characters, and bytes are at least that many.",
+        status: 422,
+    },
+    Precondition {
+        operation: "plugin_distribution_ratings_put",
+        kind: "byte_length",
+        rule: "`source_url` is at most 500 UTF-8 bytes and `comment` at most 2000. \
+               The schema caps characters, and bytes are at least that many.",
+        status: 422,
+    },
+    Precondition {
+        operation: "settings_ai_plugin_surface_put",
+        kind: "byte_length",
+        rule: "`key` is at most 64 UTF-8 bytes after trimming and lowercasing. The \
+               schema caps characters, and bytes are at least that many.",
+        status: 422,
+    },
 ];
 
 /// Publishes [`PRECONDITIONS`] on the operations they belong to.
@@ -4621,7 +4647,7 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
         let mut required_secret = serde_json::Map::new();
         required_secret.insert(
             secret.to_string(),
-            json!({ "type": "string", "minLength": 1 }),
+            json!({ "type": "string", "minLength": 1, "pattern": NON_BLANK_PATTERN }),
         );
         require_when(
             spec,
@@ -4640,7 +4666,13 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
         json!({ "properties": { "transport": { "const": "ses" } }, "required": ["transport"] }),
         json!({
             "required": ["ses_secret_access_key"],
-            "properties": { "ses_secret_access_key": { "type": "string", "minLength": 1 } }
+            "properties": {
+                "ses_secret_access_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": NON_BLANK_PATTERN
+                }
+            }
         }),
     );
 
@@ -4690,7 +4722,12 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
                     "minItems": 1,
                     "items": { "enum": ["config_items", "contacts", "clients"] }
                 },
-                "interval_hours": { "type": "integer", "minimum": 1, "maximum": 720 }
+                "interval_hours": {
+                    "oneOf": [
+                        { "type": "integer", "minimum": 1, "maximum": 720 },
+                        { "type": "null" }
+                    ]
+                }
             }
         }),
     );
@@ -4753,7 +4790,10 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
         json!({ "required": ["target_kind"], "properties": { "target_kind": { "const": "item" } } }),
         json!({
             "required": ["stock_item_id"],
-            "properties": { "stock_item_id": { "type": "string" } }
+            "properties": {
+                "stock_item_id": { "type": "string" },
+                "kit_id": { "type": "null" }
+            }
         }),
     );
     require_when(
@@ -4762,7 +4802,10 @@ fn refine_conditional_rules(spec: &mut serde_json::Value) {
         json!({ "required": ["target_kind"], "properties": { "target_kind": { "const": "kit" } } }),
         json!({
             "required": ["kit_id"],
-            "properties": { "kit_id": { "type": "string" } }
+            "properties": {
+                "kit_id": { "type": "string" },
+                "stock_item_id": { "type": "null" }
+            }
         }),
     );
 }
@@ -4788,10 +4831,31 @@ fn refine_settings_pair_bodies(spec: &mut serde_json::Value) {
                 json!({ "type": "integer", "minimum": min, "maximum": max })
             }
             SettingKind::Text { max_len } => json!({ "type": "string", "maxLength": max_len }),
-            SettingKind::Enumeration => json!({
-                "type": "string",
-                "enum": declaration.options().unwrap_or(&[]),
-            }),
+            SettingKind::Enumeration => {
+                let options = declaration.options().unwrap_or(&[]);
+                // The two appearance keys also accept an installed theme pack
+                // (`pack:<slug>`), which the declaration's validator admits
+                // before it checks the preset list. Publish both shapes rather
+                // than the closed preset list alone, or the appearance editor's
+                // own save would be refused by the document.
+                if matches!(
+                    declaration.key,
+                    core_domain::settings::APPEARANCE_THEME
+                        | core_domain::settings::APPEARANCE_THEME_OVERRIDE
+                ) {
+                    json!({
+                        "oneOf": [
+                            { "type": "string", "enum": options },
+                            {
+                                "type": "string",
+                                "pattern": "^pack:(?:[a-z0-9]|[a-z0-9][a-z0-9-]{0,30}[a-z0-9])$"
+                            }
+                        ]
+                    })
+                } else {
+                    json!({ "type": "string", "enum": options })
+                }
+            }
         }
     }
 
@@ -6981,10 +7045,10 @@ mod contract_shape_tests {
         assert_eq!(
             response.pointer("/responses/200/content/application~1json/schema/$ref"),
             Some(&Value::from(
-                "#/components/schemas/TemplateMutationResponse"
+                "#/components/schemas/RosterTemplateMutationResponse"
             ))
         );
-        let admin = component(&spec, "TemplateMutationResponse");
+        let admin = component(&spec, "RosterTemplateMutationResponse");
         let required = admin
             .pointer("/allOf/0/$ref")
             .and_then(Value::as_str)
@@ -6995,10 +7059,12 @@ mod contract_shape_tests {
         assert_eq!(
             project.pointer("/responses/200/content/application~1json/schema/$ref"),
             Some(&Value::from(
-                "#/components/schemas/ProjectTemplateMutationResponse"
+                "#/components/schemas/TemplateMutationResponse"
             ))
         );
-        let blueprint = component(&spec, "ProjectTemplateMutationResponse");
+        // The published name keeps the shape it always had: the project
+        // blueprint. Renaming it would break every generated client.
+        let blueprint = component(&spec, "TemplateMutationResponse");
         assert_eq!(
             blueprint.pointer("/allOf/0/$ref").and_then(Value::as_str),
             Some("#/components/schemas/ProjectTemplate")
@@ -7190,6 +7256,22 @@ mod contract_shape_tests {
                 .and_then(Value::as_u64),
             Some(23)
         );
+
+        // An appearance key accepts a preset or an installed theme pack; a
+        // closed enum alone would refuse the appearance editor's own save.
+        let theme = clauses
+            .iter()
+            .find(|clause| {
+                clause.pointer("/if/properties/key/const") == Some(&Value::from("appearance.theme"))
+            })
+            .expect("the theme clause is published");
+        assert!(
+            theme
+                .pointer("/then/properties/value/oneOf")
+                .and_then(Value::as_array)
+                .is_some_and(|branches| branches.len() == 2),
+            "an appearance key publishes its preset list and the theme-pack shape"
+        );
     }
 
     /// A day-pack rule adds an item or a kit, and the kind decides which id is
@@ -7278,8 +7360,19 @@ mod contract_shape_tests {
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
                 // The attributes that decide the published name sit above the
-                // declaration; a doc comment may sit between them.
-                let window = &lines[index.saturating_sub(8)..index];
+                // declaration, in the same contiguous block: walk back to the
+                // previous item's closing brace rather than a fixed number of
+                // lines, or the previous item's `schema(as = …)` would be
+                // attributed to this one.
+                let mut start = index;
+                while start > 0 && index - start < 40 {
+                    let above = lines[start - 1].trim();
+                    if above == "}" || above == "};" {
+                        break;
+                    }
+                    start -= 1;
+                }
+                let window = &lines[start..index];
                 let derived = window
                     .iter()
                     .any(|attribute| attribute.contains("ToSchema"));

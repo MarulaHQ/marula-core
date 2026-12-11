@@ -17285,17 +17285,17 @@ export interface components {
             revoked_at?: string | null;
             scopes: string[];
         };
-        AppendProjectTemplateVersionRequest: {
+        AppendPluginVersionRequest: {
+            manifest: components["schemas"]["PluginManifestBody"];
+            version: string;
+        };
+        AppendVersionRequest: {
             note?: string | null;
             /**
              * @description The document to store. Absent means "take the template's current spec",
              *     which is how an author starts a version from what shipped.
              */
             spec?: unknown;
-        };
-        AppendVersionRequest: {
-            manifest: components["schemas"]["PluginManifestBody"];
-            version: string;
         };
         /** @description POST /api/credit-notes/{id}/apply body. */
         ApplyCreditNoteRequest: components["schemas"]["MutationParams"] & {
@@ -25678,6 +25678,22 @@ export interface components {
              */
             tax_code?: string | null;
         };
+        /** @description GET /accounting/export-runs query. */
+        ExportRunListQuery: {
+            /** Format: uuid */
+            connection_id?: string | null;
+            /**
+             * Format: int64
+             * @description Page size (1–200, default 50).
+             */
+            limit?: number | null;
+            /** Format: uuid */
+            record_id?: string | null;
+            /** @description `invoice` | `credit_note`. */
+            record_kind?: string | null;
+            /** @description `in_flight` | `succeeded` | `failed` | `held`. */
+            state?: string | null;
+        };
         /** @description One export run as the report renders it. */
         ExportRunView: {
             /** Format: int32 */
@@ -27495,11 +27511,6 @@ export interface components {
             sample: boolean;
             template: components["schemas"]["LabelTemplateView"];
             zpl?: string | null;
-        };
-        LabelTemplateListQuery: {
-            /** @description Defaults to true: the pickers only ever want live templates. */
-            active_only?: boolean | null;
-            purpose?: string | null;
         };
         LabelTemplateMutationResponse: components["schemas"]["LabelTemplateView"] & {
             mutation: components["schemas"]["MutationMeta"];
@@ -31530,7 +31541,6 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
-        ProjectTemplateMutationResponse: components["schemas"]["ProjectTemplate"];
         /**
          * @description A saved task-list view: filter/group/sort spec over one project's tasks
          *     (`project_id: None` = org-wide). The `spec` is a versioned, additive-only
@@ -34421,6 +34431,13 @@ export interface components {
             /** @description Same grammar and bound as `POST /api/templates`'s slug. */
             slug: string;
         };
+        /**
+         * @description Instant-first mutation response (IF2): the template at the top level
+         *     plus the additive `mutation` metadata.
+         */
+        RosterTemplateMutationResponse: components["schemas"]["TemplateView"] & {
+            mutation: components["schemas"]["MutationMeta"];
+        };
         RoutingDayQuery: {
             /**
              * Format: date
@@ -34565,21 +34582,22 @@ export interface components {
             /** @description The whole trace in execution order. */
             steps: components["schemas"]["RunStepView"][];
         };
-        /** @description GET /accounting/export-runs query. */
+        /** @description Query for the run ledger listing. */
         RunListQuery: {
-            /** Format: uuid */
-            connection_id?: string | null;
+            /** @description Cursor from the previous page's `next_cursor`. */
+            cursor?: string | null;
             /**
              * Format: int64
-             * @description Page size (1–200, default 50).
+             * @description Page size (default 50, capped at 200).
              */
             limit?: number | null;
-            /** Format: uuid */
-            record_id?: string | null;
-            /** @description `invoice` | `credit_note`. */
-            record_kind?: string | null;
-            /** @description `in_flight` | `succeeded` | `failed` | `held`. */
-            state?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional rule filter: only that workflow's runs.
+             */
+            rule_id?: string | null;
+            /** @description Optional status filter: running | waiting | succeeded | failed | abandoned. */
+            status?: string | null;
         };
         RunListResponse: {
             /** @description Opaque cursor for the next page; `null` on the last one. */
@@ -37060,19 +37078,18 @@ export interface components {
             kind: string;
             variables: string[];
         };
+        TemplateListQuery: {
+            /** @description Defaults to true: the pickers only ever want live templates. */
+            active_only?: boolean | null;
+            purpose?: string | null;
+        };
         TemplateMetaRequest: {
             category?: string | null;
             effort_max_minutes?: number | null;
             effort_min_minutes?: number | null;
             typical_days?: number | null;
         };
-        /**
-         * @description Instant-first mutation response (IF2): the template at the top level
-         *     plus the additive `mutation` metadata.
-         */
-        TemplateMutationResponse: components["schemas"]["TemplateView"] & {
-            mutation: components["schemas"]["MutationMeta"];
-        };
+        TemplateMutationResponse: components["schemas"]["ProjectTemplate"];
         TemplatePreviewView: {
             billing_method?: string | null;
             currency?: string | null;
@@ -39879,23 +39896,6 @@ export interface components {
          * @enum {string}
          */
         WorkflowRetryMode: "resume" | "from_start";
-        /** @description Query for the run ledger listing. */
-        WorkflowRunListQuery: {
-            /** @description Cursor from the previous page's `next_cursor`. */
-            cursor?: string | null;
-            /**
-             * Format: int64
-             * @description Page size (default 50, capped at 200).
-             */
-            limit?: number | null;
-            /**
-             * Format: uuid
-             * @description Optional rule filter: only that workflow's runs.
-             */
-            rule_id?: string | null;
-            /** @description Optional status filter: running | waiting | succeeded | failed | abandoned. */
-            status?: string | null;
-        };
         /**
          * @description What one execution attempt is doing. `Waiting` is the parked state and
          *     is as terminal-as-nothing: it is waiting for a clock or an event, not
@@ -58689,7 +58689,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AppendVersionRequest"];
+                "application/json": components["schemas"]["AppendPluginVersionRequest"];
             };
         };
         responses: {
@@ -61443,7 +61443,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectTemplateMutationResponse"];
+                    "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -61514,7 +61514,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectTemplateMutationResponse"];
+                    "application/json": components["schemas"]["TemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -61971,7 +61971,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AppendProjectTemplateVersionRequest"];
+                "application/json": components["schemas"]["AppendVersionRequest"];
             };
         };
         responses: {
@@ -71334,7 +71334,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             /** @description validation failure (unknown kind, bad slug, out-of-vocabulary variable) */
@@ -71417,7 +71417,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -71459,7 +71459,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -71508,7 +71508,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -71606,7 +71606,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
