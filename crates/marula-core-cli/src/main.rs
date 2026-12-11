@@ -88,6 +88,13 @@ enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
+    /// Internal transport TLS: generate the CA and leaves later phases consume,
+    /// rotate the leaves, and prove a live link negotiated the hybrid group.
+    /// Phase 1 ships the contract only; no service reads these files yet.
+    Tls {
+        #[command(subcommand)]
+        action: TlsAction,
+    },
     /// Data lifecycle: the tenant erasure verb (docs/reference/data-lifecycle.md).
     /// There is no HTTP surface for this on purpose; an erasure is an operator
     /// decision with a receipt.
@@ -395,6 +402,47 @@ enum DeployAction {
     },
 }
 
+/// Internal transport TLS verbs.
+#[derive(Debug, Subcommand)]
+enum TlsAction {
+    /// Generate the internal root CA, one leaf per service in the plan's
+    /// inventory, and the combined trust bundle.
+    Init {
+        /// Directory to write into. The default is gitignored.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+        /// Replace an existing root. Every leaf already mounted into a running
+        /// service becomes untrusted, so this is never the default.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Reissue every leaf from the existing CA. The root and its key do not
+    /// change, so a rotation is one issuer run and one reload per service.
+    Rotate {
+        /// Directory holding `ca.crt` and `ca.key`.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+    },
+    /// Negotiate a real TLS handshake and report the version, cipher and
+    /// key-exchange group. Exits non-zero when the group is not hybrid.
+    Probe {
+        /// `host:port` to dial.
+        target: String,
+        /// SNI name to verify. Defaults to the host part of the target, which
+        /// is what `verify-full` checks on a real internal link.
+        #[arg(long)]
+        servername: Option<String>,
+        /// Protocol preamble: `postgres` (SSLRequest) or `smtp` (EHLO then
+        /// STARTTLS). Everything else uses a bare handshake.
+        #[arg(long, value_name = "postgres|smtp")]
+        starttls: Option<String>,
+        /// Trust bundle to verify the peer. Defaults to `SSL_CERT_FILE`, then
+        /// `deploy/tls/bundle.crt`, then the container mount.
+        #[arg(long)]
+        ca: Option<std::path::PathBuf>,
+    },
+}
+
 /// The rotation runbook, as CLI verbs (one step per rotation, never a
 /// combined command — every state change is deliberate and printed).
 #[derive(Debug, Subcommand)]
@@ -478,6 +526,7 @@ async fn main() -> anyhow::Result<()> {
         Command::SeedDemo { force } => seed_demo(force).await,
         Command::PluginKey { action } => plugin_key(action).await,
         Command::Deploy { action } => deploy_command(action).await,
+        Command::Tls { action } => tls_command(action),
         Command::Data { action } => data_command(action).await,
         Command::Attachments { action } => attachments_command(action).await,
         Command::Install {
@@ -1074,6 +1123,159 @@ type ImageShape = (
     Option<String>,
 );
 
+/// `marula tls init|rotate|probe` (internal transport TLS, phase 1).
+///
+/// Synchronous on purpose: certificate generation is a few milliseconds of CPU
+/// and the probe drives one blocking socket. Nothing here belongs on the async
+/// runtime the rest of the binary carries.
+fn tls_command(action: TlsAction) -> anyhow::Result<()> {
+    match action {
+        TlsAction::Init { dir, force } => {
+            let generation = core_tls::cert::init(&dir, force)?;
+            println!("generated an internal CA in {}", generation.dir.display());
+            print_generation(&generation);
+            Ok(())
+        }
+        TlsAction::Rotate { dir } => {
+            let generation = core_tls::cert::rotate(&dir)?;
+            println!(
+                "reissued every leaf from the CA in {} (the root did not change)",
+                generation.dir.display()
+            );
+            print_generation(&generation);
+            Ok(())
+        }
+        TlsAction::Probe {
+            target,
+            servername,
+            starttls,
+            ca,
+        } => tls_probe(&target, servername, starttls, ca),
+    }
+}
+
+fn print_generation(generation: &core_tls::cert::Generation) {
+    println!("  ca:     {}", generation.ca_cert.display());
+    println!("  ca key: {} (0600)", generation.ca_key.display());
+    println!(
+        "  bundle: {} ({} public roots, then the internal CA)",
+        generation.bundle.display(),
+        core_tls::cert::public_root_count()
+    );
+    for leaf in &generation.leaves {
+        println!(
+            "  leaf:   {} -> {}  [{}]",
+            leaf.service,
+            leaf.cert.display(),
+            leaf.dns_names.join(", ")
+        );
+    }
+    println!("nothing consumes these yet: phase 1 writes the contract, and later phases mount it.");
+}
+
+fn tls_probe(
+    target: &str,
+    servername: Option<String>,
+    starttls: Option<String>,
+    ca: Option<std::path::PathBuf>,
+) -> anyhow::Result<()> {
+    let (host, port) = parse_host_port(target)?;
+    let servername = servername.unwrap_or_else(|| host.clone());
+    let preamble = match starttls.as_deref() {
+        None => None,
+        Some("postgres") => Some(core_tls::probe::StartTls::Postgres),
+        Some("smtp") => Some(core_tls::probe::StartTls::Smtp),
+        Some(other) => {
+            anyhow::bail!("--starttls takes `postgres` or `smtp`, not {other:?}")
+        }
+    };
+    let (bundle_path, bundle) = resolve_trust_bundle(ca.as_deref())?;
+
+    println!(
+        "probing {host}:{port} as {servername:?} (trust: {})",
+        bundle_path.display()
+    );
+    let report = core_tls::probe::probe(
+        core_tls::probe::Target {
+            host: &host,
+            port,
+            servername: &servername,
+            starttls: preamble,
+        },
+        &bundle,
+    )?;
+    println!(
+        "TLS {} · cipher {} · key exchange {}",
+        report.protocol_version,
+        report.cipher_suite,
+        report.key_exchange_group.as_deref().unwrap_or("none")
+    );
+    report.ensure_hybrid()?;
+    println!(
+        "hybrid post-quantum key exchange confirmed ({})",
+        core_tls::REQUIRED_KX_GROUP_NAME
+    );
+    Ok(())
+}
+
+fn parse_host_port(target: &str) -> anyhow::Result<(String, u16)> {
+    let (host, port) = target.rsplit_once(':').ok_or_else(|| {
+        anyhow::anyhow!("`{target}` is not host:port — for example postgres:5432")
+    })?;
+    // `[::1]:443` splits to `[::1]`; strip the brackets so the DNS/SNI name
+    // is what the certificate is checked against.
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    anyhow::ensure!(!host.is_empty(), "`{target}` names no host");
+    let port: u16 = port
+        .parse()
+        .with_context(|| format!("`{port}` is not a TCP port (0-65535)"))?;
+    Ok((host.to_owned(), port))
+}
+
+/// Resolve the trust bundle the probe verifies against. An explicit `--ca`
+/// wins; otherwise the same environment contract the services use
+/// (`SSL_CERT_FILE`), then the generation directory, then the container mount.
+fn resolve_trust_bundle(
+    explicit: Option<&std::path::Path>,
+) -> anyhow::Result<(std::path::PathBuf, Vec<u8>)> {
+    let candidates: Vec<std::path::PathBuf> = match explicit {
+        Some(path) => vec![path.to_path_buf()],
+        None => {
+            let mut candidates = Vec::new();
+            if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+                if !path.is_empty() {
+                    candidates.push(std::path::PathBuf::from(path));
+                }
+            }
+            candidates
+                .push(std::path::PathBuf::from(core_tls::HOST_TLS_DIR).join(core_tls::BUNDLE_FILE));
+            candidates.push(
+                std::path::PathBuf::from(core_tls::CONTAINER_TLS_DIR).join(core_tls::BUNDLE_FILE),
+            );
+            candidates
+        }
+    };
+
+    for path in &candidates {
+        match std::fs::read(path) {
+            Ok(bytes) => return Ok((path.clone(), bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(anyhow::Error::new(error)
+                    .context(format!("reading the trust bundle at {}", path.display())))
+            }
+        }
+    }
+
+    let tried = candidates
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    anyhow::bail!(
+        "no trust bundle found (tried {tried}); run `marula tls init` or pass --ca <bundle.crt>"
+    )
+}
 /// `marula install` (Wave 60 lane W60-2): the recommendation, the plan, and,
 /// with `--apply`, the execution. ADR 0026: one target per host, and `--apply`
 /// runs exactly the steps the dry run printed.
@@ -2345,6 +2547,52 @@ mod tests {
             }
             _ => panic!("expected attachments backfill-verdicts"),
         }
+    }
+
+    /// The TLS verbs are reachable and `init` defaults to the directory the
+    /// repository gitignores, so a bare run cannot commit the root key.
+    #[test]
+    fn parses_tls_verbs() {
+        let cmd = parse(&["tls", "init"]).expect("parses");
+        match cmd {
+            Command::Tls {
+                action: TlsAction::Init { dir, force },
+            } => {
+                assert_eq!(dir, std::path::Path::new(core_tls::HOST_TLS_DIR));
+                assert!(!force, "replacing a root is never the default");
+            }
+            _ => panic!("expected tls init"),
+        }
+
+        assert!(matches!(
+            parse(&["tls", "rotate", "--dir", "somewhere"]),
+            Ok(Command::Tls {
+                action: TlsAction::Rotate { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "probe", "postgres:5432", "--starttls", "postgres"]),
+            Ok(Command::Tls {
+                action: TlsAction::Probe { .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_host_port_targets() {
+        assert_eq!(
+            parse_host_port("postgres:5432").expect("plain host"),
+            ("postgres".to_owned(), 5432)
+        );
+        assert_eq!(
+            parse_host_port("[::1]:443").expect("IPv6 literal"),
+            ("::1".to_owned(), 443)
+        );
+        assert!(parse_host_port("postgres").is_err(), "a port is required");
+        assert!(
+            parse_host_port("postgres:not-a-port").is_err(),
+            "the port must be numeric"
+        );
     }
 
     #[test]

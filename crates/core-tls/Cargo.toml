@@ -7,8 +7,26 @@ license.workspace = true
 [dependencies]
 rustls = { workspace = true }
 thiserror = { workspace = true }
+# Certificate generation. `aws_lc_rs` is deliberate: the workspace already
+# installs aws-lc-rs as rustls' provider, and rcgen's default `ring` backend
+# would compile a second provider (without ML-KEM) into the same binary.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
+# PEM encode/decode for the bundle and the probe's trust store. Version 4 is
+# the one rcgen already links, so this adds no second copy of the parser.
+pem = "4"
+# Mozilla's root certificates as full X.509 DER. `SSL_CERT_FILE` replaces the
+# platform store, so the bundle needs the public roots as bytes, not as
+# webpki `TrustAnchor`s (which carry no certificate body).
+webpki-root-certs = "1"
+# rcgen's validity fields take `time::OffsetDateTime`; `time` is already in the
+# graph through rcgen itself.
+time = "0.3"
 
 [dev-dependencies]
 # Test-only: the rejection path must report the provider that won, and the
 # only way to have a different provider installed first is to install one.
 rustls = { workspace = true, features = ["ring"] }
+tempfile = "3"
+# Tests read the generated leaves back and assert their SAN list. Same major
+# version rcgen already links, so the tests do not add a second parser.
+x509-parser = "0.18"

@@ -1,8 +1,11 @@
-//! Process-wide TLS provider selection.
+//! Process-wide TLS provider selection, the internal certificate contract,
+//! and a live handshake probe.
 //!
 //! Purpose: install rustls' aws-lc-rs provider before any TLS client is
 //! built, so the process offers the hybrid post-quantum group
-//! `X25519MLKEM768` and prefers it over X25519.
+//! `X25519MLKEM768` and prefers it over X25519; generate and rotate the
+//! internal CA and leaf certificates later phases consume; and prove a live
+//! endpoint negotiated the hybrid group from this process's provider.
 //!
 //! Why this is a crate instead of one line in each `main`: reqwest's
 //! `rustls-tls` feature compiles the ring provider, and hyper-rustls installs
@@ -12,7 +15,16 @@
 //! makes the hybrid group real.
 //!
 //! Non-purpose: constructing clients. reqwest and sqlx own that; this module
-//! only picks the provider every client will use.
+//! only picks the provider every client will use, defines the certificate
+//! artefacts they will trust, and offers a probe for the operator.
+
+pub mod cert;
+pub mod probe;
+
+pub use cert::{
+    bundle_path, ca_cert_path, ca_key_path, leaf_cert_path, leaf_key_path, BUNDLE_FILE,
+    CA_CERT_FILE, CA_KEY_FILE, CONTAINER_TLS_DIR, HOST_TLS_DIR,
+};
 
 /// Why the process could not install the PQ-capable provider.
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +67,10 @@ pub fn install() -> Result<(), ProviderAlreadyInstalled> {
 /// The group the compiled provider must prefer.
 pub const REQUIRED_KX_GROUP: rustls::NamedGroup = rustls::NamedGroup::X25519MLKEM768;
 
+/// The same group's wire/debug name, for messages a person reads. Kept beside
+/// the enum so a rustls rename shows up in one place.
+pub const REQUIRED_KX_GROUP_NAME: &str = "X25519MLKEM768";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +107,12 @@ mod tests {
         let _ = provider.install_default();
         let err = install().expect_err("a second provider must be rejected");
         assert_eq!(err.first, expected);
+    }
+
+    /// The readable name a probe prints and an error quotes must be the group
+    /// the enum actually installs, not a transcript that drifted from it.
+    #[test]
+    fn required_group_name_matches_the_enum() {
+        assert_eq!(format!("{:?}", REQUIRED_KX_GROUP), REQUIRED_KX_GROUP_NAME);
     }
 }
