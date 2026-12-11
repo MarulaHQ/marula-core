@@ -31,9 +31,11 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { SaveBar, SettingsHeader } from "../../../components/settings/settings-shell";
 
 type ApiKeyView = components["schemas"]["ApiKeyView"];
+/** The closed scope vocabulary the create body publishes. */
+type ApiKeyScope = components["schemas"]["CreateApiKeyRequest"]["scopes"][number];
 
 /** Server-known scopes; grouping is presentation-only. */
-const SCOPE_GROUPS: { group: string; scopes: { id: string; hint: string }[] }[] = [
+const SCOPE_GROUPS: { group: string; scopes: { id: ApiKeyScope; hint: string }[] }[] = [
   {
     group: "Tickets",
     scopes: [
@@ -57,7 +59,7 @@ export default function ApiKeysSettingsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<Set<string>>(new Set());
+  const [scopes, setScopes] = useState<Set<ApiKeyScope>>(new Set());
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);

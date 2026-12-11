@@ -715,6 +715,127 @@ async fn cookie_only_refresh_without_the_csrf_header_is_still_403() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// (6b) the body is optional, not nullable (the published contract)
+//
+// `Option<Json<RefreshRequest>>` is optional: an absent body is `None`, and
+// the ambient session cookie takes over. It is NOT nullable: a body that is
+// present must parse into `RefreshRequest`, so a literal `null` is refused by
+// the extractor before the handler reads a cookie. The published document
+// says exactly that, and these cases keep the document and the handlers from
+// drifting apart.
+// ---------------------------------------------------------------------------
+
+/// The value of one `Set-Cookie` head, without its attributes.
+fn set_cookie_value(set_cookies: &[String], name: &str) -> String {
+    let prefix = format!("{name}=");
+    set_cookies
+        .iter()
+        .find(|c| c.starts_with(&prefix))
+        .map(|c| {
+            c.trim_start_matches(&prefix)
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn an_absent_refresh_body_uses_the_session_cookie() {
+    let admin_url = std::env::var("MARULA_TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .expect("needs MARULA_TEST_DATABASE_URL or DATABASE_URL");
+    let app = core_api::router(test_state(&admin_url).await);
+    let slug = format!("absent-{}", Uuid::now_v7().simple());
+    let (seeded, jar, set_cookies) = login_with_cookies(&app, &slug).await;
+    let csrf = set_cookie_value(&set_cookies, "marula_csrf");
+    let jar_head = format!("marula_session={jar}; marula_csrf={csrf}");
+
+    // No body at all: the documented optional body, and the only shape that
+    // reaches the cookie fallback. The double-submit header guards it.
+    let rotated = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        None,
+        &[
+            ("cookie", jar_head.as_str()),
+            ("x-marula-csrf", csrf.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        rotated.status(),
+        axum::http::StatusCode::OK,
+        "an absent body is optional, so the session cookie must rotate the pair"
+    );
+    let pair = body_json(rotated).await;
+    assert_ne!(
+        pair["refresh_token"].as_str().unwrap(),
+        seeded["refresh_token"].as_str().unwrap(),
+        "the cookie credential still issues a fresh refresh token"
+    );
+}
+
+#[tokio::test]
+async fn a_literal_null_body_is_refused_before_the_handler() {
+    let admin_url = std::env::var("MARULA_TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .expect("needs MARULA_TEST_DATABASE_URL or DATABASE_URL");
+    let app = core_api::router(test_state(&admin_url).await);
+    let slug = format!("nullbody-{}", Uuid::now_v7().simple());
+    let (_, jar, set_cookies) = login_with_cookies(&app, &slug).await;
+    let csrf = set_cookie_value(&set_cookies, "marula_csrf");
+    let jar_head = format!("marula_session={jar}; marula_csrf={csrf}");
+
+    // A literal `null` with a VALID cookie and csrf header: if it were an
+    // absent body it would rotate (200). It is refused instead, which is the
+    // whole point of publishing the body as optional rather than nullable.
+    let refused = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        None,
+        &[
+            ("cookie", jar_head.as_str()),
+            ("x-marula-csrf", csrf.as_str()),
+        ],
+        Some(json!(null)),
+    )
+    .await;
+    assert_eq!(
+        refused.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "a literal null does not deserialize into RefreshRequest"
+    );
+    let envelope = body_json(refused).await;
+    assert_eq!(envelope["error"]["reason"], "validation_failed");
+
+    // Logout shows both halves in one operation: an absent body is the
+    // ordinary 204, a literal `null` never reaches the handler.
+    let absent = send(&app, Method::POST, "/api/auth/logout", None, &[], None).await;
+    assert_eq!(absent.status(), axum::http::StatusCode::NO_CONTENT);
+    let null_body = send(
+        &app,
+        Method::POST,
+        "/api/auth/logout",
+        None,
+        &[],
+        Some(json!(null)),
+    )
+    .await;
+    assert_eq!(
+        null_body.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        "a literal null is refused on logout too"
+    );
+    let envelope = body_json(null_body).await;
+    assert_eq!(envelope["error"]["reason"], "validation_failed");
+}
+
 #[tokio::test]
 async fn successive_two_origin_refreshes_never_trip_reuse_detection() {
     let admin_url = std::env::var("MARULA_TEST_DATABASE_URL")

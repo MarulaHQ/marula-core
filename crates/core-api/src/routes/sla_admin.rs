@@ -83,6 +83,11 @@ pub(crate) async fn default_policy_cached(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateCalendarRequest {
+    /// Trimmed and required.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+    )]
     pub name: String,
     /// Timezone/windows/holidays/maintenance document.
     pub calendar: core_domain::entities::BusinessCalendar,

@@ -1,0 +1,121 @@
+name: QA studio
+
+# On demand only. This job boots the seeded demo stack, runs the account matrix
+# and the breadth sweep, takes a screenshot matrix, and uploads the review pack
+# as an artifact. It is tens of minutes of work and it does not decide whether a
+# change may merge: there is no push, pull-request or schedule trigger here, and
+# there is no status check to wait on. Dispatch it when a review needs the pack.
+#
+# The pack is evidence. It is written under the runner's temp directory, because
+# a pack inside the repository is refused by the builder, and it is never
+# committed.
+on:
+  workflow_dispatch:
+    inputs:
+      surfaces:
+        description: "Capture surfaces: critical, all, or comma-separated ids/paths"
+        type: string
+        default: critical
+      roles:
+        description: "Capture roles (seeded accounts only, plus portal)"
+        type: string
+        default: owner,technician,portal
+      widths:
+        description: "Capture widths"
+        type: string
+        default: "1440x900,390x844"
+      themes:
+        description: "Capture themes"
+        type: string
+        default: light,dark
+      skip_collect:
+        description: "Skip the account matrix and the breadth sweep"
+        type: boolean
+        default: false
+      skip_capture:
+        description: "Skip the screenshot pass (findings only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  studio:
+    name: Build the review pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # A 2-core runner is below the `standard` embedding tier's floor; the
+      # stack boots core-api as a child process and inherits this. Same reason
+      # as the e2e workflow.
+      MARULA_EMBEDDING_TIER: minimal
+      STUDIO_SURFACES: ${{ inputs.surfaces }}
+      STUDIO_ROLES: ${{ inputs.roles }}
+      STUDIO_WIDTHS: ${{ inputs.widths }}
+      STUDIO_THEMES: ${{ inputs.themes }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Reclaim runner disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          echo "--- after reclaim ---"
+          df -h /
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # package.json's packageManager owns the pnpm version; naming it here too
+      # makes the action fail before the first step.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Validate the E2E registries
+        run: |
+          node e2e/check-e2e-registry.mjs
+          node --test e2e/qa-studio/test/build.test.mjs
+      - name: Install the workspace
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Boot the seeded demo stack
+        run: ./scripts/e2e-stack.sh up
+      - name: Build the web app for the suite
+        run: pnpm e2e:build-web
+      - name: Build the pack
+        env:
+          STUDIO_OUT: ${{ runner.temp }}/qa-studio
+          SKIP_COLLECT: ${{ inputs.skip_collect }}
+          SKIP_CAPTURE: ${{ inputs.skip_capture }}
+        run: |
+          args=(--out "$STUDIO_OUT" --surfaces "$STUDIO_SURFACES" --roles "$STUDIO_ROLES" --widths "$STUDIO_WIDTHS" --themes "$STUDIO_THEMES")
+          if [ "$SKIP_COLLECT" = "true" ]; then args+=(--skip-collect); fi
+          if [ "$SKIP_CAPTURE" = "true" ]; then args+=(--skip-capture); fi
+          node e2e/qa-studio/build.mjs "${args[@]}"
+      - name: Summarise the pack
+        if: always()
+        env:
+          STUDIO_OUT: ${{ runner.temp }}/qa-studio
+        run: node e2e/qa-studio/summary.mjs "$STUDIO_OUT/pack.json"
+      - name: Upload the pack
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qa-studio
+          path: ${{ runner.temp }}/qa-studio/
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Upload the service logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qa-studio-logs
+          path: .kilo/e2e-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Tear the stack down
+        if: always()
+        run: ./scripts/e2e-stack.sh down

@@ -14,7 +14,7 @@ import {
 import type { components } from "@marula-core/sdk";
 import { useCallback, useEffect, useState } from "react";
 import { api, useRequireAuth } from "../../lib/api";
-import { BYOK_AI_PROVIDER_IDS } from "../../lib/ai-providers";
+import { BYOK_AI_PROVIDER_IDS, type ByokProviderId } from "../../lib/ai-providers";
 import { SettingsHeader } from "./settings-shell";
 import { ErrorNote } from "../knowledge/ledger";
 import { rejectionText } from "../../lib/error-copy";
@@ -54,7 +54,7 @@ export function ByokLegacyCard() {
 
   const configured = new Set(overview?.configured_providers ?? []);
 
-  const saveKey = async (provider: string) => {
+  const saveKey = async (provider: ByokProviderId) => {
     const apiKey = (keyDrafts[provider] ?? "").trim();
     if (apiKey === "") {
       setActionError(`Enter a key for ${provider} first.`);
@@ -96,7 +96,7 @@ export function ByokLegacyCard() {
     void refresh();
   };
 
-  const removeKey = async (provider: string) => {
+  const removeKey = async (provider: ByokProviderId) => {
     setActionError(null);
     setBusyProvider(provider);
     const previous = overview;
@@ -118,7 +118,7 @@ export function ByokLegacyCard() {
     void refresh();
   };
 
-  const testProvider = async (provider: string) => {
+  const testProvider = async (provider: ByokProviderId) => {
     setActionError(null);
     setBusyProvider(provider);
     const { data, error } = await api.api.POST("/api/v1/settings/ai/test", {
@@ -134,7 +134,7 @@ export function ByokLegacyCard() {
 
   if (auth.status !== "authed") return null;
 
-  const row = (provider: string, kind: "ai" | "connector") => {
+  const row = (provider: ByokProviderId, kind: "ai" | "connector") => {
     const isConfigured = configured.has(provider);
     const test = tested[provider];
     return (

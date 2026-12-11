@@ -101,6 +101,7 @@ pub struct CreateContactRequest {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[schema(as = CreateClientAssetRequest)]
 pub struct CreateAssetRequest {
     pub tag: String,
     pub name: String,

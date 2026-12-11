@@ -1376,6 +1376,7 @@ pub async fn create_template(
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
+#[schema(as = ImportTemplateListQuery)]
 pub struct TemplateListQuery {
     /// Narrow the listing to one source system.
     pub source_system: Option<String>,

@@ -29,6 +29,7 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { SettingsHeader, SaveBar } from "../../../components/settings/settings-shell";
 
 type Declaration = components["schemas"]["DeclarationView"];
+type OrgSettingKey = components["schemas"]["UpdateSettingRequest"]["key"];
 type ValueView = components["schemas"]["ValueView"];
 
 interface OrgProfile {
@@ -178,7 +179,7 @@ export default function GeneralSettingsPage() {
   const [values, setValues] = useState<
     Record<string, string | number | boolean>
   >({});
-  const [dirtyKeys, setDirtyKeys] = useState<string[]>([]);
+  const [dirtyKeys, setDirtyKeys] = useState<OrgSettingKey[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -233,7 +234,7 @@ export default function GeneralSettingsPage() {
     [profile, profileDraft],
   );
 
-  const patchValue = (key: string, next: string | number | boolean) => {
+  const patchValue = (key: OrgSettingKey, next: string | number | boolean) => {
     setValues((prev) => ({ ...prev, [key]: next }));
     setSaved(false);
     setDirtyKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
@@ -362,7 +363,11 @@ export default function GeneralSettingsPage() {
             <SettingControl
               decl={decl}
               value={asControlValue(values[decl.key])}
-              onChange={(next) => patchValue(decl.key, next)}
+              onChange={(next) =>
+                // The declarations the server lists for this scope are exactly
+                // the org key set the request schema publishes.
+                patchValue(decl.key as OrgSettingKey, next)
+              }
             />
             <FieldHint>{decl.description}</FieldHint>
           </div>
