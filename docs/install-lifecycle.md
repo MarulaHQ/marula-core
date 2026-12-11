@@ -4,7 +4,7 @@ Marula can install itself, update from a signed release, and diagnose itself. It
 
 ## Why the installer stops at apply
 
-`marula install` plans and applies a stack. `marula update` verifies a signed manifest, backs the files up, applies the new release, runs the doctor and rolls the files back on failure. `marula doctor` says whether the result is healthy.
+`marula install` plans and applies a stack. `marula update` verifies a signed manifest, backs the files up, applies the new release, runs the doctor and rolls the files back on failure. A rollback restores the files it backed up; if one cannot be restored it stops, reports the error and leaves the backup in place, so a partial undo is never reported as complete. `marula doctor` says whether the result is healthy.
 
 What none of them can do is answer "what is installed here, and what does it own". `marula.env`, `marula.restart.yml`, `marula.images.yml` and `VERSION` are written by different paths, and nothing records the set. So a deleted overlay, a stopped service, a changed URL or a volume left behind is a manual repair. Removal is a person reading Compose documentation and hoping they named the right volumes.
 
