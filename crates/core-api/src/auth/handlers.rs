@@ -90,7 +90,18 @@ fn optional_refresh_body(headers: &HeaderMap, body: &Bytes) -> ApiResult<Option<
             "a request body must be application/json".into(),
         ));
     }
-    serde_json::from_slice(body)
+    // A derived struct also deserializes from a JSON *array* positionally, so
+    // `[null, null]` is accepted as an all-optional RefreshRequest even though
+    // the contract publishes an object. Require the object the document
+    // promises before reading the fields.
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| ApiError::Validation("the body is not a refresh request".into()))?;
+    if !value.is_object() {
+        return Err(ApiError::Validation(
+            "the body must be a JSON object".into(),
+        ));
+    }
+    serde_json::from_value(value)
         .map(Some)
         .map_err(|_| ApiError::Validation("the body is not a refresh request".into()))
 }

@@ -4366,6 +4366,14 @@ const PRECONDITIONS: &[Precondition] = &[
                organization — the one its `scope_kind` selects.",
         status: 422,
     },
+    Precondition {
+        operation: "config_items_upsert_precedence",
+        kind: "server_state",
+        rule: "`layout_id`, when supplied, must name a document layout of this \
+               organization. A precedence row for a layout that does not exist is \
+               refused rather than stored.",
+        status: 422,
+    },
 ];
 
 /// Publishes [`PRECONDITIONS`] on the operations they belong to.
@@ -6598,6 +6606,7 @@ mod precondition_tests {
             "settings_ai_decision_config_put",
             "settings_ai_grant_put",
             "day_pack_rule_create",
+            "config_items_upsert_precedence",
         ] {
             let published = operation(&spec, id);
             assert!(
