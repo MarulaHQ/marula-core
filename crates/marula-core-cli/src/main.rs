@@ -411,8 +411,8 @@ enum TlsAction {
         /// Directory to write into. The default is gitignored.
         #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
         dir: std::path::PathBuf,
-        /// Replace an existing root. Every leaf already mounted into a running
-        /// service becomes untrusted, so this is never the default.
+        /// Replace an existing root. Every leaf issued from the old root
+        /// becomes untrusted, so this is never the default.
         #[arg(long)]
         force: bool,
     },

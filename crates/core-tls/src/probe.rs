@@ -145,6 +145,17 @@ pub enum Error {
         source: rustls::pki_types::InvalidDnsNameError,
     },
 
+    /// No process provider was installed before the probe ran.
+    #[error("no process TLS provider is installed; call core_tls::install() before probing")]
+    NoProvider,
+
+    /// The client configuration could not be built from the provider.
+    #[error("building the TLS client configuration: {source}")]
+    Config {
+        #[source]
+        source: rustls::Error,
+    },
+
     /// The handshake could not be started.
     #[error("starting the TLS handshake: {source}")]
     Handshake {
@@ -169,10 +180,16 @@ pub enum Error {
 ///
 /// The caller is expected to have installed the process provider first
 /// (`crate::install()`), which is what makes this the same provider the real
-/// clients use.
+/// clients use. Without one this returns [`Error::NoProvider`] rather than
+/// letting rustls' builder panic.
 pub fn probe(target: Target<'_>, trust_bundle: &[u8]) -> Result<Report, Error> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .ok_or(Error::NoProvider)?;
     let roots = roots_from_pem(trust_bundle)?;
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|source| Error::Config { source })?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let server_name =
