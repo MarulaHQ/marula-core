@@ -1,10 +1,9 @@
 //! The internal certificate authority contract and its generation.
 //!
-//! Purpose: produce the artefacts every phase of the transport-TLS migration
-//! reads — one root CA, one leaf per internal service, and a single trust
-//! bundle that ml clients can point `SSL_CERT_FILE` at. Nothing in this module
-//! opens a socket or reloads a service; phase 1 ships the contract, and later
-//! phases decide who consumes it.
+//! Purpose: produce the artefacts the internal links read — one root CA, one
+//! leaf per internal service, and a single trust bundle that clients can point
+//! `SSL_CERT_FILE` at. Nothing in this module opens a socket or reloads a
+//! service; it writes files, and no service consumes them yet.
 //!
 //! The bundle holds the public roots **first** and the internal CA **last**,
 //! and that order is part of the contract rather than a formatting choice.
@@ -17,8 +16,11 @@
 //! prefix diff, and the one deployment-specific anchor stays visibly at the
 //! end, where an operator can read it without scanning a thousand blocks.
 //!
-//! Files are written with the modes the server processes need: the directory
-//! is `0700`, private keys are `0600`, certificates and the bundle are `0644`.
+//! Files are written with the modes the server processes need: a directory
+//! this module creates is `0700`, private keys are `0600`, certificates and
+//! the bundle are `0644`. An existing directory keeps its mode, but it is
+//! refused if group or others can write to it — a root signing key must not
+//! live somewhere another user can replace it.
 //! The CA is generated once. [`rotate`] reissues every leaf from the existing
 //! root, so a rotation drill costs one issuer run and one reload per service
 //! instead of replacing the trust anchor itself.
@@ -60,11 +62,11 @@ const LEAF_VALIDITY_DAYS: i64 = 90;
 /// Clock skew allowance for a leaf that is used immediately after issuance.
 const NOT_BEFORE_SKEW_HOURS: i64 = 1;
 
-/// One internal service that terminates TLS, and every DNS name it is reached
-/// by. The names cover the compose service name and the Helm service name the
-/// chart renders from its default `marula.fullname`; a namespaced
-/// `.svc.cluster.local` FQDN depends on the release namespace and is not
-/// something a certificate generated before the install can know.
+/// The internal services that terminate TLS in this contract, with every DNS
+/// name each is reached by. The names cover the compose service name and the
+/// Helm service name the chart renders from its default `marula.fullname`; a
+/// namespaced `.svc.cluster.local` FQDN depends on the release namespace and
+/// is not something a certificate generated before the install can know.
 pub struct ServiceIdentity {
     /// Leaf file stem (`<name>.crt`, `<name>.key`) and certificate CN.
     pub name: &'static str,
@@ -72,9 +74,9 @@ pub struct ServiceIdentity {
     pub dns_names: &'static [&'static str],
 }
 
-/// The phase-1 inventory: the links named in the transport-TLS plan. The
-/// internal HTTP seams (`core-api`, `worker`, Ollama, the collector's gRPC
-/// service) arrive in a later phase and are deliberately absent here.
+/// The service inventory. Front-end HTTP listeners that terminate TLS are
+/// deliberately absent: this contract covers the data and transport services
+/// today.
 pub const SERVICES: &[ServiceIdentity] = &[
     ServiceIdentity {
         name: "postgres",
@@ -178,6 +180,17 @@ pub enum Error {
     /// The CA exists but `ca.key` does not (a half-copied secret directory).
     #[error("{dir} holds {cert} but no {key}; it is not a complete CA", cert = CA_CERT_FILE, key = CA_KEY_FILE)]
     IncompleteCa { dir: PathBuf },
+
+    /// The target exists but is not a directory.
+    #[error("{path} exists and is not a directory")]
+    NotADirectory { path: PathBuf },
+
+    /// The target directory lets another user replace files in it.
+    #[error(
+        "{path} is writable by group or others (mode {mode:o}); a root CA key must not \
+         live in a shared-write directory"
+    )]
+    InsecureDirectory { path: PathBuf, mode: u32 },
 }
 
 /// The CA certificate path inside `dir`.
@@ -211,15 +224,16 @@ pub fn leaf_key_path(dir: &Path, service: &str) -> PathBuf {
 /// `ca.crt` or `ca.key` is an error rather than an overwrite: replacing the
 /// root silently untrusts every leaf already mounted into a running service.
 pub fn init(dir: &Path, force: bool) -> Result<Generation, Error> {
-    ensure_private_dir(dir)?;
-
     let ca_cert = ca_cert_path(dir);
     let ca_key = ca_key_path(dir);
+    // Check before touching the directory: a refused init must not change the
+    // mode of a directory it will not write to.
     if !force && (ca_cert.exists() || ca_key.exists()) {
         return Err(Error::AlreadyInitialized {
             dir: dir.to_path_buf(),
         });
     }
+    ensure_private_dir(dir)?;
 
     let (params, key) = generate_ca()?;
     let certificate = params.self_signed(&key)?;
@@ -365,8 +379,35 @@ fn write_bundle(dir: &Path, ca_cert_pem: &str) -> Result<(), Error> {
     write_certificate(&bundle_path(dir), &bundle_pem(ca_cert_pem))
 }
 
-/// Create `dir` if needed and hold it at `0700`.
+/// Create `dir` if needed. A directory this call creates is `0700`; an
+/// existing one keeps its mode and is refused when group or others can write
+/// to it.
 fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
+    if dir.exists() {
+        let metadata = fs::metadata(dir).map_err(|source| Error::Io {
+            action: "read the metadata of",
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        if !metadata.is_dir() {
+            return Err(Error::NotADirectory {
+                path: dir.to_path_buf(),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = metadata.permissions().mode() & 0o777;
+            if mode & 0o022 != 0 {
+                return Err(Error::InsecureDirectory {
+                    path: dir.to_path_buf(),
+                    mode,
+                });
+            }
+        }
+        return Ok(());
+    }
+
     fs::create_dir_all(dir).map_err(|source| Error::Io {
         action: "create",
         path: dir.to_path_buf(),
@@ -469,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn leaf_sans_cover_the_plan_inventory() {
+    fn leaf_sans_cover_the_service_inventory() {
         let dir = tempdir();
         let generation = init(dir.path(), false).expect("init");
 
@@ -482,9 +523,8 @@ mod tests {
             all_names.extend(sans);
         }
 
-        // The links the plan's inventory names, before it mentions the Helm
-        // service names. A missing one here is a leaf that cannot satisfy
-        // `verify-full` for that link.
+        // The link names the inventory covers, before the Helm service names
+        // a certificate cannot know ahead of an install.
         for required in [
             "postgres",
             "pgbouncer",
@@ -579,13 +619,15 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn keys_are_private_and_the_directory_is_private() {
+    fn keys_are_private_and_a_created_directory_is_private() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempdir();
-        let generation = init(dir.path(), false).expect("init");
+        let root = tempdir();
+        // A nested path does not exist yet, so `init` creates it.
+        let dir = root.path().join("tls");
+        let generation = init(&dir, false).expect("init");
 
         assert_eq!(
-            fs::metadata(dir.path()).expect("dir").permissions().mode() & 0o777,
+            fs::metadata(&dir).expect("dir").permissions().mode() & 0o777,
             0o700
         );
         for key in std::iter::once(&generation.ca_key)
@@ -598,5 +640,45 @@ mod tests {
                 key.display()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_keeps_an_existing_directory_mode_and_refuses_a_shared_write_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempdir();
+        let existing = root.path().join("existing");
+        fs::create_dir(&existing).expect("create");
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o755)).expect("chmod");
+        init(&existing, false).expect("init in an existing 0755 directory");
+        assert_eq!(
+            fs::metadata(&existing).expect("dir").permissions().mode() & 0o777,
+            0o755,
+            "a directory the tool did not create keeps its mode"
+        );
+
+        let shared = root.path().join("shared");
+        fs::create_dir(&shared).expect("create");
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).expect("chmod");
+        let err = init(&shared, false).expect_err("world-writable must be refused");
+        assert!(matches!(err, Error::InsecureDirectory { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_init_does_not_change_the_directory_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir();
+        init(dir.path(), false).expect("init");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o750)).expect("chmod");
+
+        let err = init(dir.path(), false).expect_err("second init must refuse");
+        assert!(matches!(err, Error::AlreadyInitialized { .. }));
+        assert_eq!(
+            fs::metadata(dir.path()).expect("dir").permissions().mode() & 0o777,
+            0o750,
+            "a refused init must not touch the directory"
+        );
     }
 }

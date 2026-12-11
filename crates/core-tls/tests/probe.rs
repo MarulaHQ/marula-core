@@ -113,8 +113,10 @@ fn spawn_server(
                 stream.write_all(b"S").expect("accept TLS");
             }
             Some(StartTls::Smtp) => {
+                // A multi-line greeting, then an EHLO whose final line is the
+                // bare code — both are legal and both used to stall the parser.
                 stream
-                    .write_all(b"220 probe.test ESMTP\r\n")
+                    .write_all(b"220-probe.test ESMTP\r\n220 ready\r\n")
                     .expect("greeting");
                 let ehlo = read_line(&mut stream);
                 assert!(
@@ -122,7 +124,7 @@ fn spawn_server(
                     "expected EHLO, got {ehlo:?}"
                 );
                 stream
-                    .write_all(b"250-probe.test\r\n250-STARTTLS\r\n250 HELP\r\n")
+                    .write_all(b"250-probe.test\r\n250-STARTTLS\r\n250\r\n")
                     .expect("capabilities");
                 let starttls = read_line(&mut stream);
                 assert_eq!(starttls.trim_end(), "STARTTLS");
@@ -131,20 +133,28 @@ fn spawn_server(
         }
 
         let mut connection = rustls::ServerConnection::new(config).expect("server connection");
-        connection
-            .complete_io(&mut stream)
-            .expect("server-side handshake");
+        // Error-path tests abort the handshake on purpose; the client-side
+        // assertion is what decides those, so the server must not panic first.
+        let _ = connection.complete_io(&mut stream);
     });
     (address, handle)
 }
 
 fn target(address: SocketAddr, starttls: Option<StartTls>) -> Target<'static> {
+    target_named(address, "postgres", starttls)
+}
+
+fn target_named(
+    address: SocketAddr,
+    servername: &'static str,
+    starttls: Option<StartTls>,
+) -> Target<'static> {
     Target {
         host: "127.0.0.1",
         port: address.port(),
         // The leaf's SAN, not the address: trust and identity are verified by
         // name, which is what `verify-full` does on a real link.
-        servername: "postgres",
+        servername,
         starttls,
     }
 }
@@ -208,4 +218,109 @@ fn probe_runs_the_smtp_preamble() {
 
     server.join().expect("server thread");
     assert!(report.is_hybrid());
+}
+
+#[test]
+fn a_trust_bundle_without_certificates_is_rejected() {
+    assert!(matches!(
+        probe::roots_from_pem(b""),
+        Err(probe::Error::EmptyTrustBundle)
+    ));
+    assert!(matches!(
+        probe::roots_from_pem(b"this is not a certificate"),
+        Err(probe::Error::EmptyTrustBundle)
+    ));
+}
+
+#[test]
+fn probe_rejects_an_untrusted_ca() {
+    let server_fixture = Fixture::new();
+    // A second fixture is a second root; a leaf from one must not verify
+    // against the other's bundle.
+    let other_root = Fixture::new();
+    let (address, server) = spawn_server(server_config(&server_fixture, false), None);
+
+    let error = probe::probe(target(address, None), &other_root.bundle())
+        .expect_err("an untrusted CA must fail the handshake");
+
+    server.join().expect("server thread");
+    assert!(
+        matches!(
+            error,
+            probe::Error::Io {
+                stage: "TLS handshake",
+                ..
+            }
+        ),
+        "expected a handshake error, got {error:?}"
+    );
+}
+
+#[test]
+fn probe_rejects_a_servername_the_leaf_lacks() {
+    let fixture = Fixture::new();
+    let (address, server) = spawn_server(server_config(&fixture, false), None);
+
+    let error = probe::probe(target_named(address, "redis", None), &fixture.bundle())
+        .expect_err("a name outside the SAN list must fail verification");
+
+    server.join().expect("server thread");
+    assert!(
+        matches!(
+            error,
+            probe::Error::Io {
+                stage: "TLS handshake",
+                ..
+            }
+        ),
+        "expected a handshake error, got {error:?}"
+    );
+}
+
+#[test]
+fn probe_reports_a_postgres_refusal() {
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let address = listener.local_addr().expect("local address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept one probe");
+        let mut request = [0u8; 8];
+        stream.read_exact(&mut request).expect("SSLRequest");
+        stream.write_all(b"N").expect("refuse TLS");
+    });
+
+    let error = probe::probe(target(address, Some(StartTls::Postgres)), &fixture.bundle())
+        .expect_err("N is a refusal, not a handshake");
+
+    server.join().expect("server thread");
+    assert!(
+        matches!(error, probe::Error::Preamble(_)),
+        "expected a preamble error, got {error:?}"
+    );
+}
+
+#[test]
+fn probe_reports_a_smtp_server_without_starttls() {
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let address = listener.local_addr().expect("local address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept one probe");
+        stream
+            .write_all(b"220 probe.test ESMTP\r\n")
+            .expect("greeting");
+        let _ = read_line(&mut stream);
+        stream
+            .write_all(b"250-probe.test\r\n250 HELP\r\n")
+            .expect("capabilities without STARTTLS");
+    });
+
+    let error = probe::probe(target(address, Some(StartTls::Smtp)), &fixture.bundle())
+        .expect_err("STARTTLS is required");
+
+    server.join().expect("server thread");
+    assert!(
+        matches!(error, probe::Error::Preamble(_)),
+        "expected a preamble error, got {error:?}"
+    );
 }

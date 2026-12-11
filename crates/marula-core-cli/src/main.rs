@@ -88,9 +88,9 @@ enum Command {
         #[command(subcommand)]
         action: DeployAction,
     },
-    /// Internal transport TLS: generate the CA and leaves later phases consume,
-    /// rotate the leaves, and prove a live link negotiated the hybrid group.
-    /// Phase 1 ships the contract only; no service reads these files yet.
+    /// Internal transport TLS: generate the CA and leaves for the internal
+    /// services, rotate the leaves, and prove a live link negotiated the hybrid
+    /// group. No service reads these files yet.
     Tls {
         #[command(subcommand)]
         action: TlsAction,
@@ -405,8 +405,8 @@ enum DeployAction {
 /// Internal transport TLS verbs.
 #[derive(Debug, Subcommand)]
 enum TlsAction {
-    /// Generate the internal root CA, one leaf per service in the plan's
-    /// inventory, and the combined trust bundle.
+    /// Generate the internal root CA, one leaf per service in the internal
+    /// service inventory, and the combined trust bundle.
     Init {
         /// Directory to write into. The default is gitignored.
         #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
@@ -1127,7 +1127,7 @@ type ImageShape = (
     Option<String>,
 );
 
-/// `marula tls init|rotate|probe` (internal transport TLS, phase 1).
+/// `marula tls init|rotate|probe` (internal transport TLS).
 ///
 /// Blocking on purpose: certificate generation is a few milliseconds of CPU
 /// and the probe drives one blocking socket. The dispatch runs this on a
@@ -1175,7 +1175,7 @@ fn print_generation(generation: &core_tls::cert::Generation) {
             leaf.dns_names.join(", ")
         );
     }
-    println!("nothing consumes these yet: phase 1 writes the contract, and later phases mount it.");
+    println!("no service reads these files yet.");
 }
 
 fn tls_probe(

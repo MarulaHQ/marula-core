@@ -4,8 +4,8 @@
 //! Purpose: install rustls' aws-lc-rs provider before any TLS client is
 //! built, so the process offers the hybrid post-quantum group
 //! `X25519MLKEM768` and prefers it over X25519; generate and rotate the
-//! internal CA and leaf certificates later phases consume; and prove a live
-//! endpoint negotiated the hybrid group from this process's provider.
+//! internal CA and leaf certificates the internal links will trust; and prove
+//! a live endpoint negotiated the hybrid group from this process's provider.
 //!
 //! Why this is a crate instead of one line in each `main`: reqwest's
 //! `rustls-tls` feature compiles the ring provider, and hyper-rustls installs

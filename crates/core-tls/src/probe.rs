@@ -1,10 +1,10 @@
 //! Probe a TLS endpoint and report what the handshake actually agreed.
 //!
 //! Purpose: prove the *client* path is hybrid, not just that a server accepts
-//! the hybrid group. A server-side test can pass while the application still
-//! negotiates classical key exchange — the audit's own lesson — so this probe
-//! uses the process's installed provider (the one every real client in the
-//! binary uses), performs the protocol preamble the link needs, and reads
+//! the hybrid group. A server-side handshake can succeed while the
+//! application itself negotiates classical key exchange, so this probe uses
+//! the process's installed provider (the one every real client in the binary
+//! uses), performs the protocol preamble the link needs, and reads
 //! `negotiated_key_exchange_group()` back off the completed handshake.
 //!
 //! Three preambles cover the inventory. Postgres answers a single-byte
@@ -78,7 +78,7 @@ impl Report {
     /// The acceptance check: a live link must negotiate the hybrid group.
     ///
     /// TLS 1.2 has no key-exchange group on the wire, so it fails here by
-    /// definition; that is intentional, because the plan's target is TLS 1.3.
+    /// definition; the transport target is TLS 1.3, which does.
     pub fn ensure_hybrid(&self) -> Result<(), Error> {
         if self.hybrid {
             return Ok(());
@@ -303,43 +303,77 @@ fn postgres_preamble(stream: &mut TcpStream) -> Result<(), Error> {
 }
 
 fn smtp_preamble(stream: &mut TcpStream) -> Result<(), Error> {
-    let greeting = read_line(stream, "reading the SMTP greeting")?;
-    if !greeting.as_bytes().starts_with(b"220") {
+    let greeting = read_reply(stream, "reading the SMTP greeting")?;
+    if greeting.code != "220" {
         return Err(Error::Preamble(format!(
-            "the SMTP greeting was {greeting:?}, not 220"
+            "the SMTP greeting carried {}, not 220",
+            greeting.code
         )));
     }
 
     write_line(stream, "EHLO marula-probe\r\n", "writing SMTP EHLO")?;
-    let mut capabilities = String::new();
-    loop {
-        let line = read_line(stream, "reading the SMTP EHLO reply")?;
-        let bytes = line.as_bytes();
-        if bytes.len() < 4 || !bytes.starts_with(b"250") {
-            return Err(Error::Preamble(format!(
-                "the SMTP EHLO reply was {line:?}, not 250"
-            )));
-        }
-        capabilities.push_str(&String::from_utf8_lossy(&bytes[4..]));
-        capabilities.push(' ');
-        if bytes[3] == b' ' {
-            break;
-        }
+    let ehlo = read_reply(stream, "reading the SMTP EHLO reply")?;
+    if ehlo.code != "250" {
+        return Err(Error::Preamble(format!(
+            "the SMTP EHLO reply carried {}, not 250",
+            ehlo.code
+        )));
     }
-    if !capabilities.to_ascii_uppercase().contains("STARTTLS") {
+    if !ehlo.text.to_ascii_uppercase().contains("STARTTLS") {
         return Err(Error::Preamble(
             "the SMTP server does not advertise STARTTLS".to_owned(),
         ));
     }
 
     write_line(stream, "STARTTLS\r\n", "writing SMTP STARTTLS")?;
-    let reply = read_line(stream, "reading the SMTP STARTTLS reply")?;
-    if !reply.as_bytes().starts_with(b"220") {
+    let reply = read_reply(stream, "reading the SMTP STARTTLS reply")?;
+    if reply.code != "220" {
         return Err(Error::Preamble(format!(
-            "the SMTP STARTTLS reply was {reply:?}, not 220"
+            "the SMTP STARTTLS reply carried {}, not 220",
+            reply.code
         )));
     }
     Ok(())
+}
+
+/// One complete SMTP reply: the three-digit code and every text line after it.
+struct SmtpReply {
+    code: String,
+    text: String,
+}
+
+/// Read a complete SMTP reply.
+///
+/// RFC 5321 allows both multi-line replies (`250-foo` … `250 bar`) and a final
+/// line that is only the code (`250`). A line continues when the byte after
+/// the code is `-`; any other byte (a space, CR, or the end of the line) ends
+/// the reply. Reading one line and calling it final would stall on a bare code
+/// and leave a multi-line greeting half-consumed.
+fn read_reply(stream: &mut TcpStream, stage: &'static str) -> Result<SmtpReply, Error> {
+    let mut text = String::new();
+    loop {
+        let line = read_line(stream, stage)?;
+        let bytes = line.as_bytes();
+        if bytes.len() < 3 || !bytes[..3].iter().all(u8::is_ascii_digit) {
+            return Err(Error::Preamble(format!(
+                "expected an SMTP reply code, got {line:?}"
+            )));
+        }
+        let code = String::from_utf8_lossy(&bytes[..3]).into_owned();
+        let continues = bytes.get(3) == Some(&b'-');
+        let body_start = if continues || bytes.get(3) == Some(&b' ') {
+            4
+        } else {
+            3
+        };
+        if body_start < bytes.len() {
+            text.push_str(&String::from_utf8_lossy(&bytes[body_start..]));
+            text.push('\n');
+        }
+        if !continues {
+            return Ok(SmtpReply { code, text });
+        }
+    }
 }
 
 fn write_line(stream: &mut TcpStream, line: &str, stage: &'static str) -> Result<(), Error> {
