@@ -275,6 +275,9 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
         // would report an undo it did not perform.
         "marula.images.yml",
         "marula.restart.yml",
+        // The pooler credential fingerprint. A failed update must not leave the
+        // marker claiming PgBouncer loaded credentials the rollback removed.
+        "marula.pooler-auth",
     ] {
         let path = dir.join(name);
         if classify(&path)? {
@@ -543,6 +546,7 @@ mod tests {
             "marula.env",
             "marula.images.yml",
             "marula.restart.yml",
+            "marula.pooler-auth",
             crate::install::record::FILE_NAME,
         ] {
             plan.steps.push(Step {
@@ -600,6 +604,30 @@ mod tests {
                 error: None,
             }
         }
+    }
+
+    #[test]
+    fn a_rollback_restores_the_pooler_marker_or_removes_the_one_it_created() {
+        let dir = scratch();
+        let marker = dir.join("marula.pooler-auth");
+        let first = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
+        std::fs::write(&marker, "created by the failed update\n").expect("marker");
+        restore(&first).expect("restore");
+        assert!(
+            !marker.exists(),
+            "the update created the marker, so the rollback removes it"
+        );
+
+        std::fs::write(&marker, "what PgBouncer loaded\n").expect("marker");
+        let second = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
+        std::fs::write(&marker, "new credentials\n").expect("rotate");
+        restore(&second).expect("restore");
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "what PgBouncer loaded\n",
+            "an existing marker comes back with the env it describes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

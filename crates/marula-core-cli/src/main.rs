@@ -756,7 +756,17 @@ async fn update_command(
              deploy/README.md and leave it unchanged in the update."
         );
     }
-    let plan = target.plan(&facts, &selection)?;
+    let plan = {
+        // The plan reads the pooler marker and, for an install, probes the
+        // docker volume. Both are synchronous; the async caller hands them to a
+        // blocking worker like the baseline read.
+        let plan_target = target.clone();
+        let plan_selection = selection.clone();
+        let plan_facts = facts.clone();
+        tokio::task::spawn_blocking(move || plan_target.plan(&plan_facts, &plan_selection))
+            .await
+            .map_err(|error| anyhow::anyhow!("planning failed: {error}"))??
+    };
     // The update applies without printing the whole plan, so the sentences that
     // would change the operator's mind (a pooled URL no pooler serves, a lever
     // this build dropped) have to be printed here, before the backup.
@@ -1143,6 +1153,7 @@ async fn install_command(
     } else {
         None
     };
+    let bundle_version = bundle.as_ref().and_then(|bundle| bundle.version.clone());
     let choices = install::record::merge_images(image_base, &explicit_digests, &baseline, bundle);
     selection.image_base = choices.base;
     selection.image_digests = choices.digests;
@@ -1183,9 +1194,27 @@ async fn install_command(
         }
     }
 
-    let target =
+    let record_version = bundle_version.or_else(|| {
+        (selection.images == install::plan::ImageSource::Registry)
+            .then(|| baseline.version.clone())
+            .flatten()
+    });
+    let mut target =
         install::ComposeTarget::new(descriptor, compose_file).with_baseline(baseline.clone());
-    let plan = target.plan(&facts, &selection)?;
+    if let Some(version) = record_version {
+        target = target.with_version(version);
+    }
+    let plan = {
+        // Planning performs synchronous reads (the install record, the pooler
+        // marker) and, for an install, a docker volume probe. Keep them off the
+        // async runtime.
+        let plan_target = target.clone();
+        let plan_selection = selection.clone();
+        let plan_facts = facts.clone();
+        tokio::task::spawn_blocking(move || plan_target.plan(&plan_facts, &plan_selection))
+            .await
+            .map_err(|error| anyhow::anyhow!("planning failed: {error}"))??
+    };
     println!("{}", plan.render());
 
     if profile.is_none() && baseline.profile.is_none() {

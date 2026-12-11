@@ -343,10 +343,16 @@ impl DeploymentTarget for ComposeTarget {
         // generated overrides beside the env file, so the plan says what it did
         // and a person can read the file it added.
         let restart_path = selection.dir.join("marula.restart.yml");
+        // The pooler is part of a pooled stack, so the operator's restart policy
+        // applies to it too. `pooler-auth` is a one-shot and never gets one.
+        let mut restarted = long_running(profile);
+        if pooled && !restarted.contains(&"pgbouncer") {
+            restarted.push("pgbouncer");
+        }
         steps.push(Step {
             kind: StepKind::WriteFile {
                 path: restart_path.clone(),
-                contents: restart_override(&long_running(profile), selection.restart),
+                contents: restart_override(&restarted, selection.restart),
             },
             reason: "sets what the long-running services do after an exit; a one-shot is never given a policy"
                 .to_string(),
@@ -488,7 +494,7 @@ impl DeploymentTarget for ComposeTarget {
                 source: "deploy/README.md#rotating-a-database-password".to_string(),
             });
         }
-        if pooled && recorded_fingerprint.as_deref() != Some(credential_fingerprint.as_str()) {
+        if pooled {
             steps.push(Step {
                 kind: StepKind::WriteFile {
                     path: marker_path,
@@ -560,6 +566,8 @@ impl DeploymentTarget for ComposeTarget {
         hidden.extend([
             "MARULA_APP_DATABASE_URL".to_string(),
             "MARULA_WORKER_APP_DATABASE_URL".to_string(),
+            "MARULA_LISTEN_DATABASE_URL".to_string(),
+            "DATABASE_URL".to_string(),
         ]);
         hidden.sort();
         hidden.dedup();
@@ -1162,6 +1170,16 @@ mod tests {
             "a pooled plan needs no warning: {:?}",
             plan.notes
         );
+        // The operator's restart policy applies to the pooler too; the one-shot
+        // that renders its auth file never gets one.
+        let restart = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("marula.restart.yml"))
+            .map(|(_, contents)| contents)
+            .expect("the restart override");
+        assert!(restart.contains("pgbouncer:"), "{restart}");
+        assert!(!restart.contains("pooler-auth:"), "{restart}");
     }
 
     #[test]

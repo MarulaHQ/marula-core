@@ -629,6 +629,11 @@ fn selection(
             .set(&format!("{name}={value}"))
             .map_err(|error| error.to_string())?;
     }
+    let baseline = record::baseline(&session.dir, crate::deploy::descriptor().core_version);
+    if let Some(reason) = &baseline.refusal {
+        return Err(reason.clone());
+    }
+    baseline.apply_to(&mut selection);
     selection.images = session.images;
     selection.restart = session.restart;
     selection.allow_unfit = session.allow_unfit;
@@ -637,16 +642,32 @@ fn selection(
     // Reading it here is what lets "pull the published images" work without
     // asking a person to copy four digests out of a signed document: the prefix
     // a person typed wins, and the bundle fills whatever they left alone.
+    //
+    // An unchanged re-apply of a registry install is not that case: it keeps the
+    // digests the record already has, so a stale `release.json` left beside the
+    // install cannot plan another release's images.
     if selection.images == crate::install::plan::ImageSource::Registry {
-        if let Some(bundle) =
-            crate::install::release::resolve(&session.dir, session.image_manifest.as_deref())?
-        {
-            if selection.image_base.is_none() {
-                selection.image_base = Some(bundle.base);
+        let image_change = baseline.source.is_none()
+            || baseline.images != Some(crate::install::plan::ImageSource::Registry)
+            || session.image_manifest.is_some()
+            || session
+                .image_base
+                .as_ref()
+                .is_some_and(|base| Some(base) != baseline.image_base.as_ref());
+        if image_change {
+            if let Some(bundle) =
+                crate::install::release::resolve(&session.dir, session.image_manifest.as_deref())?
+            {
+                if selection.image_base.is_none() {
+                    selection.image_base = Some(bundle.base);
+                }
+                for (service, digest) in bundle.digests {
+                    selection.image_digests.entry(service).or_insert(digest);
+                }
             }
-            for (service, digest) in bundle.digests {
-                selection.image_digests.entry(service).or_insert(digest);
-            }
+        } else {
+            selection.image_base = baseline.image_base.clone().or(selection.image_base);
+            selection.image_digests = baseline.image_digests.clone();
         }
     }
     Ok(selection)

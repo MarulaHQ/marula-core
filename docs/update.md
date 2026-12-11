@@ -87,7 +87,9 @@ the update's output, not removed.
 the data volume is first initialised and never again, so changing it would reach
 the clients but not the database. `MARULA_APP_PASSWORD` is refused too: the
 apply sets the role's password, and a rollback restores the env file but not the
-role. Rotate either one with the procedure in `deploy/README.md`. A split
+role. Rotate `MARULA_APP_PASSWORD` with the procedure in `deploy/README.md`. The
+owner password has no one-shot: run `ALTER ROLE marula WITH PASSWORD …` on the
+live server, then update `POSTGRES_PASSWORD` to the same value. A split
 install keeps its pooler: when the database URLs name `pgbouncer:6432`, the plan
 starts the `pooler` profile with the stack, and a rotated password adds a
 PgBouncer restart so the pooler reads the new auth file. On `all-in-one` and

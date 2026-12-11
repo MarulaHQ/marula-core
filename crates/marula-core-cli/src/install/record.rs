@@ -105,7 +105,9 @@ pub enum Detection {
     /// than guessing.
     Adopted {
         profile: Option<String>,
-        version: String,
+        /// The `VERSION` marker's value. `None` means the install never wrote
+        /// one, so its version is unknown rather than this binary's.
+        version: Option<String>,
     },
     /// No install here.
     None,
@@ -118,7 +120,7 @@ pub enum Detection {
 /// `fallback_version` is the descriptor's core version, used when an adopted
 /// install has no `VERSION` marker.
 #[must_use]
-pub fn detect(dir: &Path, fallback_version: &str) -> Detection {
+pub fn detect(dir: &Path, _fallback_version: &str) -> Detection {
     let path = dir.join(FILE_NAME);
     match regular_file(&path) {
         Ok(false) => {}
@@ -202,8 +204,7 @@ pub fn detect(dir: &Path, fallback_version: &str) -> Detection {
     let version = std::fs::read_to_string(dir.join("VERSION"))
         .ok()
         .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| fallback_version.to_string());
+        .filter(|text| !text.is_empty());
     Detection::Adopted { profile, version }
 }
 
@@ -359,7 +360,7 @@ pub fn baseline(dir: &Path, fallback_version: &str) -> Baseline {
             Baseline {
                 source: Some("adopted"),
                 profile,
-                version: Some(version),
+                version,
                 images,
                 image_base,
                 image_digests,
@@ -482,7 +483,7 @@ fn adopted_images(dir: &Path) -> Result<AdoptedImages, String> {
     }
     if digests.is_empty() {
         return Err(format!(
-            "{} names no application image; remove it or pass --images explicitly",
+            "{} names no application image; repair the override or move it aside before installing",
             path.display()
         ));
     }
@@ -588,7 +589,7 @@ pub fn view(detection: &Detection, dir: &Path) -> InstallationView {
         Detection::Adopted { profile, version } => InstallationView {
             source: "adopted",
             profile: profile.clone(),
-            version: Some(version.clone()),
+            version: version.clone(),
             dir: at,
             target: None,
             compose_project: Some(plan::COMPOSE_PROJECT.to_string()),
@@ -1024,7 +1025,7 @@ mod tests {
             detect(&dir, "9.9.9"),
             Detection::Adopted {
                 profile: Some("all-in-one".to_string()),
-                version: "0.8.1".to_string()
+                version: Some("0.8.1".to_string())
             }
         );
     }
@@ -1045,7 +1046,7 @@ mod tests {
             detect(&dir, "9.9.9"),
             Detection::Adopted {
                 profile: None,
-                version: "9.9.9".to_string()
+                version: None
             }
         );
         let baseline = baseline(&dir, "9.9.9");

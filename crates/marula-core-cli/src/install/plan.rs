@@ -525,7 +525,10 @@ pub fn secret_values(secret_names: &[String], contents: &str) -> Vec<String> {
         };
         if !matches!(
             name.trim(),
-            "MARULA_APP_DATABASE_URL" | "MARULA_WORKER_APP_DATABASE_URL"
+            "MARULA_APP_DATABASE_URL"
+                | "MARULA_WORKER_APP_DATABASE_URL"
+                | "MARULA_LISTEN_DATABASE_URL"
+                | "DATABASE_URL"
         ) {
             continue;
         }
@@ -934,38 +937,40 @@ pub fn carry_existing(
             carried.unknown.push(name.clone());
         }
         // A hand-set URL is not a preset, so the preset rule above cannot
-        // rebuild it. Replace the old secret value inside it, or a rotation
-        // leaves the connection string pointing at the previous password.
+        // rebuild it. Replace the old password inside it, or a rotation leaves
+        // the connection string pointing at the previous password.
         carried
             .values
-            .insert(name.clone(), rebased(desc, existing, overrides, value));
+            .insert(name.clone(), rebased(existing, overrides, value));
     }
     carried
 }
 
-/// A carried value with a rotated secret substituted inside it.
+/// A carried URL with the password of the role it connects as substituted.
+///
+/// Only that role's password. A URL whose password happens to equal another
+/// secret (`JWT_SECRET`, say) must not take that secret's new value: the
+/// database would reject the connection. A value that is not a URL, or whose
+/// user is not one of the two shipped roles, is left unchanged.
 fn rebased(
-    desc: &DeployDescriptor,
     existing: &BTreeMap<String, String>,
     overrides: &BTreeMap<String, String>,
     value: &str,
 ) -> String {
-    let mut out = value.to_string();
-    for (name, new) in overrides {
-        if !is_secret_name(desc, name) {
-            continue;
-        }
-        let Some(old) = existing.get(name) else {
-            continue;
-        };
-        if old.is_empty() || old == new {
-            continue;
-        }
-        if let Some(rewritten) = rebase_url_password(&out, old, new) {
-            out = rewritten;
-        }
+    let Some(role_password) = url_user(value).and_then(|user| match user {
+        "marula_app" => Some("MARULA_APP_PASSWORD"),
+        "marula" => Some("POSTGRES_PASSWORD"),
+        _ => None,
+    }) else {
+        return value.to_string();
+    };
+    let (Some(old), Some(new)) = (existing.get(role_password), overrides.get(role_password)) else {
+        return value.to_string();
+    };
+    if old.is_empty() || old == new {
+        return value.to_string();
     }
-    out
+    rebase_url_password(value, old, new).unwrap_or_else(|| value.to_string())
 }
 
 /// Replaces a URL's password component, and nothing else.
@@ -1002,6 +1007,18 @@ fn url_password_bounds(value: &str) -> Option<(usize, usize)> {
     let colon = userinfo.rfind(':')?;
     let start = scheme_end + colon + 1;
     Some((start, scheme_end + userinfo.len()))
+}
+
+/// The user a URL connects as, when it names one.
+fn url_user(value: &str) -> Option<&str> {
+    let scheme_end = value.find("://")? + 3;
+    let authority_end = value[scheme_end..]
+        .find(['/', '?', '#'])
+        .map_or(value.len(), |offset| scheme_end + offset);
+    let authority = &value[scheme_end..authority_end];
+    let at = authority.rfind('@')?;
+    let userinfo = &authority[..at];
+    Some(userinfo.rsplit_once(':').map_or(userinfo, |(user, _)| user))
 }
 
 /// Decodes `%XX` escapes in a URL component, byte by byte.
@@ -1086,13 +1103,6 @@ pub fn secret_changed(
         .get(name)
         .zip(existing.get(name))
         .is_some_and(|(new, old)| !old.trim().is_empty() && new.trim() != old.trim())
-}
-
-fn is_secret_name(desc: &DeployDescriptor, name: &str) -> bool {
-    desc.params
-        .iter()
-        .any(|param| param.name == name && param.secret)
-        || infra_requirements().iter().any(|(infra, _)| *infra == name)
 }
 
 /// Whether a template contains a `${NAME}` reference to one of `names`.
@@ -1686,6 +1696,38 @@ mod tests {
                 .get("MARULA_LISTEN_DATABASE_URL")
                 .map(String::as_str),
             Some("postgres://marula_app:newpassword@db.internal:6432/marula")
+        );
+    }
+
+    #[test]
+    fn another_secrets_new_value_is_not_a_database_password() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "oldpassword".to_string()),
+            ("JWT_SECRET".to_string(), "oldjwt".to_string()),
+            (
+                "MARULA_LISTEN_DATABASE_URL".to_string(),
+                "postgres://marula_app:oldjwt@db.internal:5432/marula".to_string(),
+            ),
+        ]);
+        let overrides = BTreeMap::from([("JWT_SECRET".to_string(), "newjwt".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // The URL's password happens to equal the old JWT, but the role it
+        // connects as is `marula_app`. Rewriting it with the JWT's new value
+        // would break the LISTEN connection.
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_LISTEN_DATABASE_URL")
+                .map(String::as_str),
+            Some("postgres://marula_app:oldjwt@db.internal:5432/marula")
         );
     }
 
