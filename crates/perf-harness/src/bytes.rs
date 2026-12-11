@@ -58,19 +58,30 @@ fn encoding_of(response: &reqwest::Response) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Applies the configured `Accept-Encoding` to one request. `None` sends no
+/// header, which is the identity baseline.
+fn accept(request: reqwest::RequestBuilder, encoding: Option<&str>) -> reqwest::RequestBuilder {
+    match encoding {
+        Some(value) => request.header(reqwest::header::ACCEPT_ENCODING, value),
+        None => request,
+    }
+}
+
 /// Fetches one authenticated route and returns `(status, bytes, encoding)`.
 async fn one(
     client: &reqwest::Client,
     base: &str,
     token: &str,
     path: &str,
+    encoding: Option<&str>,
 ) -> anyhow::Result<(u16, u64, Option<String>)> {
-    let response = client
-        .get(format!("{base}{path}"))
-        .bearer_auth(token)
-        .send()
-        .await
-        .with_context(|| format!("GET {path} failed"))?;
+    let response = accept(
+        client.get(format!("{base}{path}")).bearer_auth(token),
+        encoding,
+    )
+    .send()
+    .await
+    .with_context(|| format!("GET {path} failed"))?;
     let status = response.status().as_u16();
     let encoding = encoding_of(&response);
     let body = response.bytes().await?;
@@ -79,37 +90,52 @@ async fn one(
 
 /// Runs the baseline: log in, resolve one ticket id, then measure each route.
 pub async fn run(config: &BytesConfig) -> anyhow::Result<BytesReport> {
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(30));
-    if let Some(encoding) = &config.accept_encoding {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::ACCEPT_ENCODING,
-            encoding
-                .parse()
-                .with_context(|| format!("invalid --accept-encoding value {encoding:?}"))?,
-        );
-        builder = builder.default_headers(headers);
-    }
-    let client = builder.build().context("build http client")?;
+    // The encoding is validated once, before any request, so a typo fails the
+    // run instead of disabling the header silently.
+    let encoding: Option<String> = match &config.accept_encoding {
+        Some(value) => {
+            value
+                .parse::<reqwest::header::HeaderValue>()
+                .with_context(|| format!("invalid --accept-encoding value {value:?}"))?;
+            Some(value.clone())
+        }
+        None => None,
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .context("build http client")?;
     let token = crate::session::login(&client, &config.base_url).await?;
     let base = config.base_url.trim_end_matches('/');
 
-    // The list is measured first, and its first row names the detail route.
-    // One request does both, so the two rows describe the same page.
+    // The detail route is named by an identity read of the list, never by the
+    // measured body: under `--accept-encoding` that body is compressed, and
+    // parsing it as JSON would silently drop the detail row.
     let list_path = "/api/v1/tickets?limit=50";
-    let list = client
-        .get(format!("{base}{list_path}"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .context("ticket list request failed")?;
-    let list_status = list.status().as_u16();
-    let list_encoding = encoding_of(&list);
-    let list_body = list.bytes().await?;
-    let first_id = serde_json::from_slice::<serde_json::Value>(&list_body)
+    let identity = accept(
+        client.get(format!("{base}{list_path}")).bearer_auth(&token),
+        Some("identity"),
+    )
+    .send()
+    .await
+    .context("ticket list identity probe failed")?;
+    let identity_body = identity.bytes().await?;
+    let first_id = serde_json::from_slice::<serde_json::Value>(&identity_body)
         .ok()
         .and_then(|value| value.as_array().and_then(|rows| rows.first()).cloned())
         .and_then(|row| row.get("id").and_then(|id| id.as_str()).map(str::to_owned));
+
+    // The measured list request is separate, so its body is the one counted.
+    let list = accept(
+        client.get(format!("{base}{list_path}")).bearer_auth(&token),
+        encoding.as_deref(),
+    )
+    .send()
+    .await
+    .context("ticket list request failed")?;
+    let list_status = list.status().as_u16();
+    let list_encoding = encoding_of(&list);
+    let list_body = list.bytes().await?;
 
     let mut routes = vec![RouteBytes {
         label: "ticket list (50 rows)",
@@ -122,7 +148,14 @@ pub async fn run(config: &BytesConfig) -> anyhow::Result<BytesReport> {
 
     if let Some(id) = first_id {
         let path = format!("/api/v1/tickets/{id}");
-        let (status, bytes, encoding) = one(&client, base, &token, &path).await?;
+        let (status, bytes, encoding) = one(
+            &client,
+            base,
+            &token,
+            &path,
+            config.accept_encoding.as_deref(),
+        )
+        .await?;
         routes.push(RouteBytes {
             label: "ticket detail",
             method: "GET",
@@ -138,7 +171,14 @@ pub async fn run(config: &BytesConfig) -> anyhow::Result<BytesReport> {
         ("board navigation", "/api/v1/boards/nav"),
         ("client directory", "/api/v1/clients"),
     ] {
-        let (status, bytes, encoding) = one(&client, base, &token, path).await?;
+        let (status, bytes, encoding) = one(
+            &client,
+            base,
+            &token,
+            path,
+            config.accept_encoding.as_deref(),
+        )
+        .await?;
         routes.push(RouteBytes {
             label,
             method: "GET",
@@ -152,11 +192,13 @@ pub async fn run(config: &BytesConfig) -> anyhow::Result<BytesReport> {
     // The OpenAPI document is public, so it is measured without the token and
     // still belongs in the table: it is the largest JSON the API serves.
     let path = "/openapi.json";
-    let response = client
-        .get(format!("{base}{path}"))
-        .send()
-        .await
-        .context("GET /openapi.json failed")?;
+    let response = accept(
+        client.get(format!("{base}{path}")),
+        config.accept_encoding.as_deref(),
+    )
+    .send()
+    .await
+    .context("GET /openapi.json failed")?;
     let status = response.status().as_u16();
     let encoding = encoding_of(&response);
     let body = response.bytes().await?;

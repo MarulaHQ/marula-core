@@ -39,7 +39,7 @@ export function sectionBody(body) {
   const start = lines.findIndex((line) => line.trim().toLowerCase() === SECTION.toLowerCase());
   if (start === -1) return null;
   const rest = lines.slice(start + 1);
-  const end = rest.findIndex((line) => /^##\s/.test(line));
+  const end = rest.findIndex((line) => /^[ \t]{0,3}##[ \t]/.test(line));
   return (end === -1 ? rest : rest.slice(0, end)).join("\n");
 }
 
@@ -78,11 +78,11 @@ export function measurementRows(body) {
 }
 
 export function hasFixture(body) {
-  return /^\s*Fixture:/im.test(body ?? "");
+  return /^[ \t]*Fixture:[ \t]*\S/im.test(body ?? "");
 }
 
 export function hasHost(body) {
-  return /^\s*Host:/im.test(body ?? "");
+  return /^[ \t]*Host:[ \t]*\S/im.test(body ?? "");
 }
 
 /** The verdict for one pull request. `skip` is the common case: only a
@@ -189,6 +189,19 @@ function selfTest() {
     labels: [PERF_LABEL],
   });
   assert(noChange.status === "pass", "the change column stays optional content");
+
+  const emptyMarkers = evaluate({
+    body: "## Measurement\n\nFixture:\nHost:\n\n| Metric | Before | After | Change | Command |\n|---|---|---|---|---|\n| x | 1 | 2 | | curl |\n",
+    labels: [PERF_LABEL],
+  });
+  assert(emptyMarkers.status === "pass", "an empty marker still passes the row");
+  assert(emptyMarkers.warnings.length === 2, "but an empty marker is not a fixture");
+
+  const indentedHeading = evaluate({
+    body: "## Measurement\n\n ## Other\n| Metric | Before | After | Change | Command |\n|---|---|---|---|---|\n| x | 1 | 2 | | curl |\n",
+    labels: [PERF_LABEL],
+  });
+  assert(indentedHeading.status === "fail", "an indented heading ends the section");
 
   assert(sectionBody(good) !== null, "the section is located");
   assert(measurementRows(good).length === 1, "one row parses");

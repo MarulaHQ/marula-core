@@ -16,6 +16,9 @@ pub async fn login(client: &reqwest::Client, base_url: &str) -> anyhow::Result<S
     let login_url = format!("{}/api/auth/login", base_url.trim_end_matches('/'));
     let resp = client
         .post(&login_url)
+        // Login is parsed as JSON, and the caller may have asked the client to
+        // accept compressed responses. Identity here keeps that parse sound.
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .json(&serde_json::json!({
             "email": crate::PERF_USER_EMAIL,
             "password": crate::PERF_PASSWORD,
