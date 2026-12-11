@@ -792,18 +792,19 @@ pub fn infra_requirements() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
-/// Whether the descriptor, the compose contract or a mirror variable publishes
-/// this name.
+/// Whether the descriptor or the compose contract publishes this name.
 ///
 /// A carried value is never refused for being unknown — an upgrade must not
 /// drop it — but a name outside this set is named in the plan's notes, because
 /// a lever the catalogue stopped describing is the kind of change an operator
-/// has to hear about.
+/// has to hear about. There is no `MARULA_IMAGE_` prefix exemption: the shipped
+/// compose files name no image variable, and a value like `MARULA_IMAGE_TOKEN`
+/// is a token, not a published lever. Treating it as published would leave it
+/// out of the unknown-value masking that protects it.
 #[must_use]
 pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
     desc.params.iter().any(|param| param.name == name)
         || infra_requirements().iter().any(|(infra, _)| *infra == name)
-        || name.starts_with("MARULA_IMAGE_")
         || matches!(
             name,
             "MARULA_DEMO_MODE" | "MARULA_APP_DATABASE_URL" | "MARULA_WORKER_APP_DATABASE_URL"
@@ -891,14 +892,60 @@ fn rebased(
         let Some(old) = existing.get(name) else {
             continue;
         };
-        // Short values would replace unrelated text. A password that is one or
-        // two characters cannot be rebased safely, and it is not a real secret.
-        if old.len() < 8 || old == new || !out.contains(old.as_str()) {
+        if old.is_empty() || old == new {
             continue;
         }
-        out = out.replace(old.as_str(), new);
+        if let Some(rewritten) = rebase_url_password(&out, old, new) {
+            out = rewritten;
+        }
     }
     out
+}
+
+/// Replaces a URL's password component, and nothing else.
+///
+/// A hand-set `MARULA_APP_DATABASE_URL` carries the expanded password as a
+/// literal. Replacing the string everywhere would rewrite a host, a username or
+/// a path that happens to equal the old password. Only the bytes between the
+/// userinfo's `:` and its `@` are the password.
+///
+/// `None` means the value is not a URL with that password, so it is left alone.
+fn rebase_url_password(value: &str, old: &str, new: &str) -> Option<String> {
+    let scheme_end = value.find("://")? + 3;
+    let authority_end = value[scheme_end..]
+        .find(['/', '?', '#'])
+        .map_or(value.len(), |offset| scheme_end + offset);
+    let authority = &value[scheme_end..authority_end];
+    let at = authority.rfind('@')?;
+    let userinfo = &authority[..at];
+    let colon = userinfo.rfind(':')?;
+    if &userinfo[colon + 1..] != old {
+        return None;
+    }
+    let password_start = scheme_end + colon + 1;
+    let password_end = password_start + old.len();
+    Some(format!(
+        "{}{new}{}",
+        &value[..password_start],
+        &value[password_end..]
+    ))
+}
+
+/// Whether an update's overrides change the owner password a data volume
+/// already holds.
+///
+/// Postgres applies `POSTGRES_PASSWORD` once, when it initialises the volume,
+/// and never again. A changed value reaches the owner clients but not the
+/// database, so the migrate step fails authentication after the stack starts.
+#[must_use]
+pub fn owner_password_change(
+    overrides: &BTreeMap<String, String>,
+    existing: &BTreeMap<String, String>,
+) -> bool {
+    overrides
+        .get("POSTGRES_PASSWORD")
+        .zip(existing.get("POSTGRES_PASSWORD"))
+        .is_some_and(|(new, old)| !old.trim().is_empty() && new.trim() != old.trim())
 }
 
 fn is_secret_name(desc: &DeployDescriptor, name: &str) -> bool {
@@ -1421,6 +1468,55 @@ mod tests {
                 .map(String::as_str),
             Some("postgres://marula_app:newpassword@pgbouncer:6432/marula")
         );
+    }
+
+    #[test]
+    fn a_rebase_rewrites_only_the_password_component() {
+        // A host or user equal to the old password must survive: replacing the
+        // string everywhere would rewrite the host and break the pooled-URL
+        // check.
+        let rewritten = rebase_url_password(
+            "postgres://marula_app:oldpw@oldpw:6432/marula?sslmode=disable",
+            "oldpw",
+            "newpw",
+        )
+        .expect("the URL carries the old password");
+        assert_eq!(
+            rewritten,
+            "postgres://marula_app:newpw@oldpw:6432/marula?sslmode=disable"
+        );
+
+        // A short password is still a password; the URL component is unambiguous
+        // where a whole-string replace was not.
+        assert_eq!(
+            rebase_url_password("postgres://u:ab@h/db", "ab", "cd").as_deref(),
+            Some("postgres://u:cd@h/db")
+        );
+        // A value that is not a URL is left alone rather than rewritten.
+        assert!(rebase_url_password("TOKEN=oldpw", "oldpw", "newpw").is_none());
+    }
+
+    #[test]
+    fn an_image_name_is_not_published_by_its_prefix() {
+        let desc = deploy::descriptor();
+        assert!(
+            !is_published(&desc, "MARULA_IMAGE_TOKEN"),
+            "an unknown MARULA_IMAGE_* name is not an image reference and must stay maskable"
+        );
+        assert!(
+            is_published(&desc, "MARULA_APP_DATABASE_URL"),
+            "the application URL is a lever the plan understands"
+        );
+    }
+
+    #[test]
+    fn a_changed_owner_password_is_recognised() {
+        let existing = BTreeMap::from([("POSTGRES_PASSWORD".to_string(), "old".to_string())]);
+        let changed = BTreeMap::from([("POSTGRES_PASSWORD".to_string(), "new".to_string())]);
+        let same = BTreeMap::from([("POSTGRES_PASSWORD".to_string(), "old".to_string())]);
+        assert!(owner_password_change(&changed, &existing));
+        assert!(!owner_password_change(&same, &existing));
+        assert!(!owner_password_change(&BTreeMap::new(), &existing));
     }
 
     #[test]

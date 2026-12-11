@@ -72,16 +72,25 @@ The update reads `install.json` and `marula.env` before it plans. It keeps the
 shape, the image source, the restart policy and every value the new release
 still publishes: `PUBLIC_BASE_URL`, `CORS_ORIGIN`, the embedding choice, and the
 rest. It never changes shape. The new release's `release.json` supplies the new
-image digests, and a prefix recorded for a mirror stays the source; the record's
-digests are the fallback when no bundle is beside the update. An install with no
-record is adopted from `marula.env`, `marula.images.yml` and
+image digests, and a prefix recorded for a mirror stays the source. The bundle
+must name the version the signed manifest names: a bundle that describes another
+release is refused, because its digests are not evidence for this one. An
+install with no record is adopted from `marula.env`, `marula.images.yml` and
 `marula.restart.yml`, so its shape, values, image source and restart policy stay
-too. A value the new release dropped is kept in `marula.env` and named in the
-update's output, not removed.
+too. When the env file carries no shape marker, split and a legacy demo cannot
+be told apart, so the update refuses and asks for `--profile` rather than
+guessing. A value the new release dropped is kept in `marula.env` and named in
+the update's output, not removed.
 
-`--set NAME=value` changes one value during the update and nothing else. A
-pooled install keeps its pooler: when the database URLs name `pgbouncer:6432`,
-the plan starts the `pooler` profile with the stack.
+`--set NAME=value` changes one value during the update and nothing else.
+`POSTGRES_PASSWORD` is refused on an existing install: Postgres applies it when
+the data volume is first initialised and never again, so changing it would reach
+the clients but not the database. A split install keeps its pooler: when the
+database URLs name `pgbouncer:6432`, the plan starts the `pooler` profile with
+the stack, and a rotated password adds a PgBouncer restart so the pooler reads
+the new auth file. On `all-in-one` and `demo` the overlay sets direct database
+URLs, so a pooled value is named as not dialed rather than starting a pooler
+nothing reaches.
 
 For example:
 

@@ -186,6 +186,11 @@ enum Command {
         /// The signed manifest, as published by the release.
         #[arg(long)]
         manifest: std::path::PathBuf,
+        /// The shape this install is. Default: the shape `install.json`
+        /// records, or the one `marula.env` names. Required when a legacy
+        /// install carries neither, because split and demo look alike.
+        #[arg(long)]
+        profile: Option<String>,
         /// Detached signature over the manifest's bytes (hex).
         #[arg(long)]
         signature: Option<std::path::PathBuf>,
@@ -471,6 +476,7 @@ async fn main() -> anyhow::Result<()> {
             check,
             apply,
             manifest,
+            profile,
             signature,
             key,
             identity,
@@ -482,6 +488,7 @@ async fn main() -> anyhow::Result<()> {
                 check,
                 apply,
                 manifest,
+                profile,
                 signature,
                 key,
                 identity,
@@ -511,6 +518,7 @@ async fn update_command(
     check: bool,
     apply: bool,
     manifest: std::path::PathBuf,
+    profile: Option<String>,
     signature: Option<std::path::PathBuf>,
     keys: Vec<std::path::PathBuf>,
     identity: String,
@@ -595,35 +603,65 @@ async fn update_command(
         installed
     );
 
+    let release_version = report.latest.clone().ok_or_else(|| {
+        anyhow::anyhow!("the manifest reports an available update but names no release version")
+    })?;
+
     // The install record names the shape, the image source and the restart
     // policy; `marula.env` names every value. Read both, so an update changes
-    // the version and nothing the operator chose.
-    let baseline = install::record::baseline(&dir, deploy::descriptor().core_version);
+    // the version and nothing the operator chose. Both are filesystem reads, so
+    // they run on a blocking worker rather than stalling the async runtime.
+    let baseline_dir = dir.clone();
+    let baseline = tokio::task::spawn_blocking(move || {
+        install::record::baseline(&baseline_dir, deploy::descriptor().core_version)
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("reading the install failed: {error}"))?;
     if let Some(reason) = baseline.refusal {
         anyhow::bail!("this directory holds an install this build cannot read: {reason}");
     }
-    let profile = baseline.profile.clone().ok_or_else(|| {
-        anyhow::anyhow!(
+    // An install from before `install.json` whose env file carries no shape
+    // marker cannot be told apart from a demo. Guessing split drops the demo
+    // overlay, so the operator names the shape.
+    let profile = match (profile, baseline.profile.clone()) {
+        (Some(asked), _) => asked,
+        (None, Some(found)) => found,
+        (None, None) if baseline.source == Some("adopted") => anyhow::bail!(
+            "{} holds an install this build cannot name: marula.env carries no shape marker, so \
+             split and demo cannot be told apart. Pass --profile <shape> to say which it is.",
+            dir.display()
+        ),
+        (None, None) => anyhow::bail!(
             "{} holds no install to update: there is no install record and no marula.env. Run \
              `marula install --apply` first.",
             dir.display()
-        )
-    })?;
+        ),
+    };
 
     let session = install::Session::new(dir.clone(), compose_file.clone(), None);
     let target = install::ComposeTarget::new(deploy::descriptor(), compose_file.clone())
-        .with_env_file(dir.join("marula.env"));
+        .with_env_file(dir.join("marula.env"))
+        .with_version(release_version.clone());
     let facts = install::HostFacts::detect(&dir);
     let mut selection = install::Selection::new(profile.clone(), &dir);
     baseline.apply_to(&mut selection);
     // The record is the fallback for a build install and for an older record,
     // but a registry update with no bundle would pin the previous release and
-    // then report the new one. Refuse before the backup instead.
+    // then report the new one. Refuse before the backup instead. The install
+    // directory is consulted only when the working directory holds no bundle,
+    // so a malformed file there cannot abort an update that already has one.
     let bundle = if selection.images == install::plan::ImageSource::Registry {
-        let found = install::release::resolve(std::path::Path::new("."), None)
-            .map_err(|reason| anyhow::anyhow!(reason))?
-            .or(install::release::resolve(&dir, None).map_err(|reason| anyhow::anyhow!(reason))?);
-        Some(found.ok_or_else(|| {
+        let bundle_dir = dir.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            match install::release::resolve(std::path::Path::new("."), None)? {
+                Some(bundle) => Ok(Some(bundle)),
+                None => install::release::resolve(&bundle_dir, None),
+            }
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("reading the release bundle failed: {error}"))?
+        .map_err(|reason| anyhow::anyhow!(reason))?;
+        let bundle = found.ok_or_else(|| {
             anyhow::anyhow!(
                 "this install pulls its images from a registry, and no release.json is beside \
                  the update or in {}. Run the update from the unpacked release directory, or \
@@ -631,7 +669,22 @@ async fn update_command(
                  are available.",
                 dir.display()
             )
-        })?)
+        })?;
+        // The digests drive what is pulled, and the manifest is what was
+        // signed. A bundle that names a different version is not evidence for
+        // this release, so its digests are refused rather than trusted.
+        match bundle.version.as_deref() {
+            Some(named) if named == release_version => {}
+            Some(named) => anyhow::bail!(
+                "the release.json beside the update describes {named}, but the signed manifest \
+                 names {release_version}. Refusing to pull images the signed update does not name."
+            ),
+            None => anyhow::bail!(
+                "the release.json beside the update does not name its version, so its image \
+                 digests cannot be tied to the signed {release_version} release."
+            ),
+        }
+        Some(bundle)
     } else {
         None
     };
@@ -640,6 +693,17 @@ async fn update_command(
     selection.image_digests = choices.digests;
     for assignment in &set {
         selection.set(assignment)?;
+    }
+    // Postgres applies `POSTGRES_PASSWORD` when it initialises the data volume
+    // and never again. A changed value would reach the clients but not the
+    // database, and the migrate step would fail authentication after the stack
+    // started. Refuse before the backup rather than half-rotate an install.
+    if install::plan::owner_password_change(&selection.overrides, &baseline.env) {
+        anyhow::bail!(
+            "POSTGRES_PASSWORD is set when the data volume is first initialised, and changing it \
+             on an existing install leaves Postgres with the old password. Change the role \
+             password in Postgres first, or leave it unchanged."
+        );
     }
     let plan = target.plan(&facts, &selection)?;
     // The update applies without printing the whole plan, so the sentences that
@@ -676,11 +740,18 @@ async fn update_command(
         println!("  ok  {line}");
     }
     if let Some(reason) = &outcome.rolled_back {
-        eprintln!(
-            "update rolled back: {reason}\nthe files were restored from {}: {}",
-            backup.dir.display(),
-            outcome.restored.join(", ")
-        );
+        match &outcome.restore_error {
+            Some(error) => eprintln!(
+                "update rolled back: {reason}\nthe files could not all be restored: {error}\n\
+                 the backup is at {}, and nothing was deleted from it",
+                backup.dir.display()
+            ),
+            None => eprintln!(
+                "update rolled back: {reason}\nthe files were restored from {}: {}",
+                backup.dir.display(),
+                outcome.restored.join(", ")
+            ),
+        }
         anyhow::bail!("the update did not take");
     }
     println!(
@@ -912,10 +983,27 @@ async fn install_command(
     let facts = install::HostFacts::detect(&dir).with_declared_memory(memory_mb);
     let recommendation = install::recommend(&descriptor, &facts);
     // What this directory already is. Without a record, the env file names the
-    // shape it holds; with neither, this is a new install.
-    let baseline = install::record::baseline(&dir, descriptor.core_version);
+    // shape it holds; with neither, this is a new install. The read runs on a
+    // blocking worker so planning never stalls the async runtime.
+    let baseline_dir = dir.clone();
+    let fallback_version = descriptor.core_version;
+    let baseline = tokio::task::spawn_blocking(move || {
+        install::record::baseline(&baseline_dir, fallback_version)
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("reading the install failed: {error}"))?;
     if let Some(reason) = baseline.refusal {
         anyhow::bail!("this directory holds an install this build cannot read: {reason}");
+    }
+    // A legacy install with no shape marker could be split or demo. Guessing
+    // split drops the demo's overlay and loopback binding, so the operator has
+    // to name the shape.
+    if profile.is_none() && baseline.source == Some("adopted") && baseline.profile.is_none() {
+        anyhow::bail!(
+            "{} holds an install with no install record and no shape marker in marula.env, so \
+             split and demo cannot be told apart. Pass --profile <shape> to say which it is.",
+            dir.display()
+        );
     }
     let kept_installed = profile.is_none() && baseline.profile.is_some();
 
@@ -986,8 +1074,13 @@ async fn install_command(
     // the source. The bundle's digests are the new release's content; the
     // record's are the fallback when no bundle is beside this binary.
     let bundle = if selection.images == install::plan::ImageSource::Registry {
-        install::release::resolve(&dir, image_manifest.as_deref())
-            .map_err(|reason| anyhow::anyhow!(reason))?
+        let bundle_dir = dir.clone();
+        tokio::task::spawn_blocking(move || {
+            install::release::resolve(&bundle_dir, image_manifest.as_deref())
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("reading the release bundle failed: {error}"))?
+        .map_err(|reason| anyhow::anyhow!(reason))?
     } else {
         None
     };
@@ -1105,6 +1198,14 @@ fn doctor_command(
             anyhow::bail!(
                 "this directory holds an install this build cannot read: {reason}. Pass \
                  --profile to check a named shape anyway, or fix the record."
+            );
+        }
+        if installed.source == Some("adopted") && installed.profile.is_none() {
+            anyhow::bail!(
+                "{} holds an install with no install record and no shape marker in marula.env, so \
+                 split and demo cannot be told apart. Pass --profile <shape> to check a named \
+                 shape.",
+                dir.display()
             );
         }
     }

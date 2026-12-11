@@ -864,10 +864,13 @@ fn plan_view(
                 } else {
                     "generated"
                 }
+            } else if kept {
+                // A value the operator changed by hand is theirs even when the
+                // shape happens to set the same name; carrying it is what makes
+                // it the install's value, not the profile's.
+                "kept"
             } else if profile.is_some_and(|shipped| shipped.sets.contains_key(name.as_str())) {
                 "profile"
-            } else if kept {
-                "kept"
             } else {
                 "default"
             };
@@ -1059,6 +1062,31 @@ mod tests {
         );
         let wire = serde_json::to_string(&plan).expect("serialisable");
         assert!(wire.contains("FUTURE_LEVER"), "notes reach the renderer");
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    #[test]
+    fn a_retained_preset_value_is_attributed_to_the_install() {
+        let session = session();
+        std::fs::write(
+            session.dir.join("marula.env"),
+            "MARULA_ALL_IN_ONE=1\nEMAIL_POLL_SECS=120\n",
+        )
+        .expect("an existing env");
+
+        let plan = session
+            .plan("all-in-one", &BTreeMap::new())
+            .expect("all-in-one plans on a 16 GB host");
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "EMAIL_POLL_SECS")
+            .expect("the cadence is in the table");
+        assert_eq!(row.value, "120", "the operator's value is what runs");
+        assert_eq!(
+            row.source, "kept",
+            "the profile sets this name, but the value in the install is the operator's"
+        );
         let _ = std::fs::remove_dir_all(&session.dir);
     }
 

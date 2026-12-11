@@ -211,13 +211,36 @@ impl Backup {
     }
 }
 
+/// Whether a path is a regular file, without reading it.
+///
+/// `Path::is_file` answers `false` for a directory, a socket or a broken
+/// symlink, which reads the same as "absent". A backup that called a directory
+/// absent schedules its removal on rollback, and the removal then fails on a
+/// path that was never a file. Refusing the type before the apply is the only
+/// answer that keeps the backup and the restore describing the same files.
+fn classify(path: &Path) -> Result<bool, UpdateError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(_) => Err(UpdateError::Refused(format!(
+            "{} exists and is not a regular file, so it cannot be backed up or rewritten; move \
+             it aside and run the update again",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(UpdateError::Io {
+            path: path.to_path_buf(),
+            error: error.to_string(),
+        }),
+    }
+}
+
 /// Copies the install's own files into `<dir>/backups/<version>-<stamp>/`.
 ///
 /// A directory with no `marula.env` is refused: backing up nothing and then
 /// calling it a safety net is worse than saying there is nothing to update.
 pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
     let env = dir.join("marula.env");
-    if !env.is_file() {
+    if !classify(&env)? {
         return Err(UpdateError::Refused(format!(
             "{} holds no marula.env, so there is no install to update",
             dir.display()
@@ -245,7 +268,7 @@ pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
         "marula.restart.yml",
     ] {
         let path = dir.join(name);
-        if path.is_file() {
+        if classify(&path)? {
             candidates.push(path);
         } else {
             absent.push(path);
@@ -307,10 +330,28 @@ pub struct Outcome {
     pub applied: Applied,
     /// `Some` when the change was undone, with the reason.
     pub rolled_back: Option<String>,
-    /// What a rollback restored, when one ran.
+    /// What a rollback restored, when one ran to completion.
     pub restored: Vec<String>,
+    /// Why a rollback could not restore every file. `restored` is empty when
+    /// this is set, so the caller never claims an undo it did not finish.
+    pub restore_error: Option<String>,
     /// What still depends on a person, from the plan.
     pub manual: Vec<String>,
+}
+
+/// Undoes an update and records exactly what happened.
+fn undone(applied: Applied, reason: String, backup: &Backup, manual: Vec<String>) -> Outcome {
+    let (restored, restore_error) = match restore(backup) {
+        Ok(()) => (backup.files(), None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
+    Outcome {
+        applied,
+        rolled_back: Some(reason),
+        restored,
+        restore_error,
+        manual,
+    }
 }
 
 /// Applies a plan, verifies it, and undoes it if either step fails.
@@ -326,29 +367,18 @@ pub fn run(
 ) -> Outcome {
     let applied = target.apply(plan);
     if let Some(failed) = applied.failed.clone() {
-        let restored = restore(backup).map(|()| backup.files()).unwrap_or_default();
-        return Outcome {
-            applied,
-            rolled_back: Some(failed),
-            restored,
-            manual: plan.manual.clone(),
-        };
+        return undone(applied, failed, backup, plan.manual.clone());
     }
 
     if let Err(reason) = verify() {
-        let restored = restore(backup).map(|()| backup.files()).unwrap_or_default();
-        return Outcome {
-            applied,
-            rolled_back: Some(reason),
-            restored,
-            manual: plan.manual.clone(),
-        };
+        return undone(applied, reason, backup, plan.manual.clone());
     }
 
     Outcome {
         applied,
         rolled_back: None,
         restored: Vec::new(),
+        restore_error: None,
         manual: plan.manual.clone(),
     }
 }
@@ -580,6 +610,38 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("marula-empty-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("a scratch dir");
         assert!(backup(&dir, "0.9.0").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_non_file_override_is_refused_before_the_apply() {
+        let dir = scratch();
+        std::fs::create_dir(dir.join("marula.restart.yml"))
+            .expect("a directory at the override path");
+        let error = backup(&dir, "0.9.0").expect_err("a directory cannot be backed up");
+        assert!(
+            error.to_string().contains("not a regular file"),
+            "the reason names the type: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restore_that_fails_is_reported_rather_than_called_done() {
+        let dir = scratch();
+        let backup = backup(&dir, "0.9.0").expect("a backup");
+        std::fs::remove_file(backup.dir.join("marula.env")).expect("drop a backup copy");
+
+        let outcome = run(&FakeTarget { fail: true }, &plan(), &backup, || Ok(()));
+        assert!(outcome.rolled_back.is_some());
+        assert!(
+            outcome.restored.is_empty(),
+            "nothing is claimed as restored"
+        );
+        assert!(
+            outcome.restore_error.is_some(),
+            "the failed restore is surfaced, not swallowed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

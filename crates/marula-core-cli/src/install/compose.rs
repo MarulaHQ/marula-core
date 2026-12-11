@@ -32,6 +32,13 @@ pub struct ComposeTarget {
     /// interpolate without it, so `status` needs it for the same reason
     /// `apply` does.
     pub env_file: Option<PathBuf>,
+    /// The version the record names, when it is not this binary's.
+    ///
+    /// An update is applied by the installed binary but installs the release the
+    /// signed manifest names, and `VERSION` records that release. The record has
+    /// to name the same one, or the installer state reports the older binary
+    /// while the install runs the newer release.
+    pub version: Option<String>,
 }
 
 impl ComposeTarget {
@@ -41,6 +48,7 @@ impl ComposeTarget {
             descriptor,
             compose_file: compose_file.into(),
             env_file: None,
+            version: None,
         }
     }
 
@@ -48,6 +56,14 @@ impl ComposeTarget {
     #[must_use]
     pub fn with_env_file(mut self, env_file: impl Into<PathBuf>) -> Self {
         self.env_file = Some(env_file.into());
+        self
+    }
+
+    /// Records the release an update applies rather than this binary's version.
+    #[must_use]
+    pub fn with_version(mut self, version: impl Into<String>) -> Self {
+        let version = version.into();
+        self.version = (!version.trim().is_empty()).then_some(version);
         self
     }
 
@@ -333,6 +349,29 @@ impl DeploymentTarget for ComposeTarget {
             overrides.push(images_path);
         }
 
+        // A split install still runs `worker` under the same Compose project.
+        // The all-in-one overlay replaces it with loops inside core-api, and
+        // `up` does not stop a service the new file set no longer names, so the
+        // old worker would keep port 8082 and the plan would report a shape it
+        // did not reach. Stopping it first is the difference between a shape
+        // change and two processes fighting for one port.
+        let leaves_split_worker = profile.name == "all-in-one"
+            && baseline.source.is_some()
+            && selection.installed_profile.as_deref() != Some("all-in-one");
+        if leaves_split_worker {
+            let mut args = self.compose_prefix(&env_path, profile, pooled);
+            args.extend(["stop".to_string(), "worker".to_string()]);
+            steps.push(Step {
+                kind: StepKind::Run {
+                    program: "docker".to_string(),
+                    args,
+                },
+                reason: "stops the split worker the all-in-one shape replaces, so it cannot keep port 8082"
+                    .to_string(),
+                source: "profiles.all-in-one.services".to_string(),
+            });
+        }
+
         let mut args = self.compose_prefix(&env_path, profile, pooled);
         for overlay in &overrides {
             args.push("-f".to_string());
@@ -349,6 +388,33 @@ impl DeploymentTarget for ComposeTarget {
                 .to_string(),
             source: format!("profiles.{}.services", profile.name),
         });
+
+        // `pooler-auth` re-renders the auth file, but a running PgBouncer keeps
+        // the credentials it loaded at start. When this apply rotates either
+        // password, the pooler has to read the new file before the application
+        // is called healthy. This is the repository's rotation procedure
+        // (`deploy/README.md`): render, then an explicit restart. An ordinary
+        // re-apply writes the same values, so it adds no step.
+        let rotates_secret = pooled
+            && ["POSTGRES_PASSWORD", "MARULA_APP_PASSWORD"]
+                .iter()
+                .any(|name| match (existing.get(*name), effective.get(*name)) {
+                    (Some(old), Some(new)) => !old.trim().is_empty() && old.trim() != new.trim(),
+                    _ => false,
+                });
+        if rotates_secret {
+            let mut args = self.compose_prefix(&env_path, profile, pooled);
+            args.extend(["restart".to_string(), "pgbouncer".to_string()]);
+            steps.push(Step {
+                kind: StepKind::Run {
+                    program: "docker".to_string(),
+                    args,
+                },
+                reason: "makes PgBouncer read the auth file this apply re-rendered after a password changed"
+                    .to_string(),
+                source: "deploy/README.md#rotating-a-database-password".to_string(),
+            });
+        }
 
         // A demo is not a demo until it has something to show, and the seed
         // needs the owner connection the migrate one-shot already holds. It runs
@@ -372,7 +438,9 @@ impl DeploymentTarget for ComposeTarget {
             &selection.dir,
             profile.name,
             self.name(),
-            self.descriptor.core_version,
+            self.version
+                .as_deref()
+                .unwrap_or(self.descriptor.core_version),
             selection.images,
             selection.restart,
             &self.compose_file,
@@ -619,38 +687,50 @@ fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
 }
 
 fn write_file(path: &Path, contents: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
     // `marula.env` holds the eight secrets, and a stock umask would leave a new
-    // one at 0644. Narrow an existing file before it is truncated, and create a
-    // new one at 0600, so there is no interval in which the values are readable
-    // by another user of this host.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if path.exists() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
-    }
+    // one at 0644. The bytes are written to an owner-only temporary file in the
+    // same directory and renamed over the target only after the whole write
+    // succeeds. A crash mid-write therefore leaves the previous file intact
+    // instead of a truncated one, and a new file is never briefly readable by
+    // another user of this host.
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("marula");
+    let temporary = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+
     #[cfg(unix)]
     let mut file = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
-            .open(path)?
+            .open(&temporary)?
     };
     #[cfg(not(unix))]
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
-    use std::io::Write as _;
-    file.write_all(contents.as_bytes())?;
+        .create_new(true)
+        .open(&temporary)?;
+
+    let written = (|| {
+        use std::io::Write as _;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -966,6 +1046,157 @@ mod tests {
     }
 
     #[test]
+    fn a_pooled_rotation_restarts_the_pooler_after_the_auth_file_changes() {
+        let dir = temp("pooled-rotation");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=oldpassword\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:oldpassword@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+
+        let mut selection = Selection::new("split", &dir);
+        selection
+            .set("MARULA_APP_PASSWORD=newpassword")
+            .expect("a URL-safe password");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+
+        let restart = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "restart"
+                            && args[args.len() - 1] == "pgbouncer"
+                )
+            })
+            .expect("the pooler is restarted after the auth file changes");
+        let started = plan
+            .steps
+            .iter()
+            .position(|step| match &step.kind {
+                StepKind::Run { args, .. } => args.contains(&"up".to_string()),
+                StepKind::WriteFile { .. } => false,
+            })
+            .expect("an up step");
+        assert!(
+            restart > started,
+            "the restart follows the up that re-renders the auth file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ordinary_pooled_reapply_does_not_restart_the_pooler() {
+        let dir = temp("pooled-no-rotation");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=oldpassword\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:oldpassword@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "restart")
+            )),
+            "an unchanged password adds no restart: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_split_install_changing_to_all_in_one_stops_the_old_worker() {
+        let dir = temp("stop-worker");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "PUBLIC_BASE_URL=https://marula.example\n",
+        )
+        .expect("an existing env");
+        let record = crate::install::record::InstallRecord::new(
+            &dir,
+            "split",
+            "compose",
+            deploy::descriptor().core_version,
+            ImageSource::Build,
+            RestartPolicy::UnlessStopped,
+            &dir.join("docker-compose.yml"),
+            BTreeMap::new(),
+        );
+        std::fs::write(dir.join(record::FILE_NAME), record.to_json().expect("json"))
+            .expect("the record");
+
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        let stop = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "stop"
+                            && args[args.len() - 1] == "worker"
+                )
+            })
+            .expect("the old worker is stopped");
+        let started = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. } if args.contains(&"up".to_string())
+                )
+            })
+            .expect("an up step");
+        assert!(
+            stop < started,
+            "the port is freed before the new shape starts"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_all_in_one_install_does_not_stop_a_worker() {
+        let dir = temp("fresh-all-in-one");
+        let target = target(&dir);
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "worker")
+            )),
+            "a fresh install has no worker to stop: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_pooled_url_on_a_shape_that_does_not_dial_it_is_named() {
         let dir = temp("pooled-unused");
         let target = target(&dir);
@@ -1084,6 +1315,57 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "the record is owner-only");
+        // The write goes through a temporary file and is renamed into place, so
+        // nothing with the temporary name is left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read the directory")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary files remain: {leftovers:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewriting_a_file_replaces_it_whole() {
+        let dir = std::env::temp_dir().join(format!("marula-rewrite-{}", uuid::Uuid::now_v7()));
+        let path = dir.join("marula.env");
+        write_file(&path, "A=1\nB=2\n").expect("first write");
+        write_file(&path, "C=3\n").expect("second write");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "C=3\n",
+            "the new bytes are the whole file, not appended to the old"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_records_the_version_the_release_names() {
+        let dir = std::env::temp_dir().join(format!("marula-version-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir).with_version("0.11.0");
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        let contents = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with(crate::install::record::FILE_NAME))
+            .map(|(_, contents)| contents)
+            .expect("a record step");
+        let record: crate::install::record::InstallRecord =
+            serde_json::from_str(contents).expect("the record parses");
+        assert_eq!(
+            record.version, "0.11.0",
+            "the record names the release the update applies, not the older binary"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

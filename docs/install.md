@@ -635,17 +635,19 @@ carry a **Breaking & deprecated** section even when it is empty.
 Two things about the install you already run are settled before step 3.
 
 **The installer keeps what the install is.** It reads `install.json` and
-`marula.env` before it plans, so the shape, the image source, the restart policy
-and every value in `marula.env` stay put. The new release's `release.json`
-supplies the new image digests; the record's digests are the fallback when no
-bundle is beside the installer. A registry prefix recorded for a mirror stays
-the source. An install that predates `install.json` is adopted from
-`marula.env`, `marula.images.yml` and `marula.restart.yml`, so its shape,
-values, image source and restart policy survive too. A value the new release's
-catalogue does not describe is kept in the file and named in the plan's notes
-instead of being dropped. Pass `--profile` only when you mean to change the
-shape: a shape change rebuilds the old shape's tuned values from the new
-profile, and the plan names every value it rebuilt.
+`marula.env` before it plans, so the shape, the restart policy and every value
+in `marula.env` stay put. The image source stays put too, unless you pass
+`--images`, and the bundle script adds `--images registry` when the archive
+carries `release.json`. The new release's `release.json` supplies the new image
+digests; the record's digests are the fallback when no bundle is beside the
+installer. A registry prefix recorded for a mirror stays the source. An install
+that predates `install.json` is adopted from `marula.env`, `marula.images.yml`
+and `marula.restart.yml`, so its shape, values, image source and restart policy
+survive too. A value the new release's catalogue does not describe is kept in
+the file and named in the plan's notes instead of being dropped. Pass
+`--profile` only when you mean to change the shape: a shape change rebuilds the
+old shape's tuned values from the new profile, and the plan names every value it
+rebuilt.
 
 **A pooled install stays pooled.** When `MARULA_APP_DATABASE_URL` or
 `MARULA_WORKER_APP_DATABASE_URL` names `pgbouncer:6432`, the plan includes the
@@ -680,10 +682,12 @@ pooled install is a `split` install for that reason.
    ```
 
    The plan reads `install.json` and the existing `marula.env` first, so the
-   shape, the image source, the restart policy and every value stay put while
-   the new images replace the old ones. Pass `--profile` only to change the
-   shape. Migrations run before the API starts, and the command returns when the
-   containers are up.
+   shape, the restart policy and every value stay put while the new images
+   replace the old ones. This command passes `--images registry`, and
+   `install.sh` adds the same flag when the archive carries `release.json`, so a
+   recorded `build` install switches to registry images here. Pass `--profile`
+   only to change the shape. Migrations run before the API starts, and the
+   command returns when the containers are up.
 
 4. Run `./marula doctor --dir /srv/marula` and open the workspace.
 

@@ -99,8 +99,14 @@ impl InstallRecord {
 pub enum Detection {
     /// A record this build understands, in the directory it names.
     Recorded(InstallRecord),
-    /// `marula.env` exists with no record. Profile and version were inferred.
-    Adopted { profile: String, version: String },
+    /// `marula.env` exists with no record. The profile is `None` when the env
+    /// file carries values but no shape marker, because split and demo cannot
+    /// be told apart from values alone; the caller asks for `--profile` rather
+    /// than guessing.
+    Adopted {
+        profile: Option<String>,
+        version: String,
+    },
     /// No install here.
     None,
     /// Something looks like an install, but the record cannot be trusted.
@@ -114,48 +120,54 @@ pub enum Detection {
 #[must_use]
 pub fn detect(dir: &Path, fallback_version: &str) -> Detection {
     let path = dir.join(FILE_NAME);
-    if path.is_file() {
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) => {
-                return Detection::Refused {
-                    reason: format!("{} is not readable: {error}", path.display()),
+    match regular_file(&path) {
+        Ok(false) => {}
+        Ok(true) => {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    return Detection::Refused {
+                        reason: format!("{} is not readable: {error}", path.display()),
+                    }
                 }
-            }
-        };
-        let record: InstallRecord = match serde_json::from_str(&text) {
-            Ok(record) => record,
-            Err(error) => {
-                return Detection::Refused {
-                    reason: format!("{} is not an install record: {error}", path.display()),
+            };
+            let record: InstallRecord = match serde_json::from_str(&text) {
+                Ok(record) => record,
+                Err(error) => {
+                    return Detection::Refused {
+                        reason: format!("{} is not an install record: {error}", path.display()),
+                    }
                 }
+            };
+            if record.schema_version != SCHEMA_VERSION {
+                return Detection::Refused {
+                    reason: format!(
+                        "{} was written by record schema {}, and this build understands {SCHEMA_VERSION}",
+                        path.display(),
+                        record.schema_version
+                    ),
+                };
             }
-        };
-        if record.schema_version != SCHEMA_VERSION {
-            return Detection::Refused {
-                reason: format!(
-                    "{} was written by record schema {}, and this build understands {SCHEMA_VERSION}",
-                    path.display(),
-                    record.schema_version
-                ),
-            };
+            if !same_dir(&record.dir, dir) {
+                return Detection::Refused {
+                    reason: format!(
+                        "{} records {}, not {}; moving an install breaks its Compose project",
+                        path.display(),
+                        record.dir,
+                        dir.display()
+                    ),
+                };
+            }
+            return Detection::Recorded(record);
         }
-        if !same_dir(&record.dir, dir) {
-            return Detection::Refused {
-                reason: format!(
-                    "{} records {}, not {}; moving an install breaks its Compose project",
-                    path.display(),
-                    record.dir,
-                    dir.display()
-                ),
-            };
-        }
-        return Detection::Recorded(record);
+        Err(reason) => return Detection::Refused { reason },
     }
 
     let env_path = dir.join("marula.env");
-    if !env_path.is_file() {
-        return Detection::None;
+    match regular_file(&env_path) {
+        Ok(false) => return Detection::None,
+        Ok(true) => {}
+        Err(reason) => return Detection::Refused { reason },
     }
     let text = match std::fs::read_to_string(&env_path) {
         Ok(text) => text,
@@ -178,20 +190,37 @@ pub fn detect(dir: &Path, fallback_version: &str) -> Detection {
         };
     }
     let profile = if all_in_one {
-        "all-in-one"
+        Some("all-in-one".to_string())
     } else if demo {
-        "demo"
+        Some("demo".to_string())
     } else {
-        "split"
+        // A legacy demo writes MARULA_DEMO_MODE on the service, not in this
+        // file, so an unmarked env could be either shape. Guessing split would
+        // drop the demo overlay and its loopback binding.
+        None
     };
     let version = std::fs::read_to_string(dir.join("VERSION"))
         .ok()
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| fallback_version.to_string());
-    Detection::Adopted {
-        profile: profile.to_string(),
-        version,
+    Detection::Adopted { profile, version }
+}
+
+/// Whether a path is a regular file, without following a symlink.
+///
+/// `Path::is_file` answers `false` for a directory, a socket or a broken
+/// symlink, which reads the same as "absent". An install directory with a
+/// non-file `install.json` must be refused before Compose runs, not adopted.
+fn regular_file(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(_) => Err(format!(
+            "{} exists and is not a regular file",
+            path.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{} cannot be inspected: {error}", path.display())),
     }
 }
 
@@ -311,14 +340,24 @@ pub fn baseline(dir: &Path, fallback_version: &str) -> Baseline {
                     }
                 }
             };
+            let restart = match adopted_restart(dir) {
+                Ok(found) => found,
+                Err(reason) => {
+                    return Baseline {
+                        env,
+                        refusal: Some(reason),
+                        ..Baseline::default()
+                    }
+                }
+            };
             Baseline {
                 source: Some("adopted"),
-                profile: Some(profile),
+                profile,
                 version: Some(version),
                 images,
                 image_base,
                 image_digests,
-                restart: adopted_restart(dir),
+                restart,
                 env,
                 refusal: None,
             }
@@ -432,20 +471,31 @@ fn adopted_images(dir: &Path) -> Result<AdoptedImages, String> {
 /// The restart policy an install without a record left behind.
 ///
 /// `marula.restart.yml` is one block per long-running service, all written with
-/// the same policy. A file that disagrees with itself is not a decision, so it
-/// returns `None` and the caller keeps the default.
-fn adopted_restart(dir: &Path) -> Option<RestartPolicy> {
-    let text = std::fs::read_to_string(dir.join("marula.restart.yml")).ok()?;
+/// the same policy. A file that disagrees with itself is not a decision: the
+/// caller keeps the default rather than picking one block. A file that cannot be
+/// read is refused, because treating it as absent would silently replace a
+/// policy the operator may have set.
+fn adopted_restart(dir: &Path) -> Result<Option<RestartPolicy>, String> {
+    let path = dir.join("marula.restart.yml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!("{} is not readable: {error}", path.display()));
+        }
+    };
     let mut policies = text
         .lines()
         .filter_map(|line| line.trim().strip_prefix("restart:"))
         .map(|value| value.trim().trim_matches('"'))
         .filter(|value| !value.is_empty());
-    let first = RestartPolicy::parse(policies.next()?)?;
+    let Some(first) = policies.next().and_then(RestartPolicy::parse) else {
+        return Ok(None);
+    };
     if policies.all(|value| RestartPolicy::parse(value) == Some(first)) {
-        Some(first)
+        Ok(Some(first))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -516,7 +566,7 @@ pub fn view(detection: &Detection, dir: &Path) -> InstallationView {
         },
         Detection::Adopted { profile, version } => InstallationView {
             source: "adopted",
-            profile: Some(profile.clone()),
+            profile: profile.clone(),
             version: Some(version.clone()),
             dir: at,
             target: None,
@@ -682,6 +732,7 @@ mod tests {
                 ("core-api".to_string(), "sha256:1111".to_string()),
                 ("web".to_string(), "sha256:2222".to_string()),
             ]),
+            version: None,
         };
 
         let choices = merge_images(None, &[], &baseline, Some(bundle));
@@ -708,6 +759,7 @@ mod tests {
         let bundle = crate::install::release::Images {
             base: "ghcr.io/marulahq/marula".to_string(),
             digests: BTreeMap::from([("core-api".to_string(), "sha256:1111".to_string())]),
+            version: None,
         };
 
         let explicit = [("core-api".to_string(), "sha256:3333".to_string())];
@@ -869,6 +921,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_restart_override_is_refused_rather_than_defaulted() {
+        let dir = dir("adopted-bad-restart");
+        std::fs::write(dir.join("marula.env"), "MARULA_ALL_IN_ONE=1\n").expect("env");
+        std::fs::write(dir.join("marula.restart.yml"), [0x66, 0x6f, 0x6f, 0xff])
+            .expect("restart override");
+        let baseline = baseline(&dir, "9.9.9");
+        assert_eq!(baseline.source, None, "a refusal carries no baseline");
+        assert!(
+            baseline
+                .refusal
+                .as_deref()
+                .is_some_and(|reason| reason.contains("marula.restart.yml")),
+            "the reason names the file: {:?}",
+            baseline.refusal
+        );
+    }
+
+    #[test]
     fn an_empty_directory_has_no_baseline() {
         let dir = dir("empty-baseline");
         let baseline = baseline(&dir, "9.9.9");
@@ -894,10 +964,50 @@ mod tests {
         assert_eq!(
             detect(&dir, "9.9.9"),
             Detection::Adopted {
-                profile: "all-in-one".to_string(),
+                profile: Some("all-in-one".to_string()),
                 version: "0.8.1".to_string()
             }
         );
+    }
+
+    #[test]
+    fn an_unmarked_legacy_install_has_no_inferred_profile() {
+        // A legacy demo writes its marker on the service, not in `marula.env`,
+        // so an unmarked file could be either split or demo. Reporting `None`
+        // is what lets the CLI ask for `--profile` instead of dropping the demo
+        // overlay.
+        let dir = dir("adopted-ambiguous");
+        std::fs::write(
+            dir.join("marula.env"),
+            "PUBLIC_BASE_URL=https://marula.example\n",
+        )
+        .expect("env");
+        assert_eq!(
+            detect(&dir, "9.9.9"),
+            Detection::Adopted {
+                profile: None,
+                version: "9.9.9".to_string()
+            }
+        );
+        let baseline = baseline(&dir, "9.9.9");
+        assert_eq!(baseline.source, Some("adopted"));
+        assert!(baseline.profile.is_none());
+        assert!(baseline.refusal.is_none(), "adoption is not a refusal");
+    }
+
+    #[test]
+    fn a_non_file_record_is_refused_rather_than_adopted() {
+        let dir = dir("record-directory");
+        std::fs::create_dir(dir.join(FILE_NAME)).expect("directory at the record path");
+        std::fs::write(dir.join("marula.env"), "MARULA_ALL_IN_ONE=1\n").expect("env");
+        assert!(matches!(detect(&dir, "9.9.9"), Detection::Refused { .. }));
+    }
+
+    #[test]
+    fn a_non_file_env_is_refused_rather_than_read_as_absent() {
+        let dir = dir("env-directory");
+        std::fs::create_dir(dir.join("marula.env")).expect("directory at the env path");
+        assert!(matches!(detect(&dir, "9.9.9"), Detection::Refused { .. }));
     }
 
     #[test]
