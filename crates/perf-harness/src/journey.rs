@@ -163,6 +163,8 @@ pub struct JourneyReport {
     /// Response body bytes read across the run, and the mean per request.
     pub total_bytes: u64,
     pub mean_bytes: f64,
+    /// Responses whose status arrived but whose body could not be read.
+    pub body_errors: u64,
     /// Little's law: users this instance sustains at the measured pace.
     pub users_per_instance: f64,
     pub endpoints: Vec<EndpointStat>,
@@ -244,8 +246,10 @@ struct Sample {
     ok: bool,
     /// HTTP status, or 0 when the request never produced a response.
     status: u16,
-    /// Response body bytes read, or 0 when no response arrived.
+    /// Response body bytes read, or 0 when no response arrived or the read
+    /// failed. `body_error` says which.
     bytes: u64,
+    body_error: bool,
 }
 
 /// Runs the journey. Logs in once (shared token), then drives every VU until
@@ -371,18 +375,19 @@ pub async fn run(config: &JourneyConfig) -> anyhow::Result<JourneyReport> {
                 let start = Instant::now();
                 let result = req.bearer_auth(&token).send().await;
                 let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
-                let (ok, status, bytes) = match result {
+                let (ok, status, bytes, body_error) = match result {
                     Ok(resp) => {
                         // Drain the body so the connection returns to the
                         // pool with predictable timing. Its length is the
                         // per-response wire figure the report carries.
                         let status = resp.status();
                         let code = status.as_u16();
-                        let body = resp.bytes().await;
-                        let bytes = body.as_ref().map(|b| b.len() as u64).unwrap_or(0);
-                        (status.is_success(), code, bytes)
+                        match resp.bytes().await {
+                            Ok(body) => (status.is_success(), code, body.len() as u64, false),
+                            Err(_) => (status.is_success(), code, 0, true),
+                        }
                     }
-                    Err(_) => (false, 0, 0),
+                    Err(_) => (false, 0, 0, false),
                 };
                 samples.push(Sample {
                     step,
@@ -390,6 +395,7 @@ pub async fn run(config: &JourneyConfig) -> anyhow::Result<JourneyReport> {
                     ok,
                     status,
                     bytes,
+                    body_error,
                 });
                 // Only advance the belief on success: a failed change left the
                 // server as it was, so flipping the belief would desync the
@@ -497,6 +503,7 @@ fn build_report(config: &JourneyConfig, base: &str, all: Vec<Sample>) -> Journey
         budget_ms: config.budget_ms,
         within_budget: config.budget_ms.map(|b| p95_ms <= b).unwrap_or(true),
         total_bytes: all.iter().map(|s| s.bytes).sum(),
+        body_errors: all.iter().filter(|s| s.body_error).count() as u64,
         mean_bytes: if requests == 0 {
             0.0
         } else {
@@ -601,6 +608,7 @@ mod tests {
             ok,
             status: if ok { 200 } else { 409 },
             bytes: 1024,
+            body_error: false,
         };
         let samples = vec![
             mk(Step::ListBoard, 10.0, true),
@@ -658,6 +666,7 @@ mod tests {
                 ok: true,
                 status: 200,
                 bytes: 0,
+                body_error: false,
             })
             .collect();
         let report = build_report(&config, "http://x", samples);

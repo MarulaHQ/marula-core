@@ -117,6 +117,10 @@ enum Command {
     Bytes {
         #[arg(long, default_value = "http://127.0.0.1:18080")]
         base_url: String,
+        /// Send this `Accept-Encoding` and record encoded bytes. Omit for the
+        /// representation figure; use `zstd, gzip` to measure wire size.
+        #[arg(long)]
+        accept_encoding: Option<String>,
         #[arg(long)]
         out: Option<String>,
     },
@@ -204,8 +208,16 @@ async fn main() -> anyhow::Result<()> {
                 budget_ms
             );
         }
-        Command::Bytes { base_url, out } => {
-            let report = bytes::run(&bytes::BytesConfig { base_url }).await?;
+        Command::Bytes {
+            base_url,
+            accept_encoding,
+            out,
+        } => {
+            let report = bytes::run(&bytes::BytesConfig {
+                base_url,
+                accept_encoding,
+            })
+            .await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             print!("{}", bytes::markdown(&report));
             write_out(out.as_deref(), &report)?;

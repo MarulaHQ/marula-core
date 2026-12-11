@@ -74,6 +74,9 @@ pub struct LoadReport {
     /// Response body bytes read across the run, and the mean per request.
     pub total_bytes: u64,
     pub mean_bytes: f64,
+    /// Responses whose status arrived but whose body could not be read. They
+    /// contribute no bytes, and this count is what keeps that visible.
+    pub body_errors: u64,
 }
 
 /// Deterministic request-mix generator: tiny LCG over the six path shapes
@@ -135,8 +138,11 @@ impl Mix {
 struct Sample {
     latency_ms: f64,
     ok: bool,
-    /// Response body bytes read, or 0 when no response arrived.
+    /// Response body bytes read, or 0 when no response arrived or the read
+    /// failed. `body_error` says which, so a zero is never mistaken for an
+    /// empty body.
     bytes: u64,
+    body_error: bool,
 }
 
 /// Runs the load test. Logs in once per worker, then drives requests until
@@ -192,22 +198,24 @@ pub async fn run(config: &LoadConfig) -> anyhow::Result<LoadReport> {
                     .send()
                     .await;
                 let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
-                let (ok, bytes) = match result {
+                let (ok, bytes, body_error) = match result {
                     Ok(resp) => {
                         // Drain the body so the connection returns to the
                         // pool with predictable timing. Its length is the
                         // per-response wire figure the report carries.
                         let status = resp.status();
-                        let body = resp.bytes().await;
-                        let bytes = body.as_ref().map(|b| b.len() as u64).unwrap_or(0);
-                        (status.is_success(), bytes)
+                        match resp.bytes().await {
+                            Ok(body) => (status.is_success(), body.len() as u64, false),
+                            Err(_) => (status.is_success(), 0, true),
+                        }
                     }
-                    Err(_) => (false, 0),
+                    Err(_) => (false, 0, false),
                 };
                 samples.push(Sample {
                     latency_ms,
                     ok,
                     bytes,
+                    body_error,
                 });
             }
             samples
@@ -235,6 +243,7 @@ pub async fn run(config: &LoadConfig) -> anyhow::Result<LoadReport> {
     };
     let throughput_rps = requests as f64 / config.duration.as_secs_f64();
     let total_bytes: u64 = all.iter().map(|s| s.bytes).sum();
+    let body_errors = all.iter().filter(|s| s.body_error).count() as u64;
     let mean_bytes = if requests == 0 {
         0.0
     } else {
@@ -257,6 +266,7 @@ pub async fn run(config: &LoadConfig) -> anyhow::Result<LoadReport> {
         within_budget: config.budget_ms.map(|b| p(0.95) <= b).unwrap_or(true),
         total_bytes,
         mean_bytes,
+        body_errors,
     };
     Ok(report)
 }

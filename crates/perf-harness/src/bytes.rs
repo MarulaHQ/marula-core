@@ -5,10 +5,13 @@
 //! specific reads (the ticket list, a detail, search, the directories), so the
 //! baseline has to name each route and its size on one fixture.
 //!
-//! The run logs in through the real flow and reads each body to the end, so
-//! the byte figure is the wire size the browser would receive. The
-//! `content-encoding` header is captured beside it, which is what makes the
-//! compression work measurable against the same table.
+//! The run logs in through the real flow and reads each body to the end. By
+//! default the client negotiates identity, so the figure is the representation
+//! the server produced. Pass `--accept-encoding` to send a real
+//! `Accept-Encoding` header: the client does not decode, so the same table then
+//! records encoded wire bytes and the `content-encoding` the server chose. Two
+//! runs against one fixture are what separate "the payload shrank" from "the
+//! encoding helped".
 //!
 //! Non-purpose: no latency claim. `load` and `journey` own timing, and mixing
 //! the two would make a size change look like a speed change.
@@ -21,6 +24,10 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct BytesConfig {
     pub base_url: String,
+    /// `Accept-Encoding` to send on every request. `None` measures the
+    /// representation; a value measures encoded wire bytes, because the client
+    /// is built without decompression support and returns what arrived.
+    pub accept_encoding: Option<String>,
 }
 
 /// One route's response.
@@ -72,10 +79,18 @@ async fn one(
 
 /// Runs the baseline: log in, resolve one ticket id, then measure each route.
 pub async fn run(config: &BytesConfig) -> anyhow::Result<BytesReport> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .context("build http client")?;
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(30));
+    if let Some(encoding) = &config.accept_encoding {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            encoding
+                .parse()
+                .with_context(|| format!("invalid --accept-encoding value {encoding:?}"))?,
+        );
+        builder = builder.default_headers(headers);
+    }
+    let client = builder.build().context("build http client")?;
     let token = crate::session::login(&client, &config.base_url).await?;
     let base = config.base_url.trim_end_matches('/');
 
@@ -153,6 +168,18 @@ pub async fn run(config: &BytesConfig) -> anyhow::Result<BytesReport> {
         bytes: body.len() as u64,
         encoding,
     });
+
+    let failed: Vec<&RouteBytes> = routes.iter().filter(|route| route.status >= 400).collect();
+    anyhow::ensure!(
+        failed.is_empty(),
+        "byte baseline refused: {} route(s) answered 400 or above, so their sizes are error bodies: {}",
+        failed.len(),
+        failed
+            .iter()
+            .map(|route| format!("{} -> {}", route.path, route.status))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     Ok(BytesReport {
         base_url: config.base_url.clone(),

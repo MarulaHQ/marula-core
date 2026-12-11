@@ -28,6 +28,10 @@ export const SECTION = "## Measurement";
  *  TODO marker, or a dash standing in for "unknown". */
 const PLACEHOLDER = /^(?:<.*>|tbd|todo|n\/a|-{1,3}|—|_+)?$/i;
 
+/** A before or after value must contain at least one digit. Units are fine
+ *  ("412 KB"), and the check never tries to interpret the number. */
+const HAS_DIGIT = /\d/;
+
 /** The text between the `## Measurement` heading and the next `##` heading,
  *  or null when the heading is absent. */
 export function sectionBody(body) {
@@ -39,9 +43,9 @@ export function sectionBody(body) {
   return (end === -1 ? rest : rest.slice(0, end)).join("\n");
 }
 
-/** Rows that carry a real before and after. A row is one table line with at
- *  least four cells: metric, before, after, and (optionally) change and
- *  command. Header and separator rows are skipped. */
+/** Rows that carry a real before, after and command. A row is one table line
+ *  with at least five cells: metric, before, after, change and command.
+ *  Header and separator rows are skipped. */
 export function measurementRows(body) {
   const section = sectionBody(body);
   if (section === null) return [];
@@ -54,18 +58,20 @@ export function measurementRows(body) {
       .replace(/\|$/, "")
       .split("|")
       .map((cell) => cell.trim());
-    if (cells.length < 4) continue;
+    if (cells.length < 5) continue;
     if (cells.every((cell) => /^:?-{2,}:?$/.test(cell) || cell === "")) continue;
     if (/^metric$/i.test(cells[0])) continue;
     const before = cells[1] ?? "";
     const after = cells[2] ?? "";
-    if (PLACEHOLDER.test(before) || PLACEHOLDER.test(after)) continue;
+    const command = cells.slice(4).join(" | ").trim();
+    if (!HAS_DIGIT.test(before) || !HAS_DIGIT.test(after)) continue;
+    if (PLACEHOLDER.test(command)) continue;
     rows.push({
       metric: cells[0],
       before,
       after,
       change: cells[3] ?? "",
-      command: cells[4] ?? "",
+      command,
     });
   }
   return rows;
@@ -92,7 +98,7 @@ export function evaluate({ body, labels }) {
       status: "fail",
       reason:
         `a ${PERF_LABEL} pull request needs a ${SECTION} section with at least ` +
-        "one row that has both a before and an after value",
+        "one row that has a numeric before, a numeric after and a command",
     };
   }
   const warnings = [];
@@ -152,7 +158,7 @@ function selfTest() {
   assert(pass.warnings.length === 0, "fixture and host are present");
 
   const noFixture = evaluate({
-    body: "## Measurement\n\n| Metric | Before | After | Command |\n|---|---|---|---|\n| x | 1 | 2 | curl |\n",
+    body: "## Measurement\n\n| Metric | Before | After | Change | Command |\n|---|---|---|---|---|\n| x | 1 | 2 | | curl |\n",
     labels: [PERF_LABEL],
   });
   assert(noFixture.status === "pass", "a row without a fixture still passes");
@@ -161,10 +167,28 @@ function selfTest() {
   // The section must not swallow the rest of the body: a row in another
   // section is not a measurement.
   const elsewhere = evaluate({
-    body: "## Other\n\n| Metric | Before | After | Command |\n|---|---|---|---|\n| x | 1 | 2 | curl |\n\n## Measurement\n\n",
+    body: "## Other\n\n| Metric | Before | After | Change | Command |\n|---|---|---|---|---|\n| x | 1 | 2 | | curl |\n\n## Measurement\n\n",
     labels: [PERF_LABEL],
   });
   assert(elsewhere.status === "fail", "a table outside the section does not count");
+
+  const pending = evaluate({
+    body: "## Measurement\n\n| Metric | Before | After | Change | Command |\n|---|---|---|---|---|\n| latency | pending | pending | | curl |\n",
+    labels: [PERF_LABEL],
+  });
+  assert(pending.status === "fail", "words in both cells do not pass");
+
+  const noCommand = evaluate({
+    body: "## Measurement\n\n| Metric | Before | After | Change | Command |\n|---|---|---|---|---|\n| latency | 10 ms | 8 ms | -20% | |\n",
+    labels: [PERF_LABEL],
+  });
+  assert(noCommand.status === "fail", "a row with no command fails");
+
+  const noChange = evaluate({
+    body: "## Measurement\n\n| Metric | Before | After | Change | Command |\n|---|---|---|---|---|\n| latency | 10 ms | 8 ms | | curl |\n",
+    labels: [PERF_LABEL],
+  });
+  assert(noChange.status === "pass", "the change column stays optional content");
 
   assert(sectionBody(good) !== null, "the section is located");
   assert(measurementRows(good).length === 1, "one row parses");

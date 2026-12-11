@@ -456,7 +456,7 @@ Both are `Experimental` in the observability contract until a release of history
 
 ### Baseline
 
-Recorded against the 50k fixture on a release build, with `perf-harness bytes`. The representation and wire columns agree because no response is compressed yet, which is the state the compression work starts from.
+Recorded against the 50k fixture on a release build, with `perf-harness bytes`. The representation and wire columns agree because no response is compressed yet, and the run negotiates identity by default. Once compression ships, `perf-harness bytes --accept-encoding 'zstd, gzip'` records the encoded half of the same table.
 
 | Route | Representation bytes | Wire bytes | Encoding |
 |---|---|---|---|
