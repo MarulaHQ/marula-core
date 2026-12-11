@@ -8,6 +8,14 @@ on:
       - "README.md"
       - "CONTRIBUTING.md"
       - ".github/workflows/docs-check.yml"
+      # The checker regenerates two pages from these inputs and compares the
+      # help manifest with its web copy. A pull request that edits any of them
+      # without touching docs/ can still make the check fail, but until now it
+      # skipped the check entirely. That is how main went stale after the
+      # write-body sweep.
+      - "packages/sdk/openapi.json"
+      - "fixtures/upgrades/**"
+      - "apps/web/lib/help/help-manifest.json"
 
 permissions:
   contents: read
