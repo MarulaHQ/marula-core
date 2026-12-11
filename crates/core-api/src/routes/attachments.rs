@@ -93,7 +93,7 @@ pub type UploadResponse = Attachment;
     security(("bearer" = [])),
     params(("id" = Uuid, Path)),
     request_body(content = Vec<u8>, content_type = "application/octet-stream"),
-    responses((status = 200, body = Attachment)))]
+    responses((status = 200, body = Attachment), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn upload(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -298,7 +298,7 @@ pub async fn upload(
 #[utoipa::path(operation_id = "attachments_list_for_ticket", get,
     path = "/api/tickets/{id}/attachments", tag = "attachments",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = [Attachment])))]
+    responses((status = 200, body = [Attachment]), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn list_for_ticket(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -325,7 +325,7 @@ pub async fn list_for_ticket(
     path = "/api/tickets/{id}/comments/{comment_id}/attachments", tag = "attachments",
     security(("bearer" = [])),
     params(("id" = Uuid, Path), ("comment_id" = Uuid, Path)),
-    responses((status = 200, body = [Attachment])))]
+    responses((status = 200, body = [Attachment]), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn list_for_comment(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -339,6 +339,12 @@ pub async fn list_for_comment(
     core_db::set_org(&mut tx, org_id).await?;
     let ticket = core_db::tickets::get_ticket(&mut *tx, org_id, id).await?;
     authorize_board_op(&mut tx, &authed.principal, ticket.board_id, BoardOp::View).await?;
+    // The comment is the resource the path names. An id that names none, or
+    // one on a different ticket, is 404 — not an empty attachment list.
+    let comment = core_db::tickets::get_comment(&mut *tx, org_id, comment_id).await?;
+    if comment.ticket_id != id {
+        return Err(ApiError::NotFound);
+    }
     let items = core_db::attachments::list_for_comment(
         &mut *tx,
         org_id,
@@ -373,7 +379,7 @@ pub async fn list_for_comment(
             (AttachmentDownloadTicket = "application/json"),
         )),
         (status = 409, description = "the object is held by the scan gate: neither a URL nor the bytes are issued"),
-    ))]
+    (status = 404, description = "the attachment does not exist or is not visible in this scope")))]
 pub async fn download(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -647,7 +653,7 @@ fn presigned_expiry() -> Option<chrono::DateTime<chrono::Utc>> {
 #[utoipa::path(operation_id = "attachments_delete", delete,
     path = "/api/attachments/{id}", tag = "attachments",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = AttachmentDeleted)))]
+    responses((status = 200, body = AttachmentDeleted), (status = 404, description = "the attachment does not exist or is not visible in this scope")))]
 pub async fn remove(
     State(state): State<AppState>,
     extensions: Extensions,

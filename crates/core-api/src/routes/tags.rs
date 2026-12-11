@@ -463,7 +463,7 @@ pub async fn delete_tag(
 /// GET /api/tickets/{id}/tags — the ticket's applied tags.
 #[utoipa::path(operation_id = "tickets_list_tags", get, path = "/api/tickets/{id}/tags", tag = "tags", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [Tag])))]
+    responses((status = 200, body = [Tag]), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn list_ticket_tags(
     State(state): State<AppState>,
     extensions: Extensions,

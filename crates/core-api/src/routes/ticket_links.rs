@@ -84,7 +84,7 @@ pub struct LinksView {
 /// GET /api/tickets/{id}/links — outgoing + incoming edges + the rollup.
 #[utoipa::path(operation_id = "tickets_list_links", get, path = "/api/tickets/{id}/links", tag = "ticket-links", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = LinksView)))]
+    responses((status = 200, body = LinksView), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn list_links(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -111,7 +111,7 @@ pub async fn list_links(
 /// GET /api/tickets/{id}/rollup — children/members + folded time + billable money.
 #[utoipa::path(operation_id = "tickets_rollup", get, path = "/api/tickets/{id}/rollup", tag = "ticket-links", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = core_domain::entities::TicketRollup)))]
+    responses((status = 200, body = core_domain::entities::TicketRollup), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn get_rollup(
     State(state): State<AppState>,
     extensions: Extensions,
