@@ -2495,7 +2495,7 @@ pub async fn get_totp_state(
     // record is 404 before the read. The folder grant is not re-checked here,
     // because this route never returned the seed and already ran under the
     // secrets view permission.
-    core_db::secret_vault::get_record(&mut *tx, org_id, record_id).await?;
+    core_db::secret_vault::get_record(&mut tx, org_id, record_id).await?;
     let row = kh::get_secret_totp(&mut *tx, org_id, record_id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(match row {

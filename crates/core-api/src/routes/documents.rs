@@ -1192,7 +1192,7 @@ pub(crate) async fn links_for(
             core_db::assets::get_asset(&mut *tx, org_id, from_id).await?;
         }
         LinkKind::Secret => {
-            core_db::secret_vault::get_record(&mut *tx, org_id, from_id).await?;
+            core_db::secret_vault::get_record(&mut tx, org_id, from_id).await?;
         }
         LinkKind::Ticket => {
             core_db::tickets::get_ticket(&mut *tx, org_id, from_id).await?;
