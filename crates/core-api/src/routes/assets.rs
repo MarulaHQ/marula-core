@@ -729,7 +729,7 @@ pub async fn remove(
 /// GET /api/assets/{id}/links — the related-items panel.
 #[utoipa::path(operation_id = "assets_list_links", get, path = "/api/assets/{id}/links", tag = "assets", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [core_domain::entities::ResolvedLink])))]
+    responses((status = 200, body = [core_domain::entities::ResolvedLink]), (status = 404, description = "the asset does not exist or is not visible in this scope")))]
 pub async fn list_links(
     State(state): State<AppState>,
     extensions: Extensions,

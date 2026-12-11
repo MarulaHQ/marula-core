@@ -472,7 +472,7 @@ pub async fn delete(
 /// ciphertexts are retained for forensic re-derivation, never exposed).
 #[utoipa::path(operation_id = "passwords_history", get, path = "/api/passwords/{id}/history", tag = "passwords", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [PasswordHistoryEntry])))]
+    responses((status = 200, body = [PasswordHistoryEntry]), (status = 404, description = "the password entry does not exist or is not visible in this scope")))]
 pub async fn history(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -485,6 +485,9 @@ pub async fn history(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    // An entry with no history and an entry that does not exist are two
+    // different answers; the first is an empty list, the second is 404.
+    core_db::passwords::get_password(&mut *tx, org_id, id).await?;
     let entries = core_db::passwords::list_history(&mut *tx, org_id, id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(entries))
@@ -493,7 +496,7 @@ pub async fn history(
 /// GET /api/passwords/{id}/links
 #[utoipa::path(operation_id = "passwords_list_links", get, path = "/api/passwords/{id}/links", tag = "passwords", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ResolvedLink])))]
+    responses((status = 200, body = [ResolvedLink]), (status = 404, description = "the password entry does not exist or is not visible in this scope")))]
 pub async fn list_links(
     State(state): State<AppState>,
     extensions: Extensions,

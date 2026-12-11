@@ -254,7 +254,7 @@ pub async fn create(
 /// create replacement → revoke old).
 #[utoipa::path(operation_id = "api_keys_revoke", delete, path = "/api/api-keys/{id}", tag = "integrations", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 204)))]
+    responses((status = 204), (status = 404, description = "the named record does not exist or is not visible in this scope")))]
 pub async fn revoke(
     State(state): State<AppState>,
     extensions: Extensions,

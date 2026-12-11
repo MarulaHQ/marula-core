@@ -179,7 +179,7 @@ pub struct UpdateCalendarRequest {
 /// result by re-reading and running domain validation.
 #[utoipa::path(operation_id = "sla_calendars_update", patch, path = "/api/sla/calendars/{id}", tag = "sla", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = UpdateCalendarRequest,
-    responses((status = 200, body = core_domain::entities::SlaCalendar)))]
+    responses((status = 200, body = core_domain::entities::SlaCalendar), (status = 404, description = "the SLA record does not exist or is not visible in this scope")))]
 pub async fn update_calendar(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -228,7 +228,7 @@ pub async fn update_calendar(
 /// embedded calendars keep governing.
 #[utoipa::path(operation_id = "sla_calendars_delete", delete, path = "/api/sla/calendars/{id}", tag = "sla", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = crate::routes::openapi::HealthResponse)))]
+    responses((status = 200, body = crate::routes::openapi::HealthResponse), (status = 404, description = "the SLA record does not exist or is not visible in this scope")))]
 pub async fn delete_calendar(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -313,7 +313,7 @@ pub async fn list_policies(
 /// GET /api/sla/policies/{id}/ladder — enabled + disabled steps, ordered.
 #[utoipa::path(operation_id = "sla_ladder_get", get, path = "/api/sla/policies/{id}/ladder", tag = "sla", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [core_domain::entities::EscalationStep])))]
+    responses((status = 200, body = [core_domain::entities::EscalationStep]), (status = 404, description = "the SLA record does not exist or is not visible in this scope")))]
 pub async fn get_ladder(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -372,7 +372,7 @@ fn validate_step(spec: &LadderStepSpec) -> ApiResult<()> {
 /// PUT /api/sla/policies/{id}/ladder — replaces the whole ladder in one tx.
 #[utoipa::path(operation_id = "sla_ladder_replace", put, path = "/api/sla/policies/{id}/ladder", tag = "sla", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = ReplaceLadderRequest,
-    responses((status = 200, body = [core_domain::entities::EscalationStep])))]
+    responses((status = 200, body = [core_domain::entities::EscalationStep]), (status = 404, description = "the SLA record does not exist or is not visible in this scope")))]
 pub async fn replace_ladder(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -700,7 +700,7 @@ pub struct UpdateRuleRequest {
 /// PATCH /api/automation-rules/{id}
 #[utoipa::path(operation_id = "automation_rules_update", patch, path = "/api/automation-rules/{id}", tag = "automations", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = UpdateRuleRequest,
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the automation rule does not exist or is not visible in this scope")))]
 pub async fn update_rule(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -764,7 +764,7 @@ pub async fn update_rule(
 /// DELETE /api/automation-rules/{id}
 #[utoipa::path(operation_id = "automation_rules_delete", delete, path = "/api/automation-rules/{id}", tag = "automations", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the automation rule does not exist or is not visible in this scope")))]
 pub async fn delete_rule(
     State(state): State<AppState>,
     extensions: Extensions,

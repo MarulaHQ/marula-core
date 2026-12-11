@@ -314,7 +314,7 @@ pub async fn upload(
 #[utoipa::path(operation_id = "document_attachments_list", get,
     path = "/api/documents/{id}/attachments", tag = "documents",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = DocumentAttachmentList)))]
+    responses((status = 200, body = DocumentAttachmentList), (status = 404, description = "the document or attachment does not exist or is not visible in this scope")))]
 pub async fn list(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -366,7 +366,7 @@ pub async fn list(
             (crate::routes::attachments::AttachmentDownloadTicket = "application/json"),
         )),
         (status = 409, description = "the object is held by the scan gate: neither a URL nor the bytes are issued"),
-    ))]
+    (status = 404, description = "the document or attachment does not exist or is not visible in this scope")))]
 pub async fn download(
     State(state): State<AppState>,
     extensions: Extensions,

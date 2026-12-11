@@ -1925,7 +1925,7 @@ pub async fn bulk_ingest(
 /// GET /api/secrets/records/{id}/links
 #[utoipa::path(operation_id = "secrets_records_list_links", get, path = "/api/secrets/records/{id}/links", tag = "secrets", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ResolvedLink])))]
+    responses((status = 200, body = [ResolvedLink]), (status = 404, description = "the secret record does not exist or is not visible in this scope")))]
 pub async fn list_record_links(
     State(state): State<AppState>,
     extensions: Extensions,

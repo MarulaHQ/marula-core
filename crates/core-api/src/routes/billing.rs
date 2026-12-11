@@ -740,7 +740,7 @@ pub async fn list(
 /// card + fee schedule).
 #[utoipa::path(operation_id = "contracts_get_one", get, path = "/api/contracts/{id}", tag = "billing", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = ContractDetail)))]
+    responses((status = 200, body = ContractDetail), (status = 404, description = "the contract does not exist or is not visible in this scope")))]
 pub async fn get_one(
     State(state): State<AppState>,
     extensions: Extensions,

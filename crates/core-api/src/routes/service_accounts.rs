@@ -338,7 +338,7 @@ fn org_scope(authed: &crate::auth::AuthedUser, path_org: Uuid) -> ApiResult<Uuid
     tag = "integrations",
     security(("bearer" = [])),
     params(("org_id" = Uuid, Path)),
-    responses((status = 200, body = ServiceAccountList))
+    responses((status = 200, body = ServiceAccountList), (status = 404, description = "the organization is not visible to this caller"))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -372,7 +372,7 @@ pub async fn list(
     security(("bearer" = [])),
     params(("org_id" = Uuid, Path)),
     request_body = CreateServiceAccountRequest,
-    responses((status = 201, body = ServiceAccountView))
+    responses((status = 201, body = ServiceAccountView), (status = 404, description = "the organization is not visible to this caller"))
 )]
 pub async fn create(
     State(state): State<AppState>,
@@ -451,7 +451,7 @@ pub async fn create(
     security(("bearer" = [])),
     params(("org_id" = Uuid, Path), ("id" = Uuid, Path)),
     request_body = UpdateServiceAccountRequest,
-    responses((status = 200, body = ServiceAccountView))
+    responses((status = 200, body = ServiceAccountView), (status = 404, description = "the organization is not visible to this caller"))
 )]
 pub async fn update(
     State(state): State<AppState>,
@@ -543,7 +543,7 @@ pub async fn update(
     tag = "integrations",
     security(("bearer" = [])),
     params(("org_id" = Uuid, Path), ("id" = Uuid, Path), ("reason" = Option<String>, Query)),
-    responses((status = 204))
+    responses((status = 204), (status = 404, description = "the organization is not visible to this caller"))
 )]
 pub async fn remove(
     State(state): State<AppState>,

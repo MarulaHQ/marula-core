@@ -463,7 +463,7 @@ pub async fn destinations(
     path = "/api/admin/dead-work/destinations/{id}/resume", tag = "dead_work",
     security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 204)))]
+    responses((status = 204), (status = 404, description = "the destination does not exist in this organization")))]
 pub async fn resume_destination(
     State(state): State<AppState>,
     extensions: Extensions,

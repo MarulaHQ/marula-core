@@ -496,7 +496,7 @@ pub async fn history(
 #[utoipa::path(operation_id = "time_entries_reopen", post, path = "/api/time-entries/{id}/reopen", tag = "timers", security(("bearer" = [])),
     responses((status = 200, body = SubmitResponse),
               (status = 409, description = "entry locked by invoicing (time_entry_locked)"),
-              (status = 422, description = "only rejected entries can be reopened")))]
+              (status = 422, description = "only rejected entries can be reopened"), (status = 404, description = "the time entry does not exist or is not yours")))]
 pub async fn reopen_entry(
     State(state): State<AppState>,
     extensions: Extensions,

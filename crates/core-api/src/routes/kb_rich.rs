@@ -572,7 +572,7 @@ pub struct CreateEmbedRequest {
 /// GET /api/kb/articles/{article_id}/embeds
 #[utoipa::path(operation_id = "kb_list_article_embeds", get, path = "/api/kb/articles/{article_id}/embeds", tag = "kb", security(("bearer" = [])),
     params(("article_id" = uuid::Uuid, Path)),
-    responses((status = 200, body = [KbEmbed])))]
+    responses((status = 200, body = [KbEmbed]), (status = 404, description = "the article does not exist or is not visible in this scope")))]
 pub async fn list_embeds(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -588,6 +588,9 @@ pub async fn list_embeds(
     )
     .await
     .map_err(ApiError::from)?;
+    // The embeds belong to one article; an absent article is 404, not an
+    // empty embed list.
+    core_db::kb::get_article(&mut *tx, authed.principal.user.org_id, article_id).await?;
     let embeds =
         core_db::kb_rich::list_embeds(&mut *tx, authed.principal.user.org_id, article_id).await?;
     tx.commit().await.map_err(ApiError::from)?;
