@@ -148,9 +148,17 @@ pub async fn list(
 }
 
 /// POST /api/api-keys — creates a key and returns the raw secret ONCE.
+///
+/// The one conflict this can answer is the store's unique key hash: the raw
+/// material is generated here, so a collision is not the caller's fault and
+/// retrying with a fresh key is safe. It is documented because it is
+/// reachable, not because a caller can provoke it.
 #[utoipa::path(operation_id = "api_keys_create", post, path = "/api/api-keys", tag = "integrations", security(("bearer" = [])),
     request_body = CreateApiKeyRequest,
-    responses((status = 201, body = ApiKeyCreatedResponse)))]
+    responses(
+        (status = 201, body = ApiKeyCreatedResponse),
+        (status = 409, description = "the generated key material collided with an existing row (unique key hash); retry the request")
+    ))]
 pub async fn create(
     State(state): State<AppState>,
     extensions: Extensions,

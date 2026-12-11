@@ -102,7 +102,7 @@ export function NotesComposer({ busy, ticketId, onPost, onUpload }: NotesCompose
               className="rounded-[var(--m-radius-container)] border px-2 py-0.5 text-[11px] transition-opacity duration-100"
               style={{
                 borderColor: kind === k.value ? "var(--m-accent)" : "var(--m-border)",
-                color: kind === k.value ? "var(--m-accent)" : "var(--m-text-muted)",
+                color: kind === k.value ? "var(--m-accent-text)" : "var(--m-text-muted)",
               }}
               data-testid={`note-kind-${k.value}`}
               onClick={() => setKind(k.value)}

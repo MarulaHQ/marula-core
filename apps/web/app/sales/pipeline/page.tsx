@@ -500,7 +500,7 @@ export default function PipelinePage(): ReactNode {
                     <Link
                       href={`/clients/${deal.client_id}`}
                       className="text-[11px] opacity-90 underline decoration-[var(--m-border)] underline-offset-2 transition-opacity duration-100 hover:opacity-100"
-                      style={{ color: "var(--m-accent)" }}
+                      style={{ color: "var(--m-accent-text)" }}
                     >
                       {client ?? "Client"} →
                     </Link>

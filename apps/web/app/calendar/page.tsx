@@ -292,7 +292,7 @@ export default function CalendarPage() {
                 className="px-3 py-1.5 text-[13px] font-medium transition-colors"
                 style={
                   viewMode === v
-                    ? { background: "var(--m-accent-soft)", color: "var(--m-accent)" }
+                    ? { background: "var(--m-accent-soft)", color: "var(--m-accent-text)" }
                     : { color: "var(--m-text-secondary)" }
                 }
               >
@@ -840,7 +840,7 @@ function MonthGrid({
                   <div
                     className="mb-1 inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums"
                     style={{
-                      color: isoDay(d) === todayIso ? "var(--m-accent)" : "var(--m-text-secondary)",
+                      color: isoDay(d) === todayIso ? "var(--m-accent-text)" : "var(--m-text-secondary)",
                     }}
                   >
                     {d.getDate()}

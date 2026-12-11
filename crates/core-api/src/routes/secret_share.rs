@@ -259,7 +259,12 @@ pub async fn delete_password_share_link(
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ClaimShareLinkRequest {
-    /// The one-time token, verbatim from the create response.
+    /// The one-time token, verbatim from the create response: 1..=128
+    /// characters after trimming.
+    #[schema(
+        min_length = 1,
+        pattern = "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000](?:[\\s\\S]{0,126}[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$"
+    )]
     pub token: String,
 }
 
@@ -282,7 +287,7 @@ pub async fn claim_share_link(
     let claimer = authed.principal.user.id;
     let claimer_org = authed.principal.user.org_id;
     let token = req.token.trim();
-    if token.is_empty() || token.len() > 128 {
+    if token.is_empty() || token.chars().count() > 128 {
         return Err(ApiError::Validation("token is invalid".into()));
     }
     let token_hash = hash_token(token);

@@ -12,6 +12,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::routes::openapi::TokenPair;
 use crate::state::AppState;
 use axum::{
+    body::Bytes,
     extract::{Extension, Path, State},
     http::{header, Extensions, HeaderMap, HeaderName, HeaderValue},
     response::IntoResponse,
@@ -58,6 +59,51 @@ pub struct RefreshRequest {
     pub refresh_token: Option<String>,
     #[serde(default)]
     pub session_id: Option<Uuid>,
+}
+
+/// Reads the OPTIONAL `RefreshRequest` body of the rotation and logout routes.
+///
+/// Both routes take an optional body so a browser can rotate or end a session
+/// with its cookie alone. `Option<Json<T>>` cannot carry that promise: a
+/// request that carries a body but no `Content-Type: application/json` reads
+/// as "no body", so a body the schema forbids was silently ignored and the
+/// call succeeded on the cookie — the sweep reported that as a
+/// schema-violating request being accepted (`ST201`).
+///
+/// A body that IS there is read here instead: empty is absent, a non-JSON
+/// media type is 415, and bytes that are not a `RefreshRequest` are 422. All
+/// three are statuses the document already names for these operations.
+fn optional_refresh_body(headers: &HeaderMap, body: &Bytes) -> ApiResult<Option<RefreshRequest>> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let declares_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            let base = value.split(';').next().unwrap_or(value).trim();
+            base.eq_ignore_ascii_case("application/json")
+                || base.to_ascii_lowercase().ends_with("+json")
+        });
+    if !declares_json {
+        return Err(ApiError::UnsupportedMediaType(
+            "a request body must be application/json".into(),
+        ));
+    }
+    // A derived struct also deserializes from a JSON *array* positionally, so
+    // `[null, null]` is accepted as an all-optional RefreshRequest even though
+    // the contract publishes an object. Require the object the document
+    // promises before reading the fields.
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| ApiError::Validation("the body is not a refresh request".into()))?;
+    if !value.is_object() {
+        return Err(ApiError::Validation(
+            "the body must be a JSON object".into(),
+        ));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|_| ApiError::Validation("the body is not a refresh request".into()))
 }
 
 // `mfa_token` in the bridge arm is for clients with NO cookie jar (CLI,
@@ -653,6 +699,12 @@ pub(crate) fn mfa_cookie_response(state: &AppState, tokens: TokenPair) -> axum::
 /// POST /api/auth/refresh — rotates the refresh secret as a NEW chain node.
 /// Presenting an already-consumed (rotated/revoked/expired) token proves
 /// replay: the WHOLE chain is revoked and the event is audited.
+///
+/// The body is OPTIONAL, not nullable: leaving it out selects the ambient
+/// session cookie (and the double-submit gate that guards it); a body
+/// supplies the pair itself. A literal `null` is refused by the extractor
+/// before this handler runs, which is why the document marks the body
+/// optional and carries no `null` branch.
 #[utoipa::path(operation_id = "handlers_refresh", post, path = "/api/auth/refresh", tag = "auth",
     request_body = Option<RefreshRequest>,
     responses((status = 200, body = TokenPair),
@@ -662,8 +714,9 @@ pub async fn refresh(
     State(state): State<AppState>,
     headers: HeaderMap,
     Extension(ClientIp(client_ip)): Extension<ClientIp>,
-    req: Option<Json<RefreshRequest>>,
+    body: Bytes,
 ) -> ApiResult<axum::response::Response> {
+    let req = optional_refresh_body(&headers, &body)?;
     // Credential source FIRST, CSRF second. Resolve whether the caller
     // presented the refresh secret in the JSON body (the bearer-mode
     // shape) or is riding the ambient httpOnly session cookie: the CSRF
@@ -679,10 +732,10 @@ pub async fn refresh(
     // still stores the rotated `Set-Cookie`. That forced a re-auth on
     // every access-token expiry (p41 B1).
     let (body_pair, cookie_pair) = match req {
-        Some(Json(RefreshRequest {
+        Some(RefreshRequest {
             refresh_token: Some(t),
             session_id: Some(sid),
-        })) if !t.is_empty() => (Some((sid, t)), None),
+        }) if !t.is_empty() => (Some((sid, t)), None),
         _ => (None, cookies::session_refresh_pair_from(&headers)),
     };
     if body_pair.is_none() && cookie_pair.is_some() && !cookies::double_submit_ok(&headers) {
@@ -929,6 +982,10 @@ async fn revoke_presented_session(
 }
 
 /// POST /api/auth/logout — revokes the refresh session and audits the event.
+///
+/// The body is OPTIONAL: an omitted body falls back to the session cookie,
+/// and a body that is present is read as a `RefreshRequest` or refused
+/// ([`optional_refresh_body`]).
 #[utoipa::path(operation_id = "handlers_logout", post, path = "/api/auth/logout", tag = "auth",
     request_body = Option<RefreshRequest>,
     responses((status = 204),
@@ -936,18 +993,19 @@ async fn revoke_presented_session(
 pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
-    req: Option<Json<RefreshRequest>>,
+    body: Bytes,
 ) -> ApiResult<axum::response::Response> {
+    let req = optional_refresh_body(&headers, &body)?;
     // Same credential-source-first ordering as `refresh` above: the CSRF
     // double-submit gate guards the ambient-cookie fallback ONLY. A body
     // credential is a secret cross-site JavaScript cannot read, so it is
     // not forgeable — and gating it left a logout at 403 with the 30-day
     // session still live (p41 B1 sibling).
     let (body_pair, cookie_pair) = match req {
-        Some(Json(RefreshRequest {
+        Some(RefreshRequest {
             refresh_token: Some(t),
             session_id: Some(sid),
-        })) if !t.is_empty() => (Some((sid, t)), None),
+        }) if !t.is_empty() => (Some((sid, t)), None),
         _ => (None, cookies::session_refresh_pair_from(&headers)),
     };
     if body_pair.is_none() && cookie_pair.is_some() && !cookies::double_submit_ok(&headers) {

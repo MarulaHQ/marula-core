@@ -178,7 +178,7 @@ export default function ReplySnippetsSettingsPage(): React.ReactNode {
                     className="flex cursor-pointer items-center gap-1.5 rounded-[var(--m-radius-container)] border px-2 py-0.5 text-[11px]"
                     style={{
                       borderColor: boardIds.includes(b.id) ? "var(--m-accent)" : "var(--m-border)",
-                      color: boardIds.includes(b.id) ? "var(--m-accent)" : "var(--m-text-muted)",
+                      color: boardIds.includes(b.id) ? "var(--m-accent-text)" : "var(--m-text-muted)",
                     }}
                   >
                     <input

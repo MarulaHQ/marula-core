@@ -783,6 +783,12 @@ fn config_rows(
                         .find(|(infra, _)| *infra == name)
                         .map(|(_, reason)| (*reason).to_string())
                 })
+                .or_else(|| {
+                    plan::optional_image_vars()
+                        .iter()
+                        .find(|(variable, _)| *variable == name)
+                        .map(|(_, reason)| (*reason).to_string())
+                })
                 .unwrap_or_default();
             EnvView {
                 name: name.to_string(),
@@ -835,9 +841,15 @@ fn plan_view(
             let kept = existing
                 .get(name)
                 .is_some_and(|old| !old.trim().is_empty() && old == value);
+            // A mirror the operator wrote on an earlier run is carried by the
+            // plan just like a secret is, so it earns the same label even
+            // though it is not masked.
+            let mirror_image = plan::optional_image_vars()
+                .iter()
+                .any(|(variable, _)| variable == name);
             let source = if overrides.contains_key(name) {
                 "you"
-            } else if secret && kept {
+            } else if kept && (secret || mirror_image) {
                 "kept"
             } else if secret
                 || plan::infra_requirements()
@@ -872,6 +884,12 @@ fn plan_view(
                     plan::infra_requirements()
                         .iter()
                         .find(|(infra, _)| *infra == name)
+                        .map(|(_, reason)| (*reason).to_string())
+                })
+                .or_else(|| {
+                    plan::optional_image_vars()
+                        .iter()
+                        .find(|(variable, _)| *variable == name)
                         .map(|(_, reason)| (*reason).to_string())
                 })
                 .unwrap_or_default();
@@ -1065,6 +1083,30 @@ mod tests {
         assert!(
             !wire.contains("a password the wizard must never echo"),
             "an operator's secret must not reach the wire"
+        );
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    #[test]
+    fn a_carried_mirror_image_is_labelled_kept() {
+        let session = session();
+        std::fs::write(
+            session.dir.join("marula.env"),
+            "MARULA_IMAGE_PGVECTOR=mirror.example/pgvector:0.8-pg18\n",
+        )
+        .expect("an existing env");
+        let plan = session
+            .plan("all-in-one", &BTreeMap::new())
+            .expect("a plan");
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "MARULA_IMAGE_PGVECTOR")
+            .expect("the mirror variable is in the file");
+        assert_eq!(row.value, "mirror.example/pgvector:0.8-pg18");
+        assert_eq!(
+            row.source, "kept",
+            "a mirror carried from marula.env is kept, not the default"
         );
         let _ = std::fs::remove_dir_all(&session.dir);
     }

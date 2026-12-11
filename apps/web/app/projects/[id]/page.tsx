@@ -1192,7 +1192,7 @@ export default function ProjectDetailPage() {
                   className="rounded-full px-2.5 py-1 font-semibold transition-colors"
                   style={
                     !attentionOnly
-                      ? { background: "var(--m-accent-soft)", color: "var(--m-accent)" }
+                      ? { background: "var(--m-accent-soft)", color: "var(--m-accent-text)" }
                       : { color: "var(--m-text-muted)" }
                   }
                 >
@@ -1204,7 +1204,7 @@ export default function ProjectDetailPage() {
                   className="rounded-full px-2.5 py-1 font-semibold transition-colors"
                   style={
                     attentionOnly
-                      ? { background: "var(--m-accent-soft)", color: "var(--m-accent)" }
+                      ? { background: "var(--m-accent-soft)", color: "var(--m-accent-text)" }
                       : { color: "var(--m-text-muted)" }
                   }
                   data-testid="attention-filter"
@@ -1397,7 +1397,7 @@ function TaskRow({
           >
             {task.title}
           </span>
-          {task.is_milestone ? <span aria-label="milestone task" style={{ color: "var(--m-accent)" }}>◆</span> : null}
+          {task.is_milestone ? <span aria-label="milestone task" style={{ color: "var(--m-accent-text)" }}>◆</span> : null}
         </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px]" style={{ color: "var(--m-text-muted)" }}>
           <span>{phaseLabel}</span>

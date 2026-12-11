@@ -14,6 +14,9 @@
 "use client";
 
 import { friendlyMutationText } from "../../../lib/error-copy";
+import type { components } from "@marula-core/sdk";
+
+type UserSettingKey = components["schemas"]["UpdateUserSettingRequest"]["key"];
 import {
   Button,
   Card,
@@ -95,7 +98,7 @@ async function fetchEnvelope(): Promise<EmailEnvelope | null> {
 }
 
 /** Reads a stored user setting straight from the registry projection. */
-async function putUserSetting(key: string, value: string): Promise<string | null> {
+async function putUserSetting(key: UserSettingKey, value: string): Promise<string | null> {
   const res = await api.api.PUT("/api/v1/settings/user", { body: { key, value } });
   if (res.error) {
     return (
@@ -164,7 +167,7 @@ function SignatureCard({ authed }: { authed: boolean }) {
    * written, so a slow save can never overwrite the field you are still
    * editing.
    */
-  function edit(key: string, next: string): void {
+  function edit(key: UserSettingKey, next: string): void {
     setFields((current) => ({ ...current, [key]: next }));
     setSaveState((current) => ({ ...current, [key]: "saving" }));
     setErrors((current) => ({ ...current, [key]: null }));
@@ -720,7 +723,7 @@ export default function UserPreferencesPage() {
         <Link
           href="/settings/notifications"
           className="text-[13px] underline underline-offset-2"
-          style={{ color: "var(--m-accent)" }}
+          style={{ color: "var(--m-accent-text)" }}
         >
           Open notification settings →
         </Link>

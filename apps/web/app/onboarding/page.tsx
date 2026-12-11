@@ -33,6 +33,7 @@ import { Spinner } from "@marula-core/ui";
 import { formatInTimeZone } from "@marula-core/ui";
 import { api, useRequireAuth } from "../../lib/api";
 import { useTimeFormat } from "../../lib/use-time-format";
+import type { components } from "@marula-core/sdk";
 import { friendlyMutationText } from "../../lib/error-copy";
 import {
   USER_STEP_LABELS,
@@ -340,10 +341,11 @@ export default function OnboardingPage() {
     setSaved(null);
     setBusy(true);
     try {
-      for (const body of [
+      const updates = [
         { key: "appearance.theme_override", value: theme },
         { key: "appearance.mode", value: mode },
-      ]) {
+      ] satisfies components["schemas"]["UpdateUserSettingRequest"][];
+      for (const body of updates) {
         const res = await api.api.PUT("/api/v1/settings/user", { body });
         if (res.error !== undefined) {
           setError(friendlyMutationText(res.error));

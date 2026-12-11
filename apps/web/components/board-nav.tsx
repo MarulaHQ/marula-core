@@ -20,7 +20,7 @@ type Group = { id: string; name: string; position: number };
 
 function Star({ filled }: { filled: boolean }) {
   return (
-    <span aria-hidden="true" style={{ color: filled ? "var(--m-accent)" : "var(--m-text-muted)" }}>
+    <span aria-hidden="true" style={{ color: filled ? "var(--m-accent-text)" : "var(--m-text-muted)" }}>
       {filled ? "★" : "☆"}
     </span>
   );

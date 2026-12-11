@@ -3056,6 +3056,92 @@ fn normalize_url_parameters(spec: &mut serde_json::Value) {
     }
 }
 
+/// Describes a body the handler can leave out as OPTIONAL, not nullable.
+///
+/// `Option<Json<T>>` is served by axum's `OptionalFromRequest` implementation:
+/// a request with no body (no `Content-Type`) reaches the handler as `None`,
+/// while a body that IS present has to deserialize into `T`. A literal `null`
+/// does not, so the extractor refuses the request before the handler runs.
+/// Utoipa spells the optional body as `required: false` plus
+/// `oneOf [{$ref T}, {type: "null"}]`, which publishes a value the server
+/// rejects — a generated client that honours the document sends `null` where
+/// the API wants an omitted body.
+///
+/// The rewrite collapses that `null` branch on an OPTIONAL body only. A
+/// required body keeps its shape: there the handler asked for the body, and a
+/// `null` branch is a value it opted into. Every JSON media type of the body
+/// is handled, and only a two-branch `oneOf` with exactly one `null` member
+/// collapses; a real union stays untouched.
+fn normalize_optional_request_bodies(spec: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    fn optional_payload(schema: &Value) -> Option<Value> {
+        let branches = schema.get("oneOf").and_then(Value::as_array)?;
+        if branches.len() != 2 {
+            return None;
+        }
+        let mut nullable = 0usize;
+        let mut payload = None;
+        for branch in branches {
+            if branch.get("type").and_then(Value::as_str) == Some("null") {
+                nullable += 1;
+            } else {
+                payload = Some(branch.clone());
+            }
+        }
+        if nullable != 1 {
+            return None;
+        }
+        payload
+    }
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let Some(body) = operation
+                .get_mut("requestBody")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            // `required` absent and `required: false` both mean optional.
+            if body.get("required").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let Some(content) = body.get_mut("content").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (media_type, media) in content.iter_mut() {
+                let base = media_type.split(';').next().unwrap_or(media_type).trim();
+                if base != "application/json" && !base.ends_with("+json") {
+                    continue;
+                }
+                let Some(schema) = media.get_mut("schema") else {
+                    continue;
+                };
+                if let Some(payload) = optional_payload(schema) {
+                    *schema = payload;
+                }
+            }
+        }
+    }
+}
+
 /// Spells a nullable request-body type as branches, so a format survives.
 ///
 /// `type: ["string", "null"]` is valid JSON Schema and every generator reads
@@ -3233,9 +3319,12 @@ fn normalize_nullable_schemas(spec: &mut serde_json::Value) {
 ///
 /// A free-form JSON object (`Value`) has no field-level `minProperties` in
 /// the derive; a map field has no `propertyNames`; an integer field has no
-/// `enum`; and an array's items cannot carry their own constraints. Each
-/// rule below is one the handler enforces with a 422, applied to the named
-/// component the same way a hand-written body would state it.
+/// `enum`; and an array's items cannot carry their own constraints. The same
+/// is true of a scalar whose DTO keeps the plain wire type: a `String` the
+/// handler trims and refuses when blank, an `i64` it bounds, a value it
+/// requires to be one of a fixed set. Each rule below is one the handler
+/// enforces with a 422, applied to the named component the same way a
+/// hand-written body would state it.
 const NON_WS: &str =
     "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
 
@@ -3269,64 +3358,359 @@ const MIN_ITEM_FIELDS: [(&str, &str, usize); 1] = [("ReportSpec", "measures", 1)
 /// Integer fields whose handler refuses the zero value.
 const NON_ZERO_INTEGER_FIELDS: [(&str, &str); 1] = [("AdjustRequest", "qty_milli")];
 
+/// The published shape of "trimmed content is not empty": optional padding, one
+/// non-space, an optional middle that ends in a non-space, optional padding.
+/// `minLength: 1` alone would admit `" "`, and the bare class alone would not
+/// bound where the content sits.
+const NON_BLANK_PATTERN: &str = concat!(
+    "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*",
+    "[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]",
+    "(?:[\\s\\S]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])?",
+    "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$",
+);
+
+/// String fields the handler trims and then refuses when nothing is left.
+///
+/// The published shape is [`NON_BLANK_PATTERN`]: `minLength: 1` alone would
+/// admit `" "`, and the bare [`NON_WS`] class would not say the content has to
+/// sit inside the value. It applies to the string branch of a nullable field,
+/// so `null` stays legal where the handler accepts it.
+const NON_BLANK_STRING_FIELDS: [(&str, &str); 24] = [
+    ("CreateWorkflowDocumentRequest", "name"),
+    ("CreateWorkflowDocumentRequest", "trigger_event"),
+    ("UpdateWorkflowDocumentRequest", "name"),
+    ("UpdateWorkflowDocumentRequest", "trigger_event"),
+    ("UpsertPrecedenceRequest", "field_key"),
+    ("UpsertPrecedenceRequest", "source_system"),
+    ("PutPodSettingsRequest", "role_key"),
+    ("SetClassAccountRequest", "reporting_class"),
+    ("SetClassAccountRequest", "account_code"),
+    ("SetClassAccountRequest", "account_name"),
+    ("UpsertTaxMappingRequest", "marula_tax_code"),
+    ("UpsertTaxMappingRequest", "vendor_tax_code"),
+    ("AuthorWorkflowRequest", "surface_key"),
+    ("AuthorWorkflowRequest", "prompt"),
+    ("PutAiCatalogRequest", "provider"),
+    ("PutAiCatalogRequest", "model"),
+    ("PutAiCredentialRequest", "secret"),
+    ("PutAiPickRequest", "provider"),
+    ("PutAiPickRequest", "model"),
+    ("PutByokSecretRequest", "api_key"),
+    ("PutRatingRequest", "source_url"),
+    ("CreateVendorRequest", "name"),
+    ("PutAiGrantRequest", "surface_key"),
+    ("PutAiPluginSurfaceRequest", "key"),
+];
+
+/// String fields whose value must match a shape, and the shape.
+///
+/// Each pattern is the handler's predicate written in the ECMA-262 dialect
+/// JSON Schema uses, spelled with [`WS_PATTERN`] where it allows padding.
+const PATTERN_STRING_FIELDS: [(&str, &str, &str); 11] = [
+    // `core_domain::egress::screen_fetch`: an absolute http(s) URL, no
+    // surrounding whitespace, at most `MAX_URL_BYTES`.
+    (
+        "CreateWebhookRequest",
+        "url",
+        "^[Hh][Tt][Tt][Pp][Ss]?://[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+$",
+    ),
+    (
+        "UpdateWebhookRequest",
+        "url",
+        "^[Hh][Tt][Tt][Pp][Ss]?://[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+$",
+    ),
+    // `QuietHours::parse`: two digits, a colon, two digits, in 24-hour form.
+    (
+        "UpdatePreferenceRequest",
+        "quiet_from",
+        "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+    ),
+    (
+        "UpdatePreferenceRequest",
+        "quiet_until",
+        "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+    ),
+    (
+        "UpdateOrgDefaultRequest",
+        "quiet_from",
+        "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+    ),
+    (
+        "UpdateOrgDefaultRequest",
+        "quiet_until",
+        "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+    ),
+    // `require_mailbox`: after trimming, one `@` and no whitespace at all.
+    (
+        "PutInboundSettingsRequest",
+        "catchall_address",
+        "^[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*@[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$",
+    ),
+    // The same shape, and an empty string is legal: the outbound editor
+    // stores "" to mean "send no such header".
+    (
+        "PutOutboundSettingsRequest",
+        "from_address",
+        "^(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*@[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$",
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "reply_to",
+        "^(?:[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*|[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*@[^\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*)$",
+    ),
+    // `PluginRating::validate`: the release identity is a sha256 hex digest.
+    (
+        "PutRatingRequest",
+        "artifact_digest",
+        "^[0-9a-fA-F]{64}$",
+    ),
+    // `Vendor::validate` → `validate_currency`: exactly three letters.
+    ("CreateVendorRequest", "default_currency", "^[A-Za-z]{3}$"),
+];
+
+/// String fields whose value comes from a fixed vocabulary, and the vocabulary.
+const STRING_ENUM_FIELDS: [(&str, &str, &[&str]); 14] = [
+    (
+        "DedupeWorkflowRequest",
+        "mode",
+        &["report_only", "auto_merge"],
+    ),
+    (
+        "PutTransportCredentialsRequest",
+        "transport",
+        &["postmark", "smtp", "ses"],
+    ),
+    (
+        "PutAiCredentialRequest",
+        "kind",
+        &["api_key", "oauth_token", "subscription_account"],
+    ),
+    (
+        "PutDecisionFeaturesRequest",
+        "mode",
+        &["off", "shadow", "live"],
+    ),
+    (
+        "CreateWorkflowDocumentRequest",
+        "subject_kind",
+        &["ticket", "board"],
+    ),
+    (
+        "UpdateWorkflowDocumentRequest",
+        "subject_kind",
+        &["ticket", "board"],
+    ),
+    // Migration 0209 pins both pod documents to one surface.
+    ("PutPodSettingsRequest", "surface", &["project_task"]),
+    ("PutPodPrefsRequest", "surface", &["project_task"]),
+    // `validate_grantee_kind`: a grant names a role or a user, never both.
+    ("PutAiGrantRequest", "grantee_kind", &["role", "user"]),
+    ("PutAiCapRequest", "scope", &["org", "user"]),
+    // `VALID_PERIODS`: the windows a token cap can be measured over.
+    (
+        "PutAiCapRequest",
+        "period",
+        &["week", "month", "quarter", "year"],
+    ),
+    // `put_decision_config`: shadow records only, live decides.
+    ("PutDecisionConfigRequest", "mode", &["shadow", "live"]),
+    // `create_rule`: what a day-pack rule can be scoped to, and what a
+    // matching rule adds.
+    (
+        "CreateDayPackRuleRequest",
+        "scope_kind",
+        &["ticket_type", "ticket_category", "board"],
+    ),
+    ("CreateDayPackRuleRequest", "target_kind", &["item", "kit"]),
+];
+
+/// Integer fields with an inclusive range the handler enforces.
+const RANGE_INTEGER_FIELDS: [(&str, &str, i64, i64); 2] = [
+    // `put_catalog`: cost_weight is a 1..=5 opinion weight.
+    ("PutAiCatalogRequest", "cost_weight", 1, 5),
+    // `PluginRating::validate`: one star to five.
+    ("PutRatingRequest", "rating", 1, 5),
+];
+
+/// String fields whose handler counts characters on the value it stores.
+///
+/// Only a field the handler does **not** trim belongs here. A cap on the raw
+/// input of a trimmed field is not a necessary bound: padding plus content
+/// that fits the handler's own limit is longer than that limit, so the cap
+/// would refuse a value the handler accepts. Those fields publish the trim
+/// shape instead, and their byte rule as a `byte_length` precondition.
+const MAX_CHARS_FIELDS: [(&str, &str, usize); 2] = [
+    ("CreateVendorRequest", "notes", 2000),
+    ("PutRatingRequest", "comment", 2000),
+];
+
+/// Integer fields with an inclusive lower bound and no upper one the handler
+/// enforces.
+const MIN_INTEGER_FIELDS: [(&str, &str, i64); 3] = [
+    // `put_cap`: a token cap of zero or less is not a cap.
+    ("PutAiCapRequest", "soft_token_limit", 1),
+    ("PutAiCapRequest", "hard_token_limit", 1),
+    // `create_rule`: a quantity of zero would add nothing.
+    ("CreateDayPackRuleRequest", "qty_milli", 1),
+];
+
+/// Request fields whose value is stored as a platform setting.
+///
+/// The declaration is the rule: an enumeration's options, an integer's
+/// bounds, a text field's length cap. Mirroring the declaration rather than
+/// restating it means the editor surface and the contract cannot disagree.
+const SETTING_FIELDS: [(&str, &str, &str); 16] = [
+    (
+        "PutOutboundSettingsRequest",
+        "transport",
+        core_domain::settings::EMAIL_TRANSPORT,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "from_address",
+        core_domain::settings::EMAIL_FROM_ADDRESS,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "from_name",
+        core_domain::settings::EMAIL_FROM_NAME,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "reply_to",
+        core_domain::settings::EMAIL_REPLY_TO,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "signature",
+        core_domain::settings::EMAIL_SIGNATURE,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "org_greeting",
+        core_domain::settings::EMAIL_ORG_GREETING,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "brand_name",
+        core_domain::settings::EMAIL_BRAND_NAME,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "logo_url",
+        core_domain::settings::EMAIL_LOGO_URL,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "smtp_host",
+        core_domain::settings::EMAIL_SMTP_HOST,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "smtp_port",
+        core_domain::settings::EMAIL_SMTP_PORT,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "smtp_username",
+        core_domain::settings::EMAIL_SMTP_USERNAME,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "postmark_base_url",
+        core_domain::settings::EMAIL_POSTMARK_BASE_URL,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "ses_region",
+        core_domain::settings::EMAIL_SES_REGION,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "ses_endpoint",
+        core_domain::settings::EMAIL_SES_ENDPOINT,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "digest_policy",
+        core_domain::settings::EMAIL_DIGEST_POLICY,
+    ),
+    (
+        "PutOutboundSettingsRequest",
+        "signature_policy",
+        core_domain::settings::EMAIL_SIGNATURE_POLICY,
+    ),
+];
+
+/// The JSON pointer from a schema to the property named `name`. The derived
+/// schema may nest it beside a flattened sibling (`allOf`) or inside a
+/// nullable branch (`oneOf`); follow both.
+fn schema_property_pointer(value: &serde_json::Value, name: &str) -> Option<String> {
+    use serde_json::Value;
+
+    let has_it = value
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|properties| properties.contains_key(name));
+    if has_it {
+        return Some(format!("/properties/{name}"));
+    }
+    for key in ["allOf", "oneOf", "anyOf"] {
+        if let Some(branches) = value.get(key).and_then(Value::as_array) {
+            for (index, branch) in branches.iter().enumerate() {
+                if let Some(inner) = schema_property_pointer(branch, name) {
+                    return Some(format!("/{key}/{index}{inner}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The pointer from a property to its branch of `schema_type`; empty when the
+/// property itself carries that type.
+fn schema_branch_pointer(value: &serde_json::Value, schema_type: &str) -> Option<String> {
+    use serde_json::Value;
+
+    let is_type = value.get("type").is_some_and(|kind| match kind {
+        Value::String(kind) => kind == schema_type,
+        Value::Array(kinds) => kinds.iter().any(|kind| kind.as_str() == Some(schema_type)),
+        _ => false,
+    });
+    if is_type {
+        return Some(String::new());
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(branches) = value.get(key).and_then(Value::as_array) {
+            for (index, branch) in branches.iter().enumerate() {
+                if branch.get("type").and_then(Value::as_str) == Some(schema_type) {
+                    return Some(format!("/{key}/{index}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The full pointer to the named property's `schema_type` branch, or `None`
+/// when either the component or the branch is absent.
+fn schema_property_target(
+    value: &serde_json::Value,
+    schema: &str,
+    property: &str,
+    schema_type: &str,
+) -> Option<String> {
+    let base = format!("/components/schemas/{schema}");
+    let component = value.pointer(&base)?;
+    let property_path = schema_property_pointer(component, property)?;
+    let branch_path = schema_branch_pointer(component.pointer(&property_path)?, schema_type)?;
+    Some(format!("{base}{property_path}{branch_path}"))
+}
+
 fn refine_request_fields(spec: &mut serde_json::Value) {
     use serde_json::{json, Value};
 
-    /// The JSON pointer from a schema to the property named `name`. The
-    /// derived schema may nest it beside a flattened sibling (`allOf`) or
-    /// inside a nullable branch (`oneOf`); follow both.
-    fn property_pointer(value: &Value, name: &str) -> Option<String> {
-        let has_it = value
-            .get("properties")
-            .and_then(Value::as_object)
-            .is_some_and(|properties| properties.contains_key(name));
-        if has_it {
-            return Some(format!("/properties/{name}"));
-        }
-        for key in ["allOf", "oneOf", "anyOf"] {
-            if let Some(branches) = value.get(key).and_then(Value::as_array) {
-                for (index, branch) in branches.iter().enumerate() {
-                    if let Some(inner) = property_pointer(branch, name) {
-                        return Some(format!("/{key}/{index}{inner}"));
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// The pointer from a property to its branch of `schema_type`; empty
-    /// when the property itself carries that type.
-    fn branch_pointer(value: &Value, schema_type: &str) -> Option<String> {
-        let is_type = value.get("type").is_some_and(|kind| match kind {
-            Value::String(kind) => kind == schema_type,
-            Value::Array(kinds) => kinds.iter().any(|kind| kind.as_str() == Some(schema_type)),
-            _ => false,
-        });
-        if is_type {
-            return Some(String::new());
-        }
-        for key in ["oneOf", "anyOf"] {
-            if let Some(branches) = value.get(key).and_then(Value::as_array) {
-                for (index, branch) in branches.iter().enumerate() {
-                    if branch.get("type").and_then(Value::as_str) == Some(schema_type) {
-                        return Some(format!("/{key}/{index}"));
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// The full pointer to the named property's `schema_type` branch, or
-    /// `None` when either the component or the branch is absent.
-    fn target(value: &Value, schema: &str, property: &str, schema_type: &str) -> Option<String> {
-        let base = format!("/components/schemas/{schema}");
-        let component = value.pointer(&base)?;
-        let property_path = property_pointer(component, property)?;
-        let branch_path = branch_pointer(component.pointer(&property_path)?, schema_type)?;
-        Some(format!("{base}{property_path}{branch_path}"))
-    }
+    let target = schema_property_target;
 
     for (schema, property) in NON_EMPTY_OBJECT_FIELDS {
         if let Some(pointer) = target(spec, schema, property, "object") {
@@ -3437,11 +3821,115 @@ fn refine_request_fields(spec: &mut serde_json::Value) {
         }
     }
 
+    // A label line prints once: the handler refuses a repeated field token.
+    for component in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
+        let base = format!("/components/schemas/{component}");
+        let Some(inner) = spec
+            .pointer(&base)
+            .and_then(|schema| schema_property_pointer(schema, "fields"))
+        else {
+            continue;
+        };
+        if let Some(fields) = spec
+            .pointer_mut(&format!("{base}{inner}"))
+            .and_then(Value::as_object_mut)
+        {
+            fields.insert("uniqueItems".into(), Value::from(true));
+        }
+    }
+
     for (schema, property) in NON_ZERO_INTEGER_FIELDS {
         if let Some(pointer) = target(spec, schema, property, "integer") {
             if let Some(integer) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
                 integer.insert("not".into(), json!({ "const": 0 }));
             }
+        }
+    }
+
+    for (schema, property) in NON_BLANK_STRING_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "string") {
+            if let Some(text) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                text.entry("minLength").or_insert(Value::from(1));
+                text.entry("pattern")
+                    .or_insert_with(|| Value::from(NON_BLANK_PATTERN));
+            }
+        }
+    }
+
+    for (schema, property, pattern) in PATTERN_STRING_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "string") {
+            if let Some(text) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                text.insert("pattern".into(), Value::from(pattern));
+            }
+        }
+    }
+
+    for (schema, property, values) in STRING_ENUM_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "string") {
+            if let Some(text) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                text.insert("enum".into(), json!(values));
+            }
+        }
+    }
+
+    for (schema, property, min, max) in RANGE_INTEGER_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "integer") {
+            if let Some(integer) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                integer.insert("minimum".into(), Value::from(min));
+                integer.insert("maximum".into(), Value::from(max));
+            }
+        }
+    }
+
+    for (schema, property, minimum) in MIN_INTEGER_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "integer") {
+            if let Some(integer) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                integer.insert("minimum".into(), Value::from(minimum));
+            }
+        }
+    }
+
+    for (schema, property, max_chars) in MAX_CHARS_FIELDS {
+        if let Some(pointer) = target(spec, schema, property, "string") {
+            if let Some(text) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                text.insert("maxLength".into(), Value::from(max_chars));
+            }
+        }
+    }
+
+    // A settings DTO property carries the declaration's own rule.
+    for (schema, property, key) in SETTING_FIELDS {
+        let Some(declaration) = core_domain::settings::declaration(key) else {
+            continue;
+        };
+        match &declaration.kind {
+            core_domain::settings::SettingKind::Integer { min, max } => {
+                if let Some(pointer) = target(spec, schema, property, "integer") {
+                    if let Some(integer) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut)
+                    {
+                        integer.insert("minimum".into(), Value::from(*min));
+                        integer.insert("maximum".into(), Value::from(*max));
+                    }
+                }
+            }
+            core_domain::settings::SettingKind::Text { max_len } => {
+                if let Some(pointer) = target(spec, schema, property, "string") {
+                    if let Some(text) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                        text.insert("maxLength".into(), Value::from(*max_len));
+                    }
+                }
+            }
+            core_domain::settings::SettingKind::Enumeration => {
+                let Some(options) = declaration.options() else {
+                    continue;
+                };
+                if let Some(pointer) = target(spec, schema, property, "string") {
+                    if let Some(text) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+                        text.insert("enum".into(), json!(options));
+                    }
+                }
+            }
+            core_domain::settings::SettingKind::Boolean => {}
         }
     }
 }
@@ -3604,6 +4092,1145 @@ fn document_validation_responses(spec: &mut serde_json::Value) {
     }
 }
 
+/// One acceptance rule a request schema cannot state.
+///
+/// The widened sweep generates schema-valid bodies and holds the response to
+/// the HTTP contract, so a refusal that reads server state, a sibling field or
+/// a value the request cannot carry reads as a contract violation. JSON Schema
+/// cannot express an active service account, a grantable capability catalog,
+/// an organization's provider allowlist, a live share link, two currencies
+/// that must differ, the registry behind a report spec, or a byte minimum.
+///
+/// This table publishes each rule on the operation that applies it, and
+/// `scripts/schemathesis.sh` reads the extension: the operation is kept out of
+/// `positive_data_acceptance` (the check that treats the refusal as a
+/// violation) and runs every other check. The extension is the contract; the
+/// sweep does not hold a second list.
+///
+/// `kind` is the vocabulary a reader can branch on: `server_state` (a row the
+/// handler looks up), `cross_field` (two members that must agree),
+/// `closed_vocabulary` (a value the server defines), `remote_content` (bytes
+/// the handler fetches) and `byte_length` (a bound JSON Schema counts in
+/// characters). `status` is the refusal the operation already documents.
+struct Precondition {
+    operation: &'static str,
+    kind: &'static str,
+    rule: &'static str,
+    status: u16,
+}
+
+const PRECONDITIONS: &[Precondition] = &[
+    // Residuals #237 recorded: the rule reads state or a second member.
+    Precondition {
+        operation: "api_keys_create",
+        kind: "server_state",
+        rule: "The referenced service account must exist in this organization and \
+               be active.",
+        status: 422,
+    },
+    Precondition {
+        operation: "agent_proposals_create",
+        kind: "server_state",
+        rule: "`capability` must be one the platform grants, and `for_user` must \
+               name a member of this organization.",
+        status: 422,
+    },
+    Precondition {
+        operation: "fx_rates_record",
+        kind: "cross_field",
+        rule: "Base and quote must be different currencies, and the rate must fit \
+               the pair's fraction limit after parsing.",
+        status: 422,
+    },
+    Precondition {
+        operation: "imports_create_template",
+        kind: "closed_vocabulary",
+        rule: "Every `mapping` target must be a canonical column for the declared \
+               `entity_kind`.",
+        status: 422,
+    },
+    Precondition {
+        operation: "kb_resolve_embed",
+        kind: "server_state",
+        rule: "`url` must match an enabled embed provider of this organization.",
+        status: 422,
+    },
+    Precondition {
+        operation: "label_templates_create",
+        kind: "closed_vocabulary",
+        rule: "`fields` and `barcode_token` must be tokens the chosen `purpose` \
+               can print; a `custom` size needs both dimensions within 10–300 mm.",
+        status: 422,
+    },
+    Precondition {
+        operation: "label_templates_preview",
+        kind: "closed_vocabulary",
+        rule: "`fields` and `barcode_token` must be tokens the chosen `purpose` \
+               can print; a `custom` size needs both dimensions within 10–300 mm.",
+        status: 422,
+    },
+    // Tail operations the wider budget reached.
+    Precondition {
+        operation: "handlers_register",
+        kind: "byte_length",
+        rule: "`email` must be at least five bytes long. The handler counts \
+               bytes; JSON Schema counts characters, so no `minLength` states it.",
+        status: 422,
+    },
+    Precondition {
+        operation: "connectors_test",
+        kind: "server_state",
+        rule: "The organization must hold a provisioned configuration for `kind`, \
+               with a `webhook_url` the egress policy approves.",
+        status: 422,
+    },
+    Precondition {
+        operation: "sign_off_consents_create",
+        kind: "server_state",
+        rule: "A current consent wording must already be configured for the \
+               organization; the new version is appended after it.",
+        status: 422,
+    },
+    Precondition {
+        operation: "plugin_distribution_stage_registry",
+        kind: "remote_content",
+        rule: "The registry entry, and the artifact when one is named, must be \
+               fetchable by the server and verify against their pinned digests \
+               and signatures.",
+        status: 422,
+    },
+    Precondition {
+        operation: "plugin_distribution_stage_skill",
+        kind: "remote_content",
+        rule: "A community skill's bytes must be fetchable by the server and \
+               match the claimed digest.",
+        status: 422,
+    },
+    Precondition {
+        operation: "report_definitions_create",
+        kind: "closed_vocabulary",
+        rule: "`spec` must pass the report registry: an authorable view, columns \
+               of that view, values typed for their column, at most 8 filters, 3 \
+               dimensions and 4 measures, and no duplicate filter. A `card` must \
+               be drawable.",
+        status: 422,
+    },
+    Precondition {
+        operation: "report_schedules_create",
+        kind: "server_state",
+        rule: "`report_definition_id` must name a definition of this organization, \
+               every recipient must be a staff user of it, and `timezone` must be \
+               an IANA zone.",
+        status: 422,
+    },
+    Precondition {
+        operation: "report_run_spec",
+        kind: "cross_field",
+        rule: "`to` must not precede `from`, the inclusive span may not exceed 366 \
+               days, `spec` must pass the report registry, and a supplied `card` \
+               must be drawable from the run.",
+        status: 422,
+    },
+    Precondition {
+        operation: "secrets_share_links_claim",
+        kind: "server_state",
+        rule: "`token` must name a live share link of this organization; unknown, \
+               revoked, already claimed and expired links are refused.",
+        status: 422,
+    },
+    Precondition {
+        operation: "sla_calendars_create",
+        kind: "cross_field",
+        rule: "`calendar.timezone` must be an IANA zone, each window must open \
+               before it closes, holidays must be `YYYY-MM-DD`, and maintenance \
+               windows must end after they start.",
+        status: 422,
+    },
+    Precondition {
+        operation: "tool_kits_create",
+        kind: "byte_length",
+        rule: "`name` is at most 200 bytes including padding. The handler measures \
+               bytes; the schema bounds the trimmed characters.",
+        status: 422,
+    },
+    Precondition {
+        operation: "templates_create",
+        kind: "closed_vocabulary",
+        rule: "`kind` selects the closed variable and placeholder vocabulary; \
+               `variables[].key` and every placeholder in `subject`, `body` and \
+               `html` must belong to it.",
+        status: 422,
+    },
+    // The widened sweep's residuals: the refusal reads state, a fetched
+    // list, or a value whose bound JSON Schema cannot count.
+    Precondition {
+        operation: "org_users_invite",
+        kind: "byte_length",
+        rule: "`email` must be at least five bytes long. The handler counts \
+               bytes; JSON Schema counts characters, so no `minLength` states it.",
+        status: 422,
+    },
+    Precondition {
+        operation: "notification_prefs_update",
+        kind: "closed_vocabulary",
+        rule: "`timezone`, when a quiet-hours bound is supplied, must be an IANA \
+               zone name the timezone database knows.",
+        status: 422,
+    },
+    Precondition {
+        operation: "notification_org_defaults_put",
+        kind: "closed_vocabulary",
+        rule: "`timezone`, when a quiet-hours bound is supplied, must be an IANA \
+               zone name the timezone database knows.",
+        status: 422,
+    },
+    Precondition {
+        operation: "webhooks_create",
+        kind: "server_state",
+        rule: "The URL's host must resolve to a publicly routable address: the \
+               egress screen refuses loopback, private, link-local and metadata \
+               destinations, and a URL carrying userinfo.",
+        status: 422,
+    },
+    Precondition {
+        operation: "webhooks_update",
+        kind: "server_state",
+        rule: "A supplied URL's host must resolve to a publicly routable address: \
+               the egress screen refuses loopback, private, link-local and \
+               metadata destinations, and a URL carrying userinfo.",
+        status: 422,
+    },
+    Precondition {
+        operation: "capability_defaults_put",
+        kind: "server_state",
+        rule: "The connection must be visible to the caller and declare \
+               `capability` in its installation manifest; a default naming a \
+               capability the connector does not implement is refused.",
+        status: 422,
+    },
+    Precondition {
+        operation: "accounting_tax_mappings_upsert",
+        kind: "server_state",
+        rule: "`vendor_tax_code` must appear in the vendor code list the named \
+               connection's provider returns; a code the provider does not \
+               publish is refused rather than stored.",
+        status: 422,
+    },
+    Precondition {
+        operation: "email_outbound_settings_put",
+        kind: "closed_vocabulary",
+        rule: "`signature` and `org_greeting` may carry only the placeholders \
+               the send path expands; any other `{{...}}` token is refused.",
+        status: 422,
+    },
+    Precondition {
+        operation: "email_inbound_settings_put",
+        kind: "server_state",
+        rule: "`catchall_board_id` must name a board of this organization, and \
+               the address must not already be routed to another board or \
+               mailbox.",
+        status: 422,
+    },
+    Precondition {
+        operation: "workflow_documents_create",
+        kind: "closed_vocabulary",
+        rule: "`definition` must parse as a workflow document: registered node \
+               kinds, edges between declared nodes, and the node policy this \
+               organization has enabled.",
+        status: 422,
+    },
+    Precondition {
+        operation: "workflow_author",
+        kind: "closed_vocabulary",
+        rule: "A supplied `document` must parse as a workflow document before it \
+               can be used as the diff base.",
+        status: 422,
+    },
+    Precondition {
+        operation: "settings_ai_grant_put",
+        kind: "server_state",
+        rule: "`surface_key` must name an AI surface this organization can see, \
+               and it must not be an internal surface.",
+        status: 422,
+    },
+    Precondition {
+        operation: "settings_ai_decision_config_put",
+        kind: "closed_vocabulary",
+        rule: "`surface_key` must name a decision surface, and `config` must parse \
+               as a `SurfaceConfig` whose state template passes the decision \
+               registry (questions, derived fields and thresholds).",
+        status: 422,
+    },
+    Precondition {
+        operation: "day_pack_rule_create",
+        kind: "server_state",
+        rule: "`scope_id` must name a ticket type, ticket category or board of this \
+               organization — the one its `scope_kind` selects.",
+        status: 422,
+    },
+    Precondition {
+        operation: "config_items_upsert_precedence",
+        kind: "server_state",
+        rule: "`layout_id`, when supplied, must name a document layout of this \
+               organization. A precedence row for a layout that does not exist is \
+               refused rather than stored.",
+        status: 422,
+    },
+    Precondition {
+        operation: "vendors_create",
+        kind: "byte_length",
+        rule: "`name` is at most 200 UTF-8 bytes and `code` at most 64, counted \
+               after trimming. The schema states the trim shape, never a cap on \
+               the raw input, because padding is not part of the bound.",
+        status: 422,
+    },
+    Precondition {
+        operation: "plugin_distribution_ratings_put",
+        kind: "byte_length",
+        rule: "`source_url` is at most 500 UTF-8 bytes, counted after trimming, \
+               and `comment` at most 2000 bytes untrimmed. The schema caps the \
+               comment in characters but never `source_url`, whose padding is \
+               not part of the bound.",
+        status: 422,
+    },
+    Precondition {
+        operation: "settings_ai_plugin_surface_put",
+        kind: "byte_length",
+        rule: "`key` is at most 64 UTF-8 bytes after trimming and lowercasing. \
+               The schema states the trim shape, never a cap on the raw input.",
+        status: 422,
+    },
+];
+
+/// Publishes [`PRECONDITIONS`] on the operations they belong to.
+fn document_preconditions(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            let Some(operation) = operation.as_object_mut() else {
+                continue;
+            };
+            let Some(id) = operation.get("operationId").and_then(Value::as_str) else {
+                continue;
+            };
+            let published: Vec<Value> = PRECONDITIONS
+                .iter()
+                .filter(|precondition| precondition.operation == id)
+                .map(|precondition| {
+                    json!({
+                        "kind": precondition.kind,
+                        "rule": precondition.rule,
+                        "status": precondition.status,
+                    })
+                })
+                .collect();
+            if !published.is_empty() {
+                operation.insert("x-marula-preconditions".into(), Value::Array(published));
+            }
+        }
+    }
+}
+
+/// The mutable operation object for one operation id, wherever it is mounted.
+fn operation_mut<'a>(
+    spec: &'a mut serde_json::Value,
+    id: &str,
+) -> Option<&'a mut serde_json::Value> {
+    let paths = spec.get_mut("paths")?.as_object_mut()?;
+    for item in paths.values_mut() {
+        let Some(operations) = item.as_object_mut() else {
+            continue;
+        };
+        for (method, operation) in operations.iter_mut() {
+            if !matches!(
+                method.as_str(),
+                "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+            ) {
+                continue;
+            }
+            if operation
+                .get("operationId")
+                .and_then(serde_json::Value::as_str)
+                == Some(id)
+            {
+                return Some(operation);
+            }
+        }
+    }
+    None
+}
+
+/// Adds an `if`/`then` clause to a component's `allOf`.
+///
+/// The derive cannot state a rule whose trigger is a sibling member: a weekly
+/// schedule needs its weekday, a `custom` label needs both dimensions, a
+/// rejection needs its reason code. OpenAPI 3.1 is JSON Schema 2020-12, which
+/// can, so the composition is published rather than left to prose a generator
+/// cannot read.
+fn require_when(
+    spec: &mut serde_json::Value,
+    component: &str,
+    condition: serde_json::Value,
+    consequence: serde_json::Value,
+) {
+    use serde_json::{json, Value};
+
+    let Some(schema) = spec
+        .pointer_mut(&format!("/components/schemas/{component}"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let clauses = schema.entry("allOf").or_insert_with(|| json!([]));
+    if let Some(clauses) = clauses.as_array_mut() {
+        clauses.push(json!({ "if": condition, "then": consequence }));
+    }
+}
+
+/// The Rust `White_Space` set, for optional padding around trimmed content.
+const WS_PATTERN: &str =
+    "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
+
+/// States the sibling rules the derive cannot express.
+fn refine_conditional_rules(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    // An ordinary API key needs at least one scope; a key bound to a service
+    // account takes the account's own permissions and must send none. The
+    // scope vocabulary is closed, so both the list and its items are stated.
+    if let Some(items) = spec
+        .pointer_mut("/components/schemas/CreateApiKeyRequest/properties/scopes/items")
+        .and_then(Value::as_object_mut)
+    {
+        let names: Vec<Value> = crate::api_scopes::names().map(|name| json!(name)).collect();
+        items.insert("enum".into(), Value::Array(names));
+    }
+    require_when(
+        spec,
+        "CreateApiKeyRequest",
+        json!({
+            "anyOf": [
+                { "not": { "required": ["service_account_id"] } },
+                { "properties": { "service_account_id": { "type": "null" } } }
+            ]
+        }),
+        json!({ "properties": { "scopes": { "minItems": 1 } } }),
+    );
+    require_when(
+        spec,
+        "CreateApiKeyRequest",
+        json!({
+            "required": ["service_account_id"],
+            "properties": { "service_account_id": { "not": { "type": "null" } } }
+        }),
+        json!({ "properties": { "scopes": { "maxItems": 0 } } }),
+    );
+
+    // A rejection carries its reason; an approval must not carry one.
+    for (decision, consequence) in [
+        (
+            "reject",
+            json!({
+                "required": ["reason_code"],
+                "properties": { "reason_code": { "type": "string" } }
+            }),
+        ),
+        (
+            "approve",
+            json!({ "properties": { "reason_code": { "type": "null" } } }),
+        ),
+    ] {
+        require_when(
+            spec,
+            "BulkDecisionRequest",
+            json!({ "properties": { "decision": { "const": decision } }, "required": ["decision"] }),
+            consequence,
+        );
+    }
+
+    // A weekly schedule needs its weekday, a monthly one its day.
+    for component in ["CreateReportScheduleRequest", "UpdateReportScheduleRequest"] {
+        for (cadence, field) in [("weekly", "day_of_week"), ("monthly", "day_of_month")] {
+            let mut properties = serde_json::Map::new();
+            properties.insert(field.to_string(), json!({ "type": "integer" }));
+            require_when(
+                spec,
+                component,
+                json!({ "properties": { "cadence": { "const": cadence } }, "required": ["cadence"] }),
+                json!({ "required": [field], "properties": properties }),
+            );
+        }
+    }
+
+    // A custom label size needs both dimensions, within the domain bound.
+    for component in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
+        require_when(
+            spec,
+            component,
+            json!({ "properties": { "size_preset": { "const": "custom" } }, "required": ["size_preset"] }),
+            json!({
+                "required": ["width_mm", "height_mm"],
+                "properties": {
+                    "width_mm": { "type": "number", "minimum": 10, "maximum": 300 },
+                    "height_mm": { "type": "number", "minimum": 10, "maximum": 300 },
+                }
+            }),
+        );
+    }
+
+    // An update proposal names the row it proposes to change. `op` is read
+    // after trimming, so the condition matches the trimmed value.
+    require_when(
+        spec,
+        "CreateProposalRequest",
+        json!({
+            "required": ["op"],
+            "properties": {
+                "op": { "pattern": format!("^{padding}*update{padding}*$", padding = WS_PATTERN) }
+            }
+        }),
+        json!({
+            "required": ["entity_id"],
+            "properties": { "entity_id": { "type": "string", "format": "uuid" } }
+        }),
+    );
+
+    // A manual skill upload carries its manifest; a community pull is fetched
+    // over https.
+    require_when(
+        spec,
+        "StageSkillRequest",
+        json!({ "properties": { "source_kind": { "const": "manual_upload" } }, "required": ["source_kind"] }),
+        json!({
+            "required": ["manifest"],
+            "properties": { "manifest": { "not": { "type": "null" } } }
+        }),
+    );
+    require_when(
+        spec,
+        "StageSkillRequest",
+        json!({ "properties": { "source_kind": { "const": "skill_community" } }, "required": ["source_kind"] }),
+        json!({
+            "required": ["source_url"],
+            "properties": {
+                "source_url": {
+                    "pattern": format!(
+                        "^{padding}*[Hh][Tt][Tt][Pp][Ss]://[^\\s]+{padding}*$",
+                        padding = WS_PATTERN
+                    )
+                }
+            }
+        }),
+    );
+
+    // Each transport rotates its own secret, and only its own: the handler
+    // picks the credential by `transport` and refuses the request when the
+    // matching one is absent.
+    for (transport, secret) in [
+        ("postmark", "postmark_server_token"),
+        ("smtp", "smtp_password"),
+        ("ses", "ses_access_key_id"),
+    ] {
+        let mut required_secret = serde_json::Map::new();
+        required_secret.insert(
+            secret.to_string(),
+            json!({ "type": "string", "minLength": 1, "pattern": NON_BLANK_PATTERN }),
+        );
+        require_when(
+            spec,
+            "PutTransportCredentialsRequest",
+            json!({ "properties": { "transport": { "const": transport } }, "required": ["transport"] }),
+            json!({
+                "required": [secret],
+                "properties": required_secret,
+            }),
+        );
+    }
+    // SES signs with the pair; a lone key id can sign nothing.
+    require_when(
+        spec,
+        "PutTransportCredentialsRequest",
+        json!({ "properties": { "transport": { "const": "ses" } }, "required": ["transport"] }),
+        json!({
+            "required": ["ses_secret_access_key"],
+            "properties": {
+                "ses_secret_access_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": NON_BLANK_PATTERN
+                }
+            }
+        }),
+    );
+
+    // Quiet hours are a pair: one bound alone names no window. `null` reads as
+    // absent to the handler, so the condition matches a string only.
+    for component in ["UpdatePreferenceRequest", "UpdateOrgDefaultRequest"] {
+        for (present, partner) in [("quiet_from", "quiet_until"), ("quiet_until", "quiet_from")] {
+            let mut present_property = serde_json::Map::new();
+            present_property.insert(present.to_string(), json!({ "type": "string" }));
+            let mut partner_property = serde_json::Map::new();
+            partner_property.insert(partner.to_string(), json!({ "type": "string" }));
+            require_when(
+                spec,
+                component,
+                json!({ "required": [present], "properties": present_property }),
+                json!({ "required": [partner], "properties": partner_property }),
+            );
+        }
+    }
+
+    // The decision-feature switch is a three-state control plus its legacy
+    // boolean; one of them must arrive or there is nothing to write.
+    require_when(
+        spec,
+        "PutDecisionFeaturesRequest",
+        json!(true),
+        json!({
+            "anyOf": [
+                { "required": ["mode"], "properties": { "mode": { "type": "string" } } },
+                { "required": ["enabled"], "properties": { "enabled": { "type": "boolean" } } }
+            ]
+        }),
+    );
+
+    // Enabling the dedupe workflow runs the domain's own gate: a threshold in
+    // [0, 1], a known queue set, and a schedule in [1, 720] hours. Disabled,
+    // the row is stored as typed and the gate never runs.
+    require_when(
+        spec,
+        "DedupeWorkflowRequest",
+        json!({ "required": ["enabled"], "properties": { "enabled": { "const": true } } }),
+        json!({
+            "properties": {
+                "confidence_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+                "entity_kinds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "enum": ["config_items", "contacts", "clients"] }
+                },
+                "interval_hours": {
+                    "oneOf": [
+                        { "type": "integer", "minimum": 1, "maximum": 720 },
+                        { "type": "null" }
+                    ]
+                }
+            }
+        }),
+    );
+
+    // `validate_grantee_kind`: a role grant carries the role and no user; a
+    // user grant the reverse. The handler refuses both mixes.
+    require_when(
+        spec,
+        "PutAiGrantRequest",
+        json!({ "properties": { "grantee_kind": { "const": "role" } }, "required": ["grantee_kind"] }),
+        json!({
+            "required": ["role_id"],
+            "properties": { "role_id": { "type": "string" }, "user_id": { "type": "null" } }
+        }),
+    );
+    require_when(
+        spec,
+        "PutAiGrantRequest",
+        json!({ "properties": { "grantee_kind": { "const": "user" } }, "required": ["grantee_kind"] }),
+        json!({
+            "required": ["user_id"],
+            "properties": { "user_id": { "type": "string" }, "role_id": { "type": "null" } }
+        }),
+    );
+
+    // A user-scoped cap names the user; an org cap must not.
+    require_when(
+        spec,
+        "PutAiCapRequest",
+        json!({ "properties": { "scope": { "const": "user" } }, "required": ["scope"] }),
+        json!({
+            "required": ["user_id"],
+            "properties": { "user_id": { "type": "string" } }
+        }),
+    );
+    require_when(
+        spec,
+        "PutAiCapRequest",
+        json!({ "properties": { "scope": { "const": "org" } }, "required": ["scope"] }),
+        json!({ "properties": { "user_id": { "type": "null" } } }),
+    );
+    // A cap with neither limit says nothing, so it is refused.
+    require_when(
+        spec,
+        "PutAiCapRequest",
+        json!(true),
+        json!({
+            "anyOf": [
+                { "required": ["soft_token_limit"], "properties": { "soft_token_limit": { "type": "integer" } } },
+                { "required": ["hard_token_limit"], "properties": { "hard_token_limit": { "type": "integer" } } }
+            ]
+        }),
+    );
+
+    // A day-pack rule names the row it adds: an item rule needs its stock item,
+    // a kit rule its kit. The other id stays out of the body.
+    require_when(
+        spec,
+        "CreateDayPackRuleRequest",
+        json!({ "required": ["target_kind"], "properties": { "target_kind": { "const": "item" } } }),
+        json!({
+            "required": ["stock_item_id"],
+            "properties": {
+                "stock_item_id": { "type": "string" },
+                "kit_id": { "type": "null" }
+            }
+        }),
+    );
+    require_when(
+        spec,
+        "CreateDayPackRuleRequest",
+        json!({ "required": ["target_kind"], "properties": { "target_kind": { "const": "kit" } } }),
+        json!({
+            "required": ["kit_id"],
+            "properties": {
+                "kit_id": { "type": "string" },
+                "stock_item_id": { "type": "null" }
+            }
+        }),
+    );
+}
+
+/// Gives each settings write the key vocabulary its scope accepts.
+///
+/// `PUT /settings/org` and `PUT /settings/user` share one body shape — a key
+/// and its value — but not one vocabulary: the org route stores org-scope
+/// declarations and the user route user-scope ones, and each refuses the
+/// other's keys. The registry already knows both facts, so the document is
+/// generated from it: an enum of the scope's keys and one clause per key that
+/// states the value's own shape (a boolean, an integer with its bounds, a text
+/// with its length cap, or an enumeration's options). The base component
+/// keeps its meaning for the org route; the user route points at its own.
+fn refine_settings_pair_bodies(spec: &mut serde_json::Value) {
+    use core_domain::settings::{declarations_for, SettingDeclaration, SettingKind};
+    use serde_json::{json, Value};
+
+    fn value_schema(declaration: &SettingDeclaration) -> Value {
+        match &declaration.kind {
+            SettingKind::Boolean => json!({ "type": "boolean" }),
+            SettingKind::Integer { min, max } => {
+                json!({ "type": "integer", "minimum": min, "maximum": max })
+            }
+            SettingKind::Text { max_len } => json!({ "type": "string", "maxLength": max_len }),
+            SettingKind::Enumeration => {
+                let options = declaration.options().unwrap_or(&[]);
+                // The two appearance keys also accept an installed theme pack
+                // (`pack:<slug>`), which the declaration's validator admits
+                // before it checks the preset list. Publish both shapes rather
+                // than the closed preset list alone, or the appearance editor's
+                // own save would be refused by the document.
+                if matches!(
+                    declaration.key,
+                    core_domain::settings::APPEARANCE_THEME
+                        | core_domain::settings::APPEARANCE_THEME_OVERRIDE
+                ) {
+                    json!({
+                        "oneOf": [
+                            { "type": "string", "enum": options },
+                            {
+                                "type": "string",
+                                "pattern": "^pack:(?:[a-z0-9]|[a-z0-9][a-z0-9-]{0,30}[a-z0-9])$"
+                            }
+                        ]
+                    })
+                } else {
+                    json!({ "type": "string", "enum": options })
+                }
+            }
+        }
+    }
+
+    /// States the scope's key set and the per-key value rule on one component.
+    fn constrain(spec: &mut Value, component: &str, scope: core_domain::settings::SettingScope) {
+        let declarations = declarations_for(scope);
+        let keys: Vec<&str> = declarations.iter().map(|d| d.key).collect();
+        let Some(schema) = spec
+            .pointer_mut(&format!("/components/schemas/{component}"))
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        if let Some(key) = schema
+            .get_mut("properties")
+            .and_then(|p| p.get_mut("key"))
+            .and_then(Value::as_object_mut)
+        {
+            key.insert("enum".into(), json!(keys));
+        }
+        let clauses: Vec<Value> = declarations
+            .iter()
+            .map(|declaration| {
+                json!({
+                    "if": {
+                        "required": ["key"],
+                        "properties": { "key": { "const": declaration.key } }
+                    },
+                    "then": {
+                        "required": ["value"],
+                        "properties": { "value": value_schema(declaration) }
+                    }
+                })
+            })
+            .collect();
+        schema.insert("allOf".into(), Value::Array(clauses));
+    }
+
+    // The user route gets its own component before the org one is narrowed.
+    if let Some(user) = spec
+        .pointer("/components/schemas/UpdateSettingRequest")
+        .cloned()
+    {
+        if let Some(schemas) = spec
+            .pointer_mut("/components/schemas")
+            .and_then(Value::as_object_mut)
+        {
+            schemas.insert("UpdateUserSettingRequest".into(), user);
+        }
+        if let Some(operation) = operation_mut(spec, "settings_user_put") {
+            if let Some(content) = operation
+                .pointer_mut("/requestBody/content")
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(media) = content
+                    .get_mut("application/json")
+                    .and_then(Value::as_object_mut)
+                {
+                    media.insert(
+                        "schema".into(),
+                        json!({ "$ref": "#/components/schemas/UpdateUserSettingRequest" }),
+                    );
+                }
+            }
+        }
+    }
+
+    constrain(
+        spec,
+        "UpdateSettingRequest",
+        core_domain::settings::SettingScope::Org,
+    );
+    constrain(
+        spec,
+        "UpdateUserSettingRequest",
+        core_domain::settings::SettingScope::User,
+    );
+}
+
+/// Publishes the vocabularies this build derives rather than stores.
+///
+/// Four request fields and two array fields name a value from a list the
+/// server owns: the grantable MCP capabilities (the tool catalog), the
+/// providers a sealed credential may target (the settings registry), the
+/// plugin source kinds a rating may name, and the pod ids a project
+/// workbench can show. A handler validates against those same lists, so the
+/// document can carry the vocabulary exactly; a hand-kept copy in a table
+/// would drift the first time a module or a kind landed.
+fn refine_derived_vocabularies(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    fn set_property_enum(spec: &mut Value, schema: &str, property: &str, values: Vec<String>) {
+        let Some(pointer) = schema_property_target(spec, schema, property, "string") else {
+            return;
+        };
+        let Some(property) = spec.pointer_mut(&pointer).and_then(Value::as_object_mut) else {
+            return;
+        };
+        property.insert("enum".into(), json!(values));
+    }
+
+    fn set_item_enum(spec: &mut Value, schema: &str, property: &str, values: &[&str]) {
+        let Some(pointer) = schema_property_target(spec, schema, property, "array") else {
+            return;
+        };
+        let Some(items) = spec
+            .pointer_mut(&format!("{pointer}/items"))
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        items.insert("enum".into(), json!(values));
+    }
+
+    // `mcp_catalog::is_grantable`: a family's read and write capability, plus
+    // every sensitive sub-capability the catalog declares on its own.
+    let mut capabilities: Vec<String> = Vec::new();
+    for family in crate::mcp_catalog::families() {
+        capabilities.push(family.capability.clone());
+        capabilities.push(format!("{}:write", family.namespace));
+    }
+    for sensitive in crate::mcp_catalog::sensitive_capabilities() {
+        capabilities.push(sensitive.capability.clone());
+    }
+    set_property_enum(spec, "PutCapabilityRequest", "capability", capabilities);
+
+    // `byok_provider_options`: the AI providers and export-sync connectors a
+    // credential may name.
+    let providers: Vec<String> = core_domain::settings::byok_provider_options()
+        .map(str::to_string)
+        .collect();
+    set_property_enum(spec, "PutByokSecretRequest", "provider", providers.clone());
+    set_property_enum(spec, "PutAiCredentialRequest", "provider", providers);
+
+    let source_kinds: Vec<String> = core_domain::entities::plugins::PluginSourceKind::ALL
+        .iter()
+        .map(|kind| kind.as_str().to_string())
+        .collect();
+    set_property_enum(spec, "PutRatingRequest", "source_kind", source_kinds);
+
+    // `validate_pods`: a saved order and a hidden list name workbench pods.
+    for (schema, property) in [
+        ("PutPodSettingsRequest", "pods"),
+        ("PutPodPrefsRequest", "hidden"),
+        ("PutPodPrefsRequest", "pod_order"),
+    ] {
+        set_item_enum(
+            spec,
+            schema,
+            property,
+            &crate::routes::project_delivery::pods::POD_KEYS,
+        );
+    }
+
+    // `validate_matrix` reads a free-form JSON object: pod id → RBAC level →
+    // visible. A `Value` carries no shape in the derive, so state it here —
+    // bounded keys, the level vocabulary, boolean leaves. Those bounds also
+    // hold the serialized document under the handler's byte cap.
+    let Some(config) = spec
+        .pointer_mut("/components/schemas/PutPodVisibilityRequest/properties/config")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    config.insert("type".into(), json!("object"));
+    config.insert(
+        "maxProperties".into(),
+        json!(crate::routes::org_config::MAX_POD_ENTRIES),
+    );
+    config.insert(
+        "propertyNames".into(),
+        json!({
+            "pattern": format!(
+                "^[a-z0-9_-]{{1,{}}}$",
+                crate::routes::org_config::MAX_POD_KEY_LEN
+            )
+        }),
+    );
+    config.insert(
+        "additionalProperties".into(),
+        json!({
+            "type": "object",
+            "propertyNames": { "enum": crate::routes::org_config::RBAC_LEVELS },
+            "additionalProperties": { "type": "boolean" },
+        }),
+    );
+}
+
+/// Publishes the conflict every gated mutation body can answer.
+///
+/// A body that carries `idempotency_key` rides the instant-first claim
+/// (`crate::instant`): the same key with a different payload is a typed 409
+/// `idempotency_key_reused`, and a `version` that no longer matches the
+/// entity's seq is a typed 409 `version_conflict`. The key is the marker
+/// because it is the field the claim is keyed on, and a body without one
+/// never reaches either branch. The sweep reported these writes as
+/// undocumented statuses because the document promised only the happy path
+/// plus the validation refusals.
+fn document_mutation_conflicts(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    /// True when the schema, or anything it references, declares the key.
+    fn declares_key(
+        schemas: &serde_json::Map<String, Value>,
+        schema: &Value,
+        depth: usize,
+    ) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        match schema {
+            Value::Object(map) => {
+                if let Some(properties) = map.get("properties").and_then(Value::as_object) {
+                    if properties.contains_key("idempotency_key") {
+                        return true;
+                    }
+                }
+                if let Some(Value::String(reference)) = map.get("$ref") {
+                    if let Some(name) = reference.strip_prefix("#/components/schemas/") {
+                        if let Some(target) = schemas.get(name) {
+                            return declares_key(schemas, target, depth + 1);
+                        }
+                    }
+                }
+                map.values()
+                    .any(|child| declares_key(schemas, child, depth + 1))
+            }
+            Value::Array(items) => items
+                .iter()
+                .any(|item| declares_key(schemas, item, depth + 1)),
+            _ => false,
+        }
+    }
+
+    let Some(schemas) = spec
+        .get("components")
+        .and_then(|c| c.get("schemas"))
+        .and_then(Value::as_object)
+        .cloned()
+    else {
+        return;
+    };
+
+    let mut documented = 0usize;
+    if let Some(paths) = spec.get_mut("paths").and_then(Value::as_object_mut) {
+        for item in paths.values_mut() {
+            let Some(operations) = item.as_object_mut() else {
+                continue;
+            };
+            for (method, operation) in operations.iter_mut() {
+                if !matches!(method.as_str(), "post" | "put" | "patch" | "delete") {
+                    continue;
+                }
+                let Some(operation) = operation.as_object_mut() else {
+                    continue;
+                };
+                let Some(body) = operation
+                    .get("requestBody")
+                    .and_then(|body| body.pointer("/content/application~1json/schema"))
+                else {
+                    continue;
+                };
+                if !declares_key(&schemas, body, 0) {
+                    continue;
+                }
+                let Some(responses) = operation
+                    .get_mut("responses")
+                    .and_then(Value::as_object_mut)
+                else {
+                    continue;
+                };
+                if responses.contains_key("409") {
+                    continue;
+                }
+                responses.insert(
+                    "409".into(),
+                    json!({ "$ref": "#/components/responses/MutationConflict" }),
+                );
+                documented += 1;
+            }
+        }
+    }
+
+    if documented == 0 {
+        return;
+    }
+    let Some(components) = spec.get_mut("components").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let responses = components.entry("responses").or_insert_with(|| json!({}));
+    if let Some(responses) = responses.as_object_mut() {
+        responses.entry("MutationConflict").or_insert_with(|| {
+            json!({
+                "description": "The write conflicts with stored state: \
+                                `idempotency_key_reused` when the same key arrives with a \
+                                different body, `version_conflict` when the presented \
+                                `version` no longer matches the entity's. Re-read the record \
+                                and retry; a new key is a new write.",
+            })
+        });
+    }
+}
+
+/// Gives the flat type body its own component.
+///
+/// `POST /api/taxonomy/types` and `POST /api/taxonomy/categories` share
+/// `CreateTaxonomyNodeRequest`, but the handler refuses any `parent_id` on a
+/// type (types are flat). A rule the generator cannot read is not a contract,
+/// so the type operation points at a component without the member.
+fn publish_flat_type_body(spec: &mut serde_json::Value) {
+    use serde_json::{json, Value};
+
+    /// Removes the member from every place the derive may have put it. A
+    /// struct with a flattened field keeps its own properties under `allOf`,
+    /// so the top level is not the only candidate.
+    fn remove_property(value: &mut Value, name: &str) {
+        let Some(map) = value.as_object_mut() else {
+            return;
+        };
+        if let Some(properties) = map.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.remove(name);
+        }
+        if let Some(required) = map.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|entry| entry.as_str() != Some(name));
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = map.get_mut(key).and_then(Value::as_array_mut) {
+                for branch in branches {
+                    remove_property(branch, name);
+                }
+            }
+        }
+    }
+
+    let Some(mut flat) = spec
+        .pointer("/components/schemas/CreateTaxonomyNodeRequest")
+        .cloned()
+    else {
+        return;
+    };
+    remove_property(&mut flat, "parent_id");
+    // Removing the declaration is not a prohibition: the object stays open.
+    // The handler accepts an absent or null parent on a type and refuses any
+    // other value, so state that rather than leaving the member unconstrained.
+    if let Some(map) = flat.as_object_mut() {
+        let clauses = map.entry("allOf").or_insert_with(|| json!([]));
+        if let Some(clauses) = clauses.as_array_mut() {
+            clauses.push(json!({ "properties": { "parent_id": { "type": "null" } } }));
+        }
+    }
+    let Some(schemas) = spec
+        .pointer_mut("/components/schemas")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    schemas.insert("CreateTaxonomyTypeRequest".into(), flat);
+
+    let Some(operation) = operation_mut(spec, "taxonomy_create_type") else {
+        return;
+    };
+    let Some(content) = operation
+        .get_mut("requestBody")
+        .and_then(|body| body.get_mut("content"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for media in content.values_mut() {
+        if let Some(schema) = media.get_mut("schema") {
+            *schema = json!({ "$ref": "#/components/schemas/CreateTaxonomyTypeRequest" });
+        }
+    }
+}
+
 /// The document builds ONCE per process, on a dedicated thread with a
 /// generous stack. Utoipa's generated builder recurses per component, and
 /// at roughly a thousand schemas its frames exceed a tokio worker's 2 MiB
@@ -3638,9 +5265,21 @@ fn build_openapi_json() -> serde_json::Value {
     document_auth_responses(&mut value);
     document_media_type_rejection(&mut value);
     normalize_url_parameters(&mut value);
+    normalize_optional_request_bodies(&mut value);
     normalize_nullable_schemas(&mut value);
     refine_request_fields(&mut value);
+    // A constraint added above may sit on a `type: ["string", "null"]` field
+    // whose type array the derive emitted before the constraint existed. Split
+    // it now so a generator reads `format`/`pattern`/`enum` on the typed
+    // branch instead of ignoring them on the union.
+    normalize_nullable_schemas(&mut value);
+    refine_conditional_rules(&mut value);
+    refine_derived_vocabularies(&mut value);
+    refine_settings_pair_bodies(&mut value);
+    publish_flat_type_body(&mut value);
     document_validation_responses(&mut value);
+    document_mutation_conflicts(&mut value);
+    document_preconditions(&mut value);
     strip_build_history(&mut value);
     value
 }
@@ -3781,6 +5420,84 @@ mod scope_publication_tests {
         assert!(
             offenders.is_empty(),
             "URL parameters that still admit null: {offenders:#?}"
+        );
+    }
+
+    /// The two operations whose handler takes `Option<Json<RefreshRequest>>`
+    /// publish an OPTIONAL body, not a nullable one. A literal `null` never
+    /// reaches those handlers: axum's optional JSON extractor returns `None`
+    /// for an absent body and refuses one that cannot deserialize into
+    /// `RefreshRequest`, `null` included. The document must not offer the
+    /// value the server rejects.
+    #[test]
+    fn optional_auth_bodies_are_optional_not_nullable() {
+        let spec = doc();
+        for path in ["/api/v1/auth/refresh", "/api/v1/auth/logout"] {
+            // A JSON Pointer escapes `/` inside a key as `~1`.
+            let escaped = path.replace('/', "~1");
+            let body = spec
+                .pointer(&format!("/paths/{escaped}/post/requestBody"))
+                .unwrap_or_else(|| panic!("{path} publishes no request body"));
+            assert_ne!(
+                body.get("required").and_then(serde_json::Value::as_bool),
+                Some(true),
+                "{path}: the body is optional, so it must not be required"
+            );
+            let schema = body
+                .pointer("/content/application~1json/schema")
+                .unwrap_or_else(|| panic!("{path} publishes no JSON body schema"));
+            assert_eq!(
+                schema,
+                &serde_json::json!({ "$ref": "#/components/schemas/RefreshRequest" }),
+                "{path}: an optional body is not a nullable one; a literal null is refused \
+                 by the extractor"
+            );
+        }
+        assert!(
+            spec.pointer("/components/schemas/RefreshRequest").is_some(),
+            "the collapsed body must still reference a documented schema"
+        );
+    }
+
+    /// The pass that produces the shape above: an optional body loses its
+    /// `null` branch, a required body keeps every branch it declared.
+    #[test]
+    fn optional_bodies_collapse_a_null_branch_only_when_the_body_is_optional() {
+        let mut spec = serde_json::json!({
+            "paths": {
+                "/optional": {
+                    "post": { "requestBody": {
+                        "content": { "application/json": { "schema": { "oneOf": [
+                            { "$ref": "#/components/schemas/Thing" },
+                            { "type": "null" }
+                        ] } } }
+                    } }
+                },
+                "/required": {
+                    "post": { "requestBody": {
+                        "required": true,
+                        "content": { "application/json": { "schema": { "oneOf": [
+                            { "$ref": "#/components/schemas/Thing" },
+                            { "type": "null" }
+                        ] } } }
+                    } }
+                }
+            }
+        });
+
+        normalize_optional_request_bodies(&mut spec);
+
+        assert_eq!(
+            spec.pointer("/paths/~1optional/post/requestBody/content/application~1json/schema"),
+            Some(&serde_json::json!({ "$ref": "#/components/schemas/Thing" }))
+        );
+        assert_eq!(
+            spec.pointer("/paths/~1required/post/requestBody/content/application~1json/schema"),
+            Some(&serde_json::json!({ "oneOf": [
+                { "$ref": "#/components/schemas/Thing" },
+                { "type": "null" }
+            ] })),
+            "a required body keeps the null branch the handler opted into"
         );
     }
 
@@ -4725,5 +6442,974 @@ mod write_body_schema_tests {
                 "{schema} second: optional, same width, Chrono's leap second: {pattern}"
             );
         }
+    }
+}
+
+/// Contract tests for the rules the document states as operation preconditions
+/// and for the sibling rules the conditional pass publishes.
+#[cfg(test)]
+mod precondition_tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn document() -> Value {
+        openapi_json()
+    }
+
+    /// One operation object by its id, cloned so the caller owns it.
+    fn operation(spec: &Value, id: &str) -> Value {
+        let paths = spec["paths"].as_object().expect("the document has paths");
+        for item in paths.values() {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !matches!(
+                    method.as_str(),
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+                ) {
+                    continue;
+                }
+                if operation.get("operationId").and_then(Value::as_str) == Some(id) {
+                    return operation.clone();
+                }
+            }
+        }
+        panic!("the document publishes operation {id}");
+    }
+
+    fn component(name: &str) -> Value {
+        document()
+            .pointer(&format!("/components/schemas/{name}"))
+            .unwrap_or_else(|| panic!("schema {name} is published"))
+            .clone()
+    }
+
+    /// The string branch of a possibly nullable property.
+    fn string_branch<'a>(property: &'a Value, name: &str) -> &'a Value {
+        if property.get("type").and_then(Value::as_str) == Some("string") {
+            return property;
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(branches) = property.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if branch.get("type").and_then(Value::as_str) == Some("string") {
+                        return branch;
+                    }
+                }
+            }
+        }
+        panic!("{name} publishes a string branch")
+    }
+
+    /// A property may sit on the component, beside a flattened sibling
+    /// (`allOf`), or inside a nullable branch (`oneOf`).
+    fn find_property<'a>(schema: &'a Value, name: &str) -> Option<&'a Value> {
+        if let Some(property) = schema.pointer(&format!("/properties/{name}")) {
+            return Some(property);
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if let Some(property) = find_property(branch, name) {
+                        return Some(property);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn published_preconditions(spec: &Value) -> Vec<(String, Value)> {
+        let mut found = Vec::new();
+        let paths = spec["paths"].as_object().expect("the document has paths");
+        for item in paths.values() {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !matches!(
+                    method.as_str(),
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+                ) {
+                    continue;
+                }
+                let Some(entry) = operation.get("x-marula-preconditions") else {
+                    continue;
+                };
+                let id = operation
+                    .get("operationId")
+                    .and_then(Value::as_str)
+                    .expect("an operation carries an id")
+                    .to_string();
+                found.push((id, entry.clone()));
+            }
+        }
+        found
+    }
+
+    /// The `if`/`then` clause whose condition pins `property` to `value`.
+    fn condition<'a>(schema: &'a Value, property: &str, value: &str) -> Option<&'a Value> {
+        schema
+            .get("allOf")
+            .and_then(Value::as_array)
+            .and_then(|clauses| {
+                clauses.iter().find(|clause| {
+                    clause
+                        .pointer(&format!("/if/properties/{property}/const"))
+                        .and_then(Value::as_str)
+                        == Some(value)
+                })
+            })
+    }
+
+    /// True when the clause's `then` requires `field`.
+    fn requires(clause: &Value, field: &str) -> bool {
+        clause
+            .pointer("/then/required")
+            .and_then(Value::as_array)
+            .is_some_and(|required| required.iter().any(|name| name.as_str() == Some(field)))
+    }
+
+    #[test]
+    fn every_precondition_is_published_and_documents_its_status() {
+        let spec = document();
+        let published = published_preconditions(&spec);
+        assert!(!published.is_empty(), "the table publishes preconditions");
+
+        let table: Vec<&str> = PRECONDITIONS
+            .iter()
+            .map(|precondition| precondition.operation)
+            .collect();
+        for (id, entries) in &published {
+            assert!(
+                table.contains(&id.as_str()),
+                "{id} carries an extension no table entry publishes"
+            );
+            let entries = entries.as_array().expect("the extension is an array");
+            assert!(!entries.is_empty(), "{id} has at least one precondition");
+            let responses = operation(&spec, id)["responses"]
+                .as_object()
+                .expect("the operation documents its responses")
+                .clone();
+            for entry in entries {
+                let kind = entry["kind"].as_str().expect("a precondition names a kind");
+                assert!(
+                    [
+                        "server_state",
+                        "cross_field",
+                        "closed_vocabulary",
+                        "remote_content",
+                        "byte_length"
+                    ]
+                    .contains(&kind),
+                    "{id} uses a known precondition kind, got {kind}"
+                );
+                let rule = entry["rule"]
+                    .as_str()
+                    .expect("a precondition states a rule");
+                assert!(!rule.trim().is_empty(), "{id} states a rule");
+                let status = entry["status"]
+                    .as_u64()
+                    .expect("a precondition names a status");
+                assert!(
+                    responses.contains_key(&status.to_string()),
+                    "{id} documents the {status} its precondition answers"
+                );
+            }
+        }
+
+        for precondition in PRECONDITIONS {
+            assert!(
+                published
+                    .iter()
+                    .any(|(id, _)| id.as_str() == precondition.operation),
+                "{} is in the table but not in the document",
+                precondition.operation
+            );
+        }
+    }
+
+    #[test]
+    fn the_widened_sweeps_operations_publish_a_precondition() {
+        let spec = document();
+        for id in [
+            // residuals #237 recorded
+            "api_keys_create",
+            "agent_proposals_create",
+            "fx_rates_record",
+            "imports_create_template",
+            "kb_resolve_embed",
+            "label_templates_create",
+            "label_templates_preview",
+            // tail from the wider budget
+            "handlers_register",
+            "connectors_test",
+            "sign_off_consents_create",
+            "plugin_distribution_stage_registry",
+            "plugin_distribution_stage_skill",
+            "report_definitions_create",
+            "report_schedules_create",
+            "report_run_spec",
+            "secrets_share_links_claim",
+            "sla_calendars_create",
+            "templates_create",
+            "tool_kits_create",
+            // the widened sweep's residuals
+            "accounting_tax_mappings_upsert",
+            "capability_defaults_put",
+            "email_inbound_settings_put",
+            "email_outbound_settings_put",
+            "notification_org_defaults_put",
+            "notification_prefs_update",
+            "org_users_invite",
+            "webhooks_create",
+            "webhooks_update",
+            "workflow_author",
+            "workflow_documents_create",
+            "settings_ai_decision_config_put",
+            "settings_ai_grant_put",
+            "day_pack_rule_create",
+            "config_items_upsert_precedence",
+        ] {
+            let published = operation(&spec, id);
+            assert!(
+                published.get("x-marula-preconditions").is_some(),
+                "{id} states the rule its schema cannot"
+            );
+        }
+    }
+
+    #[test]
+    fn the_flat_type_body_has_no_parent() {
+        let spec = document();
+        let flat = component("CreateTaxonomyTypeRequest");
+        assert_eq!(
+            find_property(&flat, "parent_id")
+                .and_then(|parent| parent.get("type"))
+                .and_then(Value::as_str),
+            Some("null"),
+            "a type body accepts only a null parent"
+        );
+        let type_operation = operation(&spec, "taxonomy_create_type");
+        let reference = type_operation
+            .pointer("/requestBody/content/application~1json/schema/$ref")
+            .and_then(Value::as_str);
+        assert_eq!(
+            reference,
+            Some("#/components/schemas/CreateTaxonomyTypeRequest"),
+            "the type operation points at its own body"
+        );
+        assert!(
+            find_property(&component("CreateTaxonomyNodeRequest"), "parent_id").is_some(),
+            "the category body keeps the parent"
+        );
+    }
+
+    #[test]
+    fn sibling_rules_are_published_as_conditions() {
+        let key = component("CreateApiKeyRequest");
+        assert!(
+            key.pointer("/properties/scopes/items/enum")
+                .and_then(Value::as_array)
+                .is_some_and(|names| !names.is_empty()),
+            "the scope vocabulary is published on the items"
+        );
+        let clauses = key
+            .get("allOf")
+            .and_then(Value::as_array)
+            .expect("the api-key conditions are published");
+        assert!(
+            clauses.iter().any(|clause| clause
+                .pointer("/then/properties/scopes/minItems")
+                .and_then(Value::as_u64)
+                == Some(1)),
+            "a plain key needs a scope"
+        );
+        assert!(
+            clauses.iter().any(|clause| clause
+                .pointer("/then/properties/scopes/maxItems")
+                .and_then(Value::as_u64)
+                == Some(0)),
+            "a service-account key sends none"
+        );
+
+        let decision = component("BulkDecisionRequest");
+        assert_eq!(
+            decision
+                .pointer("/properties/decision/pattern")
+                .and_then(Value::as_str),
+            Some("^(approve|reject)$")
+        );
+        assert!(
+            string_branch(
+                decision
+                    .get("properties")
+                    .and_then(|p| p.get("reason_code"))
+                    .expect("reason_code"),
+                "reason_code"
+            )
+            .get("pattern")
+            .and_then(Value::as_str)
+            .is_some_and(|pattern| pattern.contains("missing_notes")),
+            "the reason vocabulary is published"
+        );
+        let reject = condition(&decision, "decision", "reject").expect("a rejection condition");
+        assert!(
+            requires(reject, "reason_code"),
+            "a rejection names its reason"
+        );
+        let approve = condition(&decision, "decision", "approve").expect("an approval condition");
+        assert_eq!(
+            approve
+                .pointer("/then/properties/reason_code/type")
+                .and_then(Value::as_str),
+            Some("null"),
+            "an approval carries no reason"
+        );
+
+        for schema in ["CreateReportScheduleRequest", "UpdateReportScheduleRequest"] {
+            let schedule = component(schema);
+            let weekly = condition(&schedule, "cadence", "weekly")
+                .unwrap_or_else(|| panic!("{schema} states the weekly shape"));
+            assert!(requires(weekly, "day_of_week"));
+            let monthly = condition(&schedule, "cadence", "monthly")
+                .unwrap_or_else(|| panic!("{schema} states the monthly shape"));
+            assert!(requires(monthly, "day_of_month"));
+        }
+
+        for schema in ["CreateLabelTemplateRequest", "PreviewLabelRequest"] {
+            let label = component(schema);
+            assert_eq!(
+                find_property(&label, "fields")
+                    .and_then(|fields| fields.get("uniqueItems"))
+                    .and_then(Value::as_bool),
+                Some(true),
+                "{schema} prints a field line once"
+            );
+            let custom = condition(&label, "size_preset", "custom")
+                .unwrap_or_else(|| panic!("{schema} states the custom size"));
+            assert!(requires(custom, "width_mm") && requires(custom, "height_mm"));
+            assert_eq!(
+                custom
+                    .pointer("/then/properties/width_mm/minimum")
+                    .and_then(Value::as_f64),
+                Some(10.0)
+            );
+            assert_eq!(
+                custom
+                    .pointer("/then/properties/height_mm/maximum")
+                    .and_then(Value::as_f64),
+                Some(300.0)
+            );
+        }
+
+        let skill = component("StageSkillRequest");
+        let manual =
+            condition(&skill, "source_kind", "manual_upload").expect("a manual upload condition");
+        assert!(
+            requires(manual, "manifest"),
+            "a manual upload carries its manifest"
+        );
+        let community = condition(&skill, "source_kind", "skill_community")
+            .expect("a community pull condition");
+        assert!(
+            community
+                .pointer("/then/properties/source_url/pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("[Hh][Tt][Tt][Pp][Ss]://")),
+            "a community pull is fetched over https, whatever the scheme case"
+        );
+
+        let proposal = component("CreateProposalRequest");
+        let update = proposal
+            .get("allOf")
+            .and_then(Value::as_array)
+            .and_then(|clauses| {
+                clauses
+                    .iter()
+                    .find(|clause| clause.pointer("/if/properties/op/pattern").is_some())
+            })
+            .expect("an update-proposal condition");
+        assert!(
+            requires(update, "entity_id"),
+            "an update proposal names the row it changes"
+        );
+    }
+
+    #[test]
+    fn the_tail_request_bounds_are_published() {
+        let checkout = component("CreateCheckoutRequest");
+        assert_eq!(
+            find_property(&checkout, "due_at")
+                .and_then(|due_at| due_at.get("format"))
+                .and_then(Value::as_str),
+            Some("date-time"),
+            "due_at is an RFC 3339 instant, not an unconstrained string"
+        );
+
+        let kit = component("CreateKitRequest");
+        assert!(
+            find_property(&kit, "name")
+                .and_then(|name| name.get("pattern"))
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("{0,198}")),
+            "the kit name is trimmed and bounded at 200 characters"
+        );
+        assert_eq!(
+            string_branch(find_property(&kit, "note").expect("note"), "note")
+                .get("maxLength")
+                .and_then(Value::as_u64),
+            Some(500)
+        );
+
+        let token = component("ClaimShareLinkRequest");
+        let pattern = find_property(&token, "token")
+            .and_then(|token| token.get("pattern"))
+            .and_then(Value::as_str);
+        assert!(
+            pattern.is_some_and(|pattern| pattern.contains("{0,126}")),
+            "the claim token is bounded at 128 trimmed characters: {pattern:?}"
+        );
+
+        for schema in [
+            "CreateReportDefinitionRequest",
+            "UpdateReportDefinitionRequest",
+        ] {
+            let field = component(schema);
+            let description = string_branch(
+                find_property(&field, "description").expect("description"),
+                "description",
+            );
+            assert_eq!(
+                description.get("maxLength").and_then(Value::as_u64),
+                Some(2000),
+                "{schema} publishes the description bound"
+            );
+        }
+
+        let template = component("RosterTemplateCreateRequest");
+        for (property, expected) in [
+            (
+                "kind",
+                "(ticket|note|email|kb|quote_invoice|project|workflow)",
+            ),
+            ("slug", "{0,63}"),
+            ("body", "{0,63998}"),
+        ] {
+            let pattern = find_property(&template, property)
+                .and_then(|field| field.get("pattern"))
+                .and_then(Value::as_str);
+            assert!(
+                pattern.is_some_and(|pattern| pattern.contains(expected)),
+                "CreateTemplateRequest.{property} states its rule: {pattern:?}"
+            );
+        }
+        let body = find_property(&template, "body").expect("body");
+        assert_eq!(
+            body.get("maxLength").and_then(Value::as_u64),
+            Some(64_000),
+            "the raw body is bounded where the handler counts it"
+        );
+        assert!(
+            find_property(&template, "name")
+                .and_then(|name| name.get("maxLength"))
+                .is_none(),
+            "create trims the name before counting, so the raw name is unbounded"
+        );
+        let html = string_branch(find_property(&template, "html").expect("html"), "html");
+        assert_eq!(html.get("maxLength").and_then(Value::as_u64), Some(64_000));
+
+        let update = component("UpdateTemplateRequest");
+        for (field, limit) in [("body", 64_000), ("name", 128)] {
+            assert_eq!(
+                string_branch(
+                    find_property(&update, field).unwrap_or_else(|| panic!("{field} is published")),
+                    field,
+                )
+                .get("maxLength")
+                .and_then(Value::as_u64),
+                Some(limit),
+                "the PATCH {field} bounds the raw string the handler counts"
+            );
+        }
+
+        let variable = component("TemplateVariableView");
+        let label = find_property(&variable, "label").expect("label");
+        assert!(
+            label
+                .get("pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("{0,126}")),
+            "a variable label is trimmed and bounded"
+        );
+        assert_eq!(
+            label.get("maxLength").and_then(Value::as_u64),
+            Some(128),
+            "the raw label is bounded where the handler counts it"
+        );
+    }
+
+    #[test]
+    fn the_reachable_statuses_are_documented() {
+        let spec = document();
+        for id in ["timers_pause", "timers_resume", "stock_transfer"] {
+            let published = operation(&spec, id);
+            assert!(
+                published.pointer("/responses/404").is_some(),
+                "{id} documents the 404 a missing row answers"
+            );
+        }
+    }
+}
+
+/// The document's own shape guarantees: one component per name, a response
+/// that names the schema it returns, and the statuses a gated write can
+/// answer.
+#[cfg(test)]
+mod contract_shape_tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn document() -> Value {
+        openapi_json()
+    }
+
+    fn operation(spec: &Value, id: &str) -> Value {
+        let paths = spec["paths"].as_object().expect("the document has paths");
+        for item in paths.values() {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !matches!(
+                    method.as_str(),
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+                ) {
+                    continue;
+                }
+                if operation.get("operationId").and_then(Value::as_str) == Some(id) {
+                    return operation.clone();
+                }
+            }
+        }
+        panic!("the document publishes operation {id}");
+    }
+
+    fn component(spec: &Value, name: &str) -> Value {
+        spec.pointer(&format!("/components/schemas/{name}"))
+            .unwrap_or_else(|| panic!("schema {name} is published"))
+            .clone()
+    }
+
+    fn find_property<'a>(schema: &'a Value, name: &str) -> Option<&'a Value> {
+        if let Some(property) = schema.pointer(&format!("/properties/{name}")) {
+            return Some(property);
+        }
+        for key in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if let Some(property) = find_property(branch, name) {
+                        return Some(property);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn string_branch<'a>(property: &'a Value, name: &str) -> &'a Value {
+        if property.get("type").and_then(Value::as_str) == Some("string") {
+            return property;
+        }
+        for key in ["oneOf", "anyOf"] {
+            if let Some(branches) = property.get(key).and_then(Value::as_array) {
+                for branch in branches {
+                    if branch.get("type").and_then(Value::as_str) == Some("string") {
+                        return branch;
+                    }
+                }
+            }
+        }
+        panic!("{name} publishes a string branch");
+    }
+
+    /// `POST /api/templates` returned the project-blueprint schema because two
+    /// `TemplateMutationResponse` types collided on one component name, and
+    /// the last definition won. Each response now names its own type, so the
+    /// admin route publishes the ticket template it actually returns.
+    #[test]
+    fn the_admin_template_response_is_the_ticket_template() {
+        let spec = document();
+        let response = operation(&spec, "templates_create");
+        assert_eq!(
+            response.pointer("/responses/200/content/application~1json/schema/$ref"),
+            Some(&Value::from(
+                "#/components/schemas/RosterTemplateMutationResponse"
+            ))
+        );
+        let admin = component(&spec, "RosterTemplateMutationResponse");
+        let required = admin
+            .pointer("/allOf/0/$ref")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert_eq!(required, "#/components/schemas/TemplateView");
+
+        let project = operation(&spec, "project_templates_create");
+        assert_eq!(
+            project.pointer("/responses/200/content/application~1json/schema/$ref"),
+            Some(&Value::from(
+                "#/components/schemas/TemplateMutationResponse"
+            ))
+        );
+        // The published name keeps the shape it always had: the project
+        // blueprint. Renaming it would break every generated client.
+        let blueprint = component(&spec, "TemplateMutationResponse");
+        assert_eq!(
+            blueprint.pointer("/allOf/0/$ref").and_then(Value::as_str),
+            Some("#/components/schemas/ProjectTemplate")
+        );
+    }
+
+    /// A body that carries `idempotency_key` rides the instant-first claim and
+    /// can answer 409 for a reused key or a stale version. The document used
+    /// to promise neither, so every such write reported an undocumented
+    /// status.
+    #[test]
+    fn a_gated_mutation_documents_its_conflicts() {
+        let spec = document();
+        for id in [
+            "ai_my_credential_put",
+            "ai_my_pick_put",
+            "fx_rates_record",
+            "org_users_invite",
+            "settings_ai_decision_features_put",
+            "vendors_create",
+        ] {
+            let published = operation(&spec, id);
+            assert!(
+                published.pointer("/responses/409").is_some(),
+                "{id} documents the conflict its idempotency claim can answer"
+            );
+        }
+        // A body with no claim never reaches that branch, so it gains nothing.
+        let ungated = operation(&spec, "api_keys_create");
+        assert!(
+            ungated.pointer("/responses/409").is_some(),
+            "api_keys_create documents the unique-hash conflict it can answer"
+        );
+    }
+
+    /// `PutPodVisibilityRequest.config` is a `Value`: the derive publishes no
+    /// shape, so the document states the matrix the validator enforces.
+    #[test]
+    fn the_pod_visibility_matrix_publishes_its_shape() {
+        let spec = document();
+        let schema = component(&spec, "PutPodVisibilityRequest");
+        let config = find_property(&schema, "config").expect("config is published");
+        assert_eq!(config.get("type").and_then(Value::as_str), Some("object"));
+        assert_eq!(
+            config.get("maxProperties").and_then(Value::as_u64),
+            Some(64)
+        );
+        assert!(
+            config
+                .pointer("/additionalProperties/propertyNames/enum")
+                .is_some(),
+            "the RBAC level vocabulary is published"
+        );
+        assert_eq!(
+            config
+                .pointer("/additionalProperties/additionalProperties/type")
+                .and_then(Value::as_str),
+            Some("boolean")
+        );
+    }
+
+    /// Each rule below is one the handler enforces with a 422 that the sweep
+    /// kept reporting as a schema-valid request being refused.
+    #[test]
+    fn the_request_schemas_state_the_rules_the_handlers_apply() {
+        let spec = document();
+        let dedupe = component(&spec, "DedupeWorkflowRequest");
+        assert_eq!(
+            find_property(&dedupe, "mode")
+                .and_then(|mode| mode.get("enum"))
+                .cloned(),
+            Some(serde_json::json!(["report_only", "auto_merge"]))
+        );
+
+        let transport = component(&spec, "PutTransportCredentialsRequest");
+        assert_eq!(
+            find_property(&transport, "transport")
+                .and_then(|field| field.get("enum"))
+                .cloned(),
+            Some(serde_json::json!(["postmark", "smtp", "ses"]))
+        );
+
+        let outbound = component(&spec, "PutOutboundSettingsRequest");
+        let port = find_property(&outbound, "smtp_port").expect("smtp_port");
+        let port = port
+            .get("oneOf")
+            .and_then(Value::as_array)
+            .and_then(|branches| {
+                branches
+                    .iter()
+                    .find(|branch| branch.get("type").and_then(Value::as_str) == Some("integer"))
+            })
+            .expect("smtp_port publishes its integer branch");
+        assert_eq!(port.get("minimum").and_then(Value::as_i64), Some(1));
+        assert_eq!(port.get("maximum").and_then(Value::as_i64), Some(65535));
+
+        let preferences = component(&spec, "UpdatePreferenceRequest");
+        let quiet = string_branch(
+            find_property(&preferences, "quiet_from").expect("quiet_from"),
+            "quiet_from",
+        );
+        assert!(
+            quiet
+                .get("pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.contains("[0-5][0-9]")),
+            "a quiet-hours bound publishes its HH:MM shape"
+        );
+
+        // A trimmed-and-required string is "contains a character that is not
+        // padding": both halves are published, because `minLength` alone would
+        // admit a single space and the class alone would not say where content
+        // begins.
+        let document_body = component(&spec, "CreateWorkflowDocumentRequest");
+        let name = find_property(&document_body, "name").expect("name");
+        assert_eq!(name.get("minLength").and_then(Value::as_u64), Some(1));
+        assert!(
+            name.get("pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern.starts_with('^') && pattern.ends_with('$')),
+            "a required name publishes the trim rule the handler applies"
+        );
+    }
+
+    /// The settings write is one key and its value, and the registry knows
+    /// both the key set per scope and each value's shape. The two routes take
+    /// different key sets, so each names its own body.
+    #[test]
+    fn each_settings_write_publishes_its_scope_vocabulary() {
+        let spec = document();
+
+        let org_body = operation(&spec, "settings_org_put");
+        assert_eq!(
+            org_body.pointer("/requestBody/content/application~1json/schema/$ref"),
+            Some(&Value::from("#/components/schemas/UpdateSettingRequest"))
+        );
+        let user_body = operation(&spec, "settings_user_put");
+        assert_eq!(
+            user_body.pointer("/requestBody/content/application~1json/schema/$ref"),
+            Some(&Value::from(
+                "#/components/schemas/UpdateUserSettingRequest"
+            ))
+        );
+
+        let org = component(&spec, "UpdateSettingRequest");
+        let org_keys = org
+            .pointer("/properties/key/enum")
+            .and_then(Value::as_array)
+            .expect("the org key vocabulary is published");
+        assert!(
+            org_keys.iter().any(|key| key == "general.eod_hour"),
+            "an org-scope key is published"
+        );
+        assert!(
+            !org_keys.iter().any(|key| key == "email.digest"),
+            "a user-scope key is not offered to the org route"
+        );
+
+        let user = component(&spec, "UpdateUserSettingRequest");
+        let user_keys = user
+            .pointer("/properties/key/enum")
+            .and_then(Value::as_array)
+            .expect("the user key vocabulary is published");
+        assert!(
+            user_keys.iter().any(|key| key == "email.digest"),
+            "a user-scope key is published"
+        );
+
+        // The value's shape follows the key: an enumeration names its options,
+        // an integer states its bounds.
+        let clauses = org
+            .get("allOf")
+            .and_then(Value::as_array)
+            .expect("one clause per declared key");
+        assert_eq!(clauses.len(), org_keys.len());
+        let eod = clauses
+            .iter()
+            .find(|clause| {
+                clause.pointer("/if/properties/key/const") == Some(&Value::from("general.eod_hour"))
+            })
+            .expect("the eod-hour clause is published");
+        assert_eq!(
+            eod.pointer("/then/properties/value/minimum")
+                .and_then(Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            eod.pointer("/then/properties/value/maximum")
+                .and_then(Value::as_u64),
+            Some(23)
+        );
+
+        // An appearance key accepts a preset or an installed theme pack; a
+        // closed enum alone would refuse the appearance editor's own save.
+        let theme = clauses
+            .iter()
+            .find(|clause| {
+                clause.pointer("/if/properties/key/const") == Some(&Value::from("appearance.theme"))
+            })
+            .expect("the theme clause is published");
+        assert!(
+            theme
+                .pointer("/then/properties/value/oneOf")
+                .and_then(Value::as_array)
+                .is_some_and(|branches| branches.len() == 2),
+            "an appearance key publishes its preset list and the theme-pack shape"
+        );
+    }
+
+    /// A day-pack rule adds an item or a kit, and the kind decides which id is
+    /// required.
+    #[test]
+    fn a_day_pack_rule_states_what_its_target_kind_needs() {
+        let spec = document();
+        let body = component(&spec, "CreateDayPackRuleRequest");
+        assert_eq!(
+            find_property(&body, "scope_kind")
+                .and_then(|field| field.get("enum"))
+                .cloned(),
+            Some(serde_json::json!([
+                "ticket_type",
+                "ticket_category",
+                "board"
+            ]))
+        );
+        let clauses = body
+            .get("allOf")
+            .and_then(Value::as_array)
+            .expect("the target-kind clauses are published");
+        let requires = |kind: &str, field: &str| {
+            clauses.iter().any(|clause| {
+                clause.get("if")
+                    == Some(&serde_json::json!({
+                        "required": ["target_kind"],
+                        "properties": { "target_kind": { "const": kind } }
+                    }))
+                    && clause
+                        .pointer("/then/required")
+                        .and_then(Value::as_array)
+                        .is_some_and(|required| {
+                            required.iter().any(|name| name.as_str() == Some(field))
+                        })
+            })
+        };
+        assert!(requires("item", "stock_item_id"));
+        assert!(requires("kit", "kit_id"));
+    }
+
+    /// Two `ToSchema` types with one name collapse into one component, and the
+    /// loser is silently dropped. utoipa offers no runtime check, so this
+    /// reads the source: every derived schema type, with `schema(as = ...)`
+    /// honoured, must have a name to itself.
+    #[test]
+    fn no_two_schema_types_share_a_name() {
+        use std::collections::BTreeMap;
+        use std::path::{Path, PathBuf};
+
+        fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&root, &mut files);
+        assert!(!files.is_empty(), "the crate source is readable");
+
+        let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for file in files {
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                let trimmed = line.trim_start();
+                let declaration = trimmed
+                    .strip_prefix("pub struct ")
+                    .or_else(|| trimmed.strip_prefix("pub enum "));
+                let Some(declaration) = declaration else {
+                    continue;
+                };
+                let name: String = declaration
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                // The attributes that decide the published name sit above the
+                // declaration, in the same contiguous block: walk back to the
+                // previous item's closing brace rather than a fixed number of
+                // lines, or the previous item's `schema(as = …)` would be
+                // attributed to this one.
+                let mut start = index;
+                while start > 0 && index - start < 40 {
+                    let above = lines[start - 1].trim();
+                    if above == "}" || above == "};" {
+                        break;
+                    }
+                    start -= 1;
+                }
+                let window = &lines[start..index];
+                let derived = window
+                    .iter()
+                    .any(|attribute| attribute.contains("ToSchema"));
+                if !derived {
+                    continue;
+                }
+                let type_name = name.clone();
+                let published = window
+                    .iter()
+                    .find_map(|attribute| attribute.split("schema(as = ").nth(1))
+                    .map(|rest| {
+                        rest.trim_start_matches(|c: char| c.is_whitespace())
+                            .split(|c: char| c == ')' || c == ',' || c.is_whitespace())
+                            .next()
+                            .unwrap_or_default()
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .filter(|published| !published.is_empty())
+                    .unwrap_or(name);
+                owners
+                    .entry(published)
+                    .or_default()
+                    .push(format!("{}:{type_name}", file.display()));
+            }
+        }
+
+        let collisions: Vec<String> = owners
+            .into_iter()
+            .filter(|(_, types)| types.len() > 1)
+            .map(|(name, types)| format!("{name} — {types:?}"))
+            .collect();
+        assert!(
+            collisions.is_empty(),
+            "two ToSchema types publish one component name: {collisions:#?}"
+        );
     }
 }

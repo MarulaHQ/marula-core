@@ -16,6 +16,32 @@
 
 import { useTimeFormat } from "../../../lib/use-time-format";
 import { friendlyMutationText } from "../../../lib/error-copy";
+import type { components } from "@marula-core/sdk";
+
+type OutboundBody = components["schemas"]["PutOutboundSettingsRequest"];
+type Transport = NonNullable<OutboundBody["transport"]>;
+type SignaturePolicy = NonNullable<OutboundBody["signature_policy"]>;
+type DigestPolicy = NonNullable<OutboundBody["digest_policy"]>;
+
+// The response carries these as plain strings, so a guard maps a stored value
+// to the contract's closed vocabulary. Each list is checked against that
+// vocabulary by `satisfies`, so a new option cannot be added on one side only.
+const TRANSPORTS = ["none", "postmark", "smtp", "ses"] satisfies readonly Transport[];
+function asTransport(value: string): Transport {
+  return (TRANSPORTS as readonly string[]).includes(value) ? (value as Transport) : "none";
+}
+const SIGNATURE_POLICIES = ["allowed", "org_locked"] satisfies readonly SignaturePolicy[];
+function asSignaturePolicy(value: string): SignaturePolicy {
+  return (SIGNATURE_POLICIES as readonly string[]).includes(value)
+    ? (value as SignaturePolicy)
+    : "allowed";
+}
+const DIGEST_POLICIES = ["allowed", "disabled"] satisfies readonly DigestPolicy[];
+function asDigestPolicy(value: string): DigestPolicy {
+  return (DIGEST_POLICIES as readonly string[]).includes(value)
+    ? (value as DigestPolicy)
+    : "allowed";
+}
 import {
   Badge,
   Button,
@@ -648,7 +674,7 @@ function SendingCard({
 }) {
   const { timeZone } = useTimeFormat();
   const out = settings.outbound;
-  const [transport, setTransport] = useState(out.transport);
+  const [transport, setTransport] = useState<Transport>(asTransport(out.transport));
   const [fromAddress, setFromAddress] = useState(out.from_address);
   const [fromName, setFromName] = useState(out.from_name);
   const [replyTo, setReplyTo] = useState(out.reply_to);
@@ -657,7 +683,9 @@ function SendingCard({
   // same editor and the same save, because they are one decision — what
   // this workspace calls itself on the way out, and who may add to it.
   const [orgGreeting, setOrgGreeting] = useState(out.org_greeting);
-  const [signaturePolicy, setSignaturePolicy] = useState(out.signature_policy);
+  const [signaturePolicy, setSignaturePolicy] = useState<SignaturePolicy>(
+    asSignaturePolicy(out.signature_policy),
+  );
   const [smtpHost, setSmtpHost] = useState(out.smtp_host);
   const [smtpPort, setSmtpPort] = useState(String(out.smtp_port));
   const [smtpUsername, setSmtpUsername] = useState(out.smtp_username);
@@ -683,13 +711,13 @@ function SendingCard({
   const [probeError, setProbeError] = useState<string | null>(null);
 
   useEffect(() => {
-    setTransport(out.transport);
+    setTransport(asTransport(out.transport));
     setFromAddress(out.from_address);
     setFromName(out.from_name);
     setReplyTo(out.reply_to);
     setSignature(out.signature);
     setOrgGreeting(out.org_greeting);
-    setSignaturePolicy(out.signature_policy);
+    setSignaturePolicy(asSignaturePolicy(out.signature_policy));
     setSmtpHost(out.smtp_host);
     setSmtpPort(String(out.smtp_port));
     setSmtpUsername(out.smtp_username);
@@ -749,6 +777,13 @@ function SendingCard({
   const saveCredential = async () => {
     setCredSaving(true);
     setCredError(null);
+    if (transport === "none") {
+      // "None" keeps messages queued, so there is no credential to seal. The
+      // credentials route accepts postmark, smtp and ses only.
+      setCredError("Choose Postmark, SMTP or Amazon SES before saving a credential.");
+      setCredSaving(false);
+      return;
+    }
     try {
       // The body is built per transport rather than merged, so a request
       // for one provider can never carry another provider's field. The
@@ -880,7 +915,7 @@ function SendingCard({
           <Select
             value={transport}
             onValueChange={(v) => {
-              setTransport(v);
+              setTransport(asTransport(v));
               setSaved(false);
             }}
           >
@@ -1113,7 +1148,7 @@ function SendingCard({
             <Select
               value={signaturePolicy}
               onValueChange={(next) => {
-                setSignaturePolicy(next);
+                setSignaturePolicy(asSignaturePolicy(next));
                 setSaved(false);
               }}
               data-testid="mail-signature-policy"
@@ -1383,7 +1418,9 @@ function NotificationEmailCard({
 }) {
   const [brandName, setBrandName] = useState(settings.outbound.brand_name);
   const [logoUrl, setLogoUrl] = useState(settings.outbound.logo_url);
-  const [digestPolicy, setDigestPolicy] = useState(settings.digest_policy);
+  const [digestPolicy, setDigestPolicy] = useState<DigestPolicy>(
+    asDigestPolicy(settings.digest_policy),
+  );
   const [brandSaving, setBrandSaving] = useState(false);
   const [brandSaved, setBrandSaved] = useState(false);
   const [brandError, setBrandError] = useState<string | null>(null);
@@ -1395,7 +1432,7 @@ function NotificationEmailCard({
   useEffect(() => {
     setBrandName(settings.outbound.brand_name);
     setLogoUrl(settings.outbound.logo_url);
-    setDigestPolicy(settings.digest_policy);
+    setDigestPolicy(asDigestPolicy(settings.digest_policy));
   }, [settings]);
 
   useEffect(() => {
@@ -1533,7 +1570,7 @@ function NotificationEmailCard({
             <Select
               value={digestPolicy}
               onValueChange={(v) => {
-                setDigestPolicy(v);
+                setDigestPolicy(asDigestPolicy(v));
                 setBrandSaved(false);
               }}
             >

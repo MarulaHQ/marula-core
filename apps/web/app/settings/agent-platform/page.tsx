@@ -56,6 +56,21 @@ const CATALOG = mcpCatalog as CatalogJson;
 
 type CapabilityGrantView = components["schemas"]["CapabilityGrantView"];
 type CapabilityMode = components["schemas"]["CapabilityMode"];
+/** The published capability vocabulary: the request body's own union. */
+type GrantableCapability = components["schemas"]["PutCapabilityRequest"]["capability"];
+
+/** Every capability the grant route accepts, from the same catalog artifact
+ *  the server validates against: a family's read and write capability plus
+ *  each sensitive sub-capability (`mcp_catalog::is_grantable`). */
+const GRANTABLE = new Set<string>([
+  ...CATALOG.families.flatMap((family) => [family.capability, `${family.namespace}:write`]),
+  ...CATALOG.sensitive_capabilities.map((sensitive) => sensitive.capability),
+]);
+
+/** Narrows a typed or listed capability to the contract's closed set. */
+function grantableCapability(value: string): GrantableCapability | null {
+  return GRANTABLE.has(value) ? (value as GrantableCapability) : null;
+}
 type AgentSkillView = components["schemas"]["AgentSkillView"];
 type AgentProposalView = components["schemas"]["AgentProposalView"];
 
@@ -124,8 +139,15 @@ export default function AgentPlatformPage() {
   }, [auth.status, refresh]);
 
   const grantCapability = async () => {
-    const capability = newCapability.trim();
-    if (capability === "") return;
+    const capability = grantableCapability(newCapability.trim());
+    if (capability === null) {
+      setActionError(
+        newCapability.trim() === ""
+          ? "Type or pick a capability first."
+          : "That capability is not in the MCP catalog; pick one from the list below.",
+      );
+      return;
+    }
     setGrantBusy(true);
     setActionError(null);
     const previous = grants;
@@ -169,6 +191,11 @@ export default function AgentPlatformPage() {
       await revokeCapability(capability);
       return;
     }
+    const grantable = grantableCapability(capability);
+    if (grantable === null) {
+      setActionError(`${capability} is not in the MCP catalog.`);
+      return;
+    }
     const previous = grants;
     setGrants((prev) => [
       {
@@ -182,7 +209,7 @@ export default function AgentPlatformPage() {
       ...(prev ?? []),
     ]);
     const { error } = await api.api.PUT("/api/v1/mcp/capabilities", {
-      body: { capability, mode: "proposed" },
+      body: { capability: grantable, mode: "proposed" },
     });
     if (error !== undefined) {
       setGrants(previous);
