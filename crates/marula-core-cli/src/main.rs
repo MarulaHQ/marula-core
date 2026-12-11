@@ -526,7 +526,11 @@ async fn main() -> anyhow::Result<()> {
         Command::SeedDemo { force } => seed_demo(force).await,
         Command::PluginKey { action } => plugin_key(action).await,
         Command::Deploy { action } => deploy_command(action).await,
-        Command::Tls { action } => tls_command(action),
+        Command::Tls { action } => {
+            // Certificate generation and the probe are blocking by nature; keep
+            // them off the async workers the rest of this binary carries.
+            Ok(tokio::task::spawn_blocking(move || tls_command(action)).await??)
+        }
         Command::Data { action } => data_command(action).await,
         Command::Attachments { action } => attachments_command(action).await,
         Command::Install {
@@ -1125,9 +1129,10 @@ type ImageShape = (
 
 /// `marula tls init|rotate|probe` (internal transport TLS, phase 1).
 ///
-/// Synchronous on purpose: certificate generation is a few milliseconds of CPU
-/// and the probe drives one blocking socket. Nothing here belongs on the async
-/// runtime the rest of the binary carries.
+/// Blocking on purpose: certificate generation is a few milliseconds of CPU
+/// and the probe drives one blocking socket. The dispatch runs this on a
+/// blocking thread so the async workers the rest of the binary carries are not
+/// held while it waits.
 fn tls_command(action: TlsAction) -> anyhow::Result<()> {
     match action {
         TlsAction::Init { dir, force } => {
