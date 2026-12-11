@@ -224,7 +224,7 @@ pub struct UpdateGroupRequest {
 #[utoipa::path(operation_id = "board_groups_update", patch, path = "/api/board-groups/{id}", tag = "boards",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
     request_body = UpdateGroupRequest,
-    responses((status = 200, body = core_domain::entities::BoardGroup)))]
+    responses((status = 200, body = core_domain::entities::BoardGroup), (status = 404, description = "the board group does not exist or is not visible in this scope")))]
 pub async fn update_group(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -279,7 +279,7 @@ pub async fn update_group(
 /// `board.group_removed`.
 #[utoipa::path(operation_id = "board_groups_delete", delete, path = "/api/board-groups/{id}", tag = "boards",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 204)))]
+    responses((status = 204), (status = 404, description = "the board group does not exist or is not visible in this scope")))]
 pub async fn delete_group(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -318,7 +318,7 @@ pub struct AssignGroupRequest {
 /// Board-admin gated (ConfigureBoard); emits `board.group_updated`.
 #[utoipa::path(operation_id = "boards_assign_group", put, path = "/api/boards/{id}/group", tag = "boards",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    request_body = AssignGroupRequest, responses((status = 204)))]
+    request_body = AssignGroupRequest, responses((status = 204), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn assign_group(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -358,7 +358,7 @@ pub struct BoardMemberView {
 /// GET /api/boards/{id}/members — the roster (ConfigureBoard gated).
 #[utoipa::path(operation_id = "boards_list_members", get, path = "/api/boards/{id}/members", tag = "boards",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = [BoardMemberView])))]
+    responses((status = 200, body = [BoardMemberView]), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn list_members(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -406,7 +406,7 @@ pub struct UpsertMemberRequest {
 #[utoipa::path(operation_id = "boards_upsert_member", put, path = "/api/boards/{id}/members", tag = "boards",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
     request_body = UpsertMemberRequest,
-    responses((status = 200, body = BoardMemberView)))]
+    responses((status = 200, body = BoardMemberView), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn upsert_member(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -465,7 +465,7 @@ pub async fn upsert_member(
 /// `board.membership_removed`.
 #[utoipa::path(operation_id = "boards_remove_member", delete, path = "/api/boards/{id}/members/{user_id}", tag = "boards",
     security(("bearer" = [])), params(("id" = Uuid, Path), ("user_id" = Uuid, Path)),
-    responses((status = 204)))]
+    responses((status = 204), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn remove_member(
     State(state): State<AppState>,
     extensions: Extensions,

@@ -166,7 +166,7 @@ pub async fn create(
 /// GET /api/boards/{id}/statuses
 #[utoipa::path(operation_id = "boards_list_statuses", get, path = "/api/boards/{id}/statuses", tag = "boards", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [core_domain::entities::BoardStatus])))]
+    responses((status = 200, body = [core_domain::entities::BoardStatus]), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn list_statuses(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -186,6 +186,10 @@ pub async fn list_statuses(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    // A missing board must not answer an empty status list: the board is the
+    // resource the path names. The cached arm above is only reached for a
+    // board a previous read proved.
+    core_db::boards::get_board(&mut *tx, org_id, id).await?;
     let statuses = core_db::boards::list_statuses(&mut *tx, id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     cache::caches().put_ref(key, statuses.clone());
@@ -226,7 +230,7 @@ pub struct BoardStatusUsage {
 #[utoipa::path(operation_id = "boards_status_usage", get, path = "/api/boards/{id}/statuses/usage", tag = "boards",
     security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [BoardStatusUsage])))]
+    responses((status = 200, body = [BoardStatusUsage]), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn status_usage(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -265,7 +269,7 @@ pub async fn status_usage(
 /// semantic category; emits `board.status_added`.
 #[utoipa::path(operation_id = "boards_add_status", post, path = "/api/boards/{id}/statuses", tag = "boards", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CreateStatusRequest,
-    responses((status = 200, body = core_domain::entities::BoardStatus)))]
+    responses((status = 200, body = core_domain::entities::BoardStatus), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn add_status(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -367,7 +371,7 @@ pub struct UpdateStatusRequest {
     security(("bearer" = [])),
     params(("id" = Uuid, Path), ("status_id" = Uuid, Path)),
     request_body = UpdateStatusRequest,
-    responses((status = 200, body = core_domain::entities::BoardStatus)))]
+    responses((status = 200, body = core_domain::entities::BoardStatus), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn update_status(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -459,7 +463,7 @@ pub struct DeleteStatusQuery {
 #[utoipa::path(operation_id = "boards_delete_status", delete, path = "/api/boards/{id}/statuses/{status_id}", tag = "boards",
     security(("bearer" = [])),
     params(("id" = Uuid, Path), ("status_id" = Uuid, Path), DeleteStatusQuery),
-    responses((status = 200, body = DeleteStatusResult), (status = 409)))]
+    responses((status = 200, body = DeleteStatusResult), (status = 409), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn delete_status(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -641,7 +645,7 @@ pub struct BoardTransitionsResponse {
 /// GET /api/boards/{id}/transitions — the board's effective workflow.
 #[utoipa::path(operation_id = "boards_list_transitions", get, path = "/api/boards/{id}/transitions", tag = "boards", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = BoardTransitionsResponse)))]
+    responses((status = 200, body = BoardTransitionsResponse), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn list_transitions(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -660,6 +664,9 @@ pub async fn list_transitions(
             core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
                 .await
                 .map_err(ApiError::from)?;
+            // Floor mode is a real answer for a board that exists. It must not
+            // also be the answer for a board that does not.
+            core_db::boards::get_board(&mut *tx, org_id, id).await?;
             let edges = core_db::boards::list_transitions(&mut *tx, id).await?;
             tx.commit().await.map_err(ApiError::from)?;
             cache::caches().put_ref(key, edges.clone());
@@ -689,7 +696,7 @@ pub struct SetTransitionsRequest {
 /// statuses of THIS board and self-transitions are rejected.
 #[utoipa::path(operation_id = "boards_set_transitions", put, path = "/api/boards/{id}/transitions", tag = "boards", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = SetTransitionsRequest,
-    responses((status = 200, body = BoardTransitionsResponse)))]
+    responses((status = 200, body = BoardTransitionsResponse), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn set_transitions(
     State(state): State<AppState>,
     extensions: Extensions,

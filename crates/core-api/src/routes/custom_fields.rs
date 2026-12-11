@@ -464,7 +464,7 @@ pub(crate) async fn enforce_required_present(
 /// board (org-wide plus board-owned), sort-order stable.
 #[utoipa::path(operation_id = "fields_list_for_board", get, path = "/api/boards/{id}/fields", tag = "fields",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = [FieldDefView])))]
+    responses((status = 200, body = [FieldDefView]), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn list_defs(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -506,7 +506,7 @@ pub async fn list_defs(
 #[utoipa::path(operation_id = "fields_create_def", post, path = "/api/boards/{id}/fields", tag = "fields",
     security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreateFieldDefRequest,
     responses((status = 200, body = FieldDefView),
-              (status = 422, description = "invalid definition")))]
+              (status = 422, description = "invalid definition"), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn create_def(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -576,7 +576,7 @@ pub async fn create_def(
 #[utoipa::path(operation_id = "fields_update_def", patch, path = "/api/boards/{id}/fields/{field_id}", tag = "fields",
     security(("bearer" = [])), params(("id" = Uuid, Path), ("field_id" = Uuid, Path)),
     request_body = UpdateFieldDefRequest,
-    responses((status = 200, body = FieldDefView)))]
+    responses((status = 200, body = FieldDefView), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn update_def(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -670,7 +670,7 @@ pub async fn update_def(
 /// cascades its stored values; emits `custom_field.def_removed`.
 #[utoipa::path(operation_id = "fields_delete_def", delete, path = "/api/boards/{id}/fields/{field_id}", tag = "fields",
     security(("bearer" = [])), params(("id" = Uuid, Path), ("field_id" = Uuid, Path)),
-    responses((status = 200)))]
+    responses((status = 200), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn delete_def(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -721,7 +721,7 @@ pub struct SetTicketFieldValueRequest {
     security(("bearer" = [])), params(("id" = Uuid, Path), ("field_id" = Uuid, Path)),
     request_body = SetTicketFieldValueRequest,
     responses((status = 200, body = TicketCustomFieldValue),
-              (status = 422, description = "value does not validate against the definition")))]
+              (status = 422, description = "value does not validate against the definition"), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn set_ticket_value(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -815,7 +815,7 @@ pub async fn set_ticket_value(
 #[utoipa::path(operation_id = "fields_clear_ticket_value", delete, path = "/api/tickets/{id}/fields/{field_id}", tag = "fields",
     security(("bearer" = [])), params(("id" = Uuid, Path), ("field_id" = Uuid, Path)),
     responses((status = 200),
-              (status = 422, description = "field is required and cannot be emptied")))]
+              (status = 422, description = "field is required and cannot be emptied"), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn clear_ticket_value(
     State(state): State<AppState>,
     extensions: Extensions,
