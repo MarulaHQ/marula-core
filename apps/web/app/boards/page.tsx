@@ -393,7 +393,7 @@ function BoardCell({ entry, columnKey }: { entry: NavEntry; columnKey: string })
             {entry.name}
           </Link>
           {entry.favorite ? (
-            <span aria-label="Favorite" style={{ color: "var(--m-accent)" }} title="You starred this board">
+            <span aria-label="Favorite" style={{ color: "var(--m-accent-text)" }} title="You starred this board">
               ★
             </span>
           ) : null}

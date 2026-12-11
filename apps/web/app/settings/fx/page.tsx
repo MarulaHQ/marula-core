@@ -292,7 +292,7 @@ export default function FxPage(): ReactNode {
                             <a
                               href={`/tickets/${r.ticket_id}`}
                               className="underline underline-offset-2"
-                              style={{ color: "var(--m-accent)" }}
+                              style={{ color: "var(--m-accent-text)" }}
                             >
                               open →
                             </a>

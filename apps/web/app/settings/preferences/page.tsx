@@ -723,7 +723,7 @@ export default function UserPreferencesPage() {
         <Link
           href="/settings/notifications"
           className="text-[13px] underline underline-offset-2"
-          style={{ color: "var(--m-accent)" }}
+          style={{ color: "var(--m-accent-text)" }}
         >
           Open notification settings →
         </Link>

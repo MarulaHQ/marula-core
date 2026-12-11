@@ -349,7 +349,7 @@ export default function QuotesPage(): ReactNode {
           <Link
             href={`/clients/${q.client_id}`}
             className="underline decoration-[var(--m-border)] underline-offset-2"
-            style={{ color: "var(--m-accent)" }}
+            style={{ color: "var(--m-accent-text)" }}
           >
             {clientName(q.client_id)}
           </Link>

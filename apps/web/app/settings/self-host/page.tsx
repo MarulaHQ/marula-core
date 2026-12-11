@@ -211,7 +211,7 @@ function LinkCard({
       {url !== null ? (
         <a
           className="text-xs underline underline-offset-2"
-          style={{ color: "var(--m-accent)" }}
+          style={{ color: "var(--m-accent-text)" }}
           href={url}
           target="_blank"
           rel="noreferrer"
@@ -460,7 +460,7 @@ export default function SelfHostSettingsPage() {
                 {view.links.glitchtip !== null ? (
                   <a
                     className="text-xs underline underline-offset-2"
-                    style={{ color: "var(--m-accent)" }}
+                    style={{ color: "var(--m-accent-text)" }}
                     href={view.links.glitchtip}
                     target="_blank"
                     rel="noreferrer"
@@ -584,7 +584,7 @@ export default function SelfHostSettingsPage() {
             </div>
             <a
               className="text-xs underline underline-offset-2"
-              style={{ color: "var(--m-accent)" }}
+              style={{ color: "var(--m-accent-text)" }}
               href={view.garage.admin_api_docs_url}
               target="_blank"
               rel="noreferrer"

@@ -2316,7 +2316,7 @@
 
 .m-editor-canvas :where(a) {
   color: var(--m-text);
-  text-decoration-color: var(--m-accent);
+  text-decoration-color: var(--m-accent-text);
 }
 
 /* Tiptap selection styling uses ::selection, not animation. */

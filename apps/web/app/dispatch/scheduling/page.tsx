@@ -267,7 +267,7 @@ function TemplateDialog({
                     className="rounded-full border px-3 py-1 text-xs font-medium capitalize"
                     style={{
                       borderColor: scope === s ? "var(--m-accent)" : "var(--m-border)",
-                      color: scope === s ? "var(--m-accent)" : "var(--m-text-secondary)",
+                      color: scope === s ? "var(--m-accent-text)" : "var(--m-text-secondary)",
                       boxShadow: scope === s ? "0 0 0 1px var(--m-accent)" : "none",
                     }}
                     onClick={() => setScope(s)}

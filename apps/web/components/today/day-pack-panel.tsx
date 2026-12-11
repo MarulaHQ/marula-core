@@ -553,7 +553,7 @@ function Chip({
       : tone === "warning"
         ? "var(--m-status-warning-fg)"
         : tone === "accent"
-          ? "var(--m-accent)"
+          ? "var(--m-accent-text)"
           : tone === "clear"
             ? "var(--m-text-secondary)"
             : "var(--m-text-muted)";

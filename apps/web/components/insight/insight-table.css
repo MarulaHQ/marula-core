@@ -56,7 +56,7 @@
 }
 
 .m-insight-pager:hover:not(:disabled) {
-  text-decoration-color: var(--m-accent);
+  text-decoration-color: var(--m-accent-text);
 }
 
 .m-insight-pager:disabled {

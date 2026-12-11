@@ -348,7 +348,7 @@ function ContactPicker({
         <button
           type="button"
           className="border-none bg-transparent text-[11px] underline underline-offset-2"
-          style={{ color: "var(--m-accent)" }}
+          style={{ color: "var(--m-accent-text)" }}
           onClick={() => setCreating((v) => !v)}
           data-testid="toggle-create-contact"
         >

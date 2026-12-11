@@ -408,7 +408,7 @@ function KanbanCard({
                 data-testid={`kanban-assigned-${ticket.number}`}
                 title="Assigned"
                 className="grid h-4 w-4 place-items-center rounded-full text-[9px] font-semibold"
-                style={{ background: "var(--m-accent-soft)", color: "var(--m-accent)" }}
+                style={{ background: "var(--m-accent-soft)", color: "var(--m-accent-text)" }}
                 aria-label="Assigned"
               >
                 A
@@ -887,7 +887,7 @@ export default function BoardPage() {
                     className="rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums"
                     style={
                       active
-                        ? { borderColor: "var(--m-accent)", color: "var(--m-accent)", boxShadow: "0 0 0 1px var(--m-accent)" }
+                        ? { borderColor: "var(--m-accent)", color: "var(--m-accent-text)", boxShadow: "0 0 0 1px var(--m-accent)" }
                         : { borderColor: "var(--m-border)", color: "var(--m-text-secondary)" }
                     }
                     onClick={() =>
@@ -911,7 +911,7 @@ export default function BoardPage() {
               className="rounded-full border px-2 py-0.5 text-[11px]"
               style={
                 filters.unassignedOnly
-                  ? { borderColor: "var(--m-accent)", color: "var(--m-accent)", boxShadow: "0 0 0 1px var(--m-accent)" }
+                  ? { borderColor: "var(--m-accent)", color: "var(--m-accent-text)", boxShadow: "0 0 0 1px var(--m-accent)" }
                   : { borderColor: "var(--m-border)", color: "var(--m-text-secondary)" }
               }
               onClick={() => setFilters((f) => ({ ...f, unassignedOnly: !f.unassignedOnly }))}
@@ -932,7 +932,7 @@ export default function BoardPage() {
               className="rounded-full border px-2 py-0.5 text-[11px]"
               style={
                 compact
-                  ? { borderColor: "var(--m-accent)", color: "var(--m-accent)", boxShadow: "0 0 0 1px var(--m-accent)" }
+                  ? { borderColor: "var(--m-accent)", color: "var(--m-accent-text)", boxShadow: "0 0 0 1px var(--m-accent)" }
                   : { borderColor: "var(--m-border)", color: "var(--m-text-secondary)" }
               }
               onClick={() => void prefs.setDensity(compact ? "comfortable" : "compact")}
@@ -1050,7 +1050,7 @@ function AssigneeFilter({
       className="flex items-center gap-1 rounded-full border px-2 py-0 text-[11px]"
       style={{
         borderColor: active ? "var(--m-accent)" : "var(--m-border)",
-        color: active ? "var(--m-accent)" : "var(--m-text-secondary)",
+        color: active ? "var(--m-accent-text)" : "var(--m-text-secondary)",
         boxShadow: active ? "0 0 0 1px var(--m-accent)" : undefined,
       }}
     >
@@ -1061,7 +1061,7 @@ function AssigneeFilter({
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value)}
         className="h-[22px] cursor-pointer bg-transparent text-[11px] outline-none"
-        style={{ color: active ? "var(--m-accent)" : "var(--m-text-secondary)" }}
+        style={{ color: active ? "var(--m-accent-text)" : "var(--m-text-secondary)" }}
       >
         <option value="">All</option>
         {(directory ?? []).map((u) => (

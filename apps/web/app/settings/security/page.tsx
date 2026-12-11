@@ -608,7 +608,7 @@ export default function SecuritySettingsPage() {
         <Link
           href="/sso"
           className="text-xs underline underline-offset-2"
-          style={{ color: "var(--m-accent)" }}
+          style={{ color: "var(--m-accent-text)" }}
         >
           Open the SSO account-link screen →
         </Link>

@@ -101,7 +101,7 @@ export function LabelPrintButton({
             <p className="text-xs" role="status" style={{ color: "var(--m-text-secondary)" }}>
               {note}{" "}
               {note.startsWith("No default template") ? (
-                <Link href="/settings/labels" style={{ color: "var(--m-accent)" }}>
+                <Link href="/settings/labels" style={{ color: "var(--m-accent-text)" }}>
                   Open Labels &amp; scanning
                 </Link>
               ) : null}
