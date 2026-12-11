@@ -81,6 +81,7 @@ function state(overrides: Partial<State> = {}): State {
       owned_files: [],
       reason: null,
     },
+    defaults: { profile: null, images: null, restart: null, image_base: null },
     dir: "/tmp/marula",
     embedding: "",
     retrieval: "",

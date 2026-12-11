@@ -311,9 +311,15 @@ pub fn merge_images(
 /// kind of guess that fails during the pull.
 #[must_use]
 pub fn baseline(dir: &Path, fallback_version: &str) -> Baseline {
-    let env = std::fs::read_to_string(dir.join("marula.env"))
-        .map(|text| crate::install::doctor::parse_env_file(&text))
-        .unwrap_or_default();
+    let env = match read_existing_env(dir) {
+        Ok(env) => env,
+        Err(reason) => {
+            return Baseline {
+                refusal: Some(reason),
+                ..Baseline::default()
+            }
+        }
+    };
     match detect(dir, fallback_version) {
         Detection::Recorded(record) => Baseline {
             source: Some("recorded"),
@@ -374,6 +380,21 @@ pub fn baseline(dir: &Path, fallback_version: &str) -> Baseline {
     }
 }
 
+/// Reads the env file an install left behind.
+///
+/// Missing is an empty map — a fresh install has none. Present but unreadable is
+/// a refusal: planning over an empty map would replace the operator's settings
+/// and generate new secrets, and the failure would arrive from Compose later.
+fn read_existing_env(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let path = dir.join("marula.env");
+    match regular_file(&path)? {
+        false => Ok(BTreeMap::new()),
+        true => std::fs::read_to_string(&path)
+            .map(|text| crate::install::doctor::parse_env_file(&text))
+            .map_err(|error| format!("{} is not readable: {error}", path.display())),
+    }
+}
+
 /// The image source, registry prefix and digests an install left behind.
 type AdoptedImages = (
     Option<ImageSource>,
@@ -390,7 +411,7 @@ type AdoptedImages = (
 /// failure this function exists to prevent.
 fn adopted_images(dir: &Path) -> Result<AdoptedImages, String> {
     let path = dir.join("marula.images.yml");
-    if !path.is_file() {
+    if !regular_file(&path)? {
         return Ok((None, None, BTreeMap::new()));
     }
     let text = std::fs::read_to_string(&path)
@@ -933,6 +954,44 @@ mod tests {
                 .refusal
                 .as_deref()
                 .is_some_and(|reason| reason.contains("marula.restart.yml")),
+            "the reason names the file: {:?}",
+            baseline.refusal
+        );
+    }
+
+    #[test]
+    fn an_unreadable_env_is_refused_even_behind_a_valid_record() {
+        let dir = dir("record-bad-env");
+        let record = record(&dir);
+        std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("record");
+        std::fs::write(dir.join("marula.env"), [0xff, 0xfe, 0x00]).expect("env");
+
+        let baseline = baseline(&dir, "9.9.9");
+        assert!(baseline.source.is_none());
+        assert!(
+            baseline
+                .refusal
+                .as_deref()
+                .is_some_and(|reason| reason.contains("marula.env")),
+            "the reason names the file: {:?}",
+            baseline.refusal
+        );
+    }
+
+    #[test]
+    fn a_non_file_image_override_is_refused_during_adoption() {
+        let dir = dir("adopted-image-directory");
+        std::fs::write(dir.join("marula.env"), "MARULA_ALL_IN_ONE=1\n").expect("env");
+        std::fs::create_dir(dir.join("marula.images.yml"))
+            .expect("a directory at the override path");
+
+        let baseline = baseline(&dir, "9.9.9");
+        assert!(baseline.source.is_none());
+        assert!(
+            baseline
+                .refusal
+                .as_deref()
+                .is_some_and(|reason| reason.contains("marula.images.yml")),
             "the reason names the file: {:?}",
             baseline.refusal
         );

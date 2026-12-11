@@ -39,6 +39,12 @@ pub struct ComposeTarget {
     /// to name the same one, or the installer state reports the older binary
     /// while the install runs the newer release.
     pub version: Option<String>,
+    /// The install this plan was selected from, when the caller already read it.
+    ///
+    /// A command that resolves a profile from `install.json` must plan from that
+    /// same snapshot. Re-reading here would let a record written in between turn
+    /// the plan into a shape change nobody asked for.
+    pub baseline: Option<record::Baseline>,
 }
 
 impl ComposeTarget {
@@ -49,6 +55,7 @@ impl ComposeTarget {
             compose_file: compose_file.into(),
             env_file: None,
             version: None,
+            baseline: None,
         }
     }
 
@@ -64,6 +71,14 @@ impl ComposeTarget {
     pub fn with_version(mut self, version: impl Into<String>) -> Self {
         let version = version.into();
         self.version = (!version.trim().is_empty()).then_some(version);
+        self
+    }
+
+    /// Plans from the baseline the caller already read, instead of reading the
+    /// directory again.
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: record::Baseline) -> Self {
+        self.baseline = Some(baseline);
         self
     }
 
@@ -182,42 +197,34 @@ impl DeploymentTarget for ComposeTarget {
                 missing,
             });
         }
-        // A lever is either published in the catalogue or named as an
-        // infrastructure requirement. The second set is real surface — the
-        // compose file demands those eight values and the plan generates them —
-        // so an operator who wants to pin the database password must be able to,
-        // and a name that is neither is still refused.
+        // A lever is either published in the catalogue, named as an
+        // infrastructure requirement, or one of the exact mirror variables. One
+        // check for all three: the carry policy uses the same function, so a
+        // value the plan keeps is a value `--set` can replace.
         for name in selection.overrides.keys() {
-            let published = self
-                .descriptor
-                .params
-                .iter()
-                .any(|param| param.name == name);
-            let infrastructure = crate::install::plan::infra_requirements()
-                .iter()
-                .any(|(infra, _)| infra == name);
-            let mirror_image = crate::install::plan::optional_image_vars()
-                .iter()
-                .any(|(variable, _)| variable == name);
-            if !published && !infrastructure && !mirror_image {
+            if !crate::install::plan::is_published(&self.descriptor, name) {
                 return Err(PlanError::UnknownLever { name: name.clone() });
             }
         }
 
         let env_path = selection.dir.join("marula.env");
-        // Reuse what an earlier apply wrote. Rotating a signing key or the
-        // database password on a re-run would be a different, worse operation
-        // than the one the operator asked for.
-        let existing = std::fs::read_to_string(&env_path)
-            .map(|text| crate::install::doctor::parse_env_file(&text))
-            .unwrap_or_default();
         // What this directory already is. A record this build cannot read is a
         // refusal: planning over it would write a second shape's files into an
-        // install nobody can name.
-        let baseline = record::baseline(&selection.dir, self.descriptor.core_version);
-        if let Some(reason) = baseline.refusal {
-            return Err(PlanError::InstallRefused(reason));
+        // install nobody can name. A caller that already read the install passes
+        // that snapshot in, so the profile it selected and the profile this plan
+        // carries cannot come from two different records.
+        let baseline = self
+            .baseline
+            .clone()
+            .unwrap_or_else(|| record::baseline(&selection.dir, self.descriptor.core_version));
+        if let Some(reason) = &baseline.refusal {
+            return Err(PlanError::InstallRefused(reason.clone()));
         }
+        // Reuse what an earlier apply wrote. Rotating a signing key or the
+        // database password on a re-run would be a different, worse operation
+        // than the one the operator asked for. The baseline read validated the
+        // file, so this is the same snapshot the refusal decision used.
+        let existing = baseline.env.clone();
         // A mirror is a deliberate operator choice. Carry it across a re-apply
         // from the env file, so a second plan does not drop the operator back to
         // the public registry. An explicit --set wins.
@@ -305,17 +312,20 @@ impl DeploymentTarget for ComposeTarget {
             .filter(|name| {
                 effective
                     .get(*name)
-                    .is_some_and(|url| url.contains("pgbouncer:6432"))
+                    .is_some_and(|url| is_bundled_pooler(url))
             })
             .collect();
         let pooled = profile.name == "split" && !pooled_urls.is_empty();
         if !pooled && !pooled_urls.is_empty() {
             // The all-in-one and demo overlays set the database URLs on the
             // service itself, and a service value beats the env file. Starting
-            // the pooler there would be a container nothing dials.
+            // the pooler there would be a container nothing dials. Say what the
+            // operator can do about it, not only what is happening.
             notes.push(format!(
                 "{} points at pgbouncer:6432, but the {} overlay sets its own database URLs, \
-                 so the bundled pooler is not started and this value is not dialed.",
+                 so the bundled pooler is not started and this value is not dialed. Use the \
+                 split shape if you need the pooler, or set the URL to the direct Postgres \
+                 address this shape dials.",
                 pooled_urls.join(" and "),
                 profile.name
             ));
@@ -392,6 +402,28 @@ impl DeploymentTarget for ComposeTarget {
             });
         }
 
+        // The reverse shape change has the same port problem. The all-in-one
+        // API publishes 8082 for the embedded worker loops, and the split worker
+        // binds it too. `up` does not stop the container the new file set no
+        // longer starts, and Compose does not order `worker` after it, so the
+        // old API must be stopped before the new services start.
+        let leaves_all_in_one = baseline.source.is_some()
+            && selection.installed_profile.as_deref() == Some("all-in-one")
+            && profile.name != "all-in-one";
+        if leaves_all_in_one {
+            let mut args = self.compose_prefix(&env_path, profile, pooled);
+            args.extend(["stop".to_string(), "core-api".to_string()]);
+            steps.push(Step {
+                kind: StepKind::Run {
+                    program: "docker".to_string(),
+                    args,
+                },
+                reason: "stops the all-in-one API, which still publishes port 8082, before the split worker starts"
+                    .to_string(),
+                source: "deploy/docker-compose.all-in-one.yml".to_string(),
+            });
+        }
+
         let mut args = self.compose_prefix(&env_path, profile, pooled);
         for overlay in &overrides {
             args.push("-f".to_string());
@@ -410,19 +442,40 @@ impl DeploymentTarget for ComposeTarget {
         });
 
         // `pooler-auth` re-renders the auth file, but a running PgBouncer keeps
-        // the credentials it loaded at start. When this apply rotates either
-        // password, the pooler has to read the new file before the application
-        // is called healthy. This is the repository's rotation procedure
-        // (`deploy/README.md`): render, then an explicit restart. An ordinary
-        // re-apply writes the same values, so it adds no step.
-        let rotates_secret = pooled
-            && ["POSTGRES_PASSWORD", "MARULA_APP_PASSWORD"]
-                .iter()
-                .any(|name| match (existing.get(*name), effective.get(*name)) {
-                    (Some(old), Some(new)) => !old.trim().is_empty() && old.trim() != new.trim(),
-                    _ => false,
-                });
-        if rotates_secret {
+        // the credentials it loaded at start. The repository's rotation
+        // procedure (`deploy/README.md`) is render, then an explicit restart.
+        //
+        // The fingerprint file is what makes a failed restart retryable: it is
+        // written only after the restart step succeeds, so an apply that dies at
+        // the restart leaves the old fingerprint behind and the next plan still
+        // sees work to do. An ordinary re-apply matches the fingerprint and adds
+        // no step.
+        const POOLER_AUTH_MARKER: &str = "marula.pooler-auth";
+        let credential_fingerprint = crate::install::record::sha256_hex(
+            format!(
+                "{}\n{}\n",
+                effective
+                    .get("POSTGRES_PASSWORD")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+                effective
+                    .get("MARULA_APP_PASSWORD")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            )
+            .as_bytes(),
+        );
+        let marker_path = selection.dir.join(POOLER_AUTH_MARKER);
+        let recorded_fingerprint = std::fs::read_to_string(&marker_path)
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+        let existing_install =
+            baseline.source.is_some() || existing.values().any(|value| !value.trim().is_empty());
+        let reload_pooler = pooled
+            && existing_install
+            && recorded_fingerprint.as_deref() != Some(credential_fingerprint.as_str());
+        if reload_pooler {
             let mut args = self.compose_prefix(&env_path, profile, pooled);
             args.extend(["restart".to_string(), "pgbouncer".to_string()]);
             steps.push(Step {
@@ -433,6 +486,17 @@ impl DeploymentTarget for ComposeTarget {
                 reason: "makes PgBouncer read the auth file this apply re-rendered after a password changed"
                     .to_string(),
                 source: "deploy/README.md#rotating-a-database-password".to_string(),
+            });
+        }
+        if pooled && recorded_fingerprint.as_deref() != Some(credential_fingerprint.as_str()) {
+            steps.push(Step {
+                kind: StepKind::WriteFile {
+                    path: marker_path,
+                    contents: format!("{credential_fingerprint}\n"),
+                },
+                reason: "records the credentials PgBouncer has loaded, so a failed restart is retried and an ordinary re-apply is not"
+                    .to_string(),
+                source: "the pooler's rendered auth file".to_string(),
             });
         }
 
@@ -489,6 +553,14 @@ impl DeploymentTarget for ComposeTarget {
         // rather than print it because the descriptor never heard of it.
         let mut hidden = secret_names(&self.descriptor);
         hidden.extend(carried.unknown.iter().cloned());
+        // A database URL carries its own password in the userinfo, and a
+        // hand-set URL may use a different one from the password line. Mask the
+        // whole value in both renderers rather than rely on the value set
+        // matching it.
+        hidden.extend([
+            "MARULA_APP_DATABASE_URL".to_string(),
+            "MARULA_WORKER_APP_DATABASE_URL".to_string(),
+        ]);
         hidden.sort();
         hidden.dedup();
 
@@ -500,6 +572,7 @@ impl DeploymentTarget for ComposeTarget {
             manual: manual_items(profile),
             notes,
             secret_names: hidden,
+            dropped: carried.dropped.clone(),
         })
     }
 
@@ -626,7 +699,33 @@ fn long_running(profile: &Profile) -> Vec<&'static str> {
 }
 
 /// The services built from this repository: the ones a registry install pins.
-fn app_services(profile: &Profile) -> Vec<&'static str> {
+/// Whether a database URL names the bundled PgBouncer, not a host that happens
+/// to contain the same text.
+///
+/// `external-pgbouncer:6432` is a different server; starting this stack's
+/// pooler for it would be a container nothing dials. The host must be exactly
+/// `pgbouncer` and the port exactly `6432`, which is the service and port the
+/// shipped compose file declares.
+fn is_bundled_pooler(value: &str) -> bool {
+    let Some(scheme_end) = value.find("://").map(|index| index + 3) else {
+        return false;
+    };
+    let rest = &value[scheme_end..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    // The password may contain an `@`, so the last one separates the userinfo.
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let Some((host, port)) = host_port.rsplit_once(':') else {
+        return false;
+    };
+    host.eq_ignore_ascii_case("pgbouncer") && port == "6432"
+}
+
+/// The application images a shape starts, by service name.
+///
+/// Public because the update path checks that a release bundle pins every one of
+/// them before it plans, the same list the registry override writes.
+#[must_use]
+pub fn app_services(profile: &Profile) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = vec!["core-api"];
     if profile
         .services
@@ -1118,10 +1217,21 @@ mod tests {
         let target = target(&dir);
         std::fs::write(
             dir.join("marula.env"),
-            "MARULA_APP_PASSWORD=oldpassword\n\
+            "POSTGRES_PASSWORD=ownerpassword\n\
+             MARULA_APP_PASSWORD=oldpassword\n\
              MARULA_APP_DATABASE_URL=postgres://marula_app:oldpassword@pgbouncer:6432/marula\n",
         )
         .expect("an existing env");
+        // The marker records what PgBouncer loaded. A matching marker means the
+        // previous apply finished, so an ordinary re-apply has nothing to do.
+        std::fs::write(
+            dir.join("marula.pooler-auth"),
+            format!(
+                "{}\n",
+                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
+            ),
+        )
+        .expect("the fingerprint");
 
         let plan = target
             .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
@@ -1217,6 +1327,77 @@ mod tests {
     }
 
     #[test]
+    fn a_url_to_another_pooler_host_does_not_start_this_one() {
+        let dir = temp("external-pooler");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_DATABASE_URL=postgres://marula_app:secret@external-pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "pgbouncer")
+            )),
+            "a different host is not this stack's pooler: {:?}",
+            plan.steps
+        );
+    }
+
+    #[test]
+    fn leaving_all_in_one_stops_the_api_before_the_split_worker_starts() {
+        let dir = temp("leave-all-in-one");
+        let target = target(&dir);
+        std::fs::write(dir.join("marula.env"), "MARULA_ALL_IN_ONE=1\n").expect("an all-in-one env");
+        let record = crate::install::record::InstallRecord::new(
+            &dir,
+            "all-in-one",
+            "compose",
+            deploy::descriptor().core_version,
+            ImageSource::Build,
+            RestartPolicy::UnlessStopped,
+            &dir.join("docker-compose.yml"),
+            BTreeMap::new(),
+        );
+        std::fs::write(dir.join(record::FILE_NAME), record.to_json().expect("json"))
+            .expect("the record");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let stop = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "stop"
+                            && args[args.len() - 1] == "core-api"
+                )
+            })
+            .expect("the old API is stopped");
+        let started = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. } if args.contains(&"up".to_string())
+                )
+            })
+            .expect("an up step");
+        assert!(stop < started, "port 8082 is freed before the split stack");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_pooled_url_on_a_shape_that_does_not_dial_it_is_named() {
         let dir = temp("pooled-unused");
         let target = target(&dir);
@@ -1240,6 +1421,7 @@ mod tests {
             .expect("the unused pooled URL is named");
         assert!(note.contains("all-in-one overlay"), "{note}");
         assert!(note.contains("not started"), "{note}");
+        assert!(note.contains("split shape"), "the remedy is named: {note}");
     }
 
     #[test]

@@ -173,6 +173,11 @@ pub struct StateView {
     pub status: StatusView,
     /// What is installed here, if anything, and what it owns.
     pub installation: record::InstallationView,
+    /// The choices an existing install already made. The wizard starts from
+    /// these, so a screen the operator did not touch submits the install's own
+    /// shape instead of the fresh-install defaults. `null` fields mean there is
+    /// no install to take them from.
+    pub defaults: InstallDefaultsView,
     pub dir: String,
     /// The embedding selection this environment resolves to, one sentence.
     pub embedding: String,
@@ -180,6 +185,16 @@ pub struct StateView {
     pub retrieval: String,
     /// How many parameters the catalogue publishes, for the "all N" control.
     pub param_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallDefaultsView {
+    pub profile: Option<String>,
+    /// `build` or `registry`, from the record or the adopted install.
+    pub images: Option<&'static str>,
+    /// `unless-stopped`, `always` or `no`.
+    pub restart: Option<&'static str>,
+    pub image_base: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -427,6 +442,16 @@ impl Session {
             &record::detect(&self.dir, descriptor.core_version),
             &self.dir,
         );
+        let baseline = record::baseline(&self.dir, descriptor.core_version);
+        let defaults = InstallDefaultsView {
+            profile: baseline.profile.clone(),
+            images: baseline.images.map(|source| match source {
+                plan::ImageSource::Build => "build",
+                plan::ImageSource::Registry => "registry",
+            }),
+            restart: baseline.restart.map(plan::RestartPolicy::as_compose),
+            image_base: baseline.image_base.clone(),
+        };
 
         StateView {
             host: HostView::from(&facts),
@@ -453,6 +478,7 @@ impl Session {
                 error: status.error,
             },
             installation,
+            defaults,
             dir: self.dir.display().to_string(),
             embedding: embedding_sentence(&descriptor, &recommendation),
             retrieval: retrieval_sentence(&descriptor),
@@ -850,9 +876,14 @@ fn plan_view(
             .find(|shipped| shipped.name == plan.profile);
         for (name, value) in &env {
             let secret = is_secret(descriptor, name) || plan.secret_names.iter().any(|s| s == name);
-            let kept = existing
-                .get(name)
-                .is_some_and(|old| !old.trim().is_empty() && old == value);
+            // A shape change rebuilds some names even when the new profile sets
+            // the same number the old env held; byte equality would then call a
+            // rebuilt value "kept". The planner's dropped list is the answer.
+            let rebuilt = plan.dropped.iter().any(|dropped| dropped == name);
+            let kept = !rebuilt
+                && existing
+                    .get(name)
+                    .is_some_and(|old| !old.trim().is_empty() && old == value);
             // A mirror the operator wrote on an earlier run is carried by the
             // plan just like a secret is, so it earns the same label even
             // though it is not masked.
@@ -1078,8 +1109,17 @@ mod tests {
             "{:?}",
             plan.notes
         );
-        let wire = serde_json::to_string(&plan).expect("serialisable");
-        assert!(wire.contains("FUTURE_LEVER"), "notes reach the renderer");
+        let wire: serde_json::Value = serde_json::to_value(&plan).expect("serialisable");
+        let notes = wire
+            .get("notes")
+            .and_then(serde_json::Value::as_array)
+            .expect("the wire payload carries a notes array");
+        assert!(
+            notes.iter().any(|note| note
+                .as_str()
+                .is_some_and(|note| note.contains("FUTURE_LEVER"))),
+            "the observation reaches the renderer in notes: {wire}"
+        );
         let _ = std::fs::remove_dir_all(&session.dir);
     }
 
@@ -1104,6 +1144,46 @@ mod tests {
         assert_eq!(
             row.source, "kept",
             "the profile sets this name, but the value in the install is the operator's"
+        );
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    #[test]
+    fn a_rebuilt_shape_value_is_not_attributed_to_the_install() {
+        let session = session();
+        // Both shapes set this to 8, so byte equality alone would call the
+        // rebuilt value "kept" after a shape change.
+        std::fs::write(
+            session.dir.join("marula.env"),
+            "MARULA_REPORTING_POOL_MAX=8\n",
+        )
+        .expect("a split env");
+        let record = crate::install::record::InstallRecord::new(
+            &session.dir,
+            "split",
+            "compose",
+            crate::deploy::descriptor().core_version,
+            crate::install::plan::ImageSource::Build,
+            crate::install::plan::RestartPolicy::UnlessStopped,
+            &session.dir.join("docker-compose.yml"),
+            std::collections::BTreeMap::new(),
+        );
+        std::fs::write(
+            session.dir.join(crate::install::record::FILE_NAME),
+            record.to_json().expect("json"),
+        )
+        .expect("the record");
+
+        let plan = session.plan("demo", &BTreeMap::new()).expect("a demo plan");
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "MARULA_REPORTING_POOL_MAX")
+            .expect("the pool size is in the table");
+        assert_eq!(row.value, "8");
+        assert_eq!(
+            row.source, "profile",
+            "the shape change rebuilt this value, even though the number matches"
         );
         let _ = std::fs::remove_dir_all(&session.dir);
     }

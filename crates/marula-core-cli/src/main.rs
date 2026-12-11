@@ -505,7 +505,16 @@ async fn main() -> anyhow::Result<()> {
             compose_file,
             memory_mb,
             allow_unfit,
-        } => doctor_command(profile, dir, compose_file, memory_mb, allow_unfit),
+        } => {
+            // The doctor reads the install record and env synchronously. Run it
+            // on a blocking worker like the install and update reads, so a slow
+            // install filesystem does not hold the async runtime.
+            tokio::task::spawn_blocking(move || {
+                doctor_command(profile, dir, compose_file, memory_mb, allow_unfit)
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("the doctor task failed: {error}"))?
+        }
     }
 }
 
@@ -622,8 +631,15 @@ async fn update_command(
     }
     // An install from before `install.json` whose env file carries no shape
     // marker cannot be told apart from a demo. Guessing split drops the demo
-    // overlay, so the operator names the shape.
+    // overlay, so the operator names the shape. `--profile` identifies an
+    // ambiguous install or confirms a known one; it cannot change the shape an
+    // update keeps.
     let profile = match (profile, baseline.profile.clone()) {
+        (Some(asked), Some(found)) if asked != found => anyhow::bail!(
+            "--profile {asked} conflicts with {found}, the shape this install records. An update \
+             keeps the shape; change it with reconfigure (or a deliberate install --profile) \
+             instead."
+        ),
         (Some(asked), _) => asked,
         (None, Some(found)) => found,
         (None, None) if baseline.source == Some("adopted") => anyhow::bail!(
@@ -641,7 +657,8 @@ async fn update_command(
     let session = install::Session::new(dir.clone(), compose_file.clone(), None);
     let target = install::ComposeTarget::new(deploy::descriptor(), compose_file.clone())
         .with_env_file(dir.join("marula.env"))
-        .with_version(release_version.clone());
+        .with_version(release_version.clone())
+        .with_baseline(baseline.clone());
     let facts = install::HostFacts::detect(&dir);
     let mut selection = install::Selection::new(profile.clone(), &dir);
     baseline.apply_to(&mut selection);
@@ -650,7 +667,7 @@ async fn update_command(
     // then report the new one. Refuse before the backup instead. The install
     // directory is consulted only when the working directory holds no bundle,
     // so a malformed file there cannot abort an update that already has one.
-    let bundle = if selection.images == install::plan::ImageSource::Registry {
+    if selection.images == install::plan::ImageSource::Registry {
         let bundle_dir = dir.clone();
         let found = tokio::task::spawn_blocking(move || {
             match install::release::resolve(std::path::Path::new("."), None)? {
@@ -684,13 +701,36 @@ async fn update_command(
                  digests cannot be tied to the signed {release_version} release."
             ),
         }
-        Some(bundle)
-    } else {
-        None
-    };
-    let choices = install::record::merge_images(None, &[], &baseline, bundle);
-    selection.image_base = choices.base;
-    selection.image_digests = choices.digests;
+        // Every image this shape starts has to come from this release. Mixing a
+        // new core-api with the previous worker would apply a version the image
+        // map does not describe, and the recorded version would claim it did.
+        let required = deploy::descriptor()
+            .profiles
+            .iter()
+            .find(|shipped| shipped.name == profile)
+            .map(install::compose::app_services)
+            .unwrap_or_default();
+        let missing: Vec<&str> = required
+            .iter()
+            .copied()
+            .filter(|service| !bundle.digests.contains_key(*service))
+            .collect();
+        if !missing.is_empty() {
+            anyhow::bail!(
+                "the release.json beside the update does not pin {}. A registry update needs \
+                 this release's digest for every image the {} shape starts.",
+                missing.join(", "),
+                profile
+            );
+        }
+        // A mirror is the operator's pull location; the digests are this
+        // release's. The previous record's digests never complete the map.
+        selection.image_base = baseline
+            .image_base
+            .clone()
+            .or_else(|| Some(bundle.base.clone()));
+        selection.image_digests = bundle.digests.clone();
+    }
     for assignment in &set {
         selection.set(assignment)?;
     }
@@ -705,6 +745,17 @@ async fn update_command(
              password in Postgres first, or leave it unchanged."
         );
     }
+    // The app-role one-shot applies a changed password to the database, and a
+    // rollback restores `marula.env` but not the role. A doctor failure after
+    // that would leave the files naming a password the database no longer
+    // accepts, so an update does not rotate it.
+    if install::plan::secret_changed("MARULA_APP_PASSWORD", &selection.overrides, &baseline.env) {
+        anyhow::bail!(
+            "MARULA_APP_PASSWORD is applied to the database role when the stack starts, and a \
+             rollback restores the env file but not the role. Rotate it with the procedure in \
+             deploy/README.md and leave it unchanged in the update."
+        );
+    }
     let plan = target.plan(&facts, &selection)?;
     // The update applies without printing the whole plan, so the sentences that
     // would change the operator's mind (a pooled URL no pooler serves, a lever
@@ -712,7 +763,7 @@ async fn update_command(
     for note in &plan.notes {
         println!("note: {note}");
     }
-    let backup = update::backup(&dir, &installed)?;
+    let backup = update::backup(&dir, &installed, &plan)?;
     println!(
         "backed up {} file(s) to {}",
         backup.files().len(),
@@ -1071,9 +1122,17 @@ async fn install_command(
         explicit_digests.push((service.trim().to_string(), digest.trim().to_string()));
     }
     // The recorded prefix is the operator's registry choice, so a mirror stays
-    // the source. The bundle's digests are the new release's content; the
-    // record's are the fallback when no bundle is beside this binary.
-    let bundle = if selection.images == install::plan::ImageSource::Registry {
+    // the source. A bundle is this release's content, and it is only read when
+    // this run is a fresh install or the operator asked for an image change: an
+    // ordinary re-apply keeps the digests the record already has, so a stale
+    // `release.json` left in the directory cannot downgrade the images.
+    let image_change_requested = images.is_some()
+        || image_base.is_some()
+        || !image_digest.is_empty()
+        || image_manifest.is_some();
+    let bundle = if selection.images == install::plan::ImageSource::Registry
+        && (baseline.source.is_none() || image_change_requested)
+    {
         let bundle_dir = dir.clone();
         tokio::task::spawn_blocking(move || {
             install::release::resolve(&bundle_dir, image_manifest.as_deref())
@@ -1124,7 +1183,8 @@ async fn install_command(
         }
     }
 
-    let target = install::ComposeTarget::new(descriptor, compose_file);
+    let target =
+        install::ComposeTarget::new(descriptor, compose_file).with_baseline(baseline.clone());
     let plan = target.plan(&facts, &selection)?;
     println!("{}", plan.render());
 

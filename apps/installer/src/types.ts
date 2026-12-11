@@ -121,10 +121,19 @@ export interface State {
   env: ConfigRow[];
   status: Status;
   installation: Installation;
+  /** Choices an existing install already made; null fields mean none. */
+  defaults: InstallDefaults;
   dir: string;
   embedding: string;
   retrieval: string;
   param_count: number;
+}
+
+export interface InstallDefaults {
+  profile: string | null;
+  images: "build" | "registry" | null;
+  restart: "unless-stopped" | "always" | "no" | null;
+  image_base: string | null;
 }
 
 export interface PlanStep {

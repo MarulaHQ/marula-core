@@ -515,6 +515,34 @@ pub fn secret_values(secret_names: &[String], contents: &str) -> Vec<String> {
         .map(|(_, value)| value.trim().to_string())
         .filter(|value| value.len() >= 8)
         .collect();
+    // A database URL carries its own password in the userinfo. It may not equal
+    // the separate password line (a hand-set URL can use another role), and a
+    // short password would fail the length filter above, so it is read from the
+    // URL itself and masked at any length.
+    for line in contents.lines() {
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !matches!(
+            name.trim(),
+            "MARULA_APP_DATABASE_URL" | "MARULA_WORKER_APP_DATABASE_URL"
+        ) {
+            continue;
+        }
+        let value = value.trim();
+        let Some((start, end)) = url_password_bounds(value) else {
+            continue;
+        };
+        let encoded = &value[start..end];
+        if !encoded.is_empty() {
+            values.push(encoded.to_string());
+        }
+        if let Some(decoded) = percent_decode(encoded) {
+            if !decoded.is_empty() {
+                values.push(decoded);
+            }
+        }
+    }
     values.sort_by_key(|value| std::cmp::Reverse(value.len()));
     values.dedup();
     values
@@ -548,6 +576,11 @@ pub struct Plan {
     /// Values the plan writes but must not print: a generated key in a
     /// scrollback or a CI log is a leaked key.
     pub secret_names: Vec<String>,
+    /// Shape-tuned names this plan rebuilt from the new profile. A review screen
+    /// that judged "kept" by byte equality would call a rebuilt value kept when
+    /// the new profile happens to set the same number; this is the planner's own
+    /// answer.
+    pub dropped: Vec<String>,
 }
 
 impl Plan {
@@ -883,14 +916,15 @@ pub fn carry_existing(
             continue;
         }
         // A preset that splices a value this run changes has to be rebuilt from
-        // the new value. Carrying the old expansion writes a URL that still
-        // names the previous password while the password line names the new one.
-        if selected
-            .sets
-            .get(name.as_str())
-            .is_some_and(|template| references_any(template, overrides))
-        {
-            continue;
+        // the new value, but only when the value on disk is that preset's own
+        // expansion. A hand-set URL that happens to share the name is the
+        // operator's, and dropping it would rewrite a host they chose.
+        if let Some(template) = selected.sets.get(name.as_str()) {
+            if references_any(template, overrides)
+                && existing.get(name) == Some(&expand_with(template, existing))
+            {
+                continue;
+            }
         }
         if shape_changes && is_shape_preset(desc, name) {
             carried.dropped.push(name.clone());
@@ -939,10 +973,25 @@ fn rebased(
 /// A hand-set `MARULA_APP_DATABASE_URL` carries the expanded password as a
 /// literal. Replacing the string everywhere would rewrite a host, a username or
 /// a path that happens to equal the old password. Only the bytes between the
-/// userinfo's `:` and its `@` are the password.
+/// userinfo's `:` and its `@` are the password, and they are percent-decoded for
+/// the comparison so `p%40ss` matches `p@ss`, then the new password is encoded.
 ///
 /// `None` means the value is not a URL with that password, so it is left alone.
 fn rebase_url_password(value: &str, old: &str, new: &str) -> Option<String> {
+    let (start, end) = url_password_bounds(value)?;
+    if percent_decode(&value[start..end]).as_deref() != Some(old) {
+        return None;
+    }
+    Some(format!(
+        "{}{}{}",
+        &value[..start],
+        percent_encode_password(new),
+        &value[end..]
+    ))
+}
+
+/// The byte range of a URL's password component, when it has one.
+fn url_password_bounds(value: &str) -> Option<(usize, usize)> {
     let scheme_end = value.find("://")? + 3;
     let authority_end = value[scheme_end..]
         .find(['/', '?', '#'])
@@ -951,16 +1000,61 @@ fn rebase_url_password(value: &str, old: &str, new: &str) -> Option<String> {
     let at = authority.rfind('@')?;
     let userinfo = &authority[..at];
     let colon = userinfo.rfind(':')?;
-    if &userinfo[colon + 1..] != old {
-        return None;
+    let start = scheme_end + colon + 1;
+    Some((start, scheme_end + userinfo.len()))
+}
+
+/// Decodes `%XX` escapes in a URL component, byte by byte.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
     }
-    let password_start = scheme_end + colon + 1;
-    let password_end = password_start + old.len();
-    Some(format!(
-        "{}{new}{}",
-        &value[..password_start],
-        &value[password_end..]
-    ))
+    String::from_utf8(out).ok()
+}
+
+/// Encodes a password for the userinfo of a URL.
+///
+/// Keeps the unreserved characters and the sub-delimiters a password may carry,
+/// and escapes everything that would end the userinfo or the authority.
+fn percent_encode_password(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let character = byte as char;
+        if character.is_ascii_alphanumeric()
+            || matches!(
+                character,
+                '-' | '.'
+                    | '_'
+                    | '~'
+                    | '!'
+                    | '$'
+                    | '&'
+                    | '\''
+                    | '('
+                    | ')'
+                    | '*'
+                    | '+'
+                    | ','
+                    | ';'
+                    | '='
+            )
+        {
+            out.push(character);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Whether an update's overrides change the owner password a data volume
@@ -974,9 +1068,23 @@ pub fn owner_password_change(
     overrides: &BTreeMap<String, String>,
     existing: &BTreeMap<String, String>,
 ) -> bool {
+    secret_changed("POSTGRES_PASSWORD", overrides, existing)
+}
+
+/// Whether an override changes a named secret the install already holds.
+///
+/// A blank existing value is not a rotation: an install whose env never carried
+/// the value has nothing to contradict. A blank new value is a change, and the
+/// callers refuse it.
+#[must_use]
+pub fn secret_changed(
+    name: &str,
+    overrides: &BTreeMap<String, String>,
+    existing: &BTreeMap<String, String>,
+) -> bool {
     overrides
-        .get("POSTGRES_PASSWORD")
-        .zip(existing.get("POSTGRES_PASSWORD"))
+        .get(name)
+        .zip(existing.get(name))
         .is_some_and(|(new, old)| !old.trim().is_empty() && new.trim() != old.trim())
 }
 
@@ -1090,28 +1198,32 @@ pub fn generate_secret() -> String {
 pub fn expand(env: &mut BTreeMap<String, String>) {
     let snapshot = env.clone();
     for value in env.values_mut() {
-        let mut out = String::with_capacity(value.len());
-        let mut rest = value.as_str();
-        while let Some(start) = rest.find("${") {
-            let (before, after) = rest.split_at(start);
-            out.push_str(before);
-            let Some(end) = after.find('}') else {
-                out.push_str(after);
-                rest = "";
-                break;
-            };
-            let name = &after[2..end];
-            match snapshot.get(name) {
-                Some(replacement) => out.push_str(replacement),
-                // An unknown reference stays as written: better a visible
-                // template than a silently empty value in a URL.
-                None => out.push_str(&after[..=end]),
-            }
-            rest = &after[end + 1..];
-        }
-        out.push_str(rest);
-        *value = out;
+        *value = expand_with(value, &snapshot);
     }
+}
+
+fn expand_with(template: &str, values: &BTreeMap<String, String>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        let (before, after) = rest.split_at(start);
+        out.push_str(before);
+        let Some(end) = after.find('}') else {
+            out.push_str(after);
+            rest = "";
+            break;
+        };
+        let name = &after[2..end];
+        match values.get(name) {
+            Some(replacement) => out.push_str(replacement),
+            // An unknown reference stays as written: better a visible
+            // template than a silently empty value in a URL.
+            None => out.push_str(&after[..=end]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn find_param<'a>(desc: &'a DeployDescriptor, name: &str) -> Option<&'a Param> {
@@ -1311,6 +1423,7 @@ mod tests {
             manual: Vec::new(),
             notes: Vec::new(),
             secret_names: resolved.keys().cloned().collect(),
+            dropped: Vec::new(),
         };
         let rendered = plan.render();
         for value in resolved.values() {
@@ -1543,6 +1656,52 @@ mod tests {
             is_published(&desc, "MARULA_APP_DATABASE_URL"),
             "the application URL is a lever the plan understands"
         );
+    }
+
+    #[test]
+    fn a_hand_set_url_survives_a_rotation_and_is_rebased() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "oldpassword".to_string()),
+            (
+                "MARULA_LISTEN_DATABASE_URL".to_string(),
+                "postgres://marula_app:oldpassword@db.internal:6432/marula".to_string(),
+            ),
+        ]);
+        let overrides =
+            BTreeMap::from([("MARULA_APP_PASSWORD".to_string(), "newpassword".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // The preset expands to the shipped host; this value names another one,
+        // so it is the operator's and must not be replaced with the preset.
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_LISTEN_DATABASE_URL")
+                .map(String::as_str),
+            Some("postgres://marula_app:newpassword@db.internal:6432/marula")
+        );
+    }
+
+    #[test]
+    fn a_percent_encoded_password_is_compared_decoded_and_encoded_on_write() {
+        // `p@ss` in a URL is `p%40ss`. Comparing the encoded text with the raw
+        // password would leave the old password in place after a rotation.
+        let rewritten = rebase_url_password("postgres://u:p%40ss@h/db", "p@ss", "n@w")
+            .expect("the encoded password matches the old one");
+        assert_eq!(rewritten, "postgres://u:n%40w@h/db");
+    }
+
+    #[test]
+    fn a_url_password_shorter_than_the_mask_floor_is_still_a_secret() {
+        let values = secret_values(&[], "MARULA_APP_DATABASE_URL=postgres://u:ab@h/db\n");
+        assert!(values.iter().any(|value| value == "ab"), "{values:?}");
     }
 
     #[test]

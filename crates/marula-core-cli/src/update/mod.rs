@@ -238,7 +238,7 @@ fn classify(path: &Path) -> Result<bool, UpdateError> {
 ///
 /// A directory with no `marula.env` is refused: backing up nothing and then
 /// calling it a safety net is worse than saying there is nothing to update.
-pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
+pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateError> {
     let env = dir.join("marula.env");
     if !classify(&env)? {
         return Err(UpdateError::Refused(format!(
@@ -256,6 +256,15 @@ pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
     let mut files = Vec::new();
     let mut candidates = vec![env];
     let mut absent = Vec::new();
+    // A rollback removes only a file this update could have created. The plan's
+    // writes are that set; a file that is merely absent (an overlay this shape
+    // never writes) is not something the failed apply created, and removing it
+    // would delete the operator's own file.
+    let written: std::collections::BTreeSet<PathBuf> = plan
+        .writes()
+        .into_iter()
+        .map(|(path, _)| path.to_path_buf())
+        .collect();
     for name in [
         "deploy/docker-compose.yml",
         "deploy/docker-compose.all-in-one.yml",
@@ -270,7 +279,7 @@ pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
         let path = dir.join(name);
         if classify(&path)? {
             candidates.push(path);
-        } else {
+        } else if written.contains(&path) {
             absent.push(path);
         }
     }
@@ -304,10 +313,7 @@ pub fn backup(dir: &Path, version: &str) -> Result<Backup, UpdateError> {
 /// files the update created that were not there before.
 pub fn restore(backup: &Backup) -> Result<(), UpdateError> {
     for (original, copy) in &backup.files {
-        std::fs::copy(copy, original).map_err(|error| UpdateError::Io {
-            path: original.clone(),
-            error: error.to_string(),
-        })?;
+        replace_from(copy, original)?;
     }
     for path in &backup.absent {
         match std::fs::remove_file(path) {
@@ -320,6 +326,43 @@ pub fn restore(backup: &Backup) -> Result<(), UpdateError> {
                 })
             }
         }
+    }
+    Ok(())
+}
+
+/// Copies a backup file over its original through a temporary file and a rename.
+///
+/// A direct `copy` truncates the destination before it writes it, so a failure
+/// half way leaves a partial record or env file behind. The rename replaces the
+/// live file only after the complete copy is on disk in the same directory.
+fn replace_from(copy: &Path, original: &Path) -> Result<(), UpdateError> {
+    let parent = original.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|error| UpdateError::Io {
+        path: parent.to_path_buf(),
+        error: error.to_string(),
+    })?;
+    let name = original
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("marula");
+    let temporary = parent.join(format!(".{name}.{}.restore.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+    if let Err(error) = std::fs::copy(copy, &temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(UpdateError::Io {
+            path: temporary,
+            error: error.to_string(),
+        });
+    }
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&temporary) {
+        let _ = file.sync_all();
+    }
+    if let Err(error) = std::fs::rename(&temporary, original) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(UpdateError::Io {
+            path: original.to_path_buf(),
+            error: error.to_string(),
+        });
     }
     Ok(())
 }
@@ -460,7 +503,7 @@ mod tests {
     #[test]
     fn a_rolled_back_update_keeps_the_version_the_backup_holds() {
         let dir = scratch();
-        let backup = backup(&dir, "1.2.3").expect("backup");
+        let backup = backup(&dir, "1.2.3", &plan_at(&dir)).expect("backup");
         record_version(&dir, "1.2.3").expect("record");
         restore(&backup).expect("restore");
         assert_eq!(installed_version(&dir), "0.9.0");
@@ -488,7 +531,30 @@ mod tests {
             manual: vec!["the backup destination".to_string()],
             notes: Vec::new(),
             secret_names: vec!["MARULA_SECRET_KEY".to_string()],
+            dropped: Vec::new(),
         }
+    }
+
+    /// A plan that writes the generated files, so the backup can tell which
+    /// absent paths a failed apply could have created.
+    fn plan_at(dir: &Path) -> Plan {
+        let mut plan = plan();
+        for name in [
+            "marula.env",
+            "marula.images.yml",
+            "marula.restart.yml",
+            crate::install::record::FILE_NAME,
+        ] {
+            plan.steps.push(Step {
+                kind: crate::install::plan::StepKind::WriteFile {
+                    path: dir.join(name),
+                    contents: String::new(),
+                },
+                reason: "test write".to_string(),
+                source: "test".to_string(),
+            });
+        }
+        plan
     }
 
     struct FakeTarget {
@@ -539,7 +605,7 @@ mod tests {
     #[test]
     fn a_backup_copies_the_install_and_a_restore_puts_it_back() {
         let dir = scratch();
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
         assert!(backup
             .files()
             .iter()
@@ -555,7 +621,7 @@ mod tests {
     #[test]
     fn a_rollback_removes_the_record_a_failed_update_wrote() {
         let dir = scratch();
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
         let record = dir.join(crate::install::record::FILE_NAME);
         std::fs::write(&record, "{\"schema_version\":1}\n").expect("a record written by an update");
 
@@ -573,7 +639,7 @@ mod tests {
         let dir = scratch();
         std::fs::write(dir.join("marula.images.yml"), "old images\n").expect("old images");
         std::fs::write(dir.join("marula.restart.yml"), "old restart\n").expect("old restart");
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
 
         std::fs::write(dir.join("marula.images.yml"), "new images\n").expect("new images");
         std::fs::write(dir.join("marula.restart.yml"), "new restart\n").expect("new restart");
@@ -594,7 +660,7 @@ mod tests {
     #[test]
     fn a_rollback_removes_an_override_the_update_created() {
         let dir = scratch();
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
 
         std::fs::write(dir.join("marula.images.yml"), "new images\n").expect("new images");
         std::fs::write(dir.join("marula.restart.yml"), "new restart\n").expect("new restart");
@@ -609,7 +675,7 @@ mod tests {
     fn a_directory_without_an_install_cannot_be_backed_up() {
         let dir = std::env::temp_dir().join(format!("marula-empty-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("a scratch dir");
-        assert!(backup(&dir, "0.9.0").is_err());
+        assert!(backup(&dir, "0.9.0", &plan_at(&dir)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -618,7 +684,8 @@ mod tests {
         let dir = scratch();
         std::fs::create_dir(dir.join("marula.restart.yml"))
             .expect("a directory at the override path");
-        let error = backup(&dir, "0.9.0").expect_err("a directory cannot be backed up");
+        let error =
+            backup(&dir, "0.9.0", &plan_at(&dir)).expect_err("a directory cannot be backed up");
         assert!(
             error.to_string().contains("not a regular file"),
             "the reason names the type: {error}"
@@ -629,7 +696,7 @@ mod tests {
     #[test]
     fn a_restore_that_fails_is_reported_rather_than_called_done() {
         let dir = scratch();
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
         std::fs::remove_file(backup.dir.join("marula.env")).expect("drop a backup copy");
 
         let outcome = run(&FakeTarget { fail: true }, &plan(), &backup, || Ok(()));
@@ -646,9 +713,25 @@ mod tests {
     }
 
     #[test]
+    fn a_rollback_keeps_a_file_the_plan_never_writes() {
+        let dir = scratch();
+        let backup = backup(&dir, "0.9.0", &plan()).expect("a backup");
+        let overlay = dir.join("deploy/docker-compose.all-in-one.yml");
+        std::fs::write(&overlay, "services: {}\n").expect("an operator's overlay");
+
+        restore(&backup).expect("restore");
+
+        assert!(
+            overlay.exists(),
+            "an absent path the plan never writes is not something the failed apply created"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_failed_apply_restores_the_files_and_says_why() {
         let dir = scratch();
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
         std::fs::write(dir.join("marula.env"), "MARULA_SECRET_KEY=new\n").expect("update");
 
         let outcome = run(&FakeTarget { fail: true }, &plan(), &backup, || Ok(()));
@@ -664,7 +747,7 @@ mod tests {
     #[test]
     fn a_failing_verdict_rolls_back_a_successful_apply() {
         let dir = scratch();
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
         std::fs::write(dir.join("marula.env"), "MARULA_SECRET_KEY=new\n").expect("update");
 
         let outcome = run(&FakeTarget { fail: false }, &plan(), &backup, || {
@@ -684,7 +767,7 @@ mod tests {
     #[test]
     fn a_clean_apply_and_verdict_leaves_the_files_alone() {
         let dir = scratch();
-        let backup = backup(&dir, "0.9.0").expect("a backup");
+        let backup = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
         let outcome = run(&FakeTarget { fail: false }, &plan(), &backup, || Ok(()));
         assert!(outcome.rolled_back.is_none());
         assert!(outcome.restored.is_empty());

@@ -14,22 +14,22 @@ ADR 0026 gives `DeploymentTarget` four verbs: detect, plan, apply and status. Re
 
 `<dir>/install.json` stores:
 
-- the profile, target and version;
-- the image source and restart policy;
-- the Compose project and Compose file;
+- the profile, target and version,
+- the image source and restart policy,
+- the Compose project and Compose file,
 - each owned file, with its SHA-256.
 
 It stores no secret values. On Unix it is owner-only (`0600`).
 
 The record is the last step of a successful plan, after the stack starts. An update backs it up. A rollback removes it if it did not exist before.
 
-An install with no record is adopted, not guessed. The CLI reads `marula.env` and `VERSION`, infers what it can, and writes the record as part of the next `install --apply`; it does not ask a separate confirmation question first. An env file with no shape marker cannot distinguish split from a legacy demo, so the CLI refuses and asks for `--profile`. An explicit adoption confirmation is deferred to [#268]. A file with both the demo and all-in-one markers is refused.
+An install with no record is adopted, not guessed. The CLI reads `marula.env` and `VERSION`, infers what it can, and writes the record as part of the next `install --apply`. It does not ask a separate confirmation question first. An env file with no shape marker cannot distinguish split from a legacy demo, so the CLI refuses and asks for `--profile`. An explicit adoption confirmation is deferred to [#268]. A file with both the demo and all-in-one markers is refused.
 
 The record can show that a file changed. It cannot rebuild a deleted secret. A missing `marula.env` has to come from a backup.
 
 ### 2. Four acts
 
-- **Update** changes the version and images. It keeps the shape and the values.
+- **Update** changes the version and images. It keeps the shape and the values, except a deliberate `--set NAME=value`. It does not change the shape.
 - **Repair** restores missing files and services. It changes no value, rotates no secret, changes no version and deletes no data.
 - **Reconfigure** changes values through a reviewed diff. It names what each change does and when it takes effect.
 - **Remove** has two levels. The default removes services and keeps data and configuration. `--purge` also removes this install's volumes, owned files and backups.
@@ -61,7 +61,7 @@ The app screens follow [#283]. The CLI output follows [#284]. Both render the sa
 - A stale record can be detected without reading a secret.
 - An install gains one file, and an update adds one backup entry.
 - A target that cannot remove has to say so.
-- An install from before this decision is adopted once, without a separate confirmation prompt; the prompt is deferred to [#268].
+- An install from before this decision is adopted once, without a separate confirmation prompt. The prompt is deferred to [#268].
 
 ## Alternatives
 

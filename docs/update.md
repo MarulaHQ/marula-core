@@ -85,24 +85,28 @@ the update's output, not removed.
 `--set NAME=value` changes one value during the update and nothing else.
 `POSTGRES_PASSWORD` is refused on an existing install: Postgres applies it when
 the data volume is first initialised and never again, so changing it would reach
-the clients but not the database. A split install keeps its pooler: when the
-database URLs name `pgbouncer:6432`, the plan starts the `pooler` profile with
-the stack, and a rotated password adds a PgBouncer restart so the pooler reads
-the new auth file. On `all-in-one` and `demo` the overlay sets direct database
-URLs, so a pooled value is named as not dialed rather than starting a pooler
-nothing reaches.
+the clients but not the database. `MARULA_APP_PASSWORD` is refused too: the
+apply sets the role's password, and a rollback restores the env file but not the
+role. Rotate either one with the procedure in `deploy/README.md`. A split
+install keeps its pooler: when the database URLs name `pgbouncer:6432`, the plan
+starts the `pooler` profile with the stack, and a rotated password adds a
+PgBouncer restart so the pooler reads the new auth file. On `all-in-one` and
+`demo` the overlay sets direct database URLs, so a pooled value is named as not
+dialed rather than starting a pooler nothing reaches.
 
 For example:
 
 ```sh
 marula update --apply --manifest marula.json --signature marula.json.sig \
-  --key release.pub --set CORS_ORIGIN=https://app.example
+  --key release.pub --dir /srv/marula --set CORS_ORIGIN=https://app.example
 ```
 
 A registry install needs the release's `release.json` beside the update, or in
-the install directory. That file names the new images' digests. Without it the
+the install directory. That file names the new images' digests for every image
+the shape starts, and it must name the signed release's version. Without it the
 update refuses before the backup, because updating the version while keeping the
-previous images is not an update.
+previous images is not an update, and a digest from another release is not this
+one's.
 
 ## What `--apply` does, in order
 
