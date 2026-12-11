@@ -17,8 +17,8 @@
 #
 # The mirror is a `registry:2` pull-through cache for Docker Hub, so the test
 # needs no credentials and no pre-seeded archive, and the digest it fetches is
-# the one the release pinned. Mailpit is the smallest third-party image in the
-# stack and lives behind the `stage2` profile.
+# the one the release pinned. Mailpit is a small third-party image in the stack
+# and lives behind the `stage2` profile.
 #
 #   scripts/release/check-image-mirror.sh
 set -euo pipefail
