@@ -1,0 +1,9 @@
+{
+  "generated": "2026-01-01T00:00:00.000Z",
+  "out": "fixture",
+  "env": { "webUrl": "http://localhost:3000", "apiUrl": "http://localhost:8080" },
+  "commands": [
+    { "command": "pnpm run e2e:roles", "status": 0, "signal": null, "durationMs": 1234 },
+    { "command": "pnpm run e2e:quality", "status": 1, "signal": null, "durationMs": 2345 }
+  ]
+}

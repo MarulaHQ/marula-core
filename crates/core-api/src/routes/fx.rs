@@ -274,6 +274,7 @@ pub struct RateMutationResponse {
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[schema(as = FxReconciliationQuery)]
 pub struct ReconciliationQuery {
     pub limit: Option<i64>,
 }

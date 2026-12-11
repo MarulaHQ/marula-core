@@ -305,7 +305,8 @@ pub async fn create(
 #[utoipa::path(operation_id = "webhooks_update", patch, path = "/api/webhooks/{id}", tag = "integrations", security(("bearer" = [])),
     request_body = UpdateWebhookRequest,
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = WebhookView)))]
+    responses((status = 200, body = WebhookView),
+              (status = 404, description = "no subscription with that id in this organization")))]
 pub async fn update(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -340,7 +341,8 @@ pub async fn update(
 /// cascade (history is intentionally scoped to the subscription's life).
 #[utoipa::path(operation_id = "webhooks_delete", delete, path = "/api/webhooks/{id}", tag = "integrations", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 204)))]
+    responses((status = 204),
+              (status = 404, description = "no subscription with that id in this organization")))]
 pub async fn remove(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -360,7 +362,8 @@ pub async fn remove(
 /// first, keyset-cursor paged.
 #[utoipa::path(operation_id = "webhooks_deliveries_list", get, path = "/api/webhooks/{id}/deliveries", tag = "integrations", security(("bearer" = [])),
     params(("id" = Uuid, Path), DeliveryQuery),
-    responses((status = 200, body = DeliveryPage)))]
+    responses((status = 200, body = DeliveryPage),
+              (status = 404, description = "no subscription with that id in this organization")))]
 pub async fn deliveries(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -394,7 +397,9 @@ pub async fn deliveries(
 /// returns 202; poll the deliveries endpoint to watch attempts land.
 #[utoipa::path(operation_id = "webhooks_test_fire", post, path = "/api/webhooks/{id}/test", tag = "integrations", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 202, body = TestFireResponse)))]
+    responses((status = 202, body = TestFireResponse),
+              (status = 404, description = "no subscription with that id in this organization"),
+              (status = 409, description = "the destination is paused after delivery failures; resume it before firing a test")))]
 pub async fn test_fire(
     State(state): State<AppState>,
     extensions: Extensions,

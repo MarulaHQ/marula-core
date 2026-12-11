@@ -49,8 +49,13 @@ pub struct SubmitResponse {
 pub struct BulkDecisionRequest {
     pub entry_ids: Vec<Uuid>,
     /// `approve` or `reject`. Rejections require a typed `reason_code`.
+    #[schema(pattern = "^(approve|reject)$")]
     pub decision: String,
-    /// Typed rejection vocabulary (`missing_notes`, `wrong_ticket`, ...).
+    /// Typed rejection vocabulary (`missing_notes`, `wrong_ticket`, ...);
+    /// only a rejection may carry one.
+    #[schema(
+        pattern = "^(missing_notes|wrong_ticket|incorrect_duration|duplicate_entry|non_billable_work|policy_violation|other)$"
+    )]
     pub reason_code: Option<String>,
     pub note: Option<String>,
 }

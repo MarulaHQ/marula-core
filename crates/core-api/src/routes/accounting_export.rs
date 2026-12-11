@@ -163,6 +163,7 @@ pub struct ExportReceiptView {
 
 /// GET /accounting/export-runs query.
 #[derive(Debug, Deserialize, utoipa::IntoParams, ToSchema)]
+#[schema(as = ExportRunListQuery)]
 pub struct RunListQuery {
     pub connection_id: Option<Uuid>,
     /// `in_flight` | `succeeded` | `failed` | `held`.

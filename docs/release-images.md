@@ -150,7 +150,8 @@ Two gaps are honest to name:
 - **`ghcr.io` is a third party.** A self-hoster who prefers their own registry
   mirrors the four images by digest and passes their prefix to `--image-base`.
   The digest check still runs, so a mirror cannot substitute a different image
-  silently.
+  silently. The third-party images take a `MARULA_IMAGE_<SERVICE>` override;
+  the digest stays in the compose file, so the mirror must carry the same bytes.
 
 ## Today, and what is missing
 

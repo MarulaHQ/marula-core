@@ -851,7 +851,13 @@ export interface paths {
         /** GET /api/api-keys — listing without secrets. */
         get: operations["api_keys_list"];
         put?: never;
-        /** POST /api/api-keys — creates a key and returns the raw secret ONCE. */
+        /**
+         * POST /api/api-keys — creates a key and returns the raw secret ONCE.
+         * @description The one conflict this can answer is the store's unique key hash: the raw
+         *     material is generated here, so a collision is not the caller's fault and
+         *     retrying with a fresh key is safe. It is documented because it is
+         *     reachable, not because a caller can provoke it.
+         */
         post: operations["api_keys_create"];
         delete?: never;
         options?: never;
@@ -1399,7 +1405,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /api/auth/logout — revokes the refresh session and audits the event. */
+        /**
+         * POST /api/auth/logout — revokes the refresh session and audits the event.
+         * @description The body is OPTIONAL: an omitted body falls back to the session cookie,
+         *     and a body that is present is read as a `RefreshRequest` or refused
+         *     ([`optional_refresh_body`]).
+         */
         post: operations["handlers_logout"];
         delete?: never;
         options?: never;
@@ -1908,6 +1919,11 @@ export interface paths {
          * POST /api/auth/refresh — rotates the refresh secret as a NEW chain node.
          *     Presenting an already-consumed (rotated/revoked/expired) token proves
          *     replay: the WHOLE chain is revoked and the event is audited.
+         * @description The body is OPTIONAL, not nullable: leaving it out selects the ambient
+         *     session cookie (and the double-submit gate that guards it); a body
+         *     supplies the pair itself. A literal `null` is refused by the extractor
+         *     before this handler runs, which is why the document marks the body
+         *     optional and carries no `null` branch.
          */
         post: operations["handlers_refresh"];
         delete?: never;
@@ -17269,6 +17285,10 @@ export interface components {
             revoked_at?: string | null;
             scopes: string[];
         };
+        AppendPluginVersionRequest: {
+            manifest: components["schemas"]["PluginManifestBody"];
+            version: string;
+        };
         AppendVersionRequest: {
             note?: string | null;
             /**
@@ -18630,9 +18650,12 @@ export interface components {
             decision: string;
             entry_ids: string[];
             note?: string | null;
-            /** @description Typed rejection vocabulary (`missing_notes`, `wrong_ticket`, ...). */
+            /**
+             * @description Typed rejection vocabulary (`missing_notes`, `wrong_ticket`, ...);
+             *     only a rejection may carry one.
+             */
             reason_code?: string | null;
-        };
+        } & (unknown & unknown);
         BulkDecisionResponse: {
             results: components["schemas"]["BulkDecisionItem"][];
         };
@@ -19689,7 +19712,10 @@ export interface components {
             auto_merge_threshold: number;
         };
         ClaimShareLinkRequest: {
-            /** @description The one-time token, verbatim from the create response. */
+            /**
+             * @description The one-time token, verbatim from the create response: 1..=128
+             *     characters after trimming.
+             */
             token: string;
         };
         /** @description One class and the account it posts to. */
@@ -21016,10 +21042,10 @@ export interface components {
              *     conditional, so the schema states neither and the operation
              *     documents the 422 both produce.
              */
-            scopes: string[];
+            scopes: ("tickets:read" | "tickets:write" | "tickets_correspondence:read" | "clients:read" | "clients:write" | "migration:read" | "migration:write" | "dispatch:read" | "dispatch:write" | "documents:read" | "documents:write" | "voip:write" | "org_usage:read" | "rag:read" | "rag:write" | "org_custom_domain:read" | "org_custom_domain:manage" | "org_suspension:read" | "observability:read" | "directory_groups:read" | "directory_groups:write")[];
             /** @description Bind the key to a service account, making it that agent. */
             service_account_id?: string | null;
-        };
+        } & (unknown & unknown);
         CreateAppointmentRequest: {
             client_id?: string | null;
             /** Format: date-time */
@@ -21161,6 +21187,7 @@ export interface components {
         CreateCalendarRequest: {
             /** @description Timezone/windows/holidays/maintenance document. */
             calendar: components["schemas"]["BusinessCalendar"];
+            /** @description Trimmed and required. */
             name: string;
         };
         CreateCalendarZoneRequest: {
@@ -21223,7 +21250,10 @@ export interface components {
         };
         /** @description POST /api/tool-checkouts. */
         CreateCheckoutRequest: components["schemas"]["MutationParams"] & {
-            /** @description When the tools are due back (RFC 3339). */
+            /**
+             * Format: date-time
+             * @description When the tools are due back (RFC 3339).
+             */
             due_at: string;
             /** Format: uuid */
             from_location_id: string;
@@ -21237,6 +21267,11 @@ export interface components {
             /** @description Set for a whole-kit (toolbox) checkout; `items` must then be empty. */
             kit_id?: string | null;
             notes?: string | null;
+        };
+        CreateClientAssetRequest: {
+            kind?: string | null;
+            name: string;
+            tag: string;
         };
         CreateClientRequest: components["schemas"]["MutationParams"] & {
             /** @description Trimmed and required. */
@@ -21323,6 +21358,18 @@ export interface components {
             /** Format: int64 */
             unit_cost_minor: number;
         };
+        CreateDayPackRuleRequest: components["schemas"]["MutationParams"] & {
+            kit_id?: string | null;
+            note?: string | null;
+            qty_milli?: number | null;
+            /** Format: uuid */
+            scope_id: string;
+            /** @enum {string} */
+            scope_kind: "ticket_type" | "ticket_category" | "board";
+            stock_item_id?: string | null;
+            /** @enum {string} */
+            target_kind: "item" | "kit";
+        } & unknown & unknown;
         /** @description POST /api/pipeline/deals body. */
         CreateDealRequest: components["schemas"]["MutationParams"] & {
             /** Format: int64 */
@@ -21529,7 +21576,9 @@ export interface components {
         /** @description POST /api/tool-kits. */
         CreateKitRequest: components["schemas"]["MutationParams"] & {
             code?: string | null;
+            /** @description Trimmed and required, 1..=200 characters. */
             name: string;
+            /** @description Optional note; at most 500 characters. */
             note?: string | null;
         };
         CreateKnowledgeLinkRequest: {
@@ -21569,7 +21618,7 @@ export interface components {
             /** @description A known preset, or `custom` with both dimensions. */
             size_preset: string;
             width_mm?: number | null;
-        };
+        } & unknown;
         CreateLayoutRequest: components["schemas"]["MutationParams"] & {
             description?: string;
             fields?: components["schemas"]["LayoutField"][];
@@ -21721,7 +21770,8 @@ export interface components {
         CreateProposalRequest: {
             /**
              * @description Agent provenance (§5). Optional: the machine identity defaults to
-             *     the caller's (`api-key:<id>` / `user:<id>`).
+             *     the caller's (`api-key:<id>` / `user:<id>`). Empty or absent takes the
+             *     default; a supplied value is trimmed and may be at most 200 characters.
              */
             agent_ref?: string | null;
             /**
@@ -21750,7 +21800,7 @@ export interface components {
             skill_slug?: string | null;
             skill_version?: number | null;
             tool?: string | null;
-        };
+        } & unknown;
         /** @description POST /api/agent-proposals response: the stored proposal. */
         CreateProposalResponse: {
             proposal: components["schemas"]["AgentProposalView"];
@@ -21823,6 +21873,7 @@ export interface components {
         /** @description POST /api/report-definitions body. */
         CreateReportDefinitionRequest: components["schemas"]["MutationParams"] & {
             card?: components["schemas"]["CardSpec"] | null;
+            /** @description Free-form note stored beside the definition; at most 2000 characters. */
             description?: string | null;
             /** @description Org-unique display name, 1..=200 characters after trimming. */
             name: string;
@@ -21857,7 +21908,7 @@ export interface components {
             timezone: string;
             /** @description Trailing-day window per run (1..=366); default 30. */
             window_days?: number | null;
-        };
+        } & unknown & unknown;
         CreateRuleRequest: {
             /** @description Action documents (see AutomationAction schema). */
             actions: unknown;
@@ -22127,7 +22178,7 @@ export interface components {
         };
         CreateTaxonomyNodeRequest: components["schemas"]["MutationParams"] & {
             description?: string | null;
-            /** @description Trimmed and required. */
+            /** @description Trimmed and required, 1..=120 characters. */
             name: string;
             /**
              * @description Subcategory parent (categories only): must be a ROOT category of
@@ -22136,6 +22187,15 @@ export interface components {
             parent_id?: string | null;
             /** Format: int32 */
             sort_order?: number;
+        };
+        CreateTaxonomyTypeRequest: components["schemas"]["MutationParams"] & {
+            description?: string | null;
+            /** @description Trimmed and required, 1..=120 characters. */
+            name: string;
+            /** Format: int32 */
+            sort_order?: number;
+        } & {
+            parent_id?: null;
         };
         CreateTemplateRequest: {
             description?: string | null;
@@ -22290,7 +22350,7 @@ export interface components {
              * @description `"ticket"` or `"board"`; omitted means `"ticket"` (the simple tier's
              *     default). A board-subject document runs against events with no ticket.
              */
-            subject_kind?: string | null;
+            subject_kind?: ("ticket" | "board") | null;
             /** @description Domain event type the document is triggered by, e.g. "ticket.created". */
             trigger_event: string;
         };
@@ -23238,10 +23298,13 @@ export interface components {
             entity_kinds: string[];
             /** @description Scheduled cadence in hours (None = manual runs only). */
             interval_hours?: number | null;
-            /** @description report_only | auto_merge */
-            mode: string;
+            /**
+             * @description report_only | auto_merge
+             * @enum {string}
+             */
+            mode: "report_only" | "auto_merge";
             notify_user_ids: string[];
-        };
+        } & unknown;
         DedupeWorkflowView: {
             /**
              * @description The gate's honest state: whether the org's decision model is
@@ -25615,6 +25678,22 @@ export interface components {
              */
             tax_code?: string | null;
         };
+        /** @description GET /accounting/export-runs query. */
+        ExportRunListQuery: {
+            /** Format: uuid */
+            connection_id?: string | null;
+            /**
+             * Format: int64
+             * @description Page size (1–200, default 50).
+             */
+            limit?: number | null;
+            /** Format: uuid */
+            record_id?: string | null;
+            /** @description `invoice` | `credit_note`. */
+            record_kind?: string | null;
+            /** @description `in_flight` | `succeeded` | `failed` | `held`. */
+            state?: string | null;
+        };
         /** @description One export run as the report renders it. */
         ExportRunView: {
             /** Format: int32 */
@@ -26174,6 +26253,10 @@ export interface components {
             /** @description 'manual' for the built-in provider; managed feeds stamp their own. */
             source: string;
         };
+        FxReconciliationQuery: {
+            /** Format: int64 */
+            limit?: number | null;
+        };
         /**
          * @description One `ops.v1_fx_reconciliation` row — the FX deliverable to the books
          *     (FX7): original amount, rate, source/date, base equivalent, sync
@@ -26400,6 +26483,10 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             version: string;
+        };
+        ImportTemplateListQuery: {
+            /** @description Narrow the listing to one source system. */
+            source_system?: string | null;
         };
         /** @description PUT /api/imports/templates/{id} request — all fields optional. */
         ImportTemplateUpdateRequest: {
@@ -30993,7 +31080,7 @@ export interface components {
             /** @description A known preset, or `custom` with both dimensions. */
             size_preset: string;
             width_mm?: number | null;
-        };
+        } & unknown;
         PreviewPhase: {
             /** Format: int64 */
             effort_minutes: number;
@@ -32208,12 +32295,16 @@ export interface components {
         };
         PutAiCapRequest: components["schemas"]["MutationParams"] & {
             hard_token_limit?: number | null;
-            period?: string;
-            /** @description `org` | `user`. */
-            scope: string;
+            /** @enum {string} */
+            period?: "week" | "month" | "quarter" | "year";
+            /**
+             * @description `org` | `user`.
+             * @enum {string}
+             */
+            scope: "org" | "user";
             soft_token_limit?: number | null;
             user_id?: string | null;
-        };
+        } & unknown & unknown & unknown;
         PutAiCatalogRequest: components["schemas"]["MutationParams"] & {
             /**
              * @description OMITTED (vs explicit empty) keeps the existing row's tags — a
@@ -32230,20 +32321,27 @@ export interface components {
         };
         PutAiCredentialRequest: components["schemas"]["MutationParams"] & {
             credential_meta?: unknown;
-            /** @description `api_key` | `oauth_token` | `subscription_account`. */
-            kind: string;
+            /**
+             * @description `api_key` | `oauth_token` | `subscription_account`.
+             * @enum {string}
+             */
+            kind: "api_key" | "oauth_token" | "subscription_account";
             label?: string;
-            provider: string;
+            /** @enum {string} */
+            provider: "none" | "openai" | "anthropic" | "ollama" | "custom" | "typesafe" | "qbo" | "xero";
             /** @description Plaintext secret — sealed at rest, never surfaced back. */
             secret: string;
         };
         PutAiGrantRequest: components["schemas"]["MutationParams"] & {
-            /** @description `role` | `user`. */
-            grantee_kind: string;
+            /**
+             * @description `role` | `user`.
+             * @enum {string}
+             */
+            grantee_kind: "role" | "user";
             role_id?: string | null;
             surface_key: string;
             user_id?: string | null;
-        };
+        } & unknown & unknown;
         PutAiPickRequest: components["schemas"]["MutationParams"] & {
             model: string;
             provider: string;
@@ -32279,12 +32377,16 @@ export interface components {
             /**
              * @description Provider name: an AI provider ("openai", "anthropic", "ollama",
              *     "custom") or an export-sync connector ("qbo", "xero").
+             * @enum {string}
              */
-            provider: string;
+            provider: "none" | "openai" | "anthropic" | "ollama" | "custom" | "typesafe" | "qbo" | "xero";
         };
         PutCapabilityRequest: {
-            /** @description `<namespace>:read` | `<namespace>:write`. */
-            capability: string;
+            /**
+             * @description `<namespace>:read` | `<namespace>:write`.
+             * @enum {string}
+             */
+            capability: "admin:read" | "admin:write" | "agent-proposals:read" | "agent-proposals:write" | "agent-skills:read" | "agent-skills:write" | "ai:read" | "ai:write" | "alert-sources:read" | "alert-sources:write" | "alerts:read" | "alerts:write" | "appointment-requests:read" | "appointment-requests:write" | "appointments:read" | "appointments:write" | "assets:read" | "assets:write" | "audit-events:read" | "audit-events:write" | "automation-rules:read" | "automation-rules:write" | "availability:read" | "availability:write" | "billing:read" | "billing:write" | "board-groups:read" | "board-groups:write" | "boards:read" | "boards:write" | "calendar:read" | "calendar:write" | "calendar-exclusions:read" | "calendar-exclusions:write" | "calendar-sync:read" | "calendar-sync:write" | "catalog-items:read" | "catalog-items:write" | "client-loans:read" | "client-loans:write" | "clients:read" | "clients:write" | "config-items:read" | "config-items:write" | "connectors:read" | "connectors:write" | "contracts:read" | "contracts:write" | "credit-notes:read" | "credit-notes:write" | "day-pack:read" | "day-pack:write" | "dedupe:read" | "dedupe:write" | "directory-groups:read" | "directory-groups:write" | "dispatch:read" | "dispatch:write" | "dispatch-connector:read" | "dispatch-connector:write" | "documents:read" | "documents:write" | "entity-dedupe:read" | "entity-dedupe:write" | "fx:read" | "fx:write" | "imports:read" | "imports:write" | "invoice-candidates:read" | "invoice-candidates:write" | "invoices:read" | "invoices:write" | "kb:read" | "kb:write" | "label-templates:read" | "label-templates:write" | "meeting-types:read" | "meeting-types:write" | "notification-org-defaults:read" | "notification-org-defaults:write" | "notification-preferences:read" | "notification-preferences:write" | "notifications:read" | "notifications:write" | "on-call-blocks:read" | "on-call-blocks:write" | "org:read" | "org:write" | "orgs:read" | "orgs:write" | "pipeline:read" | "pipeline:write" | "plugins:read" | "plugins:write" | "pm-schedules:read" | "pm-schedules:write" | "project-templates:read" | "project-templates:write" | "project-views:read" | "project-views:write" | "projects:read" | "projects:write" | "provenance:read" | "provenance:write" | "purchase-orders:read" | "purchase-orders:write" | "quotes:read" | "quotes:write" | "rag:read" | "rag:write" | "reply-snippets:read" | "reply-snippets:write" | "report-catalog:read" | "report-catalog:write" | "report-definitions:read" | "report-definitions:write" | "report-schedules:read" | "report-schedules:write" | "reports:read" | "reports:write" | "roles:read" | "roles:write" | "scheduling-groups:read" | "scheduling-groups:write" | "scheduling-links:read" | "scheduling-links:write" | "scorecards:read" | "scorecards:write" | "search:read" | "search:write" | "settings:read" | "settings:write" | "sla:read" | "sla:write" | "stock:read" | "stock:write" | "stock-items:read" | "stock-items:write" | "stock-locations:read" | "stock-locations:write" | "stock-serials:read" | "stock-serials:write" | "tags:read" | "tags:write" | "taxonomy:read" | "taxonomy:write" | "templates:read" | "templates:write" | "tickets:read" | "tickets:write" | "time-categories:read" | "time-categories:write" | "time-entries:read" | "time-entries:write" | "time-gaps:read" | "time-gaps:write" | "time-settings:read" | "time-settings:write" | "timers:read" | "timers:write" | "tool-checkouts:read" | "tool-checkouts:write" | "tool-kits:read" | "tool-kits:write" | "tools:read" | "tools:write" | "vendors:read" | "vendors:write" | "workflow-overrides:read" | "workflow-overrides:write" | "workflows:read" | "workflows:write" | "tickets_correspondence:read";
             mode: components["schemas"]["CapabilityMode"];
         };
         PutChecklistTemplateRequest: {
@@ -32303,7 +32405,7 @@ export interface components {
             enabled?: boolean | null;
             instant?: components["schemas"]["MutationParams"];
             /** @description `shadow` (record only) | `live`. Shadow is the landing posture. */
-            mode?: string | null;
+            mode?: ("shadow" | "live") | null;
             model_id?: string | null;
             /**
              * @description Pinned decision model (e.g. `typesafe` / `jev-1.13.0`, never a
@@ -32322,8 +32424,8 @@ export interface components {
             enabled?: boolean | null;
             instant?: components["schemas"]["MutationParams"];
             /** @description The three-state control: `off`, `shadow` or `live`. */
-            mode?: string | null;
-        };
+            mode?: ("off" | "shadow" | "live") | null;
+        } & unknown;
         PutExposureRequest: {
             /** Format: uuid */
             board_id: string;
@@ -32354,7 +32456,7 @@ export interface components {
         };
         PutOutboundSettingsRequest: {
             brand_name?: string | null;
-            digest_policy?: string | null;
+            digest_policy?: ("allowed" | "disabled") | null;
             from_address?: string | null;
             from_name?: string | null;
             logo_url?: string | null;
@@ -32371,11 +32473,11 @@ export interface components {
              * @description `allowed` | `org_locked`. Absent leaves the policy alone,
              *     so an older client that does not know the key cannot reset it.
              */
-            signature_policy?: string | null;
+            signature_policy?: ("allowed" | "org_locked") | null;
             smtp_host?: string | null;
             smtp_port?: number | null;
             smtp_username?: string | null;
-            transport?: string | null;
+            transport?: ("none" | "postmark" | "smtp" | "ses") | null;
         };
         /**
          * @description PUT body: `{ "state": "set", "value": <typed payload> }` or
@@ -32394,21 +32496,27 @@ export interface components {
             value?: unknown;
         };
         PutPodPrefsRequest: {
-            hidden?: string[];
-            pod_order?: string[];
-            surface?: string;
+            hidden?: ("status" | "chain" | "needs" | "notes" | "composer" | "timer" | "time" | "schedule" | "materials" | "client" | "links")[];
+            pod_order?: ("status" | "chain" | "needs" | "notes" | "composer" | "timer" | "time" | "schedule" | "materials" | "client" | "links")[];
+            /** @enum {string} */
+            surface?: "project_task";
         };
         PutPodSettingsRequest: {
-            pods: string[];
+            pods: ("status" | "chain" | "needs" | "notes" | "composer" | "timer" | "time" | "schedule" | "materials" | "client" | "links")[];
             role_key: string;
-            surface?: string;
+            /** @enum {string} */
+            surface?: "project_task";
         };
         PutPodVisibilityRequest: {
             /**
              * @description The full matrix; the store is whole-document (admins edit the
              *     matrix in one pass). Must satisfy [`validate_matrix`].
              */
-            config: unknown;
+            config: {
+                [key: string]: {
+                    [key: string]: boolean;
+                };
+            };
         };
         PutRatingRequest: {
             /** @description sha256 hex of the artifact release the rating pins. */
@@ -32419,8 +32527,9 @@ export interface components {
             /**
              * @description `marketplace_registry` | `github_repo` | `local_zip` |
              *     `skill_community` | `manual_upload`.
+             * @enum {string}
              */
-            source_kind: string;
+            source_kind: "marketplace_registry" | "github_repo" | "local_zip" | "skill_community" | "manual_upload";
             source_url: string;
         };
         PutTransportCredentialsRequest: {
@@ -32436,9 +32545,12 @@ export interface components {
             ses_secret_access_key?: string | null;
             /** @description SMTP password (required when transport = smtp). */
             smtp_password?: string | null;
-            /** @description `postmark`, `smtp` or `ses` — which credential this request rotates. */
-            transport: string;
-        };
+            /**
+             * @description `postmark`, `smtp` or `ses` — which credential this request rotates.
+             * @enum {string}
+             */
+            transport: "postmark" | "smtp" | "ses";
+        } & (unknown & unknown & unknown & unknown);
         /**
          * @description One quarantined object as the operator surface reads it.
          *
@@ -34281,6 +34393,50 @@ export interface components {
             /** Format: uuid */
             ticket_id: string;
             ticket_number: string;
+        };
+        RosterTemplateCreateRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required, 1..=64000 characters. */
+            body: string;
+            description?: string;
+            /**
+             * @description The optional branded HTML part (email kind), at most 64000
+             *     characters. Placeholders must be inside the kind's closed vocabulary,
+             *     like the text body.
+             */
+            html?: string | null;
+            /**
+             * @description One of `ticket`, `note`, `email`, `kb`, `quote_invoice`, `project`,
+             *     `workflow`; it selects the closed variable vocabulary.
+             */
+            kind: string;
+            /** @description Trimmed and required, 1..=128 characters. */
+            name: string;
+            /**
+             * @description URL-safe unique slug within org + kind (typed 409
+             *     `template_slug_taken` otherwise): 1..=64 lowercase alphanumerics,
+             *     dashes or underscores, starting alphanumeric.
+             */
+            slug: string;
+            /** @description `null` or a non-empty subject; never the empty string. */
+            subject?: string | null;
+            /**
+             * @description Declared variables; every key must be inside the kind's closed
+             *     vocabulary (typed 400 `template_unknown_variable` otherwise).
+             */
+            variables?: components["schemas"]["TemplateVariableView"][];
+        };
+        RosterTemplateForkRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required, 1..=128 characters. */
+            name: string;
+            /** @description Same grammar and bound as `POST /api/templates`'s slug. */
+            slug: string;
+        };
+        /**
+         * @description Instant-first mutation response (IF2): the template at the top level
+         *     plus the additive `mutation` metadata.
+         */
+        RosterTemplateMutationResponse: components["schemas"]["TemplateView"] & {
+            mutation: components["schemas"]["MutationMeta"];
         };
         RoutingDayQuery: {
             /**
@@ -36170,7 +36326,7 @@ export interface components {
              *     scheme is required by the schema. Trimmed and required.
              */
             source_url: string;
-        };
+        } & (unknown & unknown);
         /**
          * @description The kind of a pipeline stage. `won` / `lost` are terminal outcomes;
          *     deals on such a stage are closed.
@@ -36968,7 +37124,9 @@ export interface components {
             version: number;
         };
         TemplateVariableView: {
+            /** @description A key from the kind's closed vocabulary. */
             key: string;
+            /** @description Trimmed and required, 1..=128 characters. */
             label: string;
         };
         /** @description One version of a template, as a surface reads it. */
@@ -38657,7 +38815,7 @@ export interface components {
             quiet_from?: string | null;
             quiet_until?: string | null;
             timezone?: string | null;
-        };
+        } & (unknown & unknown);
         UpdatePasswordRequest: components["schemas"]["MutationParams"] & {
             /** @description absent = keep; null = clear; value = set. */
             expires_at?: string | null;
@@ -38686,7 +38844,7 @@ export interface components {
             quiet_until?: string | null;
             /** @description IANA timezone for the window; defaults to UTC. */
             timezone?: string | null;
-        };
+        } & (unknown & unknown);
         UpdateProposalView: {
             consent_diff: components["schemas"]["ConsentDiffView"];
             /**
@@ -38777,7 +38935,7 @@ export interface components {
             time_of_day: string;
             timezone: string;
             window_days?: number | null;
-        };
+        } & unknown & unknown;
         UpdateRoleRequest: components["schemas"]["MutationParams"] & {
             name?: string | null;
             permissions?: string[] | null;
@@ -38838,10 +38996,11 @@ export interface components {
             status?: string | null;
         };
         UpdateSettingRequest: {
-            key: string;
+            /** @enum {string} */
+            key: "general.eod_hour" | "general.default_timezone" | "general.week_start" | "appearance.theme" | "onboarding.wizard_completed" | "ai.completion_provider" | "ai.completion_model" | "ai.personal_credentials_enabled" | "ai.features_enabled" | "notifications.client_events" | "automations.client_rules" | "workflow.run_retention_days" | "email.org_greeting" | "email.signature_policy" | "email.inbound_sender_binding" | "email.transport" | "email.from_address" | "email.from_name" | "email.reply_to" | "email.signature" | "email.brand_name" | "email.logo_url" | "email.smtp_host" | "email.smtp_port" | "email.smtp_username" | "email.postmark_base_url" | "email.ses_region" | "email.ses_endpoint" | "email.digest_policy" | "csat.send_on_resolve" | "csat.min_interval_hours" | "csat.token_ttl_days" | "csat.quiet_from" | "csat.quiet_until" | "connectors.ci_feeders" | "connectors.immybot" | "connectors.m365_graph" | "connectors.dms_sync" | "onboarding.org_banner_dismissed" | "onboarding.flows_disabled" | "onboarding.org_clients_done" | "onboarding.org_clients_dismissed" | "onboarding.org_board_done" | "onboarding.org_board_dismissed" | "onboarding.org_tickets_done" | "onboarding.org_tickets_dismissed" | "onboarding.org_invites_done" | "onboarding.org_invites_dismissed" | "onboarding.org_feeder_done" | "onboarding.org_feeder_dismissed" | "onboarding.org_ai_done" | "onboarding.org_ai_dismissed" | "tours.org_disabled" | "routing.heuristic_minutes_per_mile" | "routing.heuristic_overhead_minutes" | "routing.heuristic_road_factor_percent" | "travel.mileage_rate_minor" | "travel.mileage_rate_unit" | "travel.reimburse_techs" | "workflow.disabled_node_kinds";
             /** @description Must satisfy the declaration's kind or the request is rejected 422. */
             value: unknown;
-        };
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UpdateSettingsRequest: {
             /**
              * Format: double
@@ -38905,16 +39064,23 @@ export interface components {
         };
         UpdateTaxonomyNodeRequest: components["schemas"]["MutationParams"] & {
             description?: string | null;
+            /** @description Trimmed and required, 1..=120 characters. */
             name: string;
             /** Format: int32 */
             sort_order?: number;
         };
         UpdateTemplateRequest: components["schemas"]["MutationParams"] & {
+            /** @description Trimmed and required when present, 1..=64000 characters. */
             body?: string | null;
             description?: string | null;
-            /** @description Same PATCH semantics as `subject`: absent keeps the stored value. */
+            /**
+             * @description Same PATCH semantics as `subject`: absent keeps the stored value; at
+             *     most 64000 characters.
+             */
             html?: string | null;
+            /** @description Trimmed and required when present, 1..=128 characters. */
             name?: string | null;
+            /** @description A non-empty subject when present. */
             subject?: string | null;
             variables?: components["schemas"]["TemplateVariableView"][] | null;
         };
@@ -38925,6 +39091,12 @@ export interface components {
             /** Format: int32 */
             time_gap_min_minutes: number;
         };
+        UpdateUserSettingRequest: {
+            /** @enum {string} */
+            key: "general.show_record_time" | "appearance.theme_override" | "appearance.mode" | "appearance.density" | "appearance.data_surfaces" | "dashboards.widgets" | "email.greeting" | "email.signoff" | "email.digest" | "email.digest_hour" | "email.digest_last_sent" | "onboarding.user_banner_dismissed" | "onboarding.user_profile_done" | "onboarding.user_profile_dismissed" | "onboarding.user_mfa_done" | "onboarding.user_mfa_dismissed" | "onboarding.user_orientation_done" | "onboarding.user_orientation_dismissed" | "onboarding.user_defaults_done" | "onboarding.user_defaults_dismissed" | "onboarding.user_mfa_skip_until" | "help.doc_feedback" | "tours.disabled" | "tours.completed" | "shortcuts.profile";
+            /** @description Must satisfy the declaration's kind or the request is rejected 422. */
+            value: unknown;
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UpdateVendorRequest: components["schemas"]["MutationParams"] & {
             account_number?: string | null;
             active?: boolean | null;
@@ -38946,7 +39118,7 @@ export interface components {
             definition?: unknown;
             enabled?: boolean | null;
             name?: string | null;
-            subject_kind?: string | null;
+            subject_kind?: ("ticket" | "board") | null;
             trigger_event?: string | null;
         };
         UpsertEdgeSourceRequest: {
@@ -39749,6 +39921,13 @@ export interface components {
     responses: {
         /** @description The request could not be parsed: a parameter did not carry the shape its schema declares. `error.reason` is `validation_failed` and `error.code` repeats this status. */
         MalformedRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description The write conflicts with stored state: `idempotency_key_reused` when the same key arrives with a different body, `version_conflict` when the presented `version` no longer matches the entity's. Re-read the record and retry; a new key is a new write. */
+        MutationConflict: {
             headers: {
                 [name: string]: unknown;
             };
@@ -41022,6 +41201,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
@@ -41106,6 +41286,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description model not in the admin allowlist */
             422: {
@@ -41559,6 +41740,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description the generated key material collided with an existing row (unique key hash); retry the request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -42681,7 +42869,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["RefreshRequest"] | null;
+                "application/json": components["schemas"]["RefreshRequest"];
             };
         };
         responses: {
@@ -43422,7 +43610,7 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": components["schemas"]["RefreshRequest"] | null;
+                "application/json": components["schemas"]["RefreshRequest"];
             };
         };
         responses: {
@@ -44092,6 +44280,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description checklist claim does not match the live window */
             422: {
@@ -46073,7 +46262,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateAssetRequest"];
+                "application/json": components["schemas"]["CreateClientAssetRequest"];
             };
         };
         responses: {
@@ -48301,6 +48490,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
@@ -48793,7 +48983,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateRuleRequest"];
+                "application/json": components["schemas"]["CreateDayPackRuleRequest"];
             };
         };
         responses: {
@@ -48883,6 +49073,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -48910,6 +49101,7 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
@@ -50652,6 +50844,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -52223,6 +52416,7 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
@@ -55522,6 +55716,7 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
@@ -58494,7 +58689,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AppendVersionRequest"];
+                "application/json": components["schemas"]["AppendPluginVersionRequest"];
             };
         };
         responses: {
@@ -61402,6 +61597,7 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description billing_mismatch: the template bills but the client has no contract */
             422: {
@@ -64600,6 +64796,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description line not in this order, or non-https url */
             422: {
@@ -65705,6 +65902,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure (name/body, or out-of-vocabulary variable) */
             422: {
@@ -65885,6 +66083,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
@@ -66641,6 +66840,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
@@ -66960,6 +67160,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -67049,6 +67250,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -67917,6 +68119,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description chunk over cap / validation error */
             422: {
@@ -68518,6 +68721,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description cap validation */
             422: {
@@ -68697,6 +68901,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: {
                 headers: {
@@ -68798,6 +69003,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -68833,6 +69039,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown surface, or the config rode a typed refusal (reason rides verbatim) */
             422: {
@@ -68941,6 +69148,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description unknown surface or grantee validation */
             422: {
@@ -69052,6 +69260,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description model not in the admin allowlist */
             422: {
@@ -69117,6 +69326,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description surface key validation */
             422: {
@@ -69413,7 +69623,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateSettingRequest"];
+                "application/json": components["schemas"]["UpdateUserSettingRequest"];
             };
         };
         responses: {
@@ -69886,6 +70096,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -70072,6 +70283,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description validation failure */
             422: {
@@ -70308,6 +70520,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -70571,6 +70784,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description item or location not visible in scope (rls_sparse) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description insufficient stock or invalid movement */
             409: {
                 headers: {
@@ -70951,7 +71171,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateTaxonomyNodeRequest"];
+                "application/json": components["schemas"]["CreateTaxonomyTypeRequest"];
             };
         };
         responses: {
@@ -71105,7 +71325,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateTemplateRequest"];
+                "application/json": components["schemas"]["RosterTemplateCreateRequest"];
             };
         };
         responses: {
@@ -71114,7 +71334,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             /** @description validation failure (unknown kind, bad slug, out-of-vocabulary variable) */
@@ -71197,7 +71417,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -71239,7 +71459,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -71279,7 +71499,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ForkTemplateRequest"];
+                "application/json": components["schemas"]["RosterTemplateForkRequest"];
             };
         };
         responses: {
@@ -71288,7 +71508,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -71386,7 +71606,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TemplateMutationResponse"];
+                    "application/json": components["schemas"]["RosterTemplateMutationResponse"];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -72639,6 +72859,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -73490,6 +73711,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -73524,6 +73746,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -73591,6 +73814,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -74081,6 +74305,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description session not visible in scope (rls_sparse) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -74108,6 +74339,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description session not visible in scope (rls_sparse) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -75005,6 +75243,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -75065,6 +75304,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: components["responses"]["MutationConflict"];
             415: components["responses"]["UnsupportedMediaType"];
             /** @description the url must be https */
             422: {
@@ -75184,6 +75424,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description no subscription with that id in this organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             422: components["responses"]["ValidationFailed"];
         };
     };
@@ -75212,6 +75459,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description no subscription with that id in this organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
@@ -75240,6 +75494,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description no subscription with that id in this organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             422: components["responses"]["ValidationFailed"];
         };
     };
@@ -75264,6 +75525,20 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description no subscription with that id in this organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description the destination is paused after delivery failures; resume it before firing a test */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             422: components["responses"]["ValidationFailed"];
         };
     };
