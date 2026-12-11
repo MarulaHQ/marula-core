@@ -957,11 +957,14 @@ fn rebased(
     overrides: &BTreeMap<String, String>,
     value: &str,
 ) -> String {
-    let Some(role_password) = url_user(value).and_then(|user| match user {
-        "marula_app" => Some("MARULA_APP_PASSWORD"),
-        "marula" => Some("POSTGRES_PASSWORD"),
-        _ => None,
-    }) else {
+    let Some(role_password) = url_user(value)
+        .and_then(percent_decode)
+        .and_then(|user| match user.as_str() {
+            "marula_app" => Some("MARULA_APP_PASSWORD"),
+            "marula" => Some("POSTGRES_PASSWORD"),
+            _ => None,
+        })
+    else {
         return value.to_string();
     };
     let (Some(old), Some(new)) = (existing.get(role_password), overrides.get(role_password)) else {
@@ -1700,6 +1703,38 @@ mod tests {
     }
 
     #[test]
+    fn a_percent_encoded_role_name_still_selects_the_password() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "oldpassword".to_string()),
+            (
+                "MARULA_LISTEN_DATABASE_URL".to_string(),
+                "postgres://marula%5Fapp:oldpassword@db.internal:5432/marula".to_string(),
+            ),
+        ]);
+        let overrides =
+            BTreeMap::from([("MARULA_APP_PASSWORD".to_string(), "newpassword".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // SQLx decodes the username, so `marula%5Fapp` is the app role. The
+        // password must be rebased or the listener keeps retrying with the old
+        // one.
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_LISTEN_DATABASE_URL")
+                .map(String::as_str),
+            Some("postgres://marula%5Fapp:newpassword@db.internal:5432/marula")
+        );
+    }
+
+    #[test]
     fn another_secrets_new_value_is_not_a_database_password() {
         let desc = deploy::descriptor();
         let existing = BTreeMap::from([
@@ -1728,6 +1763,39 @@ mod tests {
                 .get("MARULA_LISTEN_DATABASE_URL")
                 .map(String::as_str),
             Some("postgres://marula_app:oldjwt@db.internal:5432/marula")
+        );
+    }
+
+    #[test]
+    fn a_listen_url_password_absent_from_every_secret_line_is_masked() {
+        let contents = "MARULA_LISTEN_DATABASE_URL=postgres://marula_app:listensecret@db.internal:5432/marula\n";
+        let values = secret_values(&[], contents);
+        assert!(
+            values.iter().any(|value| value == "listensecret"),
+            "the LISTEN URL's own password is a secret: {values:?}"
+        );
+
+        let plan = Plan {
+            target: "compose",
+            profile: "split".to_string(),
+            facts: facts(8, Some(16384), Some(100)),
+            steps: vec![Step {
+                kind: StepKind::WriteFile {
+                    path: "/tmp/marula.env".into(),
+                    contents: contents.to_string(),
+                },
+                reason: "the environment".to_string(),
+                source: "profiles.split.sets".to_string(),
+            }],
+            manual: Vec::new(),
+            notes: Vec::new(),
+            secret_names: Vec::new(),
+            dropped: Vec::new(),
+        };
+        let redacted = plan.redact(contents);
+        assert!(
+            !redacted.contains("listensecret"),
+            "the dry run hides a LISTEN URL password even when no secret line carries it: {redacted}"
         );
     }
 

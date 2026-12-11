@@ -1154,6 +1154,18 @@ async fn install_command(
         None
     };
     let bundle_version = bundle.as_ref().and_then(|bundle| bundle.version.clone());
+    let changes_image_content = !explicit_digests.is_empty() || bundle.is_some();
+    if baseline.source.is_some()
+        && selection.images == install::plan::ImageSource::Registry
+        && changes_image_content
+        && bundle_version.is_none()
+    {
+        anyhow::bail!(
+            "this re-apply changes the images, but nothing names the release they come from. \
+             Pass --image-manifest with a release.json that records its version, so install.json \
+             names the version it runs."
+        );
+    }
     let choices = install::record::merge_images(image_base, &explicit_digests, &baseline, bundle);
     selection.image_base = choices.base;
     selection.image_digests = choices.digests;
@@ -1194,8 +1206,8 @@ async fn install_command(
         }
     }
 
-    let record_version = bundle_version.or_else(|| {
-        (selection.images == install::plan::ImageSource::Registry)
+    let record_version = bundle_version.clone().or_else(|| {
+        (selection.images == install::plan::ImageSource::Registry && !changes_image_content)
             .then(|| baseline.version.clone())
             .flatten()
     });

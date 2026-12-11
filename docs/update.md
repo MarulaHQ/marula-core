@@ -89,7 +89,11 @@ the clients but not the database. `MARULA_APP_PASSWORD` is refused too: the
 apply sets the role's password, and a rollback restores the env file but not the
 role. Rotate `MARULA_APP_PASSWORD` with the procedure in `deploy/README.md`. The
 owner password has no one-shot: run `ALTER ROLE marula WITH PASSWORD …` on the
-live server, then update `POSTGRES_PASSWORD` to the same value. A split
+live server, then update `POSTGRES_PASSWORD` to the same value. If a hand-set
+`MARULA_WORKER_APP_DATABASE_URL` or `MARULA_LISTEN_DATABASE_URL` carries the old
+owner password, change it in the same edit, recreate the services that read it
+(for example `worker`), and restart PgBouncer on a pooled install. The default
+URLs need no edit because they expand `POSTGRES_PASSWORD`. A split
 install keeps its pooler: when the database URLs name `pgbouncer:6432`, the plan
 starts the `pooler` profile with the stack, and a rotated password adds a
 PgBouncer restart so the pooler reads the new auth file. On `all-in-one` and

@@ -344,10 +344,34 @@ impl Session {
     }
 
     fn target(&self) -> ComposeTarget {
-        let target = ComposeTarget::new(deploy::descriptor(), self.compose_file.clone());
-        match self.env_file() {
-            Some(path) => target.with_env_file(path),
-            None => target,
+        self.target_with_version(None)
+    }
+
+    fn target_with_version(&self, version: Option<&str>) -> ComposeTarget {
+        let mut target = ComposeTarget::new(deploy::descriptor(), self.compose_file.clone());
+        if let Some(path) = self.env_file() {
+            target = target.with_env_file(path);
+        }
+        if let Some(version) = version {
+            target = target.with_version(version);
+        }
+        target
+    }
+
+    /// The version to record when a wizard re-apply keeps the recorded images.
+    ///
+    /// A newer wizard binary applying the same digests must not rewrite the
+    /// older release's version into the record: `VERSION` still names what runs.
+    fn retained_version(&self, selection: &Selection) -> Option<String> {
+        let baseline = record::baseline(&self.dir, deploy::descriptor().core_version);
+        if baseline.source.is_some()
+            && selection.images == crate::install::plan::ImageSource::Registry
+            && !selection.image_digests.is_empty()
+            && selection.image_digests == baseline.image_digests
+        {
+            baseline.version
+        } else {
+            None
         }
     }
 
@@ -493,11 +517,12 @@ impl Session {
     ) -> Result<PlanView, String> {
         let descriptor = deploy::descriptor();
         let facts = self.facts();
-        let target = self.target();
+        let selection = selection(self, profile, overrides)?;
+        let version = self.retained_version(&selection);
+        let target = self.target_with_version(version.as_deref());
         target
             .available(&facts)
             .map_err(|error| error.to_string())?;
-        let selection = selection(self, profile, overrides)?;
         let plan = target
             .plan(&facts, &selection)
             .map_err(|error| error.to_string())?;
@@ -567,11 +592,12 @@ impl Session {
         }
 
         let facts = self.facts();
-        let target = self.target();
+        let selection = selection(self, profile, overrides)?;
+        let version = self.retained_version(&selection);
+        let target = self.target_with_version(version.as_deref());
         target
             .available(&facts)
             .map_err(|error| error.to_string())?;
-        let selection = selection(self, profile, overrides)?;
         let plan = target
             .plan(&facts, &selection)
             .map_err(|error| error.to_string())?;
