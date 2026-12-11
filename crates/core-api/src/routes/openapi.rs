@@ -3532,19 +3532,16 @@ const RANGE_INTEGER_FIELDS: [(&str, &str, i64, i64); 2] = [
     ("PutRatingRequest", "rating", 1, 5),
 ];
 
-/// String fields with a maximum length.
+/// String fields whose handler counts characters on the value it stores.
 ///
-/// Where the handler counts characters (`chars().count()`), this is the rule.
-/// Where it counts UTF-8 **bytes** (`str::len()`), it is only a necessary
-/// character cap — a value can pass it and still be over the byte bound — so
-/// the byte rule is published as a `byte_length` precondition instead.
-const MAX_CHARS_FIELDS: [(&str, &str, usize); 6] = [
-    ("CreateVendorRequest", "name", 200),
-    ("CreateVendorRequest", "code", 64),
+/// Only a field the handler does **not** trim belongs here. A cap on the raw
+/// input of a trimmed field is not a necessary bound: padding plus content
+/// that fits the handler's own limit is longer than that limit, so the cap
+/// would refuse a value the handler accepts. Those fields publish the trim
+/// shape instead, and their byte rule as a `byte_length` precondition.
+const MAX_CHARS_FIELDS: [(&str, &str, usize); 2] = [
     ("CreateVendorRequest", "notes", 2000),
-    ("PutRatingRequest", "source_url", 500),
     ("PutRatingRequest", "comment", 2000),
-    ("PutAiPluginSurfaceRequest", "key", 64),
 ];
 
 /// Integer fields with an inclusive lower bound and no upper one the handler
@@ -4382,22 +4379,25 @@ const PRECONDITIONS: &[Precondition] = &[
     Precondition {
         operation: "vendors_create",
         kind: "byte_length",
-        rule: "`name` is at most 200 UTF-8 bytes and `code` at most 64. The schema \
-               caps characters, and bytes are at least that many.",
+        rule: "`name` is at most 200 UTF-8 bytes and `code` at most 64, counted \
+               after trimming. The schema states the trim shape, never a cap on \
+               the raw input, because padding is not part of the bound.",
         status: 422,
     },
     Precondition {
         operation: "plugin_distribution_ratings_put",
         kind: "byte_length",
-        rule: "`source_url` is at most 500 UTF-8 bytes and `comment` at most 2000. \
-               The schema caps characters, and bytes are at least that many.",
+        rule: "`source_url` is at most 500 UTF-8 bytes, counted after trimming, \
+               and `comment` at most 2000 bytes untrimmed. The schema caps the \
+               comment in characters but never `source_url`, whose padding is \
+               not part of the bound.",
         status: 422,
     },
     Precondition {
         operation: "settings_ai_plugin_surface_put",
         kind: "byte_length",
-        rule: "`key` is at most 64 UTF-8 bytes after trimming and lowercasing. The \
-               schema caps characters, and bytes are at least that many.",
+        rule: "`key` is at most 64 UTF-8 bytes after trimming and lowercasing. \
+               The schema states the trim shape, never a cap on the raw input.",
         status: 422,
     },
 ];
