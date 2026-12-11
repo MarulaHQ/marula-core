@@ -1,0 +1,22 @@
+{
+  "actor": "technician",
+  "preset": "technician",
+  "generated": "2026-01-01T00:00:00.000Z",
+  "routes": [
+    { "route": "/billing", "status": 200, "landed": "/billing", "denied": false, "textLength": 12, "consoleErrors": [] }
+  ],
+  "findings": [
+    {
+      "check": "role-data-leak",
+      "severity": "error",
+      "selector": "/billing",
+      "message": "technician billing shows INV-1001"
+    },
+    {
+      "check": "role-rail-drift",
+      "severity": "error",
+      "selector": "nav",
+      "message": "technician rail is /today, /tickets"
+    }
+  ]
+}
