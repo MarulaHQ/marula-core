@@ -97,17 +97,24 @@ the owner entry, and PgBouncer reads it only at start, so re-render it first and
 then restart the pooler:
 
 ```sh
-cd /srv/marula
-docker compose -f deploy/docker-compose.yml -f marula.restart.yml \
-  --env-file marula.env --profile pooler up -d core-api worker pooler-auth
-docker compose -f deploy/docker-compose.yml -f marula.restart.yml \
-  --env-file marula.env --profile pooler restart pgbouncer
+cd /path/to/marula-<version>-linux-x64   # the unpacked release
+INSTALL=/srv/marula
+docker compose --env-file "$INSTALL/marula.env" -f deploy/docker-compose.yml \
+  -f "$INSTALL/marula.restart.yml" --profile pooler \
+  run --rm -T --no-deps pooler-auth
+docker compose --env-file "$INSTALL/marula.env" -f deploy/docker-compose.yml \
+  -f "$INSTALL/marula.restart.yml" --profile pooler up -d core-api worker
+docker compose --env-file "$INSTALL/marula.env" -f deploy/docker-compose.yml \
+  -f "$INSTALL/marula.restart.yml" --profile pooler restart pgbouncer
 ```
 
-Run these from the install directory, and pass the same generated overrides
-the installer does: `marula.restart.yml` keeps the restart policy, and a
-registry install adds `-f marula.images.yml` so Compose keeps the pinned
-release images.
+Run these from the unpacked release directory, with `INSTALL` set to the
+install directory: the compose file stays with the release, and the env file and
+the generated overrides live beside the install. On a registry install add
+`-f "$INSTALL/marula.images.yml"` to each command, so Compose keeps the pinned
+release images. The renderer is run to completion before the restart, because
+`up -d` returns once the one-shot starts, and a pooler that restarts before the
+userlist is written keeps the old passwords.
 
 The next `marula update --apply` re-renders the auth file and restarts the
 pooler itself, so once the live role and `marula.env` carry the new password the

@@ -286,8 +286,12 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
     // A rollback cannot know which credentials a running PgBouncer loaded: the
     // update may have restarted it with the new ones before failing. Clearing
     // the fingerprint makes the next plan restart the pooler instead of
-    // trusting a marker that describes an env file the rollback put back.
-    absent.push(dir.join(crate::install::POOLER_MARKER));
+    // trusting a marker that describes an env file the rollback put back. A
+    // directory or symlink at that path is refused here, before any step runs,
+    // because the plan's write and the rollback's removal would both fail on it.
+    let marker = dir.join(crate::install::POOLER_MARKER);
+    classify(&marker)?;
+    absent.push(marker);
     for original in candidates {
         let relative = original
             .strip_prefix(dir)
@@ -716,6 +720,20 @@ mod tests {
             .expect("a directory at the override path");
         let error =
             backup(&dir, "0.9.0", &plan_at(&dir)).expect_err("a directory cannot be backed up");
+        assert!(
+            error.to_string().contains("not a regular file"),
+            "the reason names the type: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_non_file_pooler_marker_is_refused_before_the_apply() {
+        let dir = scratch();
+        std::fs::create_dir(dir.join("marula.pooler-auth"))
+            .expect("a directory at the marker path");
+        let error =
+            backup(&dir, "0.9.0", &plan_at(&dir)).expect_err("a directory cannot be cleared");
         assert!(
             error.to_string().contains("not a regular file"),
             "the reason names the type: {error}"
