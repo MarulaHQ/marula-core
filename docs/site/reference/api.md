@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 
 **Marula Core API 0.7.3** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**800 paths · 1061 operations · 1679 schemas.**
+**800 paths · 1061 operations · 1687 schemas.**
 
 ## accounting
 
@@ -340,7 +340,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `POST` | `/api/v1/clients` <a id="clients_create"></a> | POST /api/clients — instant-first (IF1/IF2): idempotency-keyed and returns the read-your-write `mutation` metadata. | [CreateClientRequest](#schema-createclientrequest) |
 | `GET` | `/api/v1/clients/{id}` <a id="clients_get_one"></a> | GET /api/clients/{id} | — |
 | `GET` | `/api/v1/clients/{id}/assets` <a id="clients_list_assets"></a> | GET /api/clients/{id}/assets | — |
-| `POST` | `/api/v1/clients/{id}/assets` <a id="clients_create_asset"></a> | POST /api/clients/{id}/assets | [CreateAssetRequest](#schema-createassetrequest) |
+| `POST` | `/api/v1/clients/{id}/assets` <a id="clients_create_asset"></a> | POST /api/clients/{id}/assets | [CreateClientAssetRequest](#schema-createclientassetrequest) |
 | `GET` | `/api/v1/clients/{id}/board-exposures` <a id="board_exposures_list"></a> | GET /api/clients/{id}/board-exposures — every configured row for the client (exposed or not), so admin UI can render toggles. | — |
 | `PUT` | `/api/v1/clients/{id}/board-exposures` <a id="board_exposures_put"></a> | PUT /api/clients/{id}/board-exposures — upsert one board×client row. | [PutExposureRequest](#schema-putexposurerequest) |
 | `GET` | `/api/v1/clients/{id}/completeness` <a id="clients_completeness"></a> | GET /api/clients/{id}/completeness — backend documentation-completeness scoring: the weights live SERVER-side now, replacing the honest client-side metadata scoring the clients lane shipped. Same shape, same pro-ration doctrine: score = round(earned / maxKnown × 100) with null legs (leg absent) pro-rated OUT, never a silent zero. | — |
@@ -467,7 +467,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `POST` | `/api/v1/day-pack/picks` <a id="day_pack_pick_create"></a> | day_pack_pick_create | [CreatePickRequest](#schema-createpickrequest) |
 | `DELETE` | `/api/v1/day-pack/picks/{id}` <a id="day_pack_pick_delete"></a> | day_pack_pick_delete | — |
 | `GET` | `/api/v1/day-pack/rules` <a id="day_pack_rules_list"></a> | day_pack_rules_list | — |
-| `POST` | `/api/v1/day-pack/rules` <a id="day_pack_rule_create"></a> | day_pack_rule_create | [CreateRuleRequest](#schema-createrulerequest) |
+| `POST` | `/api/v1/day-pack/rules` <a id="day_pack_rule_create"></a> | day_pack_rule_create | [CreateDayPackRuleRequest](#schema-createdaypackrulerequest) |
 | `DELETE` | `/api/v1/day-pack/rules/{id}` <a id="day_pack_rule_delete"></a> | day_pack_rule_delete | — |
 | `PATCH` | `/api/v1/day-pack/rules/{id}` <a id="day_pack_rule_patch"></a> | day_pack_rule_patch | [PatchRuleRequest](#schema-patchrulerequest) |
 | `DELETE` | `/api/v1/day-pack/ticks` <a id="day_pack_tick_delete"></a> | day_pack_tick_delete | — |
@@ -943,7 +943,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `POST` | `/api/v1/plugins/catalog` <a id="plugin_catalog_publish"></a> | POST /api/plugins/catalog — publish a catalog entry with its first version. Operator action on a self-hosted core (the catalog is global); audited, and the manifest is validated against the closed capability vocabulary and the pinned interface version BEFORE any row exists. | [PublishCatalogEntryRequest](#schema-publishcatalogentryrequest) |
 | `GET` | `/api/v1/plugins/catalog/{slug}` <a id="plugin_catalog_get"></a> | GET /api/plugins/catalog/{slug}. | — |
 | `POST` | `/api/v1/plugins/catalog/{slug}/revoke` <a id="plugin_catalog_revoke"></a> | POST /api/plugins/catalog/{slug}/revoke — the registry kill switch. Denies new installs and marks every existing install revoked (deny-by-default: a revoked plugin never runs); one `plugin.install_revoked` event per affected install. | [RevokeCatalogEntryRequest](#schema-revokecatalogentryrequest) |
-| `POST` | `/api/v1/plugins/catalog/{slug}/versions` <a id="plugin_catalog_append_version"></a> | POST /api/plugins/catalog/{slug}/versions — append a version to a live entry (revoked entries accept no new versions). | [AppendVersionRequest](#schema-appendversionrequest) |
+| `POST` | `/api/v1/plugins/catalog/{slug}/versions` <a id="plugin_catalog_append_version"></a> | POST /api/plugins/catalog/{slug}/versions — append a version to a live entry (revoked entries accept no new versions). | [AppendPluginVersionRequest](#schema-appendpluginversionrequest) |
 | `GET` | `/api/v1/plugins/distribution/agent-skills` <a id="plugin_distribution_skills_list"></a> | GET /api/plugins/distribution/agent-skills — the ACTIVE version of every org skill, with its provenance. | — |
 | `POST` | `/api/v1/plugins/distribution/agent-skills/{id}/enabled` <a id="plugin_distribution_skill_enabled"></a> | POST /api/plugins/distribution/agent-skills/{id}/enabled — the skills half's enable gate (deny-by-default: enable is an explicit owner/admin action on the active version row; version rows other than the active one are never enabled). | [RefuseStagedRequest](#schema-refusestagedrequest) |
 | `GET` | `/api/v1/plugins/distribution/publishers` <a id="plugin_distribution_publishers_list"></a> | GET /api/plugins/distribution/publishers — the org's publisher registry (vouched history included; `verified` = the active badge). | — |
@@ -1397,7 +1397,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | `GET` | `/api/v1/settings/registry` <a id="settings_registry"></a> | GET /api/settings/registry — every declared setting with kind, default, scope and validation shape. Any authenticated member may read it. | — |
 | `GET` | `/api/v1/settings/self-host` <a id="settings_self_host_get"></a> | GET /api/v1/settings/self-host — the self-hoster visibility payload. | — |
 | `GET` | `/api/v1/settings/user` <a id="settings_user_get"></a> | GET /api/settings/user — the caller's effective personal settings. | — |
-| `PUT` | `/api/v1/settings/user` <a id="settings_user_put"></a> | PUT /api/settings/user — upserts one of the CALLER's own user-scope overrides. No role requirement: everyone may tune their own preferences. | [UpdateSettingRequest](#schema-updatesettingrequest) |
+| `PUT` | `/api/v1/settings/user` <a id="settings_user_put"></a> | PUT /api/settings/user — upserts one of the CALLER's own user-scope overrides. No role requirement: everyone may tune their own preferences. | [UpdateUserSettingRequest](#schema-updateusersettingrequest) |
 | `GET` | `/api/v1/settings/user/email-envelope` <a id="settings_user_email_envelope"></a> | GET /api/settings/user/email-envelope — the caller's resolved envelope, for the signature editor's live preview and the composer's prefill. | — |
 
 ## sign-offs
@@ -1769,6 +1769,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-apikeycreatedresponse"></a>`ApiKeyCreatedResponse` | object | The ONLY response carrying raw key material. Lost keys are rotated by creating a new key and revoking this one — never recovered. |
 | <a id="schema-apikeylist"></a>`ApiKeyList` | object |  |
 | <a id="schema-apikeyview"></a>`ApiKeyView` | object |  |
+| <a id="schema-appendpluginversionrequest"></a>`AppendPluginVersionRequest` | object |  |
 | <a id="schema-appendversionrequest"></a>`AppendVersionRequest` | object |  |
 | <a id="schema-applycreditnoterequest"></a>`ApplyCreditNoteRequest` | composite | POST /api/credit-notes/{id}/apply body. |
 | <a id="schema-applyresponse"></a>`ApplyResponse` | object |  |
@@ -2048,12 +2049,14 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-createcategoryrequest"></a>`CreateCategoryRequest` | composite |  |
 | <a id="schema-createchangeorderrequest"></a>`CreateChangeOrderRequest` | composite |  |
 | <a id="schema-createcheckoutrequest"></a>`CreateCheckoutRequest` | composite | POST /api/tool-checkouts. |
+| <a id="schema-createclientassetrequest"></a>`CreateClientAssetRequest` | object |  |
 | <a id="schema-createclientrequest"></a>`CreateClientRequest` | composite |  |
 | <a id="schema-createconnectionrequest"></a>`CreateConnectionRequest` | object |  |
 | <a id="schema-createconsentrequest"></a>`CreateConsentRequest` | object | POST /api/org/sign-off-consents |
 | <a id="schema-createcontactrequest"></a>`CreateContactRequest` | object |  |
 | <a id="schema-createcontractrequest"></a>`CreateContractRequest` | composite |  |
 | <a id="schema-createcostlinerequest"></a>`CreateCostLineRequest` | composite |  |
+| <a id="schema-createdaypackrulerequest"></a>`CreateDayPackRuleRequest` | composite |  |
 | <a id="schema-createdealrequest"></a>`CreateDealRequest` | composite | POST /api/pipeline/deals body. |
 | <a id="schema-createdirectorygrouprequest"></a>`CreateDirectoryGroupRequest` | composite |  |
 | <a id="schema-createdlink"></a>`CreatedLink` | object | The create response. `token` is the RAW shareable token — shown ONCE, never stored server-side (only its SHA-256 hash). |
@@ -2337,6 +2340,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-exportreceiptview"></a>`ExportReceiptView` | object | The vendor record an export produced. |
 | <a id="schema-exportrecordlink"></a>`ExportRecordLink` | object | One typed edge between two records. Ids only — no embedded copy. |
 | <a id="schema-exportrequest"></a>`ExportRequest` | object | POST /invoices/{id}/export and /credit-notes/{id}/export body. |
+| <a id="schema-exportrunlistquery"></a>`ExportRunListQuery` | object | GET /accounting/export-runs query. |
 | <a id="schema-exportrunview"></a>`ExportRunView` | object | One export run as the report renders it. |
 | <a id="schema-exportsections"></a>`ExportSections` | object | Section container — all fields always present; empty org state is an empty array, never an absent key. |
 | <a id="schema-exportsite"></a>`ExportSite` | object | One site row; `client_id` references `clients` in this bundle. |
@@ -2371,6 +2375,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-forksecretfolderrequest"></a>`ForkSecretFolderRequest` | object |  |
 | <a id="schema-forktemplaterequest"></a>`ForkTemplateRequest` | object |  |
 | <a id="schema-fxrateentry"></a>`FxRateEntry` | object | One `fx_rates` row: append-only; corrections add rows, never rewrite. |
+| <a id="schema-fxreconciliationquery"></a>`FxReconciliationQuery` | object |  |
 | <a id="schema-fxreconciliationrow"></a>`FxReconciliationRow` | object | One `ops.v1_fx_reconciliation` row — the FX deliverable to the books (FX7): original amount, rate, source/date, base equivalent, sync target. The core records conversions that happened; realized/unrealized gain-loss stays in the accounting system. |
 | <a id="schema-gallerytemplateview"></a>`GalleryTemplateView` | object |  |
 | <a id="schema-gapdayview"></a>`GapDayView` | object |  |
@@ -2384,6 +2389,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-heldmessagesview"></a>`HeldMessagesView` | object |  |
 | <a id="schema-heldmessageview"></a>`HeldMessageView` | object | One held message as the triage queue renders it. |
 | <a id="schema-identitybundleinstall"></a>`IdentityBundleInstall` | object | An installed identity bundle: the adopted artifact plus the provenance chain that survives it. Mirrors `theme_packs` — the row is the byproduct of an APPROVED staged import, so `provenance_digest` is the pinned artifact digest and never a caller-supplied value. |
+| <a id="schema-importtemplatelistquery"></a>`ImportTemplateListQuery` | object |  |
 | <a id="schema-importtemplateupdaterequest"></a>`ImportTemplateUpdateRequest` | object | PUT /api/imports/templates/{id} request — all fields optional. |
 | <a id="schema-inboundsettingsresponse"></a>`InboundSettingsResponse` | object |  |
 | <a id="schema-incidentview"></a>`IncidentView` | object | The storm group behind an incident ticket. |
@@ -2954,6 +2960,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-rollupcostlineview"></a>`RollupCostLineView` | object |  |
 | <a id="schema-rostertemplatecreaterequest"></a>`RosterTemplateCreateRequest` | composite |  |
 | <a id="schema-rostertemplateforkrequest"></a>`RosterTemplateForkRequest` | composite |  |
+| <a id="schema-rostertemplatemutationresponse"></a>`RosterTemplateMutationResponse` | composite | Instant-first mutation response (IF2): the template at the top level plus the additive `mutation` metadata. |
 | <a id="schema-routingdayquery"></a>`RoutingDayQuery` | object |  |
 | <a id="schema-routingdayview"></a>`RoutingDayView` | object |  |
 | <a id="schema-routingprofile"></a>`RoutingProfile` | object | The routing-capability declaration a provider pack carries. Closed vocabularies only; a pack cannot declare a capability or mode the seam does not speak. |
@@ -3313,6 +3320,7 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-updatetaxonomynoderequest"></a>`UpdateTaxonomyNodeRequest` | composite |  |
 | <a id="schema-updatetemplaterequest"></a>`UpdateTemplateRequest` | composite |  |
 | <a id="schema-updatetimesettingsrequest"></a>`UpdateTimeSettingsRequest` | object |  |
+| <a id="schema-updateusersettingrequest"></a>`UpdateUserSettingRequest` | object |  |
 | <a id="schema-updatevendorrequest"></a>`UpdateVendorRequest` | composite |  |
 | <a id="schema-updatewebhookrequest"></a>`UpdateWebhookRequest` | object |  |
 | <a id="schema-updateworkflowdocumentrequest"></a>`UpdateWorkflowDocumentRequest` | object |  |
@@ -3389,4 +3397,4 @@ description: "Marula Core API reference: endpoints, operations, request bodies a
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 34 operation groups; schema count 1679 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 34 operation groups; schema count 1687 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
