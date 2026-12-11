@@ -7,12 +7,16 @@
 // onboarding.* keys.
 
 import { useCallback, useEffect, useState } from "react";
+import type { components } from "@marula-core/sdk";
 import { api } from "../api";
 
-export const KEY_TOURS_DISABLED = "tours.disabled";
-export const KEY_TOURS_COMPLETED = "tours.completed";
+type UserSettingKey = components["schemas"]["UpdateUserSettingRequest"]["key"];
+type OrgSettingKey = components["schemas"]["UpdateSettingRequest"]["key"];
+
+export const KEY_TOURS_DISABLED = "tours.disabled" as const;
+export const KEY_TOURS_COMPLETED = "tours.completed" as const;
 export const KEY_TOURS_ORG_DISABLED = "tours.org_disabled";
-export const KEY_HELP_DOC_FEEDBACK = "help.doc_feedback";
+export const KEY_HELP_DOC_FEEDBACK = "help.doc_feedback" as const;
 
 /** Storage cap mirrored from the registry declaration (max_len 4096). */
 export const COMPLETED_CAP = 100;
@@ -36,15 +40,31 @@ async function readSetting(
 }
 
 export async function writeSetting(
+  scope: "user",
+  key: UserSettingKey,
+  value: string | boolean,
+): Promise<boolean>;
+export async function writeSetting(
+  scope: "org",
+  key: OrgSettingKey,
+  value: string | boolean,
+): Promise<boolean>;
+export async function writeSetting(
   scope: "user" | "org",
-  key: string,
+  key: UserSettingKey | OrgSettingKey,
   value: string | boolean,
 ): Promise<boolean> {
   try {
+    // Each overload pairs one scope with its own key vocabulary, so the cast
+    // here restates what the call site already proved.
     const res =
       scope === "user"
-        ? await api.api.PUT("/api/v1/settings/user", { body: { key, value } })
-        : await api.api.PUT("/api/v1/settings/org", { body: { key, value } });
+        ? await api.api.PUT("/api/v1/settings/user", {
+            body: { key: key as UserSettingKey, value },
+          })
+        : await api.api.PUT("/api/v1/settings/org", {
+            body: { key: key as OrgSettingKey, value },
+          });
     return !res.error;
   } catch {
     return false;

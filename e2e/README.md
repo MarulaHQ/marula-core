@@ -192,6 +192,24 @@ lane's evidence directory (`quality/`).
   with a reason in `e2e/flows/quality-sweep.spec.ts`. The accounting test keeps
   that list honest.
 
+## Visual baselines
+
+`pnpm e2e:visual` compares 16 states in light and dark against committed PNGs:
+the shell at three widths, the board index and kanban, the Workbench v2 and
+classic ticket workspaces, two settings pages, the cheat-sheet dialog and the
+money cluster. The classic workspace also records the container-query state,
+where panes stack because the workspace box is under 768px while the viewport is
+above the CSS breakpoint. One settings state records the table decision: every
+column kept, sideways scroll, and a scroll container that is its own tab stop.
+
+`e2e/visual/` owns the configs, the state list and the README with the masking
+rules and the failure triage. The comparator self-test needs no stack:
+`pnpm e2e:visual:self-test`. Baselines are split by platform, linux is the CI
+truth, and `pnpm e2e:visual:update` rewrites only the platform it runs on, so
+review the PNG diff and commit the set the change belongs to. The `visual` job
+in `e2e.yml` runs on the schedule, on dispatch and on the `run-e2e-visual`
+label. A dispatch with `visual_update` captures the linux set and uploads it.
+
 ## The account matrix
 
 `pnpm e2e:roles` logs in as each shipped preset plus the seeded portal contact

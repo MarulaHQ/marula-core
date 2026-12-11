@@ -15,6 +15,9 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, Card, FieldHint, Input, Label } from "@marula-core/ui";
 import { api, useRequireAuth } from "../../../lib/api";
 import { SettingsHeader } from "../../../components/settings/settings-shell";
+import type { components } from "@marula-core/sdk";
+
+type OrgSettingKey = components["schemas"]["UpdateSettingRequest"]["key"];
 
 const KEYS = {
   send: "csat.send_on_resolve",
@@ -89,7 +92,7 @@ export default function SurveysSettingsPage() {
   async function save() {
     setBusy(true);
     setNotice(null);
-    const updates: Array<[string, unknown]> = [
+    const updates: Array<[OrgSettingKey, unknown]> = [
       [KEYS.send, send],
       [KEYS.interval, Number(interval)],
       [KEYS.ttl, Number(ttl)],

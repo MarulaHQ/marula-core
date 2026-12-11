@@ -36,7 +36,11 @@ fn admin(action: Action) -> Permission {
 /// Valid RBAC levels for the pod-visibility matrix: every shipped preset
 /// role (RB1, ADR 0004 — migration 0071) plus the historical five. Levels
 /// outside this set cannot exist in the stored matrix.
-const RBAC_LEVELS: &[&str] = &[
+///
+/// `pub(crate)` because the OpenAPI document publishes the same vocabulary
+/// (`PutPodVisibilityRequest.config` is a free-form object the derive cannot
+/// shape), and one list is the point.
+pub(crate) const RBAC_LEVELS: &[&str] = &[
     "owner",
     "admin",
     "dispatcher",
@@ -47,8 +51,10 @@ const RBAC_LEVELS: &[&str] = &[
     "read_only",
 ];
 
-const MAX_POD_ENTRIES: usize = 64;
-const MAX_POD_KEY_LEN: usize = 64;
+// `pub(crate)` for the same reason as `RBAC_LEVELS`: the OpenAPI document
+// states the matrix's bounds, and a second copy of 64 would drift.
+pub(crate) const MAX_POD_ENTRIES: usize = 64;
+pub(crate) const MAX_POD_KEY_LEN: usize = 64;
 /// Safety cap for the stored document; even a fully-populated matrix is
 /// a few KiB, so anything larger is a malformed write, not a config.
 const MAX_CONFIG_BYTES: usize = 32 * 1024;

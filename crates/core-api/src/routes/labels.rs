@@ -322,6 +322,30 @@ fn tenths(mm: Option<f64>) -> Option<i32> {
     mm.map(|v| (v * 10.0).round() as i32)
 }
 
+/// The domain checks the rounded tenths, so a raw dimension just outside
+/// 10..=300 mm would round into range and be accepted while the published
+/// schema refused it. The dimensions only decide for a `custom` size, so
+/// check the raw value there before rounding.
+fn validate_custom_size(
+    size_preset: &str,
+    width_mm: Option<f64>,
+    height_mm: Option<f64>,
+) -> ApiResult<()> {
+    if size_preset != "custom" {
+        return Ok(());
+    }
+    for (field, value) in [("width_mm", width_mm), ("height_mm", height_mm)] {
+        if let Some(value) = value {
+            if !(10.0..=300.0).contains(&value) {
+                return Err(ApiError::Validation(format!(
+                    "{field} must be between 10 and 300 mm"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn template_from_create(
     org_id: Uuid,
     user_id: Uuid,
@@ -686,6 +710,7 @@ pub async fn create(
     require_permission(&authed.principal, admin(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    validate_custom_size(&req.size_preset, req.width_mm, req.height_mm)?;
     let template = template_from_create(org_id, user_id, &req);
     template.validate().map_err(ApiError::from)?;
 
@@ -1029,6 +1054,7 @@ pub async fn preview(
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_render_permission(&authed.principal, &req.purpose)?;
     let org_id = authed.principal.user.org_id;
+    validate_custom_size(&req.size_preset, req.width_mm, req.height_mm)?;
     let template = template_from_preview(&req);
     template.validate().map_err(ApiError::from)?;
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;

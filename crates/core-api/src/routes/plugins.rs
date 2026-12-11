@@ -140,6 +140,7 @@ pub struct PluginManifestBody {
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = AppendPluginVersionRequest)]
 pub struct AppendVersionRequest {
     pub version: String,
     pub manifest: PluginManifestBody,

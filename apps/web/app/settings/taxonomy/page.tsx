@@ -157,8 +157,6 @@ export default function TaxonomySettingsPage() {
     setFormError(null);
     const sortOrder = Number.isFinite(Number(draft.sortOrder)) ? Number(draft.sortOrder) : 0;
     const description = draft.description.trim() === "" ? null : draft.description.trim();
-    const path = formKind === "type" ? "/api/v1/taxonomy/types" : "/api/v1/taxonomy/categories";
-
     if (editing === null) {
       const result = await runEnvelopeMutation<
         components["schemas"]["CreateTaxonomyNodeRequest"],
@@ -174,7 +172,19 @@ export default function TaxonomySettingsPage() {
           sort_order: sortOrder,
           ...(formKind === "category" && formParentId !== null ? { parent_id: formParentId } : {}),
         }),
-        request: (client, body) => client.POST(path as "/api/v1/taxonomy/types", { body }),
+        request: (client, body) =>
+          formKind === "type"
+            ? // A type is flat: the endpoint's body has no parent, and
+              // `buildBody` never adds one on this branch.
+              client.POST("/api/v1/taxonomy/types", {
+                body: {
+                  idempotency_key: body.idempotency_key,
+                  name: body.name,
+                  description: body.description,
+                  sort_order: body.sort_order,
+                },
+              })
+            : client.POST("/api/v1/taxonomy/categories", { body }),
       });
       setFormBusy(false);
       if (!result.ok) {
