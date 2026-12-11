@@ -456,7 +456,6 @@ impl DeploymentTarget for ComposeTarget {
         // the restart leaves the old fingerprint behind and the next plan still
         // sees work to do. An ordinary re-apply matches the fingerprint and adds
         // no step.
-        const POOLER_AUTH_MARKER: &str = "marula.pooler-auth";
         let credential_fingerprint = crate::install::record::sha256_hex(
             format!(
                 "{}\n{}\n",
@@ -471,7 +470,7 @@ impl DeploymentTarget for ComposeTarget {
             )
             .as_bytes(),
         );
-        let marker_path = selection.dir.join(POOLER_AUTH_MARKER);
+        let marker_path = selection.dir.join(super::POOLER_MARKER);
         let recorded_fingerprint = std::fs::read_to_string(&marker_path)
             .ok()
             .map(|text| text.trim().to_string())
@@ -1261,6 +1260,54 @@ mod tests {
             )),
             "an unchanged password adds no restart: {:?}",
             plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rollback_leaves_no_fingerprint_so_the_next_plan_restarts_the_pooler() {
+        let dir = temp("pooled-rollback");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "POSTGRES_PASSWORD=ownerpassword\n\
+             MARULA_APP_PASSWORD=oldpassword\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:oldpassword@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+        std::fs::write(
+            dir.join("marula.pooler-auth"),
+            format!(
+                "{}\n",
+                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
+            ),
+        )
+        .expect("the fingerprint");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let backup = crate::update::backup(&dir, "0.9.0", &plan).expect("a backup");
+
+        // The failed update restarted PgBouncer with the new password before
+        // something else failed; the rollback restores the env but cannot
+        // unload the credentials the running pooler holds.
+        std::fs::write(dir.join("marula.pooler-auth"), "new credentials\n").expect("rotate");
+        crate::update::restore(&backup).expect("restore");
+        assert!(
+            !dir.join("marula.pooler-auth").exists(),
+            "the rollback leaves no fingerprint to trust"
+        );
+
+        let retry = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a retry plan");
+        assert!(
+            retry.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "restart")
+            )),
+            "with no fingerprint, the next plan restarts PgBouncer: {:?}",
+            retry.steps
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

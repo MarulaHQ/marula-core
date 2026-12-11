@@ -275,9 +275,6 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
         // would report an undo it did not perform.
         "marula.images.yml",
         "marula.restart.yml",
-        // The pooler credential fingerprint. A failed update must not leave the
-        // marker claiming PgBouncer loaded credentials the rollback removed.
-        "marula.pooler-auth",
     ] {
         let path = dir.join(name);
         if classify(&path)? {
@@ -286,6 +283,11 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
             absent.push(path);
         }
     }
+    // A rollback cannot know which credentials a running PgBouncer loaded: the
+    // update may have restarted it with the new ones before failing. Clearing
+    // the fingerprint makes the next plan restart the pooler instead of
+    // trusting a marker that describes an env file the rollback put back.
+    absent.push(dir.join(crate::install::POOLER_MARKER));
     for original in candidates {
         let relative = original
             .strip_prefix(dir)
@@ -607,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rollback_restores_the_pooler_marker_or_removes_the_one_it_created() {
+    fn a_rollback_clears_the_pooler_marker_even_when_one_existed() {
         let dir = scratch();
         let marker = dir.join("marula.pooler-auth");
         let first = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
@@ -622,10 +624,10 @@ mod tests {
         let second = backup(&dir, "0.9.0", &plan_at(&dir)).expect("a backup");
         std::fs::write(&marker, "new credentials\n").expect("rotate");
         restore(&second).expect("restore");
-        assert_eq!(
-            std::fs::read_to_string(&marker).expect("marker"),
-            "what PgBouncer loaded\n",
-            "an existing marker comes back with the env it describes"
+        assert!(
+            !marker.exists(),
+            "a failed update may have restarted the pooler with the new \
+             credentials, so the rollback cannot leave any fingerprint behind"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

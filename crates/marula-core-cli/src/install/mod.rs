@@ -34,6 +34,14 @@ pub mod server;
 pub mod target;
 pub mod view;
 
+/// The generated file that names the credentials the pooler has loaded.
+///
+/// It is written only after a successful PgBouncer restart, and a rollback
+/// clears it rather than restoring it: a failed update may already have loaded
+/// the new credentials into a running pooler, and no file can prove which ones
+/// it holds.
+pub const POOLER_MARKER: &str = "marula.pooler-auth";
+
 pub use compose::ComposeTarget;
 pub use host::HostFacts;
 pub use plan::{recommend, Selection};

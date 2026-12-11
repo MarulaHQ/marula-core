@@ -97,15 +97,22 @@ the owner entry, and PgBouncer reads it only at start, so re-render it first and
 then restart the pooler:
 
 ```sh
-docker compose -f deploy/docker-compose.yml --env-file marula.env \
-  --profile pooler up -d core-api worker pooler-auth
-docker compose -f deploy/docker-compose.yml --env-file marula.env \
-  --profile pooler restart pgbouncer
+cd /srv/marula
+docker compose -f deploy/docker-compose.yml -f marula.restart.yml \
+  --env-file marula.env --profile pooler up -d core-api worker pooler-auth
+docker compose -f deploy/docker-compose.yml -f marula.restart.yml \
+  --env-file marula.env --profile pooler restart pgbouncer
 ```
+
+Run these from the install directory, and pass the same generated overrides
+the installer does: `marula.restart.yml` keeps the restart policy, and a
+registry install adds `-f marula.images.yml` so Compose keeps the pinned
+release images.
 
 The next `marula update --apply` re-renders the auth file and restarts the
 pooler itself, so once the live role and `marula.env` carry the new password the
-pooled steps above need not be run by hand. The default URLs need no edit because they expand `POSTGRES_PASSWORD`. A split
+pooled steps above need not be run by hand. The default URLs need no edit
+because they expand `POSTGRES_PASSWORD`. A split
 install keeps its pooler: when the database URLs name `pgbouncer:6432`, the plan
 starts the `pooler` profile with the stack, and a rotated password adds a
 PgBouncer restart so the pooler reads the new auth file. On `all-in-one` and
@@ -147,7 +154,11 @@ the files were restored from /srv/marula/backups/0.9.0-20261028T091500Z: /srv/ma
 
 **Rollback restores files, not data.** It puts the install's configuration,
 compose files, generated image and restart overrides, and install record back.
-It does not restore the database or the object store, and it says so rather than
+On a pooled install it also clears the pooler credential fingerprint, because
+the failed update may already have restarted PgBouncer with the new password;
+the next plan then finds no fingerprint and restarts the pooler instead of
+trusting a marker the rollback cannot vouch for. It does not restore the
+database or the object store, and it says so rather than
 implying otherwise. A release that changes the schema needs a
 database backup taken before the update, and the plan's "still yours to do" line
 keeps naming the backup destination for exactly that reason.
