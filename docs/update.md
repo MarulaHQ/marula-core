@@ -112,9 +112,12 @@ Run these from the unpacked release directory, with `INSTALL` set to the
 install directory: the compose file stays with the release, and the env file and
 the generated overrides live beside the install. On a registry install add
 `-f "$INSTALL/marula.images.yml"` to each command, so Compose keeps the pinned
-release images. The renderer is run to completion before the restart, because
-`up -d` returns once the one-shot starts, and a pooler that restarts before the
-userlist is written keeps the old passwords.
+release images. On a host that runs the `edge` profile, add
+`-f deploy/edge/compose.edge.yml --profile edge` too: recreating `core-api` or
+`worker` without that overlay restores the base port mappings, and 8080 and
+8082 become reachable from outside the proxy. The renderer is run to completion
+before the restart, because `up -d` returns once the one-shot starts, and a
+pooler that restarts before the userlist is written keeps the old passwords.
 
 The next `marula update --apply` re-renders the auth file and restarts the
 pooler itself, so once the live role and `marula.env` carry the new password the
