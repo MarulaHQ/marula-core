@@ -1648,6 +1648,7 @@ pub struct RuleMutationResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = CreateDayPackRuleRequest)]
 pub struct CreateRuleRequest {
     pub scope_kind: String,
     #[schema(value_type = uuid::Uuid)]

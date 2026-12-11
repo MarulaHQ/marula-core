@@ -69,9 +69,12 @@ MAX_TIME=${MARULA_SCHEMATHESIS_MAX_TIME:-600}
 # it without changing every stage.
 GAP_TIME=${MARULA_SCHEMATHESIS_GAP_TIME:-120}
 # A write gap reads and writes real rows, and there are more of them than the
-# read gaps, so they get their own, larger floor. Each stage mints a fresh
-# token first; the budget stays under the 15-minute access-token life.
-WRITE_GAP_TIME=${MARULA_SCHEMATHESIS_WRITE_GAP_TIME:-300}
+# read gaps, so they get their own budget. Each stage mints a fresh token
+# first, so the budget still stays under the 15-minute access-token life.
+# 600 s covers the current 29 published preconditions at the same per-operation
+# cost the 18-operation list needed 301 s for; a shorter floor would stop the
+# stage before every operation had been generated against.
+WRITE_GAP_TIME=${MARULA_SCHEMATHESIS_WRITE_GAP_TIME:-600}
 MAX_EXAMPLES=${MARULA_SCHEMATHESIS_MAX_EXAMPLES:-20}
 MAX_FAILURES=${MARULA_SCHEMATHESIS_MAX_FAILURES:-25}
 SEED=${MARULA_SCHEMATHESIS_SEED:-20261205}

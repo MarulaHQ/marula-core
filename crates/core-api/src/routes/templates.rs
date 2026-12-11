@@ -144,6 +144,7 @@ impl TemplateView {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[schema(as = RosterTemplateListQuery)]
 pub struct TemplateListQuery {
     /// Filter to one template kind (snake_case: `quote_invoice`, …).
     pub kind: Option<String>,
@@ -282,6 +283,7 @@ pub struct RestoreTemplateRequest {
 /// Instant-first mutation response (IF2): the template at the top level
 /// plus the additive `mutation` metadata.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = RosterTemplateMutationResponse)]
 pub struct TemplateMutationResponse {
     #[serde(flatten)]
     pub template: TemplateView,
