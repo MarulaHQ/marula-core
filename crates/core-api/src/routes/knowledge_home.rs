@@ -541,7 +541,7 @@ pub async fn list_racks(
 /// GET /api/knowledge/racks/{id} — the elevation and its placements.
 #[utoipa::path(operation_id = "knowledge_get_rack", get, path = "/api/knowledge/racks/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = RackDetailResponse)))]
+    responses((status = 200, body = RackDetailResponse), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn get_rack(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -641,7 +641,7 @@ pub async fn create_rack(
 #[utoipa::path(operation_id = "knowledge_update_rack", patch, path = "/api/knowledge/racks/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = UpdateRackRequest,
-    responses((status = 200, body = kh::RackRecord)))]
+    responses((status = 200, body = kh::RackRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn update_rack(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -717,7 +717,7 @@ pub async fn update_rack(
 /// DELETE /api/knowledge/racks/{id}
 #[utoipa::path(operation_id = "knowledge_delete_rack", delete, path = "/api/knowledge/racks/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_rack(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -776,7 +776,7 @@ fn default_device_status() -> String {
 #[utoipa::path(operation_id = "knowledge_add_rack_device", post, path = "/api/knowledge/racks/{id}/devices", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = RackDeviceRequest,
-    responses((status = 200, body = kh::RackDeviceRecord)))]
+    responses((status = 200, body = kh::RackDeviceRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn add_rack_device(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -867,7 +867,7 @@ pub async fn add_rack_device(
 /// PATCH /api/knowledge/racks/{id}/devices/{device_id}
 #[utoipa::path(operation_id = "knowledge_update_rack_device", patch, path = "/api/knowledge/racks/{id}/devices/{device_id}", tag = "knowledge", security(("bearer" = [])), 
     request_body = RackDeviceRequest,
-    responses((status = 200, body = kh::RackDeviceRecord)))]
+    responses((status = 200, body = kh::RackDeviceRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn update_rack_device(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -953,7 +953,7 @@ pub async fn update_rack_device(
 
 /// DELETE /api/knowledge/racks/{id}/devices/{device_id}
 #[utoipa::path(operation_id = "knowledge_delete_rack_device", delete, path = "/api/knowledge/racks/{id}/devices/{device_id}", tag = "knowledge", security(("bearer" = [])), 
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_rack_device(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1041,7 +1041,7 @@ pub async fn list_networks(
 /// GET /api/knowledge/networks/{id}
 #[utoipa::path(operation_id = "knowledge_get_network", get, path = "/api/knowledge/networks/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = NetworkDetailResponse)))]
+    responses((status = 200, body = NetworkDetailResponse), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn get_network(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1133,7 +1133,7 @@ pub async fn create_network(
 #[utoipa::path(operation_id = "knowledge_update_network", patch, path = "/api/knowledge/networks/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = NetworkRequest,
-    responses((status = 200, body = kh::NetworkRecord)))]
+    responses((status = 200, body = kh::NetworkRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn update_network(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1188,7 +1188,7 @@ pub async fn update_network(
 /// DELETE /api/knowledge/networks/{id}
 #[utoipa::path(operation_id = "knowledge_delete_network", delete, path = "/api/knowledge/networks/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_network(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1236,7 +1236,7 @@ fn default_true() -> bool {
 #[utoipa::path(operation_id = "knowledge_add_subnet", post, path = "/api/knowledge/networks/{id}/subnets", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = SubnetRequest,
-    responses((status = 200, body = kh::SubnetRecord)))]
+    responses((status = 200, body = kh::SubnetRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn add_subnet(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1296,7 +1296,7 @@ pub async fn add_subnet(
 /// DELETE /api/knowledge/subnets/{id}
 #[utoipa::path(operation_id = "knowledge_delete_subnet", delete, path = "/api/knowledge/subnets/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_subnet(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1342,7 +1342,7 @@ fn default_reservation_status() -> String {
 #[utoipa::path(operation_id = "knowledge_add_reservation", post, path = "/api/knowledge/subnets/{id}/reservations", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = ReservationRequest,
-    responses((status = 200, body = kh::IpReservationRecord)))]
+    responses((status = 200, body = kh::IpReservationRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn add_reservation(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1427,7 +1427,7 @@ pub async fn add_reservation(
 /// DELETE /api/knowledge/reservations/{id}
 #[utoipa::path(operation_id = "knowledge_delete_reservation", delete, path = "/api/knowledge/reservations/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_reservation(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1577,7 +1577,7 @@ pub async fn create_domain(
 #[utoipa::path(operation_id = "knowledge_update_domain", patch, path = "/api/knowledge/domains/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = DomainRequest,
-    responses((status = 200, body = kh::DomainRecord)))]
+    responses((status = 200, body = kh::DomainRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn update_domain(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1633,7 +1633,7 @@ pub async fn update_domain(
 /// DELETE /api/knowledge/domains/{id}
 #[utoipa::path(operation_id = "knowledge_delete_domain", delete, path = "/api/knowledge/domains/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_domain(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1722,7 +1722,7 @@ pub async fn list_procedures(
 /// GET /api/knowledge/procedures/{id}
 #[utoipa::path(operation_id = "knowledge_get_procedure", get, path = "/api/knowledge/procedures/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = ProcedureDetailResponse)))]
+    responses((status = 200, body = ProcedureDetailResponse), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn get_procedure(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1816,7 +1816,7 @@ pub async fn create_procedure(
 #[utoipa::path(operation_id = "knowledge_update_procedure", patch, path = "/api/knowledge/procedures/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = ProcedureRequest,
-    responses((status = 200, body = ProcedureDetailResponse)))]
+    responses((status = 200, body = ProcedureDetailResponse), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn update_procedure(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1871,7 +1871,7 @@ pub async fn update_procedure(
 /// DELETE /api/knowledge/procedures/{id}
 #[utoipa::path(operation_id = "knowledge_delete_procedure", delete, path = "/api/knowledge/procedures/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_procedure(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2000,7 +2000,7 @@ pub async fn create_link(
 /// DELETE /api/knowledge/links/{id}
 #[utoipa::path(operation_id = "knowledge_delete_link", delete, path = "/api/knowledge/links/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_link(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2039,7 +2039,7 @@ pub struct ClientSettingsRequest {
 /// GET /api/knowledge/clients/{client_id}/settings
 #[utoipa::path(operation_id = "knowledge_get_client_settings", get, path = "/api/knowledge/clients/{client_id}/settings", tag = "knowledge", security(("bearer" = [])), 
     params(("client_id" = Uuid, Path)),
-    responses((status = 200, body = kh::ClientSettingsRecord)))]
+    responses((status = 200, body = kh::ClientSettingsRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn get_client_settings(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2052,6 +2052,10 @@ pub async fn get_client_settings(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    // A client with no settings row is the null body below. A client that
+    // does not exist is 404: the null says "nothing configured yet", not
+    // "there is no such client".
+    core_db::clients::get_client(&mut *tx, org_id, client_id).await?;
     let row = kh::get_client_settings(&mut *tx, org_id, client_id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(row))
@@ -2062,7 +2066,7 @@ pub async fn get_client_settings(
 #[utoipa::path(operation_id = "knowledge_put_client_settings", put, path = "/api/knowledge/clients/{client_id}/settings", tag = "knowledge", security(("bearer" = [])), 
     params(("client_id" = Uuid, Path)),
     request_body = ClientSettingsRequest,
-    responses((status = 200, body = kh::ClientSettingsRecord)))]
+    responses((status = 200, body = kh::ClientSettingsRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn put_client_settings(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2074,6 +2078,10 @@ pub async fn put_client_settings(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let row = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        // The upsert must not create settings for a client that is not there:
+        // an FK refusal would read as a server fault, and a stored row for an
+        // unknown client is worse. The client is the resource this path names.
+        core_db::clients::get_client(&mut *ctx.tx, org_id, client_id).await?;
         let row = kh::upsert_client_settings(
             &mut ctx.tx,
             org_id,
@@ -2110,7 +2118,7 @@ pub struct DocumentVisibilityRequest {
 #[utoipa::path(operation_id = "knowledge_put_document_visibility", put, path = "/api/knowledge/documents/{id}/visibility", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = DocumentVisibilityRequest,
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn put_document_visibility(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2248,7 +2256,7 @@ pub async fn create_template(
 #[utoipa::path(operation_id = "knowledge_update_template", patch, path = "/api/knowledge/templates/{id}", tag = "knowledge", security(("bearer" = [])), 
     params(("id" = Uuid, Path)),
     request_body = UpdateKnowledgeTemplateRequest,
-    responses((status = 200, body = kh::TemplateRecord)))]
+    responses((status = 200, body = kh::TemplateRecord), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn update_template(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2469,7 +2477,7 @@ fn build_totp(
 /// and any code are unavailable on this route.
 #[utoipa::path(operation_id = "knowledge_get_totp_state", get, path = "/api/knowledge/secrets/{record_id}/totp", tag = "knowledge", security(("bearer" = [])), 
     params(("record_id" = Uuid, Path)),
-    responses((status = 200, body = TotpStateResponse)))]
+    responses((status = 200, body = TotpStateResponse), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn get_totp_state(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2482,6 +2490,12 @@ pub async fn get_totp_state(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    // The TOTP row is optional — a record with no second factor reports
+    // `configured: false`. The secret record is not: an id that names no
+    // record is 404 before the read. The folder grant is not re-checked here,
+    // because this route never returned the seed and already ran under the
+    // secrets view permission.
+    core_db::secret_vault::get_record(&mut *tx, org_id, record_id).await?;
     let row = kh::get_secret_totp(&mut *tx, org_id, record_id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(match row {
@@ -2514,7 +2528,7 @@ pub async fn get_totp_state(
 #[utoipa::path(operation_id = "knowledge_attach_totp", post, path = "/api/knowledge/secrets/{record_id}/totp", tag = "knowledge", security(("bearer" = [])), 
     params(("record_id" = Uuid, Path)),
     request_body = AttachTotpRequest,
-    responses((status = 200, body = TotpStateResponse)))]
+    responses((status = 200, body = TotpStateResponse), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn attach_totp(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2687,7 +2701,7 @@ pub async fn read_totp_code(
 /// DELETE /api/knowledge/secrets/{record_id}/totp
 #[utoipa::path(operation_id = "knowledge_delete_totp", delete, path = "/api/knowledge/secrets/{record_id}/totp", tag = "knowledge", security(("bearer" = [])), 
     params(("record_id" = Uuid, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, description = "the knowledge record does not exist or is not visible in this scope")))]
 pub async fn delete_totp(
     State(state): State<AppState>,
     extensions: Extensions,
