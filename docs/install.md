@@ -810,16 +810,38 @@ credential store pulls them like any other public image. That is Docker's
 policy rather than a promise from this repository, so if a pull ever asks for
 credentials, `docker login dhi.io` with a free Docker account is the fallback.
 
-To run from a mirror, start with the four Marula images: pass
-`--image-base ghcr.io/your-org/marula`, and the installer pulls them from your
-prefix with the release's digests. The release's own prefix comes from
-`release.json` when you leave the flag out, and each service is
-`<base>-<service>`. The hardened third-party images are the other half, and they
-live in the bundle's `deploy/docker-compose.yml`. Editing that file changes the
-tree its `SHA256SUMS` covers, so `./install.sh` refuses the next run. If you edit
-it, run the bundled `./marula install --compose-file deploy/docker-compose.yml
---images registry …` directly instead of `install.sh`, and keep the digests so a
-mirror cannot substitute a different image.
+To run from a mirror, two sets of images need replacing.
+
+**The four Marula images.** Pass `--image-base ghcr.io/your-org/marula`, and the
+installer pulls them from your prefix with the release's digests. The release's
+own prefix comes from `release.json` when you leave the flag out, and each
+service is `<base>-<service>`.
+
+**The third-party images.** Set `MARULA_IMAGE_<SERVICE>` in `marula.env`, or
+pass it with `--set`, and Compose uses your mirror. The digest stays in
+`deploy/docker-compose.yml` after `@sha256`, so the mirror must carry the same
+bytes:
+
+```sh
+--set MARULA_IMAGE_PGVECTOR=mirror.example/pgvector:0.8-pg18
+--set MARULA_IMAGE_VALKEY=mirror.example/valkey:8.1.10
+```
+
+The variables are `MARULA_IMAGE_PGVECTOR`, `MARULA_IMAGE_VALKEY`,
+`MARULA_IMAGE_PGBOUNCER`, `MARULA_IMAGE_GARAGE`, `MARULA_IMAGE_MAILPIT`,
+`MARULA_IMAGE_OTEL_COLLECTOR`, `MARULA_IMAGE_PROMETHEUS`, `MARULA_IMAGE_TEMPO`,
+`MARULA_IMAGE_LOKI`, `MARULA_IMAGE_GRAFANA`, `MARULA_IMAGE_GLITCHTIP`,
+`MARULA_IMAGE_UPTIME_KUMA`, `MARULA_IMAGE_OLLAMA` and `MARULA_IMAGE_CLAMAV`.
+Each takes the mirror's repository and tag; the digest is not part of the value.
+The installer plan carries the value and writes it to `marula.env`. `marula
+doctor` does not contact the mirror: the digest in the compose file is the
+identity check, and a mirror serving other bytes fails the pull.
+
+A mirror that re-pushes the image cannot preserve the digest, so the variable
+cannot help there. That case is a deliberate edit of the compose file, which
+changes the tree its `SHA256SUMS` covers, and `./install.sh` refuses the next
+run. Keep the digest, or run the bundled `./marula install --compose-file
+deploy/docker-compose.yml --images registry …` directly.
 
 ## Troubleshooting
 

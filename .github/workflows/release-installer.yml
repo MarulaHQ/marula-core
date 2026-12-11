@@ -239,6 +239,25 @@ jobs:
           node scripts/release/assemble.mjs --self-test
           node --check scripts/release/images.mjs
           node scripts/release/images.mjs --self-test
+          # The bundle's compose rewrite is the half a release cannot rehearse
+          # without building every image, so both shapes are checked here.
+          scripts/release/offline-bundle.sh --self-test
+
+  # The third-party image override is what this job proves: the plan can write
+  # `MARULA_IMAGE_*`, and the join test keeps the variable list in step with the
+  # compose file, but neither pulls an image. The script starts a pull-through
+  # mirror, points one override at it and asks Docker for the release's digest.
+  # It needs only Docker and the public image the compose file already pins.
+  mirror:
+    name: Mirror — an overridden image pulls by digest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pull an overridden image through a local mirror
+        run: scripts/release/check-image-mirror.sh
 
   # Workflow YAML is code, and the only place a typo in it is caught is the run
   # that needed it. actionlint reads the syntax, the expression contexts, the
