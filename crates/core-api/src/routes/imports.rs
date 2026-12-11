@@ -991,7 +991,7 @@ pub async fn create_batch(
     security(("bearer" = [])),
     params(("batch_id" = Uuid, Path)),
     request_body = ChunkRequest,
-    responses((status = 200, body = RunReportResponse)))]
+    responses((status = 200, body = RunReportResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn post_chunk(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1186,7 +1186,7 @@ pub(crate) async fn commit_chunk(run: ChunkRun<'_>) -> ApiResult<RunReportRespon
 #[utoipa::path(operation_id = "imports_finish_batch", post, path = "/api/imports/batches/{batch_id}/finish", tag = "imports",
     security(("bearer" = [])),
     params(("batch_id" = Uuid, Path)),
-    responses((status = 200, body = BatchViewResponse)))]
+    responses((status = 200, body = BatchViewResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn finish_batch(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1253,7 +1253,7 @@ pub async fn finish_batch(
 #[utoipa::path(operation_id = "imports_get_batch", get, path = "/api/imports/batches/{batch_id}", tag = "imports",
     security(("bearer" = [])),
     params(("batch_id" = Uuid, Path)),
-    responses((status = 200, body = BatchViewResponse)))]
+    responses((status = 200, body = BatchViewResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn get_batch(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1418,7 +1418,7 @@ pub async fn list_templates(
 #[utoipa::path(operation_id = "imports_get_template", get, path = "/api/imports/templates/{template_id}", tag = "imports",
     security(("bearer" = [])),
     params(("template_id" = Uuid, Path)),
-    responses((status = 200, body = TemplateViewResponse)))]
+    responses((status = 200, body = TemplateViewResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn get_template(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1449,7 +1449,7 @@ pub async fn get_template(
     security(("bearer" = [])),
     params(("template_id" = Uuid, Path)),
     request_body = UpdateTemplateRequest,
-    responses((status = 200, body = TemplateViewResponse)))]
+    responses((status = 200, body = TemplateViewResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn update_template(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1505,7 +1505,7 @@ pub async fn update_template(
 #[utoipa::path(operation_id = "imports_delete_template", delete, path = "/api/imports/templates/{template_id}", tag = "imports",
     security(("bearer" = [])),
     params(("template_id" = Uuid, Path)),
-    responses((status = 200, body = TemplateViewResponse)))]
+    responses((status = 200, body = TemplateViewResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn delete_template(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1537,7 +1537,7 @@ pub async fn delete_template(
     security(("bearer" = [])),
     params(("batch_id" = Uuid, Path)),
     request_body = StageChunkRequest,
-    responses((status = 200, body = StageChunkResponse)))]
+    responses((status = 200, body = StageChunkResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn stage_chunk(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1627,7 +1627,7 @@ pub async fn stage_chunk(
 #[utoipa::path(operation_id = "imports_run_batch", post, path = "/api/imports/batches/{batch_id}/run", tag = "imports",
     security(("bearer" = [])),
     params(("batch_id" = Uuid, Path)),
-    responses((status = 200, body = RunBatchResponse)))]
+    responses((status = 200, body = RunBatchResponse), (status = 404, description = "the import batch or template does not exist in this organization")))]
 pub async fn run_batch(
     State(state): State<AppState>,
     extensions: Extensions,
