@@ -190,7 +190,7 @@ pub struct TemplateMetaRequest {
 #[utoipa::path(operation_id = "project_template_meta", put, path = "/api/project-templates/{id}/meta", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = TemplateMetaRequest,
     responses((status = 200, body = GalleryTemplateView),
-              (status = 422, description = "the effort range is inverted")))]
+              (status = 422, description = "the effort range is inverted"), (status = 404, description = "the project template does not exist or is not visible in this scope")))]
 pub async fn set_meta(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -435,7 +435,7 @@ pub struct ValidationReport {
 /// created from this version. It checks the document, never the project.
 #[utoipa::path(operation_id = "project_template_validate", get, path = "/api/project-templates/{id}/validate", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = ValidationReport)))]
+    responses((status = 200, body = ValidationReport), (status = 404, description = "the project template does not exist or is not visible in this scope")))]
 pub async fn validate(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -612,7 +612,7 @@ impl From<core_db::project_delivery::TemplateLesson> for LessonView {
 /// GET /api/project-templates/{id}/lessons
 #[utoipa::path(operation_id = "project_template_lessons", get, path = "/api/project-templates/{id}/lessons", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [LessonView])))]
+    responses((status = 200, body = [LessonView]), (status = 404, description = "the project template does not exist or is not visible in this scope")))]
 pub async fn list_lessons(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -625,6 +625,14 @@ pub async fn list_lessons(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    // Lessons belong to a template; an absent template is 404, not an empty
+    // ledger.
+    core_db::projects::get_template(&mut *tx, org_id, id)
+        .await
+        .map_err(|e| match e {
+            core_db::DbError::NotFound => ApiError::RlsSparse,
+            other => other.into(),
+        })?;
     let lessons = core_db::project_delivery::list_template_lessons(&mut *tx, org_id, id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(lessons.into_iter().map(LessonView::from).collect()))
@@ -645,7 +653,7 @@ pub struct CreateLessonRequest {
 #[utoipa::path(operation_id = "project_template_lesson_create", post, path = "/api/project-templates/{id}/lessons", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CreateLessonRequest,
     responses((status = 200, body = LessonView),
-              (status = 422, description = "validation failed")))]
+              (status = 422, description = "validation failed"), (status = 404, description = "the project template does not exist or is not visible in this scope")))]
 pub async fn create_lesson(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -713,7 +721,7 @@ pub struct DecideLessonRequest {
 #[utoipa::path(operation_id = "project_template_lesson_decide", post, path = "/api/project-templates/{id}/lessons/{lesson_id}/decide", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("lesson_id" = Uuid, Path)), request_body = DecideLessonRequest,
     responses((status = 200, body = LessonView),
-              (status = 409, description = "the lesson is already decided")))]
+              (status = 409, description = "the lesson is already decided"), (status = 404, description = "the project template does not exist or is not visible in this scope")))]
 pub async fn decide_lesson(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -778,7 +786,7 @@ pub struct CreateFromTemplateRequest {
 #[utoipa::path(operation_id = "project_template_create", post, path = "/api/project-templates/{id}/create", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CreateFromTemplateRequest,
     responses((status = 200, body = crate::routes::projects::templates::ProjectInstantiateResponse),
-              (status = 422, description = "billing_mismatch: the template bills but the client has no contract")))]
+              (status = 422, description = "billing_mismatch: the template bills but the client has no contract"), (status = 404, description = "the project template does not exist or is not visible in this scope")))]
 pub async fn create_from_template(
     State(state): State<AppState>,
     extensions: Extensions,

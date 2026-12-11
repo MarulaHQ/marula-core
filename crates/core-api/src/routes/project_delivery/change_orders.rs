@@ -257,7 +257,7 @@ fn default_source() -> String {
 /// GET /api/projects/{id}/change-orders
 #[utoipa::path(operation_id = "project_change_orders_list", get, path = "/api/projects/{id}/change-orders", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ChangeOrderView])))]
+    responses((status = 200, body = [ChangeOrderView]), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn list(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -287,7 +287,7 @@ pub async fn list(
 #[utoipa::path(operation_id = "project_change_orders_create", post, path = "/api/projects/{id}/change-orders", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CreateProjectChangeOrderRequest,
     responses((status = 200, body = ChangeOrderView),
-              (status = 422, description = "validation failed")))]
+              (status = 422, description = "validation failed"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn create(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -398,7 +398,7 @@ pub struct PatchChangeOrderRequest {
 #[utoipa::path(operation_id = "project_change_order_patch", patch, path = "/api/projects/{id}/change-orders/{change_order_id}", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("change_order_id" = Uuid, Path)), request_body = PatchChangeOrderRequest,
     responses((status = 200, body = ChangeOrderView),
-              (status = 409, description = "the order is no longer a draft")))]
+              (status = 409, description = "the order is no longer a draft"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn patch(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -431,6 +431,11 @@ pub async fn patch(
     let user_id = authed.principal.user.id;
 
     let row = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        // An id that names no change order of this project is 404 before the
+        // guard runs; otherwise a missing row and a wrong-status row would
+        // both answer 409, which blames the caller's state for a bad id.
+        core_db::project_delivery::get_change_order(&mut *ctx.tx, org_id, id, change_order_id)
+            .await?;
         let row = core_db::project_delivery::patch_change_order(
             &mut ctx.tx,
             org_id,
@@ -507,7 +512,7 @@ async fn transition(
 /// POST .../submit — the author's last editable moment.
 #[utoipa::path(operation_id = "project_change_order_submit", post, path = "/api/projects/{id}/change-orders/{change_order_id}/submit", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("change_order_id" = Uuid, Path)),
-    responses((status = 200, body = ChangeOrderView)))]
+    responses((status = 200, body = ChangeOrderView), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn submit(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -535,7 +540,7 @@ pub struct ProjectChangeOrderDecisionRequest {
 /// portal acknowledgement the order waits for the client first.
 #[utoipa::path(operation_id = "project_change_order_approve", post, path = "/api/projects/{id}/change-orders/{change_order_id}/approve", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("change_order_id" = Uuid, Path)), request_body = ProjectChangeOrderDecisionRequest,
-    responses((status = 200, body = ChangeOrderView)))]
+    responses((status = 200, body = ChangeOrderView), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn approve(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -587,7 +592,7 @@ pub async fn approve(
 #[utoipa::path(operation_id = "project_change_order_reject", post, path = "/api/projects/{id}/change-orders/{change_order_id}/reject", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("change_order_id" = Uuid, Path)), request_body = ProjectChangeOrderDecisionRequest,
     responses((status = 200, body = ChangeOrderView),
-              (status = 422, description = "a rejection needs a reason")))]
+              (status = 422, description = "a rejection needs a reason"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn reject(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -625,7 +630,7 @@ pub struct ApplyResponse {
 #[utoipa::path(operation_id = "project_change_order_apply", post, path = "/api/projects/{id}/change-orders/{change_order_id}/apply", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("change_order_id" = Uuid, Path)),
     responses((status = 200, body = ApplyResponse),
-              (status = 409, description = "not approved, or still waiting for the client")))]
+              (status = 409, description = "not approved, or still waiting for the client"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn apply(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -809,7 +814,7 @@ pub async fn apply(
 #[utoipa::path(operation_id = "project_change_order_bill", post, path = "/api/projects/{id}/change-orders/{change_order_id}/bill", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("change_order_id" = Uuid, Path)),
     responses((status = 200, body = ChangeOrderView),
-              (status = 422, description = "the change order carries no amount")))]
+              (status = 422, description = "the change order carries no amount"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn bill(
     State(state): State<AppState>,
     extensions: Extensions,
