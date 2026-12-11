@@ -154,6 +154,24 @@ pub const METRICS: &[MetricDescriptor] = &[
         summary: "End-to-end HTTP request duration by route template",
     },
     MetricDescriptor {
+        name: "marula.http.response_bytes",
+        kind: MetricKind::Histogram,
+        unit: "By",
+        attributes: &["route", "method", "status", "direction"],
+        stability: Stability::Experimental,
+        producer: "core-api otel_http::response_bytes",
+        summary: "Response body bytes by route template and direction (representation or wire)",
+    },
+    MetricDescriptor {
+        name: "marula.http.response_bytes.total",
+        kind: MetricKind::Counter,
+        unit: "By",
+        attributes: &["route", "method", "status", "direction"],
+        stability: Stability::Experimental,
+        producer: "core-api otel_http::response_bytes",
+        summary: "Cumulative response body bytes by route template and direction",
+    },
+    MetricDescriptor {
         name: "marula.org.requests",
         kind: MetricKind::Counter,
         unit: "{request}",
@@ -647,6 +665,7 @@ mod tests {
                 matches!(
                     m.unit,
                     "s" | "ms"
+                        | "By"
                         | "1"
                         | "{request}"
                         | "{session}"

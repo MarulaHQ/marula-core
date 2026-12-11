@@ -18,7 +18,7 @@
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use perf_harness::{capacity, journey, load, measure, seed, SeedScale, PERF_ORG_ID};
+use perf_harness::{bytes, capacity, journey, load, measure, seed, SeedScale, PERF_ORG_ID};
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -110,6 +110,16 @@ enum Command {
         #[arg(long)]
         out: Option<String>,
     },
+    /// Measure the response size of the routes the payload work tracks,
+    /// against a RUNNING core-api. One row per route, with the chosen
+    /// `content-encoding`, so a payload change and a compression change are
+    /// both visible against the same table.
+    Bytes {
+        #[arg(long, default_value = "http://127.0.0.1:18080")]
+        base_url: String,
+        #[arg(long)]
+        out: Option<String>,
+    },
     /// Turn a `journey` report into a sizing plan (Wave 49 lane R8). Reads the
     /// measured anchor and reports the instances a target user count wants.
     Capacity {
@@ -193,6 +203,12 @@ async fn main() -> anyhow::Result<()> {
                 report.p95_ms,
                 budget_ms
             );
+        }
+        Command::Bytes { base_url, out } => {
+            let report = bytes::run(&bytes::BytesConfig { base_url }).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            print!("{}", bytes::markdown(&report));
+            write_out(out.as_deref(), &report)?;
         }
         Command::Journey {
             base_url,

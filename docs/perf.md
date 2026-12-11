@@ -413,3 +413,45 @@ dataset-insensitive between 50k and 100k. The method and the raw reports are in
 
 The full model, with the sizing table, the calculator and the limits, is
 `docs/capacity-model.md`.
+
+## 8. Reporting a change
+
+A pull request that carries the `perf` label reports what it changed, in numbers, in its description. The check is `node scripts/check-measurement.mjs`, and it reads the `## Measurement` section of the pull request template.
+
+```
+## Measurement
+Fixture: perf-harness seed --tickets 50000 --clients 1000 --users 25
+Host: <machine>, release build, 5 warmups and 40 timed runs
+
+| Metric | Before | After | Change | Command |
+|---|---|---|---|---|
+| bytes, ticket list | 412 KB | 61 KB | -85% | curl -w '%{size_download}' |
+```
+
+Four rules make the table mean something:
+
+- **"Before" is measured, not remembered.** Run the same command against the merge base on the same host. A number copied from an older report answers a different question.
+- **The command is a column.** If a reviewer cannot rerun it, the row is a claim rather than evidence.
+- **Raw output goes in a `<details>` block.** The harness JSON is what lets a reviewer check the arithmetic.
+- **A missed target is reported with its reason and its follow-up.** Silence reads as a pass.
+
+The check verifies presence and shape. It does not judge whether a delta is plausible, and it does not replace the nightly trend.
+
+### Where the numbers come from
+
+| Question | Command |
+|---|---|
+| Is the SQL path faster? | `perf-harness measure --budget-ms 150` |
+| Is a session faster? | `perf-harness journey --users 64 --think-ms 500` |
+| Is saturation better? | `perf-harness load --concurrency 8` |
+| Is the payload smaller? | `curl -s -o /dev/null -w '%{size_download}'`, and `marula.http.response_bytes` |
+| How many requests does a page make? | a Playwright network count |
+| Did the bundle grow? | `pnpm --filter @marula-core/web perf:budget` |
+
+### Response bytes
+
+`marula.http.response_bytes` is a histogram of response body size by route template, method, status and direction. `direction=representation` is what the handler produced. `direction=wire` is what left the process after content encoding, and it is recorded once compression is in the path. The counter `marula.http.response_bytes.total` carries the same series summed, for a panel that wants a total rather than a distribution.
+
+Both are `Experimental` in the observability contract until a release of history exists.
+
+The baseline for the routes the efficiency work tracks is recorded by the pull request that added the instrument, with the same fixture as every other row in this document.
