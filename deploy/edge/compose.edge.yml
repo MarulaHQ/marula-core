@@ -93,7 +93,7 @@ services:
     build:
       context: ./edge
       dockerfile: Dockerfile.caddy-dns
-    image: marula-edge-caddy:2.9.1-cloudflare
+    image: marula-edge-caddy:2.11.9-cloudflare
     # Opt-in, like every other non-default slot in this stack: `up` without
     # --profile edge boots the same local stack as before.
     profiles: ["edge"]

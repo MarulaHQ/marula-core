@@ -15,6 +15,7 @@ core-domain = { path = "../core-domain" }
 core-mail = { path = "../core-mail" }
 core-otel = { path = "../core-otel" }
 core-store = { path = "../core-store" }
+core-tls = { path = "../core-tls" }
 worker = { path = "../worker" }
 anyhow = { workspace = true }
 axum = { workspace = true }

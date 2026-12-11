@@ -28,6 +28,10 @@ const READINESS_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Hybrid post-quantum key exchange: install aws-lc-rs before telemetry,
+    // config or any client exists, so ring cannot win the process default.
+    core_tls::install()?;
+
     // Shared telemetry (the private build tracker 2.18): none-mode unless
     // OTEL_EXPORTER_OTLP_ENDPOINT is set; guard lives for `main`.
     let _telemetry = core_otel::init("core-api");

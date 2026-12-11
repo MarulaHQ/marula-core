@@ -1220,6 +1220,7 @@ dependencies = [
  "core-reports",
  "core-routing",
  "core-store",
+ "core-tls",
  "data-encoding",
  "ed25519-dalek 3.0.0",
  "futures-util",
@@ -1543,6 +1544,14 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "core-tls"
+version = "0.7.3"
+dependencies = [
+ "rustls",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4333,6 +4342,7 @@ dependencies = [
  "core-mail",
  "core-otel",
  "core-store",
+ "core-tls",
  "ed25519-dalek 3.0.0",
  "hex",
  "plugin-host",
@@ -4413,6 +4423,7 @@ dependencies = [
  "core-api",
  "core-db",
  "core-domain",
+ "core-tls",
  "http",
  "reqwest 0.12.28",
  "rmcp",
@@ -10218,6 +10229,7 @@ dependencies = [
  "core-otel",
  "core-reports",
  "core-store",
+ "core-tls",
  "hex",
  "rand 0.10.4",
  "redis",

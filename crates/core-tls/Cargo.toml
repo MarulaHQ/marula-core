@@ -1,0 +1,14 @@
+[package]
+name = "core-tls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rustls = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Test-only: the rejection path must report the provider that won, and the
+# only way to have a different provider installed first is to install one.
+rustls = { workspace = true, features = ["ring"] }

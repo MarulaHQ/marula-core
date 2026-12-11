@@ -131,6 +131,48 @@ whether the hostname is orange-clouded, so the checklist in this runbook can
 be checked instead of guessed. Those reads never write anything: an SSL mode
 change, a certificate, or a proxy toggle stays an operator action.
 
+## Post-quantum key exchange
+
+The edge negotiates the hybrid group `X25519MLKEM768` on TLS 1.3. That is
+X25519 combined with ML-KEM-768: a client that offers the hybrid group gets
+it, and one that does not falls back to X25519, so older browsers keep
+working. Only the key exchange changes. Certificates and signatures stay
+classical.
+
+Caddy 2.10.0 and later are built on Go 1.24+, where the hybrid group is in
+the default curve list. `deploy/edge/Dockerfile.caddy-dns` pins 2.11.9. Do not
+add a `curves` directive to a Caddyfile unless the list keeps
+`x25519mlkem768` first, because a pinned list silently removes the hybrid
+group. Do not set `GODEBUG=tlsmlkem=0` either: it turns the group off at the
+TLS library.
+
+Check a running edge with a client that supports the group (OpenSSL 3.5+). In
+Direct mode the public endpoint is the edge:
+
+```sh
+openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" \
+  -groups X25519MLKEM768 -tls1_3 </dev/null 2>/dev/null \
+  | grep 'Negotiated TLS1.3 group'
+```
+
+It prints `Negotiated TLS1.3 group: X25519MLKEM768` when the edge offers it.
+
+With the orange cloud on, `$DOMAIN` resolves to Cloudflare, so that command
+checks Cloudflare's handshake rather than the Caddy origin. Check the origin
+from a host the origin firewall admits (the allowlist in "Origin lockdown"
+below):
+
+```sh
+openssl s_client -connect "$ORIGIN_IP:443" -servername "$DOMAIN" \
+  -groups X25519MLKEM768 -tls1_3 </dev/null 2>/dev/null \
+  | grep 'Negotiated TLS1.3 group'
+```
+
+Behind the Helm chart the controller terminates TLS. An ingress-nginx built on
+OpenSSL 3.5 or later needs its ECDH curve list to include `X25519MLKEM768`. A
+Go-based controller (Traefik 3.4.2 or later, or a Caddy ingress) gets the
+hybrid group from its own TLS stack with no configuration.
+
 ## Telling the API which proxy to believe
 
 Once you terminate TLS at a proxy, core-api no longer sees the caller's
