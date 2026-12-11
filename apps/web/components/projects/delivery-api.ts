@@ -660,12 +660,25 @@ export async function fetchPodSettings(surface = "project_task"): Promise<PodSet
   return unwrap<Wire<"PodSettingsView">[]>(result).map(solid);
 }
 
+/** The request bodies are the published ones: `surface` is the one stored
+ *  surface and the two pod lists name workbench pods. A read hands the ids back
+ *  as strings, and a stored id always came from that closed set (migration
+ *  0209 pins both), so the boundary narrows rather than guesses. */
+type PodSettingsBody = Schemas["PutPodSettingsRequest"];
+type PodPrefsBody = Schemas["PutPodPrefsRequest"];
+
 export async function putPodSettings(body: {
   surface: string;
   role_key: string;
   pods: string[];
 }): Promise<PodSettings> {
-  const result = await api.api.PUT("/api/v1/project-pods/settings", { body });
+  const result = await api.api.PUT("/api/v1/project-pods/settings", {
+    body: {
+      surface: body.surface as PodSettingsBody["surface"],
+      role_key: body.role_key,
+      pods: body.pods as PodSettingsBody["pods"],
+    },
+  });
   return solid(unwrap<Wire<"PodSettingsView">>(result));
 }
 
@@ -677,6 +690,12 @@ export async function fetchPodPrefs(surface = "project_task"): Promise<PodPrefs>
 }
 
 export async function putPodPrefs(body: PodPrefs): Promise<PodPrefs> {
-  const result = await api.api.PUT("/api/v1/project-pods/prefs", { body });
+  const result = await api.api.PUT("/api/v1/project-pods/prefs", {
+    body: {
+      surface: body.surface as PodPrefsBody["surface"],
+      hidden: body.hidden as PodPrefsBody["hidden"],
+      pod_order: body.pod_order as PodPrefsBody["pod_order"],
+    },
+  });
   return solid(unwrap<Wire<"PodPrefsView">>(result));
 }

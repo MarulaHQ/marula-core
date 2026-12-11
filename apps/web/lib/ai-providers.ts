@@ -11,11 +11,14 @@
 // note until the backend grows a slot for them (flagged as a backend gap in
 // the W72 lane report, never invented client-side).
 
+import type { components } from "@marula-core/sdk";
+
 export type AiProviderNeed = "api_key" | "none" | "api_key_remote_base_url";
 
-export interface AiProviderMeta {
-  /** The wire provider id the seal/test surfaces accept. */
-  id: string;
+/** The provider ids the seal surface accepts: the request body's own union. */
+export type ByokProviderId = components["schemas"]["PutByokSecretRequest"]["provider"];
+
+interface AiProviderMetaBase {
   /** Display name — the product name, with the company where it helps. */
   name: string;
   /** Neutral monogram (1–2 letters). No fake logos, by design. */
@@ -24,9 +27,15 @@ export interface AiProviderMeta {
   need: AiProviderNeed;
   /** One line on what this provider is for, in the step's voice. */
   blurb: string;
-  /** False while the backend's seal surface refuses this id. */
-  backed: boolean;
 }
+
+/** A choice in the picker. `backed` is the discriminant: an entry the seal
+ *  surface accepts carries the contract's provider id, a visible-but-disabled
+ *  one carries a plain string, so a save path cannot send an id the API does
+ *  not know without a compile error. */
+export type AiProviderMeta =
+  | (AiProviderMetaBase & { id: ByokProviderId; backed: true })
+  | (AiProviderMetaBase & { id: string; backed: false });
 
 /** Why a key matters, in one sentence — shared so the wording stays one way. */
 export const KEY_WHY_SENTENCE =
@@ -89,8 +98,14 @@ export const CHAT_PROVIDER_META: readonly AiProviderMeta[] = [
 
 /** The ids the BYOK seal/test surfaces accept for AI providers — the legacy
  *  settings card's row order rides this list. */
-export const BYOK_AI_PROVIDER_IDS: readonly string[] = CHAT_PROVIDER_META.filter(
-  (p) => p.backed,
+function isBacked(
+  meta: AiProviderMeta,
+): meta is AiProviderMetaBase & { id: ByokProviderId; backed: true } {
+  return meta.backed;
+}
+
+export const BYOK_AI_PROVIDER_IDS: readonly ByokProviderId[] = CHAT_PROVIDER_META.filter(
+  isBacked,
 ).map((p) => p.id);
 
 /**

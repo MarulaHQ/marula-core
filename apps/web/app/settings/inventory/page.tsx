@@ -29,6 +29,8 @@ import {
 } from "@marula-core/ui";
 import { LocalTime } from "../../../components/local-time";
 import type { components } from "@marula-core/sdk";
+
+type DedupeMode = components["schemas"]["DedupeWorkflowRequest"]["mode"];
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -47,7 +49,7 @@ export default function InventorySettingsPage(): ReactNode {
   const [precedence, setPrecedence] = useState<PrecedenceRow[]>([]);
   const [workflow, setWorkflow] = useState<DedupeWorkflowView | null>(null);
   const [thresholdDraft, setThresholdDraft] = useState<string>("85");
-  const [modeDraft, setModeDraft] = useState<string>("report_only");
+  const [modeDraft, setModeDraft] = useState<DedupeMode>("report_only");
   const [intervalDraft, setIntervalDraft] = useState<string>("");
   const [runBusy, setRunBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -317,7 +319,14 @@ export default function InventorySettingsPage(): ReactNode {
           <div className="grid gap-3 md:grid-cols-3">
             <div className="grid gap-1">
               <Label htmlFor="dedupe-mode">Run mode</Label>
-              <Select value={modeDraft} onValueChange={setModeDraft}>
+              <Select
+              value={modeDraft}
+              onValueChange={(value) =>
+                // The select offers two modes; the contract names exactly
+                // those two, so an unknown value falls back to the safe one.
+                setModeDraft(value === "auto_merge" ? "auto_merge" : "report_only")
+              }
+            >
                 <SelectTrigger id="dedupe-mode" data-testid="dedupe-mode" className="w-full">
                   <SelectValue />
                 </SelectTrigger>

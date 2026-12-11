@@ -257,6 +257,13 @@ export function AiSetupStep({ onBack, backDisabled, onSkip, onDone }: AiSetupSte
   const saveChatKey = async (): Promise<SaveOutcome | null> => {
     const meta = CHAT_PROVIDER_META.find((p) => p.id === pickedChat);
     if (meta === undefined || overview === null) return null;
+    if (!meta.backed) {
+      // Visible-but-disabled choices (gemini, openrouter) stay unsealable
+      // until the backend declares the provider; the id it would send is not
+      // in the contract's vocabulary.
+      setKeyError(`${meta.name} is not available yet, so there is nothing to save.`);
+      return null;
+    }
     if (meta.need !== "none" && keyDraft.trim() === "") {
       setKeyError("Paste the key first, or pick a different provider.");
       return null;

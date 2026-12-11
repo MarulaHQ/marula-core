@@ -21,6 +21,7 @@
 import { applyTheme, setThemePreset, Button, Card } from "@marula-core/ui";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import type { components } from "@marula-core/sdk";
 
 type PackRow = { slug: string; manifest?: unknown };
 
@@ -92,10 +93,11 @@ export function OnboardingWelcomeHero({
     setPickedTheme(theme);
     applyTheme(mode);
     try {
-      for (const body of [
+      const updates = [
         { key: "appearance.mode", value: mode },
         { key: "appearance.theme_override", value: theme },
-      ]) {
+      ] satisfies components["schemas"]["UpdateUserSettingRequest"][];
+      for (const body of updates) {
         await api.api.PUT("/api/v1/settings/user", { body });
       }
     } catch {
