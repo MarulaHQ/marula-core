@@ -790,7 +790,7 @@ function FocusStrip({
       </div>
       <span
  className="ml-auto text-sm font-semibold tabular-nums"
-        style={{ color: "var(--m-accent)" }}
+        style={{ color: "var(--m-accent-text)" }}
       >
         {formatElapsed(elapsed)}
       </span>

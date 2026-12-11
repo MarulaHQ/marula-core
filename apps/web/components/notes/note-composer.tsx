@@ -205,7 +205,7 @@ export const NoteComposer = forwardRef<NoteComposerHandle, NoteComposerProps>(
               <button
                 type="button"
                 className="cursor-pointer rounded-md border px-2 py-0.5"
-                style={{ borderColor: "var(--m-accent)", color: "var(--m-accent)", background: "var(--m-accent-muted)" }}
+                style={{ borderColor: "var(--m-accent)", color: "var(--m-accent-text)", background: "var(--m-accent-muted)" }}
                 data-testid={`${testPrefix}-refine-apply`}
                 onClick={() => {
                   onChange(refine.proposal ?? "");

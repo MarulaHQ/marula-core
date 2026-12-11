@@ -1186,7 +1186,7 @@ export default function PurchaseOrderPage(): ReactNode {
                                 <Link
                                   href={`/stock/${item.id}`}
                                   className="text-xs font-medium"
-                                  style={{ color: "var(--m-accent)" }}
+                                  style={{ color: "var(--m-accent-text)" }}
                                   data-testid={`purchasing-receipt-ledger-${receiptLine.id}`}
                                 >
                                   Ledger

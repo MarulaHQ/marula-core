@@ -73,7 +73,7 @@
 
 .m-wb-event-icon[data-kind="agent"] {
   background: var(--m-accent-soft);
-  color: var(--m-accent);
+  color: var(--m-accent-text);
   border-color: var(--m-accent-muted);
 }
 
@@ -214,7 +214,7 @@
 }
 
 .m-wb-linkrow:hover {
-  color: var(--m-accent);
+  color: var(--m-accent-text);
 }
 
 .m-wb-minirow {
@@ -222,7 +222,7 @@
 }
 
 .m-wb-minirow:hover strong {
-  color: var(--m-accent);
+  color: var(--m-accent-text);
 }
 
 /* ---- Chips, tabs, tools -------------------------------------------------- */

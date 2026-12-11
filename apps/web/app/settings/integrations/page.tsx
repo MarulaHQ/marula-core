@@ -618,7 +618,7 @@ export default function IntegrationsSettingsPage() {
             log. Machine API keys live under{" "}
             <Link
               href="/settings/api-keys"
-              style={{ color: "var(--m-accent)", textDecoration: "underline" }}
+              style={{ color: "var(--m-accent-text)", textDecoration: "underline" }}
             >
               API keys
             </Link>

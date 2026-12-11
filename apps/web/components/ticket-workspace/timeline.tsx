@@ -209,7 +209,7 @@ export function TicketTimeline({ ticketId, comments, namesByUser }: TimelineProp
               className="rounded-[var(--m-radius-container)] border px-2 py-0.5 text-[11px] transition-opacity duration-100"
               style={{
                 borderColor: kindFilter === value ? "var(--m-accent)" : "var(--m-border)",
-                color: kindFilter === value ? "var(--m-accent)" : "var(--m-text-muted)",
+                color: kindFilter === value ? "var(--m-accent-text)" : "var(--m-text-muted)",
                 opacity: kindFilter === value ? 1 : 0.85,
               }}
               data-testid={`timeline-filter-${value}`}
@@ -234,7 +234,7 @@ export function TicketTimeline({ ticketId, comments, namesByUser }: TimelineProp
               className="rounded-[var(--m-radius-container)] border px-2 py-0.5 text-[11px] transition-opacity duration-100"
               style={{
                 borderColor: visFilter === value ? "var(--m-accent)" : "var(--m-border)",
-                color: visFilter === value ? "var(--m-accent)" : "var(--m-text-muted)",
+                color: visFilter === value ? "var(--m-accent-text)" : "var(--m-text-muted)",
                 opacity: visFilter === value ? 1 : 0.85,
               }}
               data-testid={`timeline-visibility-${value}`}

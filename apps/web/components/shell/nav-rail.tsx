@@ -108,9 +108,12 @@ export function NavRail({
                   : section.label;
               // A section that contains the current page wears the tile, but
               // `aria-current` belongs to the child page itself; see below.
+              // The kit's expanded RailItem fills the rail (w-full), so leaf
+              // destinations (Today, Settings) and grouped rows share one width
+              // and left edge. A grouped row only needs room for the chevron.
               const rowClassName = hasChildren
                 ? `data-[section-active=true]:bg-mc-act data-[section-active=true]:text-mc-act-fg${
-                    expanded ? " w-full pr-9" : ""
+                    expanded ? " pr-9" : ""
                   }`
                 : undefined;
 

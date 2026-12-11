@@ -189,7 +189,7 @@ export function WbComposer({ ticketId, disabled, busy, draftRef, onPost }: WbCom
                   role="menuitem"
                   data-testid={`note-kind-${i.value}`}
                   className="cursor-pointer border-0 bg-transparent px-3 py-1.5 text-left text-[11px]"
-                  style={{ color: i.value === intent ? "var(--m-accent)" : "var(--m-text)" }}
+                  style={{ color: i.value === intent ? "var(--m-accent-text)" : "var(--m-text)" }}
                   onClick={() => {
                     setIntent(i.value);
                     setIntentOpen(false);
@@ -276,7 +276,7 @@ export function WbComposer({ ticketId, disabled, busy, draftRef, onPost }: WbCom
             type="button"
             aria-pressed={dictating}
             className="m-wb-tool flex cursor-pointer items-center gap-1 border-none bg-transparent text-[10.5px]"
-            style={{ color: dictating ? "var(--m-accent)" : "var(--m-text-muted)" }}
+            style={{ color: dictating ? "var(--m-accent-text)" : "var(--m-text-muted)" }}
             onClick={toggleDictate}
           >
             ◉ {dictating ? "Listening…" : "Dictate"}

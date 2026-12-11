@@ -77,7 +77,7 @@ export function PopoutButton({
           }}
         >
           Your browser blocked the pop-up. Allow pop-ups for this site, or{" "}
-          <a href={hint} target="_blank" rel="noreferrer" className="underline" style={{ color: "var(--m-accent)" }}>
+          <a href={hint} target="_blank" rel="noreferrer" className="underline" style={{ color: "var(--m-accent-text)" }}>
             open the window directly
           </a>
           .

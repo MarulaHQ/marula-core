@@ -78,7 +78,7 @@ function HelpDocRow({ doc }: { doc: HelpDoc }) {
           rel="noreferrer"
           data-testid="help-doc-open"
           className="shrink-0 text-[12px] underline-offset-2 hover:underline"
-          style={{ color: "var(--m-accent)" }}
+          style={{ color: "var(--m-accent-text)" }}
         >
           Open in docs ↗
         </a>
