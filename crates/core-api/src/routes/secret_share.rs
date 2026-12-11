@@ -88,21 +88,33 @@ async fn require_subject_grant(
     subject_id: Uuid,
     subject_kind: ShareSubjectKind,
 ) -> ApiResult<()> {
-    if subject_kind != ShareSubjectKind::SecretRecord {
-        return Ok(());
-    }
-    let record = core_db::secret_vault::get_record(&mut *conn, org_id, subject_id)
-        .await
-        .map_err(|_| ApiError::NotFound)?;
-    let roles: Vec<Uuid> = principal.roles.iter().map(|r| r.id).collect();
-    let allowed =
-        core_db::secret_vault::folder_access(&mut *conn, org_id, &roles, record.folder_id, true)
+    match subject_kind {
+        ShareSubjectKind::SecretRecord => {
+            let record = core_db::secret_vault::get_record(&mut *conn, org_id, subject_id)
+                .await
+                .map_err(|_| ApiError::NotFound)?;
+            let roles: Vec<Uuid> = principal.roles.iter().map(|r| r.id).collect();
+            let allowed = core_db::secret_vault::folder_access(
+                &mut *conn,
+                org_id,
+                &roles,
+                record.folder_id,
+                true,
+            )
             .await
             .map_err(ApiError::from)?;
-    if !allowed {
-        return Err(ApiError::Forbidden(
-            "category locked to your role; request a grant to manage shares from here".into(),
-        ));
+            if !allowed {
+                return Err(ApiError::Forbidden(
+                    "category locked to your role; request a grant to manage shares from here"
+                        .into(),
+                ));
+            }
+        }
+        ShareSubjectKind::Password => {
+            // The legacy entry is a stored row too; a share ledger for an id
+            // that names nothing must not read as "no shares yet".
+            core_db::passwords::get_password(&mut *conn, org_id, subject_id).await?;
+        }
     }
     Ok(())
 }
@@ -176,7 +188,7 @@ pub async fn create_record_share_link(
 /// GET /api/secrets/records/{id}/share-links — the lifecycle ledger
 /// (metadata only; NEVER the tokens).
 #[utoipa::path(operation_id = "secrets_records_list_share_links", get, path = "/api/secrets/records/{id}/share-links", tag = "secrets", security(("bearer" = [])),
-    responses((status = 200, body = [SecretShareLink])))]
+    responses((status = 200, body = [SecretShareLink]), (status = 404, description = "the secret record does not exist or is not visible in this scope")))]
 pub async fn list_record_share_links(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -226,7 +238,7 @@ pub async fn create_password_share_link(
 
 /// GET /api/passwords/{id}/share-links
 #[utoipa::path(operation_id = "passwords_list_share_links", get, path = "/api/passwords/{id}/share-links", tag = "passwords", security(("bearer" = [])),
-    responses((status = 200, body = [SecretShareLink])))]
+    responses((status = 200, body = [SecretShareLink]), (status = 404, description = "the password entry does not exist or is not visible in this scope")))]
 pub async fn list_password_share_links(
     State(state): State<AppState>,
     extensions: Extensions,

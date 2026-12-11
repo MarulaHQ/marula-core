@@ -435,7 +435,7 @@ async fn load_entry(
     params(("id" = Uuid, Path)),
     request_body = SetUserStatusRequest,
     responses((status = 200, body = OrgUserMutationResponse),
-              (status = 409, description = "last active owner, version conflict, or idempotency key reused")))]
+              (status = 409, description = "last active owner, version conflict, or idempotency key reused"), (status = 404, description = "the named user or export is not visible to this caller")))]
 pub async fn set_status(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -582,7 +582,7 @@ pub async fn set_status(
     params(("id" = Uuid, Path)),
     request_body = SetUserRoleRequest,
     responses((status = 200, body = OrgUserMutationResponse),
-              (status = 409, description = "last active owner, version conflict, or idempotency key reused")))]
+              (status = 409, description = "last active owner, version conflict, or idempotency key reused"), (status = 404, description = "the named user or export is not visible to this caller")))]
 pub async fn set_role(
     State(state): State<AppState>,
     extensions: Extensions,

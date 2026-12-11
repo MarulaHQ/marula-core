@@ -6963,6 +6963,176 @@ mod precondition_tests {
     }
 }
 
+/// Contract tests for the status a missing row answers.
+///
+/// Every operation whose path carries a UUID names a row. A request for a row
+/// that does not exist is a `404`, and a generated client can only branch on
+/// it when the document lists it. The table below is the only way an operation
+/// avoids the rule, and each entry states why the route cannot answer `404`.
+/// It holds one entry: the chat turn route's session id is a client-chosen
+/// conversation key, not a stored row.
+#[cfg(test)]
+mod not_found_tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// Operations allowed to omit `404`, with the reason. One entry: the chat
+    /// turn route's session id is a client-chosen conversation key, not a
+    /// stored row, so there is no absent resource to report.
+    ///
+    /// An entry is justified only for a route that is a collection or a true
+    /// upsert with no row to miss. A route that names a resource belongs in a
+    /// handler fix, not here: a table entry for a missing row hides the gap
+    /// the rule exists to expose.
+    const EXCEPTIONS: [(&str, &str); 1] = [(
+        "chat_runner_turn_post",
+        "the chat session id is a client-borne conversation key; the runner \
+         starts a session from the turn itself and stores no session row",
+    )];
+
+    fn document() -> Value {
+        openapi_json()
+    }
+
+    fn operations(spec: &Value) -> Vec<(String, String, Value)> {
+        let mut found = Vec::new();
+        let paths = spec["paths"].as_object().expect("the document has paths");
+        for (path, item) in paths {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if matches!(
+                    method.as_str(),
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+                ) {
+                    found.push((path.clone(), method.clone(), operation.clone()));
+                }
+            }
+        }
+        found
+    }
+
+    /// True when the operation takes a UUID path parameter.
+    ///
+    /// The document expresses the shape two ways: an inline schema with
+    /// `format: uuid`, or a `$ref` to a component whose name ends in `Uuid`.
+    /// Both are read here, because a scan that knows only one undercounts.
+    fn has_uuid_path_parameter(operation: &Value) -> bool {
+        operation
+            .get("parameters")
+            .and_then(Value::as_array)
+            .is_some_and(|parameters| {
+                parameters.iter().any(|parameter| {
+                    if parameter.get("in").and_then(Value::as_str) != Some("path") {
+                        return false;
+                    }
+                    let schema = parameter.get("schema").unwrap_or(&Value::Null);
+                    schema.get("format").and_then(Value::as_str) == Some("uuid")
+                        || schema
+                            .get("$ref")
+                            .and_then(Value::as_str)
+                            .is_some_and(|reference| reference.ends_with("Uuid"))
+                })
+            })
+    }
+
+    fn operation_id(operation: &Value) -> &str {
+        operation
+            .get("operationId")
+            .and_then(Value::as_str)
+            .expect("an operation carries an id")
+    }
+
+    fn documents_not_found(operation: &Value) -> bool {
+        operation.pointer("/responses/404").is_some()
+    }
+
+    #[test]
+    fn every_uuid_path_operation_documents_not_found() {
+        let spec = document();
+        let mut scanned = 0usize;
+        let mut missing = Vec::new();
+        for (path, method, operation) in operations(&spec) {
+            if !has_uuid_path_parameter(&operation) {
+                continue;
+            }
+            scanned += 1;
+            let id = operation_id(&operation);
+            if documents_not_found(&operation) {
+                continue;
+            }
+            if EXCEPTIONS
+                .iter()
+                .any(|(exception, reason)| *exception == id && !reason.trim().is_empty())
+            {
+                continue;
+            }
+            missing.push(format!("{method} {path} {id}"));
+        }
+
+        // The scan reads the shape the document actually uses. A sample that
+        // names a ticket by UUID and answers 404 for a missing one proves both
+        // detection and the response lookup before the count is trusted.
+        assert!(
+            scanned > 500,
+            "the scan found {scanned} UUID path operations; \
+             the document publishes more than five hundred"
+        );
+        let sample = operations(&spec)
+            .into_iter()
+            .find(|(_, _, operation)| operation_id(operation) == "tickets_get_one")
+            .map(|(_, _, operation)| operation)
+            .expect("tickets_get_one is published");
+        assert!(
+            has_uuid_path_parameter(&sample),
+            "the scan sees tickets_get_one's UUID path parameter"
+        );
+        assert!(
+            documents_not_found(&sample),
+            "tickets_get_one documents the 404 a missing ticket answers"
+        );
+
+        assert!(
+            missing.is_empty(),
+            "{} of {scanned} UUID path operations document no 404:\n{}",
+            missing.len(),
+            missing.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_exception_table_names_only_flagged_operations() {
+        let spec = document();
+        let mut seen = std::collections::HashSet::new();
+        for (id, reason) in EXCEPTIONS {
+            assert!(
+                !reason.trim().is_empty(),
+                "{id} is in the exception table without a reason"
+            );
+            assert!(
+                seen.insert(id),
+                "{id} is listed twice in the exception table"
+            );
+            let operation = operations(&spec)
+                .into_iter()
+                .find(|(_, _, operation)| operation_id(operation) == id)
+                .map(|(_, _, operation)| operation)
+                .unwrap_or_else(|| {
+                    panic!("{id} is in the exception table but not in the document")
+                });
+            assert!(
+                has_uuid_path_parameter(&operation),
+                "{id} is in the exception table but takes no UUID path parameter"
+            );
+            assert!(
+                !documents_not_found(&operation),
+                "{id} documents a 404, so its exception entry is dead"
+            );
+        }
+    }
+}
+
 /// The document's own shape guarantees: one component per name, a response
 /// that names the schema it returns, and the statuses a gated write can
 /// answer.

@@ -176,7 +176,7 @@ pub struct DownloadQuery {
 /// authorizes exactly one (org, export, expiry) triple.
 #[utoipa::path(operation_id = "org_export_download", get, path = "/api/org/exports/{org_id}/{export_id}/download", tag = "org",
     params(("org_id" = Uuid, Path), ("export_id" = Uuid, Path)),
-    responses((status = 200, body = ExportBundle, content_type = "application/json")))]
+    responses((status = 200, body = ExportBundle, content_type = "application/json"), (status = 404, description = "the named user or export is not visible to this caller")))]
 pub async fn download(
     State(state): State<AppState>,
     Path((org_id, export_id)): Path<(Uuid, Uuid)>,

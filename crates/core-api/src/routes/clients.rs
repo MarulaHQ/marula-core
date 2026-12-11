@@ -146,7 +146,7 @@ pub async fn list(
 /// GET /api/clients/{id}
 #[utoipa::path(operation_id = "clients_get_one", get, path = "/api/clients/{id}", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = core_domain::entities::Client)))]
+    responses((status = 200, body = core_domain::entities::Client), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn get_one(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -269,7 +269,7 @@ pub struct SiteListQuery {
 
 #[utoipa::path(operation_id = "clients_list_sites", get, path = "/api/clients/{id}/sites", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path), SiteListQuery),
-    responses((status = 200, body = [core_domain::entities::Site])))]
+    responses((status = 200, body = [core_domain::entities::Site]), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn list_sites(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -297,7 +297,7 @@ pub async fn list_sites(
 /// POST /api/clients/{id}/sites
 #[utoipa::path(operation_id = "clients_create_site", post, path = "/api/clients/{id}/sites", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CreateSiteRequest,
-    responses((status = 200, body = core_domain::entities::Site)))]
+    responses((status = 200, body = core_domain::entities::Site), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn create_site(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -394,7 +394,7 @@ pub async fn archive_site(
 /// GET /api/clients/{id}/contacts
 #[utoipa::path(operation_id = "clients_list_contacts", get, path = "/api/clients/{id}/contacts", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [core_domain::entities::Contact])))]
+    responses((status = 200, body = [core_domain::entities::Contact]), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn list_contacts(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -444,7 +444,7 @@ pub struct ContactActivityView {
 /// matching event is absent from the answer rather than sent with a zero.
 #[utoipa::path(operation_id = "clients_contact_activity", get, path = "/api/clients/{id}/contacts/activity", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ContactActivityView])))]
+    responses((status = 200, body = [ContactActivityView]), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn contact_activity(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -492,7 +492,7 @@ pub async fn contact_activity(
 /// POST /api/clients/{id}/contacts
 #[utoipa::path(operation_id = "clients_create_contact", post, path = "/api/clients/{id}/contacts", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CreateContactRequest,
-    responses((status = 200, body = core_domain::entities::Contact)))]
+    responses((status = 200, body = core_domain::entities::Contact), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn create_contact(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -539,7 +539,7 @@ pub async fn create_contact(
 /// GET /api/clients/{id}/assets
 #[utoipa::path(operation_id = "clients_list_assets", get, path = "/api/clients/{id}/assets", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [core_domain::entities::DeviceAsset])))]
+    responses((status = 200, body = [core_domain::entities::DeviceAsset]), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn list_assets(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -566,7 +566,7 @@ pub async fn list_assets(
 /// POST /api/clients/{id}/assets
 #[utoipa::path(operation_id = "clients_create_asset", post, path = "/api/clients/{id}/assets", tag = "clients", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = CreateAssetRequest,
-    responses((status = 200, body = core_domain::entities::DeviceAsset)))]
+    responses((status = 200, body = core_domain::entities::DeviceAsset), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn create_asset(
     State(state): State<AppState>,
     extensions: Extensions,

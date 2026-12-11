@@ -306,7 +306,7 @@ pub async fn get_one(
 /// GET /api/config-items/{id}/merges — the item's merge audit trail.
 #[utoipa::path(operation_id = "config_items_list_merges", get, path = "/api/config-items/{id}/merges", tag = "config-items", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [CiMerge])))]
+    responses((status = 200, body = [CiMerge]), (status = 404, description = "the config item does not exist or is not visible in this scope")))]
 pub async fn list_merges(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1648,7 +1648,7 @@ pub async fn add_interface(
 /// DELETE /api/config-items/interfaces/{id}
 #[utoipa::path(operation_id = "config_items_delete_interface", delete, path = "/api/config-items/interfaces/{id}", tag = "config-items", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = Value)))]
+    responses((status = 200, body = Value), (status = 404, description = "the config item does not exist or is not visible in this scope")))]
 pub async fn delete_interface(
     State(state): State<AppState>,
     extensions: Extensions,

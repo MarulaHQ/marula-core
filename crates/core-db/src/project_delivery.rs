@@ -322,10 +322,20 @@ pub async fn decide_lesson(
         .bind(decided_by)
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or(DbError::Conflict(
+        .map(row_to_lesson);
+    let Some(row) = row else {
+        // The guard refuses two facts with one message: the lesson is not in
+        // this template, or it is no longer open. Only the first is a 404, so
+        // ask the template's own list (the existing query) which one this is.
+        let lessons = list_template_lessons(&mut *conn, org_id, template_id).await?;
+        if !lessons.iter().any(|lesson| lesson.id == lesson_id) {
+            return Err(DbError::NotFound);
+        }
+        return Err(DbError::Conflict(
             "the lesson is already decided or not in this template".into(),
-        ))?;
-    Ok(row_to_lesson(row))
+        ));
+    };
+    Ok(row)
 }
 
 // ---------------------------------------------------------------------------
@@ -581,10 +591,18 @@ pub async fn patch_change_order(
         .build()
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or(DbError::Conflict(
+        .map(row_to_change_order);
+    let Some(row) = row else {
+        // The guarded UPDATE reports no row for two different facts: the id
+        // names nothing, or the order is past the state this edit may start
+        // from. Only the first is "not found"; asking again keeps the 404
+        // distinct from the 409 the caller's state earns.
+        get_change_order(&mut *conn, org_id, project_id, id).await?;
+        return Err(DbError::Conflict(
             "only a draft change order can be edited".into(),
-        ))?;
-    Ok(row_to_change_order(row))
+        ));
+    };
+    Ok(row)
 }
 
 /// The guarded transition. `from` names every status this move may start
@@ -653,10 +671,16 @@ pub async fn transition_change_order(
         .build()
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or(DbError::Conflict(
+        .map(row_to_change_order);
+    let Some(row) = row else {
+        // Same split as the edit guard: an unknown order is 404, a known
+        // order in the wrong state is the 409 the transition guard means.
+        get_change_order(&mut *conn, org_id, project_id, id).await?;
+        return Err(DbError::Conflict(
             "the change order is not in a state this step can start from".into(),
-        ))?;
-    Ok(row_to_change_order(row))
+        ));
+    };
+    Ok(row)
 }
 
 // ---------------------------------------------------------------------------
@@ -844,10 +868,16 @@ pub async fn update_client_update_body(
         .bind(body)
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or(DbError::Conflict(
+        .map(row_to_client_update);
+    let Some(row) = row else {
+        // An id that names no update is 404; a known update past draft is the
+        // 409 the status guard means.
+        get_client_update(&mut *conn, org_id, project_id, id).await?;
+        return Err(DbError::Conflict(
             "only a draft update can be edited".into(),
-        ))?;
-    Ok(row_to_client_update(row))
+        ));
+    };
+    Ok(row)
 }
 
 /// Approves a draft: from here the text is fixed and only a send may follow.
@@ -872,8 +902,12 @@ pub async fn approve_client_update(
         .bind(approved_by)
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or(DbError::Conflict("only a draft can be approved".into()))?;
-    Ok(row_to_client_update(row))
+        .map(row_to_client_update);
+    let Some(row) = row else {
+        get_client_update(&mut *conn, org_id, project_id, id).await?;
+        return Err(DbError::Conflict("only a draft can be approved".into()));
+    };
+    Ok(row)
 }
 
 /// Withholds a draft, keeping the reason so the next draft does not invent
@@ -898,8 +932,12 @@ pub async fn withhold_client_update(
         .bind(reason)
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or(DbError::Conflict("only a draft can be withheld".into()))?;
-    Ok(row_to_client_update(row))
+        .map(row_to_client_update);
+    let Some(row) = row else {
+        get_client_update(&mut *conn, org_id, project_id, id).await?;
+        return Err(DbError::Conflict("only a draft can be withheld".into()));
+    };
+    Ok(row)
 }
 
 /// Sends exactly the approved text, once. The guard is the status, so a double
@@ -922,10 +960,14 @@ pub async fn send_client_update(
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?
-        .ok_or(DbError::Conflict(
+        .map(row_to_client_update);
+    let Some(row) = row else {
+        get_client_update(&mut *conn, org_id, project_id, id).await?;
+        return Err(DbError::Conflict(
             "only an approved update can be sent".into(),
-        ))?;
-    Ok(row_to_client_update(row))
+        ));
+    };
+    Ok(row)
 }
 
 /// Records the client's view of a change order in the portal.

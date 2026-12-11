@@ -245,7 +245,7 @@ pub struct CreateOnCallRequest {
 
 /// GET /api/on-call-blocks?user_id=&from=&to=
 #[utoipa::path(operation_id = "on_call_list", get, path = "/api/on-call-blocks", tag = "scheduling", security(("bearer" = [])),
-    params(crate::routes::calendar::DayWeekQuery),
+    params(RangeParams),
     responses((status = 200, body = Vec<OnCallBlock>)))]
 pub async fn list_on_call(
     State(state): State<AppState>,

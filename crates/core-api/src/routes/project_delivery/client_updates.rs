@@ -91,7 +91,7 @@ pub struct DraftUpdateRequest {
 /// GET /api/projects/{id}/client-updates
 #[utoipa::path(operation_id = "project_client_updates_list", get, path = "/api/projects/{id}/client-updates", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ClientUpdateView])))]
+    responses((status = 200, body = [ClientUpdateView]), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn list(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -104,6 +104,14 @@ pub async fn list(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    // An absent project is 404. Without this check the list is empty, which
+    // reads as "this project has no updates" for a project that is not there.
+    core_db::projects::get_project(&mut *tx, org_id, id)
+        .await
+        .map_err(|e| match e {
+            core_db::DbError::NotFound => ApiError::RlsSparse,
+            other => other.into(),
+        })?;
     let rows = core_db::project_delivery::list_client_updates(&mut *tx, org_id, id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(rows.into_iter().map(ClientUpdateView::from).collect()))
@@ -115,7 +123,7 @@ pub async fn list(
 #[utoipa::path(operation_id = "project_client_updates_draft", post, path = "/api/projects/{id}/client-updates", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = DraftUpdateRequest,
     responses((status = 200, body = ClientUpdateView),
-              (status = 422, description = "the period ends before it starts")))]
+              (status = 422, description = "the period ends before it starts"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn draft(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -293,7 +301,7 @@ pub struct EditUpdateRequest {
 #[utoipa::path(operation_id = "project_client_updates_edit", patch, path = "/api/projects/{id}/client-updates/{update_id}", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("update_id" = Uuid, Path)), request_body = EditUpdateRequest,
     responses((status = 200, body = ClientUpdateView),
-              (status = 422, description = "the body is empty")))]
+              (status = 422, description = "the body is empty"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn edit(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -328,7 +336,7 @@ pub async fn edit(
 /// POST .../approve
 #[utoipa::path(operation_id = "project_client_updates_approve", post, path = "/api/projects/{id}/client-updates/{update_id}/approve", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("update_id" = Uuid, Path)),
-    responses((status = 200, body = ClientUpdateView)))]
+    responses((status = 200, body = ClientUpdateView), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn approve(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -359,7 +367,7 @@ pub async fn approve(
 #[utoipa::path(operation_id = "project_client_updates_send", post, path = "/api/projects/{id}/client-updates/{update_id}/send", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("update_id" = Uuid, Path)),
     responses((status = 200, body = ClientUpdateView),
-              (status = 409, description = "the update was not approved")))]
+              (status = 409, description = "the update was not approved"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn send(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -395,7 +403,7 @@ pub struct WithholdUpdateRequest {
 #[utoipa::path(operation_id = "project_client_updates_withhold", post, path = "/api/projects/{id}/client-updates/{update_id}/withhold", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("update_id" = Uuid, Path)), request_body = WithholdUpdateRequest,
     responses((status = 200, body = ClientUpdateView),
-              (status = 422, description = "a reason is required")))]
+              (status = 422, description = "a reason is required"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn withhold(
     State(state): State<AppState>,
     extensions: Extensions,

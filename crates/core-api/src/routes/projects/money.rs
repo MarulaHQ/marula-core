@@ -148,7 +148,7 @@ impl BillingReleaseView {
 /// consuming invoice; `cancelled` terminal).
 #[utoipa::path(operation_id = "projects_billing_releases", get, path = "/api/projects/{id}/billing-releases", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [BillingReleaseView])))]
+    responses((status = 200, body = [BillingReleaseView]), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn list_billing_releases(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -168,6 +168,14 @@ pub async fn list_billing_releases(
     )
     .await
     .map_err(ApiError::from)?;
+    // The releases belong to a project; an absent project is 404, not an
+    // empty ledger that reads as "nothing billed yet".
+    core_db::projects::get_project(&mut *tx, authed.principal.user.org_id, id)
+        .await
+        .map_err(|e| match e {
+            core_db::DbError::NotFound => ApiError::RlsSparse,
+            other => other.into(),
+        })?;
     let rows =
         core_db::projects::list_releases_for_project(&mut *tx, authed.principal.user.org_id, id)
             .await?;

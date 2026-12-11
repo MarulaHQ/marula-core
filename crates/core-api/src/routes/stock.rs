@@ -2503,7 +2503,7 @@ pub struct SerialListQuery {
     tag = "commercial",
     security(("bearer" = [])),
     params(("id" = Uuid, Path), MovementListQuery),
-    responses((status = 200, body = [StockMovementView]))
+    responses((status = 200, body = [StockMovementView]), (status = 404, description = "the stock item does not exist or is not visible in this scope"))
 )]
 pub async fn item_movements(
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -2522,6 +2522,9 @@ pub async fn item_movements(
     )
     .await
     .map_err(ApiError::from)?;
+    // The movements belong to one item; an absent item is 404, not an empty
+    // ledger.
+    core_db::stock::get_stock_item(&mut *tx, authed.principal.user.org_id, id).await?;
     let movements = core_db::stock::list_movements(
         &mut tx,
         authed.principal.user.org_id,
@@ -2549,7 +2552,7 @@ pub async fn item_movements(
     tag = "commercial",
     security(("bearer" = [])),
     params(("id" = Uuid, Path), MovementListQuery),
-    responses((status = 200, body = [StockMovementView]))
+    responses((status = 200, body = [StockMovementView]), (status = 404, description = "the ticket does not exist or is not visible in this scope"))
 )]
 pub async fn ticket_movements(
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -2574,6 +2577,16 @@ pub async fn ticket_movements(
     )
     .await
     .map_err(ApiError::from)?;
+    // The ledger hangs off one ticket; an absent or out-of-scope ticket is
+    // 404, not an empty movement list.
+    crate::routes::costs::ticket_for_board_check(
+        &mut tx,
+        &authed.principal,
+        authed.principal.user.org_id,
+        id,
+        BoardOp::View,
+    )
+    .await?;
     let movements = core_db::stock::list_movements_for_ticket(
         &mut tx,
         authed.principal.user.org_id,
@@ -2598,7 +2611,7 @@ pub async fn ticket_movements(
     tag = "commercial",
     security(("bearer" = [])),
     params(("id" = Uuid, Path), SerialListQuery),
-    responses((status = 200, body = [StockSerialView]))
+    responses((status = 200, body = [StockSerialView]), (status = 404, description = "the stock item does not exist or is not visible in this scope"))
 )]
 pub async fn item_serials(
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -2616,6 +2629,8 @@ pub async fn item_serials(
     )
     .await
     .map_err(ApiError::from)?;
+    // The serial ledger belongs to one item; an absent item is 404.
+    core_db::stock::get_stock_item(&mut *tx, authed.principal.user.org_id, id).await?;
     let serials = core_db::stock::list_serials(
         &mut tx,
         authed.principal.user.org_id,

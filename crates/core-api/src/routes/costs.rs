@@ -202,7 +202,7 @@ pub(crate) async fn write_recharge_cost_line(
 /// GET /api/tickets/{id}/cost-lines
 #[utoipa::path(operation_id = "tickets_list_cost_lines", get, path = "/api/tickets/{id}/cost-lines", tag = "ticket-costs", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [TicketCostLine])))]
+    responses((status = 200, body = [TicketCostLine]), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn list_cost_lines(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -721,7 +721,7 @@ pub async fn remove_cost_line(
 /// GET /api/tickets/{id}/expenses — the ticket's expense entries.
 #[utoipa::path(operation_id = "tickets_list_expenses", get, path = "/api/tickets/{id}/expenses", tag = "ticket-costs", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [TicketExpense])))]
+    responses((status = 200, body = [TicketExpense]), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn list_expenses(
     State(state): State<AppState>,
     extensions: Extensions,

@@ -1089,7 +1089,7 @@ pub struct SessionInfo {
 /// sessions (sign-out-everywhere-else primitive).
 #[utoipa::path(operation_id = "auth_session_revoke", post, path = "/api/auth/sessions/{id}/revoke", tag = "auth",
     security(("bearer" = [])), params(("id" = uuid::Uuid, Path)),
-    responses((status = 204)))]
+    responses((status = 204), (status = 404, description = "the session or credential does not exist for this user")))]
 pub async fn revoke_session(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1102,7 +1102,13 @@ pub async fn revoke_session(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
     core_db::set_org(&mut tx, authed.principal.user.org_id).await?;
-    // RLS guarantees ownership: sessions of other users are invisible.
+    // The settings page offers the caller's own live sessions, and this guard
+    // uses the same list: an id that is not one of them is 404 here, rather
+    // than a cross-user revoke that RLS alone would allow within the org.
+    let live = core_db::users::list_user_sessions(&mut *tx, authed.principal.user.id).await?;
+    if !live.iter().any(|session| session.id == session_id) {
+        return Err(ApiError::NotFound);
+    }
     core_db::users::revoke_session(&mut *tx, session_id).await?;
     core_db::audit::insert(
         &mut *tx,

@@ -571,7 +571,7 @@ pub async fn create_session(
 #[utoipa::path(operation_id = "migration_get_push_session", get, path = "/api/migration/push/sessions/{session_id}", tag = "migration",
     security(("bearer" = [])),
     params(("session_id" = Uuid, Path)),
-    responses((status = 200, body = PushSessionView)))]
+    responses((status = 200, body = PushSessionView), (status = 404, description = "the push session does not exist in this organization")))]
 pub async fn get_session(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -656,7 +656,7 @@ fn chunk_fingerprint(req: &PushChunkRequest) -> ApiResult<String> {
     security(("bearer" = [])),
     params(("session_id" = Uuid, Path)),
     request_body = PushChunkRequest,
-    responses((status = 200, body = PushChunkResponse)))]
+    responses((status = 200, body = PushChunkResponse), (status = 404, description = "the push session does not exist in this organization")))]
 pub async fn post_chunk(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -830,7 +830,7 @@ pub async fn post_chunk(
 #[utoipa::path(operation_id = "migration_finish_push_session", post, path = "/api/migration/push/sessions/{session_id}/finish", tag = "migration",
     security(("bearer" = [])),
     params(("session_id" = Uuid, Path)),
-    responses((status = 200, body = PushSessionFinishedResponse)))]
+    responses((status = 200, body = PushSessionFinishedResponse), (status = 404, description = "the push session does not exist in this organization")))]
 pub async fn finish_session(
     State(state): State<AppState>,
     extensions: Extensions,

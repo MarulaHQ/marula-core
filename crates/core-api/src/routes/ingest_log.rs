@@ -264,7 +264,7 @@ pub struct IngestLogQuery {
     path = "/api/v1/alert-sources/{id}/ingest-log", tag = "alerts",
     security(("bearer" = [])),
     params(("id" = Uuid, Path), IngestLogQuery),
-    responses((status = 200, body = IngestLogPage)))]
+    responses((status = 200, body = IngestLogPage), (status = 404, description = "the alert source does not exist or is not visible in this scope")))]
 pub async fn ingest_log(
     State(state): State<AppState>,
     extensions: Extensions,

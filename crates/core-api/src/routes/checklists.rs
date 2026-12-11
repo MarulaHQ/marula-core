@@ -52,7 +52,7 @@ pub struct PutChecklistTemplateRequest {
 /// GET /api/boards/{id}/checklist-template
 #[utoipa::path(operation_id = "boards_get_checklist_template", get, path = "/api/boards/{id}/checklist-template", tag = "boards", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = ChecklistTemplateView)))]
+    responses((status = 200, body = ChecklistTemplateView), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn get_template(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -87,7 +87,7 @@ pub async fn get_template(
 /// `board.checklist_template_updated` and audits the change.
 #[utoipa::path(operation_id = "boards_put_checklist_template", put, path = "/api/boards/{id}/checklist-template", tag = "boards", security(("bearer" = [])),
     params(("id" = Uuid, Path)), request_body = PutChecklistTemplateRequest,
-    responses((status = 200, body = ChecklistTemplateView)))]
+    responses((status = 200, body = ChecklistTemplateView), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn put_template(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -191,7 +191,7 @@ pub async fn put_template(
 /// close-time enforcement is off by construction regardless of the toggle.
 #[utoipa::path(operation_id = "boards_delete_checklist_template", delete, path = "/api/boards/{id}/checklist-template", tag = "boards", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 204)))]
+    responses((status = 204), (status = 404, description = "the board or its named member does not exist or is not visible in this scope")))]
 pub async fn delete_template(
     State(state): State<AppState>,
     extensions: Extensions,

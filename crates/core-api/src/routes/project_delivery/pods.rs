@@ -62,7 +62,7 @@ pub struct SetBlockerRequest {
 #[utoipa::path(operation_id = "project_task_blocker_set", put, path = "/api/projects/{id}/tasks/{task_id}/blocker", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("task_id" = Uuid, Path)), request_body = SetBlockerRequest,
     responses((status = 200, body = serde_json::Value),
-              (status = 422, description = "unknown blocker kind")))]
+              (status = 422, description = "unknown blocker kind"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn set_blocker(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -105,7 +105,7 @@ pub async fn set_blocker(
 /// DELETE /api/projects/{id}/tasks/{task_id}/blocker
 #[utoipa::path(operation_id = "project_task_blocker_clear", delete, path = "/api/projects/{id}/tasks/{task_id}/blocker", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("task_id" = Uuid, Path)),
-    responses((status = 200, body = serde_json::Value)))]
+    responses((status = 200, body = serde_json::Value), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn clear_blocker(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -116,6 +116,18 @@ pub async fn clear_blocker(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let cleared = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        // A task that is not there, or belongs to another project, is 404.
+        // Only a task that exists and has no blocker may answer `cleared:
+        // false`, because that is the idempotent no-op a repeat click means.
+        let task = core_db::projects::get_task(&mut *ctx.tx, org_id, task_id)
+            .await
+            .map_err(|e| match e {
+                core_db::DbError::NotFound => ApiError::RlsSparse,
+                other => other.into(),
+            })?;
+        if task.project_id != id {
+            return Err(ApiError::RlsSparse);
+        }
         let changed =
             core_db::project_delivery::clear_task_blocker(&mut ctx.tx, org_id, id, task_id).await?;
         Ok((ctx, changed))
@@ -147,7 +159,7 @@ pub struct PromoteResponse {
 #[utoipa::path(operation_id = "project_task_promote", post, path = "/api/projects/{id}/tasks/{task_id}/promote", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), ("task_id" = Uuid, Path)), request_body = PromoteRequest,
     responses((status = 200, body = PromoteResponse),
-              (status = 422, description = "no board exists for the ticket")))]
+              (status = 422, description = "no board exists for the ticket"), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn promote_task(
     State(state): State<AppState>,
     extensions: Extensions,

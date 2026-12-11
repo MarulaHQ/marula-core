@@ -333,7 +333,7 @@ struct SnapshotValues {
         (status = 200, body = TicketRevertResponse),
         (status = 409, description = "version conflict, idempotency key reuse, or undo_reverts_only (closed record, whole-record revert)"),
         (status = 422, description = "unknown target seq, non-restorable step/field, or nothing to restore")
-    )
+    , (status = 404, description = "the ticket does not exist or is not visible in this scope"))
 )]
 pub async fn revert(
     State(state): State<AppState>,

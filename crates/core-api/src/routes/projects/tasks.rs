@@ -98,7 +98,7 @@ pub struct TaskListQuery {
 /// the milestone flag, sort_order-ordered.
 #[utoipa::path(operation_id = "projects_list_tasks", get, path = "/api/projects/{id}/tasks", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path), TaskListQuery),
-    responses((status = 200, body = [ProjectTask])))]
+    responses((status = 200, body = [ProjectTask]), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn list_tasks(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -116,6 +116,14 @@ pub async fn list_tasks(
     )
     .await
     .map_err(ApiError::from)?;
+    // The task list is a view of one project; an absent project is 404, not
+    // an empty plan.
+    core_db::projects::get_project(&mut *tx, authed.principal.user.org_id, id)
+        .await
+        .map_err(|e| match e {
+            core_db::DbError::NotFound => ApiError::RlsSparse,
+            other => other.into(),
+        })?;
     let rows = core_db::projects::list_tasks(
         &mut *tx,
         authed.principal.user.org_id,

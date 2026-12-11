@@ -65,7 +65,7 @@ pub struct CreatePortalUserRequest {
 /// GET /api/clients/{id}/portal-users — directory for one client.
 #[utoipa::path(operation_id = "portal_users_list", get, path = "/api/clients/{id}/portal-users", tag = "portal-admin",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = [PortalUser])))]
+    responses((status = 200, body = [PortalUser]), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn list_portal_users(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -82,6 +82,9 @@ pub async fn list_portal_users(
     )
     .await
     .map_err(ApiError::from)?;
+    // An absent client is 404; an empty directory belongs to a client that
+    // exists and has no portal users yet.
+    core_db::clients::get_client(&mut *tx, authed.principal.user.org_id, client_id).await?;
     let users =
         core_db::portal::list_portal_users(&mut *tx, authed.principal.user.org_id, Some(client_id))
             .await?;
@@ -92,7 +95,7 @@ pub async fn list_portal_users(
 /// POST /api/clients/{id}/portal-users — provision (invite) one identity.
 #[utoipa::path(operation_id = "portal_users_create", post, path = "/api/clients/{id}/portal-users", tag = "portal-admin",
     security(("bearer" = [])), params(("id" = Uuid, Path)), request_body = CreatePortalUserRequest,
-    responses((status = 200, body = PortalUser), (status = 409, description = "email already provisioned")))]
+    responses((status = 200, body = PortalUser), (status = 409, description = "email already provisioned"), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn create_portal_user(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -332,7 +335,7 @@ pub struct PutExposureRequest {
 /// client (exposed or not), so admin UI can render toggles.
 #[utoipa::path(operation_id = "board_exposures_list", get, path = "/api/clients/{id}/board-exposures", tag = "portal-admin",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = [BoardExposureView])))]
+    responses((status = 200, body = [BoardExposureView]), (status = 404, description = "the client does not exist or is not visible in this scope")))]
 pub async fn list_board_exposures(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -349,6 +352,8 @@ pub async fn list_board_exposures(
     )
     .await
     .map_err(ApiError::from)?;
+    // An absent client is 404; no exposure rows is a different fact.
+    core_db::clients::get_client(&mut *tx, authed.principal.user.org_id, client_id).await?;
     let rows =
         core_db::portal::list_exposures(&mut *tx, authed.principal.user.org_id, Some(client_id))
             .await?;

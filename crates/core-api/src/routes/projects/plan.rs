@@ -477,7 +477,7 @@ pub struct PatchPhaseRequest {
 /// GET /api/projects/{id}/phases — ordered by sort_order.
 #[utoipa::path(operation_id = "projects_list_phases", get, path = "/api/projects/{id}/phases", tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ProjectPhase])))]
+    responses((status = 200, body = [ProjectPhase]), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn list_phases(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -494,6 +494,14 @@ pub async fn list_phases(
     )
     .await
     .map_err(ApiError::from)?;
+    // An absent project is 404; an empty phase list would otherwise say the
+    // plan exists and has no phases.
+    core_db::projects::get_project(&mut *tx, authed.principal.user.org_id, id)
+        .await
+        .map_err(|e| match e {
+            core_db::DbError::NotFound => ApiError::RlsSparse,
+            other => other.into(),
+        })?;
     let rows = core_db::projects::list_phases(&mut *tx, authed.principal.user.org_id, id).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(rows))
@@ -1314,7 +1322,7 @@ pub struct ProjectGanttView {
 #[utoipa::path(operation_id = "projects_gantt", get, path = "/api/projects/{id}/gantt",
     tag = "projects", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = ProjectGanttView)))]
+    responses((status = 200, body = ProjectGanttView), (status = 404, description = "the project or its named task does not exist or is not visible in this scope")))]
 pub async fn gantt(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1328,6 +1336,12 @@ pub async fn gantt(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    core_db::projects::get_project(&mut *tx, org_id, id)
+        .await
+        .map_err(|e| match e {
+            core_db::DbError::NotFound => ApiError::RlsSparse,
+            other => other.into(),
+        })?;
     let rows = core_db::projects::phase_gantt(&mut *tx, org_id, id).await?;
     tx.commit().await.map_err(ApiError::from)?;
 

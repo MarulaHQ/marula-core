@@ -811,7 +811,7 @@ pub async fn create(
 #[utoipa::path(operation_id = "tickets_get_one", get, path = "/api/tickets/{id}", tag = "tickets", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
     responses((status = 200, body = TicketWithFields),
-              (status = 304, description = "not modified; the If-None-Match validator matched the entity's current revision")))]
+              (status = 304, description = "not modified; the If-None-Match validator matched the entity's current revision"), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn get_one(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1185,7 +1185,7 @@ pub struct CommentListQuery {
 /// remaining estimate for the resolution budget (drives the UI badge).
 #[utoipa::path(operation_id = "tickets_sla_status", get, path = "/api/tickets/{id}/sla", tag = "tickets", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = TicketSlaStatus)))]
+    responses((status = 200, body = TicketSlaStatus), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn sla_status(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1273,7 +1273,7 @@ pub async fn sla_status(
 /// the portal surface filters kinds separately (portal v1).
 #[utoipa::path(operation_id = "tickets_list_comments", get, path = "/api/tickets/{id}/comments", tag = "tickets", security(("bearer" = [])),
     params(("id" = Uuid, Path), CommentListQuery),
-    responses((status = 200, body = [core_domain::entities::TicketComment])))]
+    responses((status = 200, body = [core_domain::entities::TicketComment]), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn list_comments(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -1790,7 +1790,7 @@ async fn checklist_view(
 /// the ticket has not picked up yet, then returns the full view.
 #[utoipa::path(operation_id = "tickets_get_checklist", get, path = "/api/tickets/{id}/checklist", tag = "tickets", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = TicketChecklistView)))]
+    responses((status = 200, body = TicketChecklistView), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn get_checklist(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2149,7 +2149,7 @@ pub async fn set_checklist_item(
 /// GET /api/tickets/{id}/time-entries
 #[utoipa::path(operation_id = "tickets_ticket_time_entries", get, path = "/api/tickets/{id}/time-entries", tag = "tickets",
     security(("bearer" = [])), params(("id" = Uuid, Path)),
-    responses((status = 200, body = [core_domain::entities::TimeEntry])))]
+    responses((status = 200, body = [core_domain::entities::TimeEntry]), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn ticket_time_entries(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2359,7 +2359,7 @@ pub async fn complete_all_checklist(
 /// never a 404: an absent draft is a normal first-open state, not a miss.
 #[utoipa::path(operation_id = "tickets_get_note_draft", get, path = "/api/tickets/{id}/note-draft", tag = "tickets", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = NoteDraftResponse)))]
+    responses((status = 200, body = NoteDraftResponse), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn get_note_draft(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -2479,7 +2479,7 @@ pub async fn put_note_draft(
 /// DELETE /api/tickets/{id}/note-draft — explicit draft discard.
 #[utoipa::path(operation_id = "tickets_delete_note_draft", delete, path = "/api/tickets/{id}/note-draft", tag = "tickets", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, description = "draft cleared (idempotent; 200 even with none)")))]
+    responses((status = 200, description = "draft cleared (idempotent; 200 even with none)"), (status = 404, description = "the ticket does not exist or is not visible in this scope")))]
 pub async fn delete_note_draft(
     State(state): State<AppState>,
     extensions: Extensions,

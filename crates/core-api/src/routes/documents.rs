@@ -1178,6 +1178,32 @@ pub(crate) async fn links_for(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
+    // The panel is a view of the thing it is mounted on. A source id that
+    // names nothing is 404 before the link read, so an empty panel always
+    // means "no links", never "no record".
+    match from_kind {
+        LinkKind::Document => {
+            core_db::documents::get_document(&mut *tx, org_id, from_id).await?;
+        }
+        LinkKind::Password => {
+            core_db::passwords::get_password(&mut *tx, org_id, from_id).await?;
+        }
+        LinkKind::Asset => {
+            core_db::assets::get_asset(&mut *tx, org_id, from_id).await?;
+        }
+        LinkKind::Secret => {
+            core_db::secret_vault::get_record(&mut tx, org_id, from_id).await?;
+        }
+        LinkKind::Ticket => {
+            core_db::tickets::get_ticket(&mut *tx, org_id, from_id).await?;
+        }
+        LinkKind::Client => {
+            core_db::clients::get_client(&mut *tx, org_id, from_id).await?;
+        }
+        LinkKind::KbArticle => {
+            core_db::kb::get_article(&mut *tx, org_id, from_id).await?;
+        }
+    }
     let links =
         core_db::document_links::list_links(&mut tx, org_id, from_kind, from_id, &scope).await?;
     tx.commit().await.map_err(ApiError::from)?;
@@ -1186,7 +1212,7 @@ pub(crate) async fn links_for(
 
 #[utoipa::path(operation_id = "documents_list_links", get, path = "/api/documents/{id}/links", tag = "documents", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ResolvedLink])))]
+    responses((status = 200, body = [ResolvedLink]), (status = 404, description = "the document or attachment does not exist or is not visible in this scope")))]
 pub async fn list_links(
     State(state): State<AppState>,
     extensions: Extensions,

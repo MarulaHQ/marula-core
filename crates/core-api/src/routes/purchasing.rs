@@ -2155,7 +2155,7 @@ pub async fn update_vendor(
 /// GET /api/vendors/{id}/contacts
 #[utoipa::path(operation_id = "vendors_list_contacts", get, path = "/api/vendors/{id}/contacts", tag = "purchasing", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [VendorContact])))]
+    responses((status = 200, body = [VendorContact]), (status = 404, description = "the vendor does not exist or is not visible in this scope")))]
 pub async fn list_vendor_contacts(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -2419,7 +2419,7 @@ async fn insert_link(
 /// GET /api/vendors/{id}/links
 #[utoipa::path(operation_id = "vendors_list_links", get, path = "/api/vendors/{id}/links", tag = "purchasing", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ExternalLink])))]
+    responses((status = 200, body = [ExternalLink]), (status = 404, description = "the vendor does not exist or is not visible in this scope")))]
 pub async fn list_vendor_links(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -2468,7 +2468,7 @@ pub async fn create_vendor_link(
 /// GET /api/purchase-orders/{id}/links
 #[utoipa::path(operation_id = "purchase_orders_list_links", get, path = "/api/purchase-orders/{id}/links", tag = "purchasing", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
-    responses((status = 200, body = [ExternalLink])))]
+    responses((status = 200, body = [ExternalLink]), (status = 404, description = "the purchase order does not exist or is not visible in this scope")))]
 pub async fn list_order_links(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -3035,7 +3035,7 @@ pub async fn update_order(
     request_body = OrderLineInput,
     responses((status = 200, body = OrderMutationResponse),
               (status = 409, description = "order is not a draft"),
-              (status = 422, description = "line validation failed")))]
+              (status = 422, description = "line validation failed"), (status = 404, description = "the purchase order does not exist or is not visible in this scope")))]
 pub async fn add_order_line(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -3590,7 +3590,7 @@ async fn finish_status_change(
     params(("id" = Uuid, Path)),
     request_body = CloseOrderRequest,
     responses((status = 200, body = OrderMutationResponse),
-              (status = 409, description = "order is not a draft or has no lines")))]
+              (status = 409, description = "order is not a draft or has no lines"), (status = 404, description = "the purchase order does not exist or is not visible in this scope")))]
 pub async fn place_order(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -3703,7 +3703,7 @@ pub async fn place_order(
     params(("id" = Uuid, Path)),
     request_body = CloseOrderRequest,
     responses((status = 200, body = OrderMutationResponse),
-              (status = 409, description = "order is not in a closable state")))]
+              (status = 409, description = "order is not in a closable state"), (status = 404, description = "the purchase order does not exist or is not visible in this scope")))]
 pub async fn close_order_route(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -3810,7 +3810,7 @@ pub async fn close_order_route(
     params(("id" = Uuid, Path)),
     request_body = CancelOrderRequest,
     responses((status = 200, body = OrderMutationResponse),
-              (status = 409, description = "order already received goods or is terminal")))]
+              (status = 409, description = "order already received goods or is terminal"), (status = 404, description = "the purchase order does not exist or is not visible in this scope")))]
 pub async fn cancel_order_route(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -5008,7 +5008,7 @@ pub async fn get_order_bill(
     params(("id" = Uuid, Path)),
     request_body = RecordBillRequest,
     responses((status = 200, body = BillMutationResponse),
-              (status = 409, description = "order not billable yet, or the bill is already posted")))]
+              (status = 409, description = "order not billable yet, or the bill is already posted"), (status = 404, description = "the purchase order does not exist or is not visible in this scope")))]
 pub async fn record_order_bill(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,

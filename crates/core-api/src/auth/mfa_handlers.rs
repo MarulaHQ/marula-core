@@ -1484,7 +1484,7 @@ pub struct WebauthnRemoveRequest {
 #[utoipa::path(operation_id = "mfa_webauthn_remove", post,
     path = "/api/auth/mfa/webauthn/credentials/{id}/remove", tag = "auth",
     security(("bearer" = [])), params(("id" = uuid::Uuid, Path)),
-    request_body = WebauthnRemoveRequest, responses((status = 204)))]
+    request_body = WebauthnRemoveRequest, responses((status = 204), (status = 404, description = "the session or credential does not exist for this user")))]
 pub async fn webauthn_credential_remove(
     State(state): State<AppState>,
     extensions: Extensions,
