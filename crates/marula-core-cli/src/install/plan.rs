@@ -792,19 +792,51 @@ pub fn infra_requirements() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+/// Third-party images an operator may replace with a mirror.
+///
+/// The digest stays in `deploy/docker-compose.yml`; the variable names the
+/// repository and tag, and the mirror must carry the same digest. A mirror that
+/// re-pushes cannot preserve it, so that case is a deliberate edit of the
+/// compose file, not a variable.
+#[must_use]
+pub fn optional_image_vars() -> &'static [(&'static str, &'static str)] {
+    &[
+        (
+            "MARULA_IMAGE_PGVECTOR",
+            "Postgres-compatible image shared by Postgres, the pooler auth renderer, the dev posture check and the app-role password one-shot.",
+        ),
+        ("MARULA_IMAGE_VALKEY", "The Valkey image."),
+        ("MARULA_IMAGE_PGBOUNCER", "The PgBouncer image."),
+        ("MARULA_IMAGE_GARAGE", "The object-store image."),
+        ("MARULA_IMAGE_MAILPIT", "The development mail catcher."),
+        ("MARULA_IMAGE_OTEL_COLLECTOR", "The OpenTelemetry collector."),
+        ("MARULA_IMAGE_PROMETHEUS", "The Prometheus image."),
+        ("MARULA_IMAGE_TEMPO", "The Tempo image."),
+        ("MARULA_IMAGE_LOKI", "The Loki image."),
+        ("MARULA_IMAGE_GRAFANA", "The Grafana image."),
+        ("MARULA_IMAGE_GLITCHTIP", "The error tracker image."),
+        ("MARULA_IMAGE_UPTIME_KUMA", "The uptime monitor image."),
+        ("MARULA_IMAGE_OLLAMA", "The local embedding runtime, shared by the model pull and the server."),
+        ("MARULA_IMAGE_CLAMAV", "The attachment scanner image."),
+    ]
+}
+
 /// Whether the descriptor or the compose contract publishes this name.
 ///
 /// A carried value is never refused for being unknown — an upgrade must not
 /// drop it — but a name outside this set is named in the plan's notes, because
 /// a lever the catalogue stopped describing is the kind of change an operator
-/// has to hear about. There is no `MARULA_IMAGE_` prefix exemption: the shipped
-/// compose files name no image variable, and a value like `MARULA_IMAGE_TOKEN`
-/// is a token, not a published lever. Treating it as published would leave it
+/// has to hear about. The mirror variables are an exact list from
+/// [`optional_image_vars`], not a `MARULA_IMAGE_` prefix: a name like
+/// `MARULA_IMAGE_TOKEN` is a token, and treating it as published would leave it
 /// out of the unknown-value masking that protects it.
 #[must_use]
 pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
     desc.params.iter().any(|param| param.name == name)
         || infra_requirements().iter().any(|(infra, _)| *infra == name)
+        || optional_image_vars()
+            .iter()
+            .any(|(variable, _)| *variable == name)
         || matches!(
             name,
             "MARULA_DEMO_MODE" | "MARULA_APP_DATABASE_URL" | "MARULA_WORKER_APP_DATABASE_URL"
@@ -1497,8 +1529,12 @@ mod tests {
     }
 
     #[test]
-    fn an_image_name_is_not_published_by_its_prefix() {
+    fn an_image_name_is_published_only_from_the_mirror_list() {
         let desc = deploy::descriptor();
+        assert!(
+            is_published(&desc, "MARULA_IMAGE_PGVECTOR"),
+            "the mirror list publishes this image variable"
+        );
         assert!(
             !is_published(&desc, "MARULA_IMAGE_TOKEN"),
             "an unknown MARULA_IMAGE_* name is not an image reference and must stay maskable"
@@ -1553,5 +1589,40 @@ mod tests {
         );
         assert!(carried.values.is_empty());
         assert_eq!(carried.dropped, vec!["MARULA_DEMO_MODE".to_string()]);
+    }
+
+    /// A mirror variable that the compose file names but the plan does not
+    /// publish is a value the installer would refuse. Keep the two lists one
+    /// list: the compose file is the source, and this test is the join.
+    #[test]
+    fn every_mirror_variable_in_the_compose_files_is_published() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in [
+            "deploy/docker-compose.yml",
+            "deploy/docker-compose.demo.yml",
+        ] {
+            let path = root.join(file);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            for line in text.lines() {
+                let line = line.trim_start();
+                if !line.starts_with("image:") {
+                    continue;
+                }
+                let Some(start) = line.find("${MARULA_IMAGE_") else {
+                    continue;
+                };
+                let name = line[start + 2..]
+                    .split(":-")
+                    .next()
+                    .expect("a variable name");
+                assert!(
+                    optional_image_vars()
+                        .iter()
+                        .any(|(variable, _)| *variable == name),
+                    "{file} names {name}, which optional_image_vars does not publish"
+                );
+            }
+        }
     }
 }

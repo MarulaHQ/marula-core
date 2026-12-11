@@ -196,7 +196,10 @@ impl DeploymentTarget for ComposeTarget {
             let infrastructure = crate::install::plan::infra_requirements()
                 .iter()
                 .any(|(infra, _)| infra == name);
-            if !published && !infrastructure {
+            let mirror_image = crate::install::plan::optional_image_vars()
+                .iter()
+                .any(|(variable, _)| variable == name);
+            if !published && !infrastructure && !mirror_image {
                 return Err(PlanError::UnknownLever { name: name.clone() });
             }
         }
@@ -215,6 +218,23 @@ impl DeploymentTarget for ComposeTarget {
         if let Some(reason) = baseline.refusal {
             return Err(PlanError::InstallRefused(reason));
         }
+        // A mirror is a deliberate operator choice. Carry it across a re-apply
+        // from the env file, so a second plan does not drop the operator back to
+        // the public registry. An explicit --set wins.
+        let selection = {
+            let mut selection = selection.clone();
+            for (variable, _) in crate::install::plan::optional_image_vars() {
+                if selection.overrides.contains_key(*variable) {
+                    continue;
+                }
+                if let Some(value) = existing.get(*variable) {
+                    selection
+                        .overrides
+                        .insert((*variable).to_string(), value.clone());
+                }
+            }
+            selection
+        };
         // A volume from an earlier install already holds the owner password, and
         // Postgres never resets it. Writing a second one produces an install
         // whose API is healthy and whose migrate step fails authentication —
@@ -240,7 +260,7 @@ impl DeploymentTarget for ComposeTarget {
             return Err(PlanError::VolumeHoldsAnotherPassword { volume });
         }
         let resolved =
-            crate::install::plan::resolve_required(&self.descriptor, selection, &existing);
+            crate::install::plan::resolve_required(&self.descriptor, &selection, &existing);
         // What the install already holds, minus what this run overrides. A
         // deliberate shape change rebuilds the old shape's tuned values from the
         // new profile instead of carrying a topology's settings into another.
@@ -1599,6 +1619,62 @@ mod tests {
             !restart.1.contains("migrate:"),
             "a one-shot is never given a restart policy: {}",
             restart.1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mirror_image_override_is_accepted_and_written() {
+        let dir = std::env::temp_dir().join(format!("marula-mirror-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir);
+        let mut selection = Selection::new("all-in-one", &dir);
+        selection
+            .set("MARULA_IMAGE_PGVECTOR=mirror.example/pgvector:0.8-pg18")
+            .expect("a mirror image is a published override");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("marula.env"))
+            .expect("the env file");
+        assert!(
+            env.1
+                .contains("MARULA_IMAGE_PGVECTOR=mirror.example/pgvector:0.8-pg18"),
+            "the mirror override is written: {}",
+            env.1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mirror_image_in_the_existing_env_survives_a_re_apply() {
+        let dir = std::env::temp_dir().join(format!("marula-mirror-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_IMAGE_PGVECTOR=mirror.example/pgvector:0.8-pg18\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        let env = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("marula.env"))
+            .expect("the env file");
+        assert!(
+            env.1
+                .contains("MARULA_IMAGE_PGVECTOR=mirror.example/pgvector:0.8-pg18"),
+            "a re-apply keeps the operator's mirror: {}",
+            env.1
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

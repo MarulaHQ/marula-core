@@ -22,10 +22,12 @@
 #   scripts/release/offline-bundle.sh --version 0.3.1 --os linux --arch x64 \
 #       --profile ai --skip-build
 #
-# The compose file is the release's own, and its image values are written out in
-# full: a value Compose interpolates (${APP_IMAGE}) is resolved for the image list
-# but cannot be rewritten in the file, so the bundle check refuses that shape
-# rather than ship one that names its images two ways.
+# The compose file is the release's own. An image value may be a Compose
+# interpolation whose default carries the release's digest
+# (`${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:…`). The bundle keeps
+# the variable and its default and drops only the digest, so an offline host can
+# still override the image, and the check below catches any shape this rewrite
+# did not understand.
 #
 # Non-purpose: it publishes nothing and signs nothing. The archive is an asset
 # the release job checksums and signs; this script only assembles it.
@@ -43,10 +45,79 @@ RELEASE_DIR=""
 ENV_FILE="deploy/dev.env"
 COMPOSE_FILE="deploy/docker-compose.yml"
 SKIP_BUILD=0
+SELF_TEST=0
 PROFILES=()
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'offline-bundle: %s\n' "$*" >&2; exit 1; }
+
+# Replace one carried image's reference in a compose file. Two shapes exist: the
+# literal reference, and a Compose interpolation with the digest appended after
+# the closing brace (`${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:…`).
+# The second keeps its variable, so an offline host can still override the image,
+# and drops only the digest: the archive carries the image by tag.
+#
+# The default inside the braces is not necessarily the name the bundle carries:
+# an `--env-file` that sets a mirror resolves the image list to the mirror while
+# the compose default stays the released repository. The digest is the half both
+# shapes share and the release pins it, so the match keys on the digest and sets
+# the default to the name the archive actually carries. A reference this cannot
+# understand is caught by the leftover check below.
+#
+# The only character in a reference that means anything to sed is the dot, and
+# it is matched as a class so that no backslash escaping is involved: how many
+# backslashes a replacement needs is a shell difference this should not carry.
+rewrite_carried_ref() {
+  local compose=$1 source_ref=$2 bundle_ref=$3
+  local source_digest=${source_ref#*@}
+  local literal=${source_ref//./[.]}
+  local literal_digest=${source_digest//./[.]}
+  sed -E \
+    -e "s#${literal}#${bundle_ref}#g" \
+    -e "s#(\\$\\{[A-Za-z_][A-Za-z0-9_]*:-)[^}]*\\}@${literal_digest}#\\1${bundle_ref}}#g" \
+    "$compose"
+}
+
+# The rewrite is the half of this script a release cannot rehearse without
+# building every image, so it is checked here against both shapes and a
+# deliberate near-miss. `scripts/release/offline-bundle.sh --self-test` runs it
+# in the release-scripts job, and it needs no Docker.
+self_test() {
+  local dir digest ref
+  dir=$(mktemp -d)
+  # shellcheck disable=SC2064 # expand now: the local is gone when the trap runs
+  trap "rm -rf '$dir'" EXIT
+  digest=069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+  ref="dhi.io/pgvector:0.8-pg18@sha256:${digest}"
+  cat >"$dir/compose.yml" <<YAML
+services:
+  interpolated:
+    image: \${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:${digest}
+  literal:
+    image: dhi.io/pgvector:0.8-pg18@sha256:${digest}
+  not-carried:
+    image: \${MARULA_IMAGE_PROMETHEUS:-prom/prometheus}@sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218
+YAML
+  rewrite_carried_ref "$dir/compose.yml" "$ref" "dhi.io/pgvector:0.8-pg18" >"$dir/out.yml"
+  grep -qFx '    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}' "$dir/out.yml" ||
+    die "self-test: the interpolation kept its variable and default but lost the digest"
+  grep -qFx '    image: dhi.io/pgvector:0.8-pg18' "$dir/out.yml" ||
+    die "self-test: the literal reference was not rewritten to its bundle name"
+  if grep -qF "@sha256:${digest}" "$dir/out.yml"; then
+    die "self-test: a carried image still names its digest after the rewrite"
+  fi
+  grep -qF 'sha256:6559acbd5d770b15bb3c954629ce190ac3cbbdb2b7f1c30f0385c4e05104e218' "$dir/out.yml" ||
+    die "self-test: an image the archive does not carry lost the digest it was shipped with"
+  # A mirror in the env file resolves the image list to the mirror while the
+  # compose default stays the released repository. The rewrite still has to find
+  # it, by digest, and put the archived name in the default.
+  rewrite_carried_ref "$dir/compose.yml" \
+    "mirror.example/pgvector:0.8-pg18@sha256:${digest}" \
+    "mirror.example/pgvector:0.8-pg18" >"$dir/mirror-out.yml"
+  grep -qFx '    image: ${MARULA_IMAGE_PGVECTOR:-mirror.example/pgvector:0.8-pg18}' "$dir/mirror-out.yml" ||
+    die "self-test: a mirror override did not rewrite the interpolation default to the archived name"
+  say "self-test: both compose shapes rewrite to the bundle name, with or without a mirror override"
+}
 
 # The sums, in the shape `sha256sum -c` reads: sorted, two spaces, paths relative
 # to the directory. `find` never yields SHA256SUMS because the name is excluded,
@@ -110,6 +181,10 @@ while [ $# -gt 0 ]; do
       SKIP_BUILD=1
       shift
       ;;
+    --self-test)
+      SELF_TEST=1
+      shift
+      ;;
     -h | --help)
       awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$SELF"
       exit 0
@@ -119,6 +194,11 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$SELF_TEST" -eq 1 ]; then
+  self_test
+  exit 0
+fi
 
 [ -n "$VERSION" ] || die "--version is required"
 [ -n "$OS" ] || OS=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -329,19 +409,18 @@ for compose in "$BUNDLE_DIR/marula-$VERSION-$OS-$ARCH"/deploy/docker-compose*.ym
     source_ref=${REFS[$index]}
     bundle_ref=${IMAGES[$index]}
     [ "$source_ref" != "$bundle_ref" ] || continue
-    # The only character in a reference that means anything to sed is the dot, and
-    # it is matched as a class so that no backslash escaping is involved: how many
-    # backslashes a replacement needs is a shell difference this should not carry.
-    literal=${source_ref//./[.]}
-    sed -E "s#${literal}#${bundle_ref}#g" "$compose" >"$compose.tmp"
+    rewrite_carried_ref "$compose" "$source_ref" "$bundle_ref" >"$compose.tmp"
     mv "$compose.tmp" "$compose"
   done
   # Nothing the archive carries may still be named by digest. What is left with a
   # digest belongs to an image the archive does not carry, which is deliberate.
+  # The digest is the half both shapes share, so a leftover that still carries it
+  # is a reference this rewrite did not understand.
   for index in "${!IMAGES[@]}"; do
     source_ref=${REFS[$index]}
     [ "$source_ref" != "${IMAGES[$index]}" ] || continue
-    if remaining=$(grep -nF -- "$source_ref" "$compose"); then
+    source_digest=${source_ref#*@}
+    if remaining=$(grep -nF -- "@${source_digest}" "$compose"); then
       printf 'offline-bundle: %s still names a carried image by digest:\n' "$compose" >&2
       printf '%s\n' "$remaining" >&2
       die "this bundle would name one image two ways; that image needs a tag a tar can carry"
@@ -354,9 +433,16 @@ done
 # above, and it is worth asking compose rather than trusting the rewrite: a
 # `--compose-file` that is not the file in the release directory, or a shape the
 # rewrite did not understand, shows up here and nowhere else.
+#
+# The check runs with every MARULA_IMAGE_* override removed. The rewrite made the
+# archived name each default, so a host with no override asks for what the archive
+# carries; an env file that selected a mirror during the build would otherwise
+# resolve in front of that default and name the digest the archive does not.
 say "checking the bundled compose file against the image list"
 BUNDLED_COMPOSE="$BUNDLE_DIR/marula-$VERSION-$OS-$ARCH/deploy/docker-compose.yml"
-CHECK_ARGS=(--env-file "$ENV_FILE" -f "$BUNDLED_COMPOSE")
+sed '/^[[:space:]]*MARULA_IMAGE_[A-Z0-9_]*=/d' "$ENV_FILE" >"$STAGING/check.env" ||
+  die "could not read $ENV_FILE for the bundle check"
+CHECK_ARGS=(--env-file "$STAGING/check.env" -f "$BUNDLED_COMPOSE")
 for profile in ${PROFILES[@]+"${PROFILES[@]}"}; do
   [ -n "$profile" ] && CHECK_ARGS+=(--profile "$profile")
 done
