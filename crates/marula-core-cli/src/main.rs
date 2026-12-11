@@ -1154,7 +1154,11 @@ async fn install_command(
         None
     };
     let bundle_version = bundle.as_ref().and_then(|bundle| bundle.version.clone());
-    let changes_image_content = !explicit_digests.is_empty() || bundle.is_some();
+    let choices = install::record::merge_images(image_base, &explicit_digests, &baseline, bundle);
+    // Compare the result with the record, not the request: passing the digest
+    // an install already runs, or a bundle carrying those digests, changes
+    // nothing and must stay an ordinary re-apply.
+    let changes_image_content = choices.digests != baseline.image_digests;
     if baseline.source.is_some()
         && selection.images == install::plan::ImageSource::Registry
         && changes_image_content
@@ -1166,7 +1170,6 @@ async fn install_command(
              names the version it runs."
         );
     }
-    let choices = install::record::merge_images(image_base, &explicit_digests, &baseline, bundle);
     selection.image_base = choices.base;
     selection.image_digests = choices.digests;
 

@@ -799,6 +799,26 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_digest_that_matches_the_record_leaves_the_images_unchanged() {
+        let baseline = Baseline {
+            image_base: Some("ghcr.io/marulahq/marula".to_string()),
+            image_digests: BTreeMap::from([("core-api".to_string(), "sha256:0000".to_string())]),
+            ..Baseline::default()
+        };
+        let recorded = [("core-api".to_string(), "sha256:0000".to_string())];
+
+        // `install --apply` compares this result with the record to decide
+        // whether the images changed; naming the digest an install already runs
+        // is not a change, so it stays an ordinary re-apply.
+        let choices = merge_images(None, &recorded, &baseline, None);
+        assert_eq!(choices.digests, baseline.image_digests);
+
+        let newer = [("core-api".to_string(), "sha256:1111".to_string())];
+        let choices = merge_images(None, &newer, &baseline, None);
+        assert_ne!(choices.digests, baseline.image_digests);
+    }
+
+    #[test]
     fn without_a_bundle_the_record_is_the_fallback() {
         let baseline = Baseline {
             image_base: Some("mirror.example/marula".to_string()),

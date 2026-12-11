@@ -91,9 +91,21 @@ role. Rotate `MARULA_APP_PASSWORD` with the procedure in `deploy/README.md`. The
 owner password has no one-shot: run `ALTER ROLE marula WITH PASSWORD …` on the
 live server, then update `POSTGRES_PASSWORD` to the same value. If a hand-set
 `MARULA_WORKER_APP_DATABASE_URL` or `MARULA_LISTEN_DATABASE_URL` carries the old
-owner password, change it in the same edit, recreate the services that read it
-(for example `worker`), and restart PgBouncer on a pooled install. The default
-URLs need no edit because they expand `POSTGRES_PASSWORD`. A split
+owner password, change it in the same edit, then recreate the services that read
+it (for example `worker`). On a pooled install the pooler's auth file also holds
+the owner entry, and PgBouncer reads it only at start, so re-render it first and
+then restart the pooler:
+
+```sh
+docker compose -f deploy/docker-compose.yml --env-file marula.env \
+  --profile pooler up -d core-api worker pooler-auth
+docker compose -f deploy/docker-compose.yml --env-file marula.env \
+  --profile pooler restart pgbouncer
+```
+
+The next `marula update --apply` re-renders the auth file and restarts the
+pooler itself, so once the live role and `marula.env` carry the new password the
+pooled steps above need not be run by hand. The default URLs need no edit because they expand `POSTGRES_PASSWORD`. A split
 install keeps its pooler: when the database URLs name `pgbouncer:6432`, the plan
 starts the `pooler` profile with the stack, and a rotated password adds a
 PgBouncer restart so the pooler reads the new auth file. On `all-in-one` and
