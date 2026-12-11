@@ -115,7 +115,12 @@ the generated overrides live beside the install. On a registry install add
 release images. On a host that runs the `edge` profile, add
 `-f deploy/edge/compose.edge.yml --profile edge` too: recreating `core-api` or
 `worker` without that overlay restores the base port mappings, and 8080 and
-8082 become reachable from outside the proxy. The renderer is run to completion
+8082 become reachable from outside the proxy. The edge settings have to survive
+the recreate as well: keep `MARULA_DOMAIN`, `MARULA_MAX_UPLOAD_MB` and
+`MARULA_TRUSTED_PROXIES` in `marula.env`, not only in the shell that started
+the edge. A missing `MARULA_MAX_UPLOAD_MB` recreates `core-api` at 25 MB while
+the proxy keeps the limit it was built with, so larger uploads fail. The
+renderer is run to completion
 before the restart, because `up -d` returns once the one-shot starts, and a
 pooler that restarts before the userlist is written keeps the old passwords.
 
