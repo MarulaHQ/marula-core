@@ -25,6 +25,7 @@ use crate::install::compose::ComposeTarget;
 use crate::install::doctor;
 use crate::install::host::HostFacts;
 use crate::install::plan::{self, Plan, Selection, StepKind};
+use crate::install::record;
 use crate::install::target::DeploymentTarget as _;
 
 /// What a masked value reads as: the engine's own mark, so the terminal's dry
@@ -170,6 +171,13 @@ pub struct StateView {
     pub groups: Vec<String>,
     pub env: Vec<EnvView>,
     pub status: StatusView,
+    /// What is installed here, if anything, and what it owns.
+    pub installation: record::InstallationView,
+    /// The choices an existing install already made. The wizard starts from
+    /// these, so a screen the operator did not touch submits the install's own
+    /// shape instead of the fresh-install defaults. `null` fields mean there is
+    /// no install to take them from.
+    pub defaults: InstallDefaultsView,
     pub dir: String,
     /// The embedding selection this environment resolves to, one sentence.
     pub embedding: String,
@@ -177,6 +185,16 @@ pub struct StateView {
     pub retrieval: String,
     /// How many parameters the catalogue publishes, for the "all N" control.
     pub param_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallDefaultsView {
+    pub profile: Option<String>,
+    /// `build` or `registry`, from the record or the adopted install.
+    pub images: Option<&'static str>,
+    /// `unless-stopped`, `always` or `no`.
+    pub restart: Option<&'static str>,
+    pub image_base: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -197,6 +215,10 @@ pub struct PlanView {
     pub raw: String,
     pub steps: Vec<StepView>,
     pub manual: Vec<String>,
+    /// What the plan noticed and did not decide: a shape change rebuilding
+    /// tuned values, a lever this build dropped. The review screen shows these
+    /// above the step list, because they are the sentences that change a yes.
+    pub notes: Vec<String>,
     pub config: Vec<EnvView>,
     /// Secrets this run generates (not reused from an existing file).
     pub generated: Vec<String>,
@@ -322,10 +344,34 @@ impl Session {
     }
 
     fn target(&self) -> ComposeTarget {
-        let target = ComposeTarget::new(deploy::descriptor(), self.compose_file.clone());
-        match self.env_file() {
-            Some(path) => target.with_env_file(path),
-            None => target,
+        self.target_with_version(None)
+    }
+
+    fn target_with_version(&self, version: Option<&str>) -> ComposeTarget {
+        let mut target = ComposeTarget::new(deploy::descriptor(), self.compose_file.clone());
+        if let Some(path) = self.env_file() {
+            target = target.with_env_file(path);
+        }
+        if let Some(version) = version {
+            target = target.with_version(version);
+        }
+        target
+    }
+
+    /// The version to record when a wizard re-apply keeps the recorded images.
+    ///
+    /// A newer wizard binary applying the same digests must not rewrite the
+    /// older release's version into the record: `VERSION` still names what runs.
+    fn retained_version(&self, selection: &Selection) -> Option<String> {
+        let baseline = record::baseline(&self.dir, deploy::descriptor().core_version);
+        if baseline.source.is_some()
+            && selection.images == crate::install::plan::ImageSource::Registry
+            && !selection.image_digests.is_empty()
+            && selection.image_digests == baseline.image_digests
+        {
+            baseline.version
+        } else {
+            None
         }
     }
 
@@ -416,6 +462,20 @@ impl Session {
             &secrets,
         );
         let status = self.target().status();
+        let installation = record::view(
+            &record::detect(&self.dir, descriptor.core_version),
+            &self.dir,
+        );
+        let baseline = record::baseline(&self.dir, descriptor.core_version);
+        let defaults = InstallDefaultsView {
+            profile: baseline.profile.clone(),
+            images: baseline.images.map(|source| match source {
+                plan::ImageSource::Build => "build",
+                plan::ImageSource::Registry => "registry",
+            }),
+            restart: baseline.restart.map(plan::RestartPolicy::as_compose),
+            image_base: baseline.image_base.clone(),
+        };
 
         StateView {
             host: HostView::from(&facts),
@@ -441,6 +501,8 @@ impl Session {
                 services: status.services,
                 error: status.error,
             },
+            installation,
+            defaults,
             dir: self.dir.display().to_string(),
             embedding: embedding_sentence(&descriptor, &recommendation),
             retrieval: retrieval_sentence(&descriptor),
@@ -455,11 +517,12 @@ impl Session {
     ) -> Result<PlanView, String> {
         let descriptor = deploy::descriptor();
         let facts = self.facts();
-        let target = self.target();
+        let selection = selection(self, profile, overrides)?;
+        let version = self.retained_version(&selection);
+        let target = self.target_with_version(version.as_deref());
         target
             .available(&facts)
             .map_err(|error| error.to_string())?;
-        let selection = selection(self, profile, overrides)?;
         let plan = target
             .plan(&facts, &selection)
             .map_err(|error| error.to_string())?;
@@ -529,11 +592,12 @@ impl Session {
         }
 
         let facts = self.facts();
-        let target = self.target();
+        let selection = selection(self, profile, overrides)?;
+        let version = self.retained_version(&selection);
+        let target = self.target_with_version(version.as_deref());
         target
             .available(&facts)
             .map_err(|error| error.to_string())?;
-        let selection = selection(self, profile, overrides)?;
         let plan = target
             .plan(&facts, &selection)
             .map_err(|error| error.to_string())?;
@@ -591,6 +655,11 @@ fn selection(
             .set(&format!("{name}={value}"))
             .map_err(|error| error.to_string())?;
     }
+    let baseline = record::baseline(&session.dir, crate::deploy::descriptor().core_version);
+    if let Some(reason) = &baseline.refusal {
+        return Err(reason.clone());
+    }
+    baseline.apply_to(&mut selection);
     selection.images = session.images;
     selection.restart = session.restart;
     selection.allow_unfit = session.allow_unfit;
@@ -599,16 +668,32 @@ fn selection(
     // Reading it here is what lets "pull the published images" work without
     // asking a person to copy four digests out of a signed document: the prefix
     // a person typed wins, and the bundle fills whatever they left alone.
+    //
+    // An unchanged re-apply of a registry install is not that case: it keeps the
+    // digests the record already has, so a stale `release.json` left beside the
+    // install cannot plan another release's images.
     if selection.images == crate::install::plan::ImageSource::Registry {
-        if let Some(bundle) =
-            crate::install::release::resolve(&session.dir, session.image_manifest.as_deref())?
-        {
-            if selection.image_base.is_none() {
-                selection.image_base = Some(bundle.base);
+        let image_change = baseline.source.is_none()
+            || baseline.images != Some(crate::install::plan::ImageSource::Registry)
+            || session.image_manifest.is_some()
+            || session
+                .image_base
+                .as_ref()
+                .is_some_and(|base| Some(base) != baseline.image_base.as_ref());
+        if image_change {
+            if let Some(bundle) =
+                crate::install::release::resolve(&session.dir, session.image_manifest.as_deref())?
+            {
+                if selection.image_base.is_none() {
+                    selection.image_base = Some(bundle.base);
+                }
+                for (service, digest) in bundle.digests {
+                    selection.image_digests.entry(service).or_insert(digest);
+                }
             }
-            for (service, digest) in bundle.digests {
-                selection.image_digests.entry(service).or_insert(digest);
-            }
+        } else {
+            selection.image_base = baseline.image_base.clone().or(selection.image_base);
+            selection.image_digests = baseline.image_digests.clone();
         }
     }
     Ok(selection)
@@ -838,9 +923,14 @@ fn plan_view(
             .find(|shipped| shipped.name == plan.profile);
         for (name, value) in &env {
             let secret = is_secret(descriptor, name) || plan.secret_names.iter().any(|s| s == name);
-            let kept = existing
-                .get(name)
-                .is_some_and(|old| !old.trim().is_empty() && old == value);
+            // A shape change rebuilds some names even when the new profile sets
+            // the same number the old env held; byte equality would then call a
+            // rebuilt value "kept". The planner's dropped list is the answer.
+            let rebuilt = plan.dropped.iter().any(|dropped| dropped == name);
+            let kept = !rebuilt
+                && existing
+                    .get(name)
+                    .is_some_and(|old| !old.trim().is_empty() && old == value);
             // A mirror the operator wrote on an earlier run is carried by the
             // plan just like a secret is, so it earns the same label even
             // though it is not masked.
@@ -864,6 +954,11 @@ fn plan_view(
                 } else {
                     "generated"
                 }
+            } else if kept {
+                // A value the operator changed by hand is theirs even when the
+                // shape happens to set the same name; carrying it is what makes
+                // it the install's value, not the profile's.
+                "kept"
             } else if profile.is_some_and(|shipped| shipped.sets.contains_key(name.as_str())) {
                 "profile"
             } else {
@@ -915,6 +1010,7 @@ fn plan_view(
         raw: plan.render(),
         steps,
         manual: plan.manual.clone(),
+        notes: plan.notes.clone(),
         config,
         generated,
         unmet_floors: Vec::new(),
@@ -1032,6 +1128,110 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    #[test]
+    fn a_carried_value_is_attributed_to_the_install_and_notes_reach_the_wire() {
+        let session = session();
+        std::fs::write(
+            session.dir.join("marula.env"),
+            "MARULA_ALL_IN_ONE=1\nPUBLIC_BASE_URL=https://marula.example\nFUTURE_LEVER=on\n",
+        )
+        .expect("an existing env");
+
+        let plan = session
+            .plan("all-in-one", &BTreeMap::new())
+            .expect("all-in-one plans on a 16 GB host");
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "PUBLIC_BASE_URL")
+            .expect("the carried value is in the table");
+        assert_eq!(row.value, "https://marula.example");
+        assert_eq!(row.source, "kept");
+
+        assert!(
+            plan.notes.iter().any(|note| note.contains("FUTURE_LEVER")),
+            "{:?}",
+            plan.notes
+        );
+        let wire: serde_json::Value = serde_json::to_value(&plan).expect("serialisable");
+        let notes = wire
+            .get("notes")
+            .and_then(serde_json::Value::as_array)
+            .expect("the wire payload carries a notes array");
+        assert!(
+            notes.iter().any(|note| note
+                .as_str()
+                .is_some_and(|note| note.contains("FUTURE_LEVER"))),
+            "the observation reaches the renderer in notes: {wire}"
+        );
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    #[test]
+    fn a_retained_preset_value_is_attributed_to_the_install() {
+        let session = session();
+        std::fs::write(
+            session.dir.join("marula.env"),
+            "MARULA_ALL_IN_ONE=1\nEMAIL_POLL_SECS=120\n",
+        )
+        .expect("an existing env");
+
+        let plan = session
+            .plan("all-in-one", &BTreeMap::new())
+            .expect("all-in-one plans on a 16 GB host");
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "EMAIL_POLL_SECS")
+            .expect("the cadence is in the table");
+        assert_eq!(row.value, "120", "the operator's value is what runs");
+        assert_eq!(
+            row.source, "kept",
+            "the profile sets this name, but the value in the install is the operator's"
+        );
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    #[test]
+    fn a_rebuilt_shape_value_is_not_attributed_to_the_install() {
+        let session = session();
+        // Both shapes set this to 8, so byte equality alone would call the
+        // rebuilt value "kept" after a shape change.
+        std::fs::write(
+            session.dir.join("marula.env"),
+            "MARULA_REPORTING_POOL_MAX=8\n",
+        )
+        .expect("a split env");
+        let record = crate::install::record::InstallRecord::new(
+            &session.dir,
+            "split",
+            "compose",
+            crate::deploy::descriptor().core_version,
+            crate::install::plan::ImageSource::Build,
+            crate::install::plan::RestartPolicy::UnlessStopped,
+            &session.dir.join("docker-compose.yml"),
+            std::collections::BTreeMap::new(),
+        );
+        std::fs::write(
+            session.dir.join(crate::install::record::FILE_NAME),
+            record.to_json().expect("json"),
+        )
+        .expect("the record");
+
+        let plan = session.plan("demo", &BTreeMap::new()).expect("a demo plan");
+        let row = plan
+            .config
+            .iter()
+            .find(|row| row.name == "MARULA_REPORTING_POOL_MAX")
+            .expect("the pool size is in the table");
+        assert_eq!(row.value, "8");
+        assert_eq!(
+            row.source, "profile",
+            "the shape change rebuilt this value, even though the number matches"
+        );
         let _ = std::fs::remove_dir_all(&session.dir);
     }
 

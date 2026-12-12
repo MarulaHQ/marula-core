@@ -67,6 +67,9 @@ export function App() {
     restart: "unless-stopped",
     imageBase: "",
   });
+  // The install's own choices replace the fresh-install defaults once, when the
+  // state first arrives. After that the operator's edits are theirs.
+  const [defaultsApplied, setDefaultsApplied] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [apply, setApply] = useState<ApplyState | null>(null);
@@ -83,7 +86,7 @@ export function App() {
     try {
       const next = await transport.state();
       setState(next);
-      setProfile((current) => current || startingProfile(next));
+      setProfile((current) => current || next.defaults?.profile || startingProfile(next));
     } catch (error) {
       setLoadError(errorMessage(error));
     }
@@ -92,6 +95,19 @@ export function App() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!state || defaultsApplied) return;
+    const defaults = state.defaults;
+    if (defaults) {
+      setShape((current) => ({
+        images: (defaults.images ?? current.images) as ShapeChoice["images"],
+        restart: (defaults.restart ?? current.restart) as ShapeChoice["restart"],
+        imageBase: defaults.image_base ?? current.imageBase,
+      }));
+    }
+    setDefaultsApplied(true);
+  }, [state, defaultsApplied]);
 
   useEffect(() => {
     if (!state || step !== 4) return;
