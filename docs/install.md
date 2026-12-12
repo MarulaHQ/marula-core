@@ -599,6 +599,13 @@ clients keep the parameters that were written with it and refuse to connect to
 a server that no longer serves TLS. A stack with the switch on and no leaf
 refuses to start and names `marula tls init`.
 
+A pooled install that set `MARULA_APP_DATABASE_URL` and
+`MARULA_WORKER_APP_DATABASE_URL` by hand needs one step first. Those two are
+yours whole, so the plan does not edit them: remove their `sslmode` and
+`sslrootcert` parameters before the switch-off apply, or the applications keep
+verifying a pooler that now serves plaintext. `deploy/pooler/README.md` has the
+two lines to edit.
+
 ## Shapes
 
 A shape is a promise about processes. The installer scores the host against
