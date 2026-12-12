@@ -892,6 +892,17 @@ export function ReviewStep({
         </Banner>
       ) : null}
 
+      {plan && plan.notes.length > 0 ? (
+        <Callout icon={<Icon name="info" size={16} className="mt-0.5 shrink-0" />}>
+          <strong className="block font-semibold">Before you apply</strong>
+          {plan.notes.map((note) => (
+            <span key={note} className="block">
+              {note}
+            </span>
+          ))}
+        </Callout>
+      ) : null}
+
       {plan ? <PlanList steps={plan.steps} /> : null}
 
       {rows.length > 0 ? (

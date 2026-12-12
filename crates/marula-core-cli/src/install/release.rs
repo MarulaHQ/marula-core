@@ -19,10 +19,17 @@ pub struct Images {
     pub base: String,
     /// `core-api` → `sha256:<64 hex>`.
     pub digests: BTreeMap<String, String>,
+    /// The release version the bundle describes, when it names one.
+    ///
+    /// An update is only worth trusting these digests for when they belong to
+    /// the release the signed manifest names.
+    pub version: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
 struct Document {
+    #[serde(default)]
+    version: Option<String>,
     #[serde(default)]
     images: BTreeMap<String, String>,
 }
@@ -118,6 +125,10 @@ pub fn parse(text: &str) -> Result<Images, String> {
     Ok(Images {
         base: base.unwrap_or_default(),
         digests,
+        version: document
+            .version
+            .map(|version| version.trim().to_string())
+            .filter(|version| !version.is_empty()),
     })
 }
 
@@ -135,7 +146,7 @@ mod tests {
     const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn document(images: &str) -> String {
-        format!("{{\"schema\":1,\"assets\":{{}},\"images\":{images}}}")
+        format!("{{\"schema\":1,\"version\":\"1.2.3\",\"assets\":{{}},\"images\":{images}}}")
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -201,6 +212,7 @@ mod tests {
         assert_eq!(images.base, "ghcr.io/marulahq/marula");
         assert_eq!(images.digests.len(), 2);
         assert_eq!(images.digests["core-api"], format!("sha256:{HEX}"));
+        assert_eq!(images.version.as_deref(), Some("1.2.3"));
     }
 
     #[test]
