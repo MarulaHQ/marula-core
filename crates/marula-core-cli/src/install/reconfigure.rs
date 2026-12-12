@@ -1488,17 +1488,24 @@ where
             ))
         })?;
         let env_values = expanded(&doctor::parse_env_file(env_text));
-        let step = target.recreate_services_step(
+        let mut recreate_steps = Vec::new();
+        // A pooled stack's auth file may hold the credentials the failed run
+        // rendered. Rendering from the values on disk first makes the pooler
+        // (recreated with the rest) load the ones the file now names.
+        if target.uses_bundled_pooler(&record, &env_values)? {
+            recreate_steps.push(target.pooler_render_step(&record, &env_values)?);
+        }
+        recreate_steps.push(target.recreate_services_step(
             &record,
             &env_values,
             &pending.services,
             PinsValidated::PlanChecked,
-        )?;
+        )?);
         let recreate = Plan {
             target: "compose",
             profile: plan.to_profile.clone(),
             facts: HostFacts::detect(&plan.dir),
-            steps: vec![step],
+            steps: recreate_steps,
             manual: Vec::new(),
             notes: Vec::new(),
             secret_names: Vec::new(),
@@ -2332,6 +2339,43 @@ pub fn plan(
             // same bytes again: an edit between the two is refused rather than
             // started from, because `up` would then omit the file and build.
             overlays.insert("marula.images.yml".to_string(), expected.cloned());
+        }
+    }
+
+    // A pooled install's PgBouncer authenticates from a rendered file that only
+    // a restart reloads. Rotating either password renders that file and reloads
+    // the pooler before the start, because every pooled client's healthcheck
+    // dials it; an unchanged password and a direct install keep the path they
+    // had. A shape change into or out of pooled is not this case (`old_pooled`
+    // is false one way or the other): the start creates the pooler with the
+    // rendered file as a dependency, and retirement stops the pooler it leaves
+    // behind.
+    let pooler_credentials_changed = diff
+        .rows()
+        .any(|row| row.name == "MARULA_APP_PASSWORD" || row.name == "POSTGRES_PASSWORD");
+    if pooled && old_pooled && pooler_credentials_changed {
+        steps.push(target.pooler_render_step(record, &effective)?);
+        steps.push(target.repair_pooler_restart_step(record, &effective)?);
+        // The marker states what the running pooler loaded. It is written after
+        // the restart and deliberately not added to `saved`: a rollback restores
+        // the env but cannot unload credentials the pooler already holds, so the
+        // new fingerprint must survive and make the next install or repair
+        // reload. Its record hash is published only with the candidate.
+        if record.files.contains_key(super::POOLER_MARKER) {
+            if let Some(fingerprint) = super::compose::pooler_fingerprint(&effective) {
+                next.files.insert(
+                    super::POOLER_MARKER.to_string(),
+                    record::sha256_hex(fingerprint.as_bytes()),
+                );
+                steps.push(Step {
+                    kind: StepKind::WriteFile {
+                        path: Path::new(&record.dir).join(super::POOLER_MARKER),
+                        contents: fingerprint,
+                    },
+                    reason: "records the credentials the restarted PgBouncer loaded".to_string(),
+                    source: "the pooler's rendered auth file".to_string(),
+                });
+            }
         }
     }
 
@@ -3199,6 +3243,26 @@ fn print_plan(plan: &ReconfigurePlan) {
     }
 }
 
+/// The preview's service lines, independent of the value rows.
+///
+/// A profile-only move can have an empty diff and still recreate the API, add
+/// the new shape's services and retire the old worker, so these lines are
+/// rendered whether or not a value changed.
+fn service_lines(services: &Services) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (label, names) in [
+        ("restarted", &services.restart),
+        ("recreated", &services.recreate),
+        ("added", &services.added),
+        ("removed", &services.removed),
+    ] {
+        if !names.is_empty() {
+            lines.push(format!("  services {label}: {}", names.join(", ")));
+        }
+    }
+    lines
+}
+
 fn print_human(
     plan: &ReconfigurePlan,
     record: &InstallRecord,
@@ -3255,21 +3319,12 @@ fn print_human(
             );
             println!("      {}", row.consequence);
         }
-        if !plan.services.restart.is_empty() {
-            println!("  services restarted: {}", plan.services.restart.join(", "));
-        }
-        if !plan.services.recreate.is_empty() {
-            println!(
-                "  services recreated: {}",
-                plan.services.recreate.join(", ")
-            );
-        }
-        if !plan.services.added.is_empty() {
-            println!("  services added: {}", plan.services.added.join(", "));
-        }
-        if !plan.services.removed.is_empty() {
-            println!("  services removed: {}", plan.services.removed.join(", "));
-        }
+    }
+    // The service lines do not depend on a value row: a profile-only move can
+    // stop the worker and recreate the API with an empty diff, and a preview
+    // that showed no services would hide the largest part of that change.
+    for line in service_lines(&plan.services) {
+        println!("{line}");
     }
     for note in &plan.notes {
         println!("  note: {note}");
@@ -3360,6 +3415,24 @@ mod tests {
     fn record(dir: &Path) -> InstallRecord {
         let text = std::fs::read_to_string(dir.join("marula.env")).unwrap_or_default();
         let restart = std::fs::read(dir.join("marula.restart.yml")).unwrap_or_default();
+        let mut files = BTreeMap::from([
+            (
+                "marula.env".to_string(),
+                record::sha256_hex(text.as_bytes()),
+            ),
+            (
+                "marula.restart.yml".to_string(),
+                record::sha256_hex(&restart),
+            ),
+        ]);
+        // A pooled install's record owns the pooler fingerprint, so a fixture
+        // that writes one is a record this build wrote.
+        if let Ok(marker) = std::fs::read(dir.join(super::super::POOLER_MARKER)) {
+            files.insert(
+                super::super::POOLER_MARKER.to_string(),
+                record::sha256_hex(&marker),
+            );
+        }
         InstallRecord {
             schema_version: record::SCHEMA_VERSION,
             dir: dir.display().to_string(),
@@ -3372,16 +3445,7 @@ mod tests {
             restart: RestartPolicy::UnlessStopped,
             compose_project: "marula".to_string(),
             compose_file: dir.join("docker-compose.yml").display().to_string(),
-            files: BTreeMap::from([
-                (
-                    "marula.env".to_string(),
-                    record::sha256_hex(text.as_bytes()),
-                ),
-                (
-                    "marula.restart.yml".to_string(),
-                    record::sha256_hex(&restart),
-                ),
-            ]),
+            files,
         }
     }
 
@@ -3624,6 +3688,15 @@ mod tests {
             "the shape still moves"
         );
         assert_eq!(second.record.profile, "all-in-one");
+        let lines = service_lines(&second.services);
+        assert!(
+            lines.iter().any(|line| line.contains("recreated")),
+            "a profile-only move still lists the services it recreates: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("removed")),
+            "and the ones it retires: {lines:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5257,6 +5330,179 @@ mod tests {
         assert!(
             !pending_marker(&dir).exists(),
             "a reconciled and verified stack clears the marker"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pooled_rotation_restarts_the_pooler_before_the_start() {
+        let dir = scratch("pooled-rotation");
+        let text = installed(&dir);
+        write_env(
+            &dir,
+            &format!(
+                "{text}MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@pgbouncer:6432/marula\n\
+                 MARULA_WORKER_APP_DATABASE_URL=postgres://marula:ownerpassword@pgbouncer:6432/marula\n"
+            ),
+        );
+        // The marker is a record-owned file on a pooled install, and it states
+        // what the running pooler loaded.
+        let old_fingerprint = super::super::compose::pooler_fingerprint(&expanded(
+            &doctor::parse_env_file(&std::fs::read_to_string(dir.join("marula.env")).expect("env")),
+        ))
+        .expect("both passwords");
+        std::fs::write(dir.join(super::super::POOLER_MARKER), &old_fingerprint).expect("marker");
+        std::fs::write(
+            dir.join(record::FILE_NAME),
+            record(&dir).to_json().expect("record"),
+        )
+        .expect("record");
+
+        let plan = built(
+            &dir,
+            &request(&["MARULA_APP_PASSWORD=newapppassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let position = |needle: &str| {
+            plan.steps
+                .iter()
+                .position(|step| step.headline().contains(needle))
+        };
+        let render = position("pooler-auth").expect("the auth file is rendered");
+        let restart = position("restart pgbouncer").expect("the pooler is restarted");
+        let up = position(" up -d --wait").expect("the start");
+        assert!(
+            render < restart && restart < up,
+            "render, restart, then wait on pooled clients: {render}, {restart}, {up}"
+        );
+        assert!(
+            position("marula.pooler-auth").is_some_and(|marker| marker > restart),
+            "the marker is written after the restart that loads the credentials"
+        );
+        assert!(
+            !plan
+                .saved
+                .iter()
+                .any(|name| name == super::super::POOLER_MARKER),
+            "the marker is not put back on a rollback: the pooler keeps what it loaded"
+        );
+        let new_fingerprint =
+            super::super::compose::pooler_fingerprint(&after_of(&plan)).expect("both passwords");
+        assert_eq!(
+            plan.record.files.get(super::super::POOLER_MARKER),
+            Some(&record::sha256_hex(new_fingerprint.as_bytes())),
+            "the candidate record hashes the marker this plan writes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_direct_or_unchanged_install_does_not_touch_the_pooler() {
+        // Direct split: a rotation has no pooler to reload.
+        let direct = scratch("direct-rotation");
+        installed(&direct);
+        let plan = built(
+            &direct,
+            &request(&["MARULA_APP_PASSWORD=newapppassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert!(
+            !plan
+                .steps
+                .iter()
+                .any(|step| step.source == super::super::compose::POOLER_ROTATION_SOURCE),
+            "a direct install has no pooler to reload: {:?}",
+            plan.steps.iter().map(Step::headline).collect::<Vec<_>>()
+        );
+
+        // Pooled with no credential change: the normal path.
+        let pooled = scratch("pooled-unchanged");
+        let text = installed(&pooled);
+        write_env(
+            &pooled,
+            &format!(
+                "{text}MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@pgbouncer:6432/marula\n\
+                 MARULA_WORKER_APP_DATABASE_URL=postgres://marula:ownerpassword@pgbouncer:6432/marula\n"
+            ),
+        );
+        let plan = built(
+            &pooled,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert!(
+            !plan
+                .steps
+                .iter()
+                .any(|step| step.source == super::super::compose::POOLER_ROTATION_SOURCE),
+            "an unrelated change does not reload the pooler: {:?}",
+            plan.steps.iter().map(Step::headline).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&direct);
+        let _ = std::fs::remove_dir_all(&pooled);
+    }
+
+    #[test]
+    fn a_pooled_recovery_renders_the_auth_file_before_recreating_the_pooler() {
+        let dir = scratch("pooled-recover");
+        let text = installed(&dir);
+        write_env(
+            &dir,
+            &format!(
+                "{text}MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@pgbouncer:6432/marula\n\
+                 MARULA_WORKER_APP_DATABASE_URL=postgres://marula:ownerpassword@pgbouncer:6432/marula\n"
+            ),
+        );
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        std::fs::write(
+            pending_marker(&dir),
+            "state=incomplete\nallow_unfit=0\nservices=core-api,pgbouncer\n",
+        )
+        .expect("marker");
+        let compose = target(&dir);
+        let ran = std::cell::RefCell::new(Vec::new());
+        let mut outcome = Outcome::default();
+        resume_verification_with(
+            &compose,
+            &plan,
+            &compose.descriptor,
+            |recreate| {
+                ran.borrow_mut()
+                    .extend(recreate.steps.iter().map(Step::headline));
+                Applied {
+                    done: Vec::new(),
+                    failed: None,
+                    manual: Vec::new(),
+                }
+            },
+            |_, _| {
+                Ok(Diagnosis {
+                    checks: Vec::new(),
+                    verdict: None,
+                })
+            },
+            &mut outcome,
+        )
+        .expect("the reconciliation and the doctor pass");
+        let ran = ran.into_inner();
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert!(
+            ran[0].contains("pooler-auth"),
+            "the auth file is rendered from the values on disk first: {}",
+            ran[0]
+        );
+        assert!(
+            ran[1].contains("--force-recreate") && ran[1].contains("pgbouncer"),
+            "the pooler is recreated after the render: {}",
+            ran[1]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

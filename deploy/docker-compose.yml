@@ -599,7 +599,7 @@ services:
       MARULA_JWT_EDDSA_PRIVATE_KEY: ${MARULA_JWT_EDDSA_PRIVATE_KEY:-}
       MARULA_JWT_EDDSA_PUBLIC_KEY: ${MARULA_JWT_EDDSA_PUBLIC_KEY:-}
       MARULA_JWT_KID: ${MARULA_JWT_KID:-}
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      CORS_ORIGIN: ${CORS_ORIGIN-http://localhost:3000}
       # The addresses the API builds links from: invitation and reset mail, and
       # the SSO callback. Passed explicitly because a container does not inherit
       # the env file, and an API that never sees them falls back to localhost

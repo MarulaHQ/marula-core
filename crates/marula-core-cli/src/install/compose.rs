@@ -21,6 +21,10 @@ use super::plan::{missing_for, render_env, Plan, PlanError, Selection, Step, Ste
 use super::record;
 use super::target::{Applied, DeploymentTarget, Status};
 
+/// The source every rotation step names, so a caller can find the pooler
+/// sequence in a plan without matching a sentence.
+pub(crate) const POOLER_ROTATION_SOURCE: &str = "deploy/README.md#rotating-a-database-password";
+
 /// Whether the caller already checked the registry pin file's bytes.
 ///
 /// `up` passes `marula.images.yml` only when that file is the one the record
@@ -668,18 +672,7 @@ impl ComposeTarget {
         let profile = self.recorded_profile(record)?;
         let pooled = self.recorded_pooled(profile, env);
         let dir = Path::new(&record.dir);
-        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
-        args.extend(["restart".to_string(), "pgbouncer".to_string()]);
-        Ok(Step {
-            kind: StepKind::Run {
-                program: "docker".to_string(),
-                args,
-            },
-            reason: "makes PgBouncer read the auth file the start re-rendered, so the credentials \
-                     in marula.env are the ones it holds"
-                .to_string(),
-            source: "deploy/README.md#rotating-a-database-password".to_string(),
-        })
+        Ok(self.pooler_restart_step_at(&dir.join("marula.env"), profile, pooled))
     }
 
     /// Regenerates a generated owned file from the record.
@@ -865,21 +858,45 @@ impl ComposeTarget {
         let profile = self.recorded_profile(record)?;
         let pooled = self.recorded_pooled(profile, env);
         let dir = Path::new(&record.dir);
-        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        Ok(self.pooler_auth_step_at(&dir.join("marula.env"), profile, pooled))
+    }
+
+    /// The auth-render step for a caller that has the files but no record yet.
+    fn pooler_auth_step_at(&self, env_path: &Path, profile: &Profile, pooled: bool) -> Step {
+        let mut args = self.compose_prefix(env_path, profile, pooled);
         args.extend([
             "run".to_string(),
             "--rm".to_string(),
             "pooler-auth".to_string(),
         ]);
-        Ok(Step {
+        Step {
             kind: StepKind::Run {
                 program: "docker".to_string(),
                 args,
             },
             reason: "renders the pooler's auth file from the credentials in marula.env before anything dials it"
                 .to_string(),
-            source: "deploy/README.md#rotating-a-database-password".to_string(),
-        })
+            source: POOLER_ROTATION_SOURCE.to_string(),
+        }
+    }
+
+    /// The step that restarts PgBouncer so it reads the rendered auth file.
+    ///
+    /// Shared by the rotation path in all three verbs, so an install, a repair
+    /// and a reconfigure cannot order the reload differently.
+    fn pooler_restart_step_at(&self, env_path: &Path, profile: &Profile, pooled: bool) -> Step {
+        let mut args = self.compose_prefix(env_path, profile, pooled);
+        args.extend(["restart".to_string(), "pgbouncer".to_string()]);
+        Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "makes PgBouncer read the auth file this run re-rendered, so the credentials \
+                     in marula.env are the ones it holds"
+                .to_string(),
+            source: POOLER_ROTATION_SOURCE.to_string(),
+        }
     }
 
     /// The step that restarts long-running services whose healthcheck failed.
@@ -1241,26 +1258,13 @@ impl DeploymentTarget for ComposeTarget {
             });
         }
 
-        let mut args = self.compose_prefix(&env_path, profile, pooled);
-        for overlay in &overrides {
-            args.push("-f".to_string());
-            args.push(overlay.display().to_string());
-        }
-        args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
-        args.extend(self.service_list(profile, pooled));
-        steps.push(Step {
-            kind: StepKind::Run {
-                program: "docker".to_string(),
-                args,
-            },
-            reason: "starts the profile's services and returns only when their healthchecks pass"
-                .to_string(),
-            source: format!("profiles.{}.services", profile.name),
-        });
-
         // `pooler-auth` re-renders the auth file, but a running PgBouncer keeps
         // the credentials it loaded at start. The repository's rotation
-        // procedure (`deploy/README.md`) is render, then an explicit restart.
+        // procedure (`deploy/README.md`) is render, then an explicit restart,
+        // and both happen *before* the start: a healthcheck that dials the
+        // pooler with the new password would otherwise wait on a pooler that
+        // still holds the old one, and the start would fail before the restart
+        // ran.
         //
         // The fingerprint file is what makes a failed restart retryable: it is
         // written only after the restart step succeeds, so an apply that dies at
@@ -1292,18 +1296,29 @@ impl DeploymentTarget for ComposeTarget {
             && existing_install
             && recorded_fingerprint.as_deref() != Some(credential_fingerprint.as_str());
         if reload_pooler {
-            let mut args = self.compose_prefix(&env_path, profile, pooled);
-            args.extend(["restart".to_string(), "pgbouncer".to_string()]);
-            steps.push(Step {
-                kind: StepKind::Run {
-                    program: "docker".to_string(),
-                    args,
-                },
-                reason: "makes PgBouncer read the auth file this apply re-rendered after a password changed"
-                    .to_string(),
-                source: "deploy/README.md#rotating-a-database-password".to_string(),
-            });
+            steps.push(self.pooler_auth_step_at(&env_path, profile, pooled));
+            steps.push(self.pooler_restart_step_at(&env_path, profile, pooled));
         }
+
+        let mut args = self.compose_prefix(&env_path, profile, pooled);
+        for overlay in &overrides {
+            args.push("-f".to_string());
+            args.push(overlay.display().to_string());
+        }
+        args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
+        args.extend(self.service_list(profile, pooled));
+        steps.push(Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "starts the profile's services and returns only when their healthchecks pass"
+                .to_string(),
+            source: format!("profiles.{}.services", profile.name),
+        });
+
+        // The marker is written after the restart and the start, so it names
+        // the credentials the pooler loaded, not the ones a plan intended.
         if pooled {
             steps.push(Step {
                 kind: StepKind::WriteFile {
@@ -1991,8 +2006,10 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "up") => {
+                    Some(args.clone())
+                }
+                _ => None,
             })
             .expect("a run step");
         assert!(
@@ -2023,7 +2040,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pooled_rotation_restarts_the_pooler_after_the_auth_file_changes() {
+    fn a_pooled_rotation_renders_and_restarts_the_pooler_before_the_start() {
         let dir = temp("pooled-rotation");
         let target = target(&dir);
         std::fs::write(
@@ -2041,6 +2058,19 @@ mod tests {
             .plan(&facts(8, 16384, 100, true), &selection)
             .expect("a plan");
 
+        let render = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "--rm"
+                            && args[args.len() - 1] == "pooler-auth"
+                )
+            })
+            .expect("the auth file is rendered from the new password");
         let restart = plan
             .steps
             .iter()
@@ -2063,8 +2093,9 @@ mod tests {
             })
             .expect("an up step");
         assert!(
-            restart > started,
-            "the restart follows the up that re-renders the auth file"
+            render < restart && restart < started,
+            "the auth file is rendered, the pooler reloads it, and only then does the start wait \
+             on clients: render {render}, restart {restart}, up {started}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3046,12 +3077,46 @@ mod tests {
             "/../../deploy/docker-compose.yml"
         ))
         .expect("the base compose file is part of the release");
+        let api = service_block(&compose, "core-api");
         for name in ["PUBLIC_BASE_URL", "WEB_BASE_URL"] {
             assert!(
-                compose.contains(&format!("{name}: ${{{name}")),
-                "{name} is passed to the API"
+                api.contains(&format!("{name}: ${{{name}")),
+                "{name} is passed to the API, not just to the web service"
             );
         }
+        // An explicit empty origin disables CORS, so the fallback is for an
+        // unset value only. `:-` would turn the empty value back into the
+        // development origin.
+        assert!(
+            api.contains("CORS_ORIGIN: ${CORS_ORIGIN-http://localhost:3000}"),
+            "the origin fallback is unset-only"
+        );
+    }
+
+    /// The `core-api` service block, from its key to the next two-space key.
+    ///
+    /// The shipped file may name the same variable under another service; a
+    /// test that matched anywhere in the file would pass with both mappings
+    /// moved.
+    fn service_block<'a>(compose: &'a str, service: &str) -> &'a str {
+        let key = format!("  {service}:");
+        let mut start = None;
+        let mut end = compose.len();
+        let mut offset = 0;
+        for line in compose.split_inclusive('\n') {
+            let text = line.trim_end_matches(['\n', '\r']);
+            if start.is_none() {
+                if text == key {
+                    start = Some(offset);
+                }
+            } else if text.starts_with("  ") && !text.starts_with("    ") && !text.is_empty() {
+                end = offset;
+                break;
+            }
+            offset += line.len();
+        }
+        let start = start.unwrap_or_else(|| panic!("the shipped file has a {service} service"));
+        &compose[start..end]
     }
 
     #[test]

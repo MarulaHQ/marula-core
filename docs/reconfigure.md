@@ -92,7 +92,10 @@ check refuses a classification that contradicts the lever.
    sets, so a split install whose URLs move back to direct Postgres retires
    PgBouncer without changing shape. The edge proxy is outside the list. Then it
    runs `docker compose up -d --wait` for the new service list and returns only
-   when every healthcheck passes. It never passes `--remove-orphans`: an
+   when every healthcheck passes. On a pooled install that changes either
+   database password, it renders the pooler's auth file and restarts PgBouncer
+   before that start, because a pooled client's healthcheck dials the pooler and
+   the pooler keeps the credentials it loaded at restart until then. It never passes `--remove-orphans`: an
    operator's edge overlay runs in the same Compose project, and its proxy is an
    orphan to this file set.
 5. Verifies the stack before publishing the record. The new record is written

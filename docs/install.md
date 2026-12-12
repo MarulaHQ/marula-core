@@ -659,6 +659,12 @@ overlay sets the database URLs on the service itself, so the plan names the
 pooled value as not dialed instead of starting a pooler nothing reaches. A
 pooled install is a `split` install for that reason.
 
+**Rotating a database password on a pooled install.** The plan renders the
+pooler's auth file and restarts PgBouncer before it starts the stack, so a
+healthcheck that dials the pooler with the new password does not wait on a pooler
+that still holds the old one. A direct install has no pooler to reload, so its
+plan is unchanged.
+
 <!-- coderabbit-ai-generated:v1 -->
 
 <!-- coderabbit-ai-generated-section:v1:e435277eb399ef50d98f2c0d7a2aabd380393acd9c79a5bbdd99eb804586f97b -->
