@@ -185,6 +185,7 @@ use axum::{
     Router,
 };
 use serde::Deserialize;
+use tower_http::compression::CompressionLayer;
 
 /// Which URL base a router build targets.
 ///
@@ -310,12 +311,20 @@ pub fn build_router(state: AppState) -> Router {
         .merge(dev)
         .layer(middleware::from_fn(crate::otel_http::correlate))
         .layer(middleware::from_fn(crate::error::typed_rejections))
-        // Response size (efficiency #310): inside `track` and outside the
-        // handlers, so the bytes recorded are the representation the handler
-        // produced. Compression, when it lands, wraps this layer and adds the
-        // `wire` figure from outside it.
+        // Response size, representation figure (efficiency #310): outside the
+        // handlers and inside compression, so the number is what the handler
+        // produced rather than what the encoder made of it.
         .layer(middleware::from_fn(crate::otel_http::response_bytes))
+        // Compression (efficiency #311): gzip and zstd, negotiated from
+        // `Accept-Encoding`. The default predicate already refuses
+        // `text/event-stream`, images and bodies that carry a
+        // `content-encoding`, which is what keeps the live stream a stream.
+        .layer(CompressionLayer::new())
         .layer(middleware::from_fn(crate::otel_http::track))
+        // Response size, wire figure: outside compression, so the two series
+        // answer "did the payload shrink?" and "did the encoding help?"
+        // separately.
+        .layer(middleware::from_fn(crate::otel_http::response_bytes_wire))
         .layer(middleware::from_fn_with_state(
             state.config.trusted_proxies.clone(),
             crate::client_ip::stash,

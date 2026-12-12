@@ -127,6 +127,7 @@ struct ByteCount {
     route: String,
     method: String,
     status: u16,
+    direction: &'static str,
 }
 
 impl ByteCount {
@@ -138,7 +139,7 @@ impl ByteCount {
             &self.route,
             &self.method,
             self.status,
-            "representation",
+            self.direction,
             self.bytes.load(Ordering::Relaxed),
         );
     }
@@ -195,6 +196,19 @@ impl HttpBody for CountedBody {
 /// A body with an exact size hint (the JSON path) is recorded without being
 /// wrapped, so the common response pays one metric record and no allocation.
 pub async fn response_bytes(request: Request, next: Next) -> Response {
+    count_bytes(request, next, "representation").await
+}
+
+/// The same count, taken outside the compression layer.
+///
+/// Two readings are what separate "the payload shrank" (representation) from
+/// "the encoding helped" (wire). The wire layer sits outermost, so what it
+/// sees is the body after content encoding.
+pub async fn response_bytes_wire(request: Request, next: Next) -> Response {
+    count_bytes(request, next, "wire").await
+}
+
+async fn count_bytes(request: Request, next: Next, direction: &'static str) -> Response {
     let method = request.method().as_str().to_string();
     let route = core_otel::redact::route_template(
         request
@@ -209,7 +223,7 @@ pub async fn response_bytes(request: Request, next: Next) -> Response {
     let (parts, body) = response.into_parts();
 
     if let Some(exact) = HttpBody::size_hint(&body).exact() {
-        core_otel::metrics::http_response_bytes(&route, &method, status, "representation", exact);
+        core_otel::metrics::http_response_bytes(&route, &method, status, direction, exact);
         return Response::from_parts(parts, body);
     }
 
@@ -219,6 +233,7 @@ pub async fn response_bytes(request: Request, next: Next) -> Response {
         route,
         method,
         status,
+        direction,
     });
     let counted = CountedBody { inner: body, state };
     Response::from_parts(parts, axum::body::Body::new(counted))
@@ -246,6 +261,7 @@ mod response_bytes_tests {
             route: "/test".to_string(),
             method: "GET".to_string(),
             status: 200,
+            direction: "representation",
         });
         let counted = CountedBody {
             inner: body,
@@ -432,5 +448,92 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .expect("scrubbed request still gets an id");
         assert!(uuid::Uuid::parse_str(id).is_ok(), "{id} not a fresh UUID");
+    }
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use http_body_util::BodyExt;
+    use std::io::Read as _;
+    use tower::ServiceExt;
+    use tower_http::compression::CompressionLayer;
+
+    fn app() -> Router {
+        Router::new()
+            .route(
+                "/json",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        "x".repeat(4096),
+                    )
+                }),
+            )
+            .route(
+                "/sse",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: x\n\n".to_string(),
+                    )
+                }),
+            )
+            .layer(CompressionLayer::new())
+    }
+
+    async fn get_with(path: &str, accept: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::ACCEPT_ENCODING, accept)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    /// A JSON body with an `Accept-Encoding` offer leaves encoded and
+    /// round-trips: the encoder is in the stack, not only in the proxy.
+    #[tokio::test]
+    async fn compresses_json_when_the_client_asks() {
+        let (status, headers, body) = get_with("/json", "gzip").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(header::CONTENT_ENCODING)
+                .and_then(|value| value.to_str().ok()),
+            Some("gzip")
+        );
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&body[..])
+            .read_to_string(&mut decoded)
+            .expect("gzip body decodes");
+        assert_eq!(decoded.len(), 4096);
+    }
+
+    /// The live stream is never encoded, whatever the client offers. A
+    /// compressor here would hold frames until its buffer filled.
+    #[tokio::test]
+    async fn leaves_the_live_stream_unencoded() {
+        let (status, headers, body) = get_with("/sse", "gzip").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(body, b"data: x\n\n");
     }
 }

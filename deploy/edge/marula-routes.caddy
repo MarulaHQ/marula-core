@@ -42,6 +42,14 @@ request_body {
 	max_size {$MARULA_MAX_UPLOAD_MB:25}MiB
 }
 
+# Compression. zstd when the client asks for it, gzip otherwise, and both only
+# where a body is worth compressing. The SSE stream is excluded by path: a
+# compressor in front of a live feed can hold frames until its buffer fills,
+# which turns a push channel into a slow poll. The API's own layer excludes the
+# same stream by content type, so direct-to-API deployments behave the same.
+@not_sse not path /api/events/stream /api/v1/events/stream
+encode @not_sse zstd gzip
+
 # The public liveness route. It rewrites onto core-api's real health route
 # rather than answering for itself: an edge that returns 200 while the app
 # behind it is dead is worse than no probe, because it is a green light
