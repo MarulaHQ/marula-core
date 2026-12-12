@@ -15,6 +15,19 @@ vi.mock("next/navigation", () => ({
 const INV_ID = "40000000-0000-4000-8000-000000000001";
 const RUN_ID = "41000000-0000-4000-8000-000000000001";
 
+/** What the page's owner route needs: the ledger read, the money reads, and
+ *  the run's own gate (`commercial:create`). */
+const OWNER_PERMISSIONS = [
+  "financial:read",
+  "commercial:view",
+  "commercial:create",
+  "clients:view",
+];
+
+/** A technician preset, abbreviated: ticket and client reads, no financial
+ *  visibility and no commercial matrix. */
+const TECHNICIAN_PERMISSIONS = ["tickets:view", "clients:view"];
+
 /** Run rows the mock serves; the POST handler prepends the new run. */
 const runRows: Record<string, unknown>[] = [
   {
@@ -59,9 +72,9 @@ function invoice(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setupApi(): MockApi {
+function setupApi(permissions: readonly string[] = OWNER_PERMISSIONS): MockApi {
   const mock = new MockApi();
-  mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+  mock.on("GET", "/api/v1/me", () => ({ json: { ...ME_FIXTURE, permissions } }));
   mock.on("GET", "/api/v1/invoices", () => ({
     json: [
       invoice(),
@@ -139,6 +152,8 @@ describe("/billing integration", () => {
     await screen.findByText("INV-000001");
     expect(screen.getByText("INV-000002")).toBeInTheDocument();
     expect(screen.getByText("RUN-000001")).toBeInTheDocument();
+    // An owner holds the run's gate, so the composer stays reachable.
+    expect(screen.getByRole("button", { name: "New invoice run" })).toBeInTheDocument();
     cleanup();
   });
 
@@ -168,6 +183,51 @@ describe("/billing integration", () => {
     expect(body.to).toBe(toValue);
     // The envelope reconciles: the authoritative run number replaces the row.
     await screen.findByText("RUN-000002");
+    cleanup();
+  });
+
+  it("refuses a technician with typed copy and never fires the doomed reads", async () => {
+    const mock = setupApi(TECHNICIAN_PERMISSIONS);
+    render(
+      <AuthProvider>
+        <BillingPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText(/does not include financial visibility/);
+    // The limit is named, and so is who can grant it.
+    expect(screen.getByText(/An owner or admin can grant it/)).toBeInTheDocument();
+    // A permission answer, never the transient-failure line.
+    expect(screen.queryByText(/try reloading/i)).toBeNull();
+    // Nothing was asked of the page's four reads, so there is nothing for the
+    // network panel to show.
+    expect(mock.callsTo("GET", "/api/v1/invoices")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/v1/billing/invoice-runs")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/v1/invoice-candidates")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(0);
+    // The run control follows the route's gate: absent, not disabled.
+    expect(screen.queryByRole("button", { name: "New invoice run" })).toBeNull();
+    cleanup();
+  });
+
+  it("maps a 403 on the ledger read onto the typed refusal, not a reload prompt", async () => {
+    // A custom role that holds financial visibility but not the commercial
+    // matrix: the page's own check passes and the server answers the read with
+    // a 403, which must still read as a permission answer.
+    const mock = setupApi(["financial:read"]);
+    mock.on("GET", "/api/v1/invoices", () => ({
+      status: 403,
+      json: { reason: "forbidden", message: "missing permission: commercial:view" },
+    }));
+    render(
+      <AuthProvider>
+        <BillingPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText(/needs commercial visibility/);
+    expect(screen.queryByText(/try reloading/i)).toBeNull();
+    expect(mock.callsTo("GET", "/api/v1/invoices")).toHaveLength(1);
     cleanup();
   });
 });

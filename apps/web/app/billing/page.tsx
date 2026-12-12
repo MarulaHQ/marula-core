@@ -12,12 +12,19 @@
 // green with a check, and an invoice past its date is BLUSH with the days in
 // words. Red stays with a breached SLA.
 //
+// A caller without `financial:read` gets a typed refusal before any read is
+// fired: the money reads and the run answer 403 for that role, so asking them
+// and reporting "try reloading" tells the person to retry something the reload
+// can never fix. The run control follows the route's own gate
+// (`commercial:create` on top of financial visibility), so it is absent for a
+// role whose POST would be refused.
+//
 // Non-purpose: no editing of an issued document (the run is the only author);
 // the run history and the unbilled candidates sit under the ledger because they
 // are about producing the next one, not about reading this one.
 "use client";
 
-import { rejectionText } from "../../lib/error-copy";
+import { rejectionText, resultErrorText } from "../../lib/error-copy";
 import {
   Badge,
   Button,
@@ -82,6 +89,21 @@ type InvoiceRunResponse = components["schemas"]["InvoiceRunResponse"];
 
 const STATUSES: readonly InvoiceStatus[] = ["draft", "issued", "paid", "void"];
 
+/** The ledger's own limit: every read on this page is financial data. */
+const VIEW_FINANCIALS = "financial:read";
+
+/** What the run route asks for on top of financial visibility —
+ *  `create_run` requires `commercial(Action::Create)` and `financial:read`. */
+const RUN_INVOICE_GATE = "commercial:create";
+
+const FINANCIAL_REFUSAL =
+  "The invoice ledger is financial data — your role does not include financial visibility. An owner or admin can grant it.";
+
+/** The refusal a role meets when it holds financial visibility but not the
+ *  commercial matrix the invoice list itself is gated on. */
+const COMMERCIAL_REFUSAL =
+  "The invoice ledger needs commercial visibility — your role does not include it. An owner or admin can grant it.";
+
 interface ColumnDef {
   key: string;
   label: string;
@@ -131,11 +153,19 @@ export default function BillingPage() {
   const auth = useRequireAuth();
   const prefs = useDataSurfacePrefs();
 
+  const permissions = auth.me?.permissions ?? [];
+  const canRead = permissions.includes(VIEW_FINANCIALS);
+  const canRun = canRead && permissions.includes(RUN_INVOICE_GATE);
+
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [runs, setRuns] = useState<InvoiceRun[] | null>(null);
   const [candidates, setCandidates] = useState<InvoiceCandidate[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // A 403 from the ledger read: the caller holds financial visibility but not
+  // the commercial matrix, so the refusal names that limit rather than asking
+  // for a reload that answers 403 again.
+  const [forbidden, setForbidden] = useState(false);
 
   const [view, setView] = useState<View>("all");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -200,10 +230,18 @@ export default function BillingPage() {
         api.api.GET("/api/v1/invoice-candidates"),
         api.api.GET("/api/v1/clients"),
       ]);
-      if (invoiceRes.data === undefined) {
-        setLoadError("Could not load the invoices — try reloading.");
+      if (invoiceRes.response?.status === 403) {
+        setForbidden(true);
         return;
       }
+      if (invoiceRes.data === undefined) {
+        // A permission answer is not a transient load failure: map the typed
+        // envelope reason onto the copy the other surfaces render instead of
+        // telling the role to retry something a reload cannot fix.
+        setLoadError(resultErrorText(invoiceRes, "Could not load the invoices — try reloading."));
+        return;
+      }
+      setForbidden(false);
       setInvoices(invoiceRes.data ?? []);
       setRuns(runRes.data ?? []);
       setCandidates(candidateRes.data ?? []);
@@ -214,8 +252,8 @@ export default function BillingPage() {
   }, []);
 
   useEffect(() => {
-    if (auth.status === "authed") void refresh();
-  }, [auth.status, refresh]);
+    if (auth.status === "authed" && canRead) void refresh();
+  }, [auth.status, canRead, refresh]);
 
   const clientName = useCallback(
     (id: string): string => clients.find((c) => c.id === id)?.name ?? "—",
@@ -442,6 +480,20 @@ export default function BillingPage() {
 
   if (auth.status !== "authed") return null;
 
+  // The refusal comes before any read: a role without financial visibility
+  // has nothing to load here, and a wall of 403s in the network panel would
+  // only decorate an answer the page already knows.
+  if (!canRead || forbidden) {
+    return (
+      <div className="m-money-page mx-auto w-full max-w-[1400px] p-4 md:p-6">
+        <MoneyHeader title="Invoices" />
+        <Card>
+          <EmptyState message={canRead ? COMMERCIAL_REFUSAL : FINANCIAL_REFUSAL} />
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div className="m-money-page mx-auto w-full max-w-[1400px] p-4 md:p-6">
       <MoneyHeader
@@ -475,126 +527,128 @@ export default function BillingPage() {
           </>
         }
         actions={
-          <Dialog
-            open={runOpen}
-            onOpenChange={(open) => {
-              setRunOpen(open);
-              if (!open) {
-                setPreview(null);
-                setRunError(null);
-              }
-            }}
-          >
-            <DialogTrigger asChild>
-              <Button>New invoice run</Button>
-            </DialogTrigger>
-            <DialogContent
-              title="New invoice run"
-              description="Preview every billable contract over the window, then issue the invoices."
+          canRun ? (
+            <Dialog
+              open={runOpen}
+              onOpenChange={(open) => {
+                setRunOpen(open);
+                if (!open) {
+                  setPreview(null);
+                  setRunError(null);
+                }
+              }}
             >
-              <div className="grid gap-3 p-4">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <Label htmlFor="run-from">From</Label>
-                    <Input
-                      id="run-from"
-                      type="date"
-                      value={runFrom}
-                      onChange={(e) => setRunFrom(e.target.value)}
-                    />
+              <DialogTrigger asChild>
+                <Button>New invoice run</Button>
+              </DialogTrigger>
+              <DialogContent
+                title="New invoice run"
+                description="Preview every billable contract over the window, then issue the invoices."
+              >
+                <div className="grid gap-3 p-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label htmlFor="run-from">From</Label>
+                      <Input
+                        id="run-from"
+                        type="date"
+                        value={runFrom}
+                        onChange={(e) => setRunFrom(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="run-to">To</Label>
+                      <Input
+                        id="run-to"
+                        type="date"
+                        value={runTo}
+                        onChange={(e) => setRunTo(e.target.value)}
+                      />
+                    </div>
                   </div>
                   <div>
-                    <Label htmlFor="run-to">To</Label>
+                    <Label htmlFor="run-due">Payment terms (days)</Label>
                     <Input
-                      id="run-to"
-                      type="date"
-                      value={runTo}
-                      onChange={(e) => setRunTo(e.target.value)}
+                      id="run-due"
+                      type="number"
+                      min={0}
+                      value={dueInDays}
+                      onChange={(e) => setDueInDays(e.target.value)}
                     />
+                    <FieldHint>Due dates on the issued invoices.</FieldHint>
                   </div>
-                </div>
-                <div>
-                  <Label htmlFor="run-due">Payment terms (days)</Label>
-                  <Input
-                    id="run-due"
-                    type="number"
-                    min={0}
-                    value={dueInDays}
-                    onChange={(e) => setDueInDays(e.target.value)}
-                  />
-                  <FieldHint>Due dates on the issued invoices.</FieldHint>
-                </div>
-                {/* Wave 39 lane 2: the ritual this composer used to skip.
-                    The verification workspace is where a period gets read,
-                    dispositioned, and signed off before anyone gets here.
-                    It reads as guidance here, ABOVE the action row: tucked
-                    under a full-width Preview button it looked like that
-                    button's caption, so nobody read it. */}
-                <p className="text-xs" style={{ color: "var(--m-text-secondary)" }}>
-                  <Link
-                    href={`/billing/verification?from=${runFrom}&to=${runTo}`}
-                    className="m-money-linkbtn"
-                    data-testid="run-open-verification"
-                  >
-                    Verify this window first
-                  </Link>{" "}
-                  — every entry, its disposition, and the close sign-off live there.
-                </p>
-                <Button
-                  variant="secondary"
-                  onClick={() => void loadPreview()}
-                  disabled={previewing || runFrom === "" || runTo === ""}
-                >
-                  {previewing ? <Spinner /> : null} Preview
-                </Button>
-                {preview !== null ? (
-                  <div
-                    className="rounded-[var(--m-radius-control)] border p-3 text-[13px]"
-                    style={{ borderColor: "var(--m-border)", background: "var(--m-bg-subtle)" }}
-                  >
-                    <p>
-                      {preview.evaluations.length} billable contract
-                      {preview.evaluations.length === 1 ? "" : "s"}{" "}
-                      {money(preview.total_minor, preview.evaluations[0]?.currency ?? "USD")} total
-                      {preview.evaluations.length === 0 ? " — nothing billable in this window." : "."}
-                    </p>
-                    <ul className="mt-2 grid gap-1">
-                      {preview.evaluations.map((e) => (
-                        <li key={e.contract_id} className="flex justify-between gap-4 tabular-nums">
-                          <span className="">{e.contract_number}</span>
-                          <span style={{ color: "var(--m-text-secondary)" }}>
-                            {money(e.total_minor, e.currency)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-                {runError !== null ? (
-                  <p role="alert" className="text-[13px]" style={{ color: "var(--m-status-danger-fg)" }}>
-                    {runError}
+                  {/* Wave 39 lane 2: the ritual this composer used to skip.
+                      The verification workspace is where a period gets read,
+                      dispositioned, and signed off before anyone gets here.
+                      It reads as guidance here, ABOVE the action row: tucked
+                      under a full-width Preview button it looked like that
+                      button's caption, so nobody read it. */}
+                  <p className="text-xs" style={{ color: "var(--m-text-secondary)" }}>
+                    <Link
+                      href={`/billing/verification?from=${runFrom}&to=${runTo}`}
+                      className="m-money-linkbtn"
+                      data-testid="run-open-verification"
+                    >
+                      Verify this window first
+                    </Link>{" "}
+                    — every entry, its disposition, and the close sign-off live there.
                   </p>
-                ) : null}
-                <DialogActions>
-                  <Button variant="ghost" onClick={() => setRunOpen(false)}>
-                    Cancel
-                  </Button>
                   <Button
-                    onClick={() => void createRun()}
-                    disabled={
-                      running ||
-                      preview === null ||
-                      preview.evaluations.length === 0 ||
-                      runFrom === "" ||
-                      runTo === ""
-                    }
+                    variant="secondary"
+                    onClick={() => void loadPreview()}
+                    disabled={previewing || runFrom === "" || runTo === ""}
                   >
-                    {running ? <Spinner /> : null} Issue invoices
+                    {previewing ? <Spinner /> : null} Preview
                   </Button>
-                </DialogActions>
-              </div>
-            </DialogContent>
-          </Dialog>
+                  {preview !== null ? (
+                    <div
+                      className="rounded-[var(--m-radius-control)] border p-3 text-[13px]"
+                      style={{ borderColor: "var(--m-border)", background: "var(--m-bg-subtle)" }}
+                    >
+                      <p>
+                        {preview.evaluations.length} billable contract
+                        {preview.evaluations.length === 1 ? "" : "s"}{" "}
+                        {money(preview.total_minor, preview.evaluations[0]?.currency ?? "USD")} total
+                        {preview.evaluations.length === 0 ? " — nothing billable in this window." : "."}
+                      </p>
+                      <ul className="mt-2 grid gap-1">
+                        {preview.evaluations.map((e) => (
+                          <li key={e.contract_id} className="flex justify-between gap-4 tabular-nums">
+                            <span className="">{e.contract_number}</span>
+                            <span style={{ color: "var(--m-text-secondary)" }}>
+                              {money(e.total_minor, e.currency)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {runError !== null ? (
+                    <p role="alert" className="text-[13px]" style={{ color: "var(--m-status-danger-fg)" }}>
+                      {runError}
+                    </p>
+                  ) : null}
+                  <DialogActions>
+                    <Button variant="ghost" onClick={() => setRunOpen(false)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      onClick={() => void createRun()}
+                      disabled={
+                        running ||
+                        preview === null ||
+                        preview.evaluations.length === 0 ||
+                        runFrom === "" ||
+                        runTo === ""
+                      }
+                    >
+                      {running ? <Spinner /> : null} Issue invoices
+                    </Button>
+                  </DialogActions>
+                </div>
+              </DialogContent>
+            </Dialog>
+          ) : null
         }
       />
 
@@ -766,8 +820,13 @@ export default function BillingPage() {
             void prefs.setDensity(step);
           }}
         />
-        <Kbd>N</Kbd>
-        <span>new run</span>
+        {/* The shortcut names a control this role does not have. */}
+        {canRun ? (
+          <>
+            <Kbd>N</Kbd>
+            <span>new run</span>
+          </>
+        ) : null}
       </footer>
 
       <div className="m-money-inv" style={{ marginTop: 4 }}>
