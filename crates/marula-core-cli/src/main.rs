@@ -1696,7 +1696,9 @@ fn demo_command(action: DemoAction) -> anyhow::Result<()> {
         .collect();
     let target = install::ComposeTarget::new(descriptor, compose_file);
     let args = target.demo_seed_args(&env_path, &profile, &overrides);
-    let status = std::process::Command::new("docker")
+    let mut command = std::process::Command::new("docker");
+    install::compose::scrub_environment(&mut command);
+    let status = command
         .args(&args)
         .status()
         .context("running docker compose to reseed the demo")?;

@@ -230,6 +230,17 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         Detection::Refused { reason } => return Err(RepairError::Refused(reason)),
     };
     ensure_same_dir(dir, &record)?;
+    // A blank or malformed project would leave the target on the shipped
+    // default while the volume probe read the recorded name, so the record is
+    // refused rather than half-used.
+    if !super::compose::valid_project(&record.compose_project) {
+        return Err(RepairError::Refused(format!(
+            "install.json records the Compose project {:?}, which Compose does not accept. \
+             Repair will not start or inspect a project it cannot name; correct the record or \
+             reinstall.",
+            record.compose_project
+        )));
+    }
     let record_dir = PathBuf::from(&record.dir);
     let compose_file = PathBuf::from(&record.compose_file);
     if !compose_file.is_file() {
@@ -248,9 +259,17 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         .with_project(record.compose_project.clone());
     outcome.record = Some(record.clone());
 
-    let states = target
-        .recorded_states(&record)
-        .map_err(|error| RepairError::Refused(error.to_string()))?;
+    // A restore replaces marula.env and always starts the stack, so the live
+    // file is not read to decide anything: it may be the damaged thing the
+    // restore is for, and a probe of it would refuse before the backup is
+    // validated. Every other run plans from what Compose reports.
+    let states = if request.restore_files {
+        BTreeMap::new()
+    } else {
+        target
+            .recorded_states(&record)
+            .map_err(|error| RepairError::Refused(error.to_string()))?
+    };
     let volume = plan::volume_present(&plan::postgres_volume_for(&record.compose_project));
     let plan = plan(&target, &record, request, &states, volume)?;
     outcome.plan = Some(plan.clone());
@@ -275,10 +294,25 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
     }
 
     if plan.steps.is_empty() {
+        // An apply with nothing to change still has to prove the install is
+        // healthy: the previous run may have ended on a failing check, and a
+        // second run that exits zero without looking would report success it
+        // did not observe.
+        outcome.checks = diagnose(&target, &record, &descriptor, &record_dir)?;
         if !request.json {
+            println!("\ndoctor:");
+            for check in &outcome.checks {
+                println!("{}", check.render());
+            }
             println!("\nnothing to repair.");
         }
-        return Ok(());
+        return match confirm_checks(&outcome.checks) {
+            Ok(()) => Ok(()),
+            Err(RepairError::NeedsPerson(message)) => Err(RepairError::NeedsPerson(format!(
+                "nothing to change, but {message} The output above names each one."
+            ))),
+            Err(other) => Err(other),
+        };
     }
 
     if request.restore_files {
@@ -304,32 +338,21 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         )));
     }
 
-    let profile = target.recorded_profile(&record)?;
-    let env_text = std::fs::read_to_string(record_dir.join("marula.env")).map_err(|error| {
-        RepairError::Failed(format!("reading marula.env after the repair: {error}"))
-    })?;
-    let env = doctor::parse_env_file(&env_text);
-    let status = target.status();
-    let checks = doctor::run_default(
-        &descriptor,
-        profile,
-        &facts,
-        &env,
-        status.services.is_empty(),
-    );
+    let checks = diagnose(&target, &record, &descriptor, &record_dir)?;
     if !request.json {
         println!("\ndoctor:");
         for check in &checks {
             println!("{}", check.render());
         }
     }
-    if !doctor::all_ok(&checks) {
-        let failed = checks.iter().filter(|check| !check.ok).count();
-        outcome.checks = checks;
+    outcome.checks = checks;
+    if let Err(error) = confirm_checks(&outcome.checks) {
+        let RepairError::NeedsPerson(message) = error else {
+            return Err(error);
+        };
         return Err(RepairError::NeedsPerson(format!(
-            "repaired the recorded files and services, but {failed} of {} checks still fail. \
-             The output above names each one.",
-            outcome.checks.len()
+            "repaired the recorded files and services, but {message} The output above names each \
+             one."
         )));
     }
     let count = plan.steps.len();
@@ -341,8 +364,53 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             if count == 1 { "" } else { "s" }
         );
     }
-    outcome.checks = checks;
     Ok(())
+}
+
+/// Reads the stack back and runs the doctor.
+///
+/// A status command that could not answer is a failure, not an empty stack: the
+/// doctor's checks do not ask whether the services are up, so reporting success
+/// here would claim a result repair never saw.
+fn diagnose(
+    target: &ComposeTarget,
+    record: &InstallRecord,
+    descriptor: &crate::deploy::DeployDescriptor,
+    dir: &Path,
+) -> Result<Vec<doctor::Check>, RepairError> {
+    let profile = target.recorded_profile(record)?;
+    let env_text = std::fs::read_to_string(dir.join("marula.env")).map_err(|error| {
+        RepairError::Failed(format!("reading marula.env after the repair: {error}"))
+    })?;
+    let env = doctor::parse_env_file(&env_text);
+    let facts = HostFacts::detect(dir);
+    let status = target.status();
+    if let Some(error) = status.error {
+        return Err(RepairError::Failed(format!(
+            "reading the stack failed: {error}. Repair will not report a result it could not \
+             confirm; run `marula doctor` once Compose answers."
+        )));
+    }
+    Ok(doctor::run_default(
+        descriptor,
+        profile,
+        &facts,
+        &env,
+        status.services.is_empty(),
+    ))
+}
+
+/// The doctor's verdict as the run's verdict.
+fn confirm_checks(checks: &[doctor::Check]) -> Result<(), RepairError> {
+    let failed = checks.iter().filter(|check| !check.ok).count();
+    if failed == 0 {
+        return Ok(());
+    }
+    Err(RepairError::NeedsPerson(format!(
+        "{} of {} doctor checks still fail.",
+        failed,
+        checks.len()
+    )))
 }
 
 /// The guidance for an install that has an env file but no record.
@@ -414,13 +482,29 @@ pub fn plan(
     };
     let env_path = dir.join("marula.env");
     if !env_path.is_file() && from.is_none() {
-        return Err(RepairError::Refused(missing_env_message(&dir, &volume)));
+        return Err(RepairError::Refused(missing_env_message(
+            &dir, &volume, record,
+        )));
     }
 
-    // The values the install will run with once this plan has run. A restore
-    // replaces marula.env, so the backup's bytes decide the shape, the services
-    // and the password check; an ordinary repair leaves the live file in place.
-    let env = effective_env(target, record, &env_path, from.as_deref())?;
+    // A restore reads each backup file once: the bytes that are hashed are the
+    // bytes that are written, and the env they carry is the env this plan plans
+    // from. Reading the file twice would let it change between the hash and the
+    // write, and the plan would describe a shape the written env does not.
+    let restored = match &from {
+        Some(from) => Some(read_backup(from, &record.files)?),
+        None => None,
+    };
+    let env = match &restored {
+        Some(files) => env_from_text(
+            files
+                .get("marula.env")
+                .map(String::as_str)
+                .unwrap_or_default(),
+        ),
+        None if env_path.is_file() => target.recorded_env(record)?,
+        None => BTreeMap::new(),
+    };
     if (from.is_some() || env_path.is_file())
         && env
             .get("POSTGRES_PASSWORD")
@@ -460,63 +544,17 @@ pub fn plan(
         }
     }
 
-    // `marula.pooler-auth` is never copied from a backup or rebuilt from
-    // values: it states which credentials the running PgBouncer loaded, and a
-    // rotation can rewrite marula.env before the pooler is restarted. Repair
-    // reconciles it after the start instead, with the restart that makes the
-    // statement true.
-    let fingerprint = super::compose::pooler_fingerprint(&env);
-    let marker_path = dir.join(super::POOLER_MARKER);
-    let marker_current = record.files.contains_key(super::POOLER_MARKER)
-        && fingerprint.as_deref().is_some_and(|contents| {
-            std::fs::read_to_string(&marker_path)
-                .ok()
-                .is_some_and(|text| text.trim() == contents.trim())
-        });
-    let rewrite_marker = record.files.contains_key(super::POOLER_MARKER) && !marker_current;
-
     if let Some(from) = &from {
-        for (name, recorded) in &record.files {
+        for name in record.files.keys() {
             if name == super::POOLER_MARKER {
                 continue;
             }
-            let source = from.join(name);
-            let contents = if source.is_file() {
-                let bytes = std::fs::read(&source).map_err(|error| {
-                    RepairError::Refused(format!("reading {}: {error}", source.display()))
-                })?;
-                let hash = record::sha256_hex(&bytes);
-                // A backup from before an update holds the previous release's
-                // file. Restoring it against the current record would leave the
-                // install claiming a version its files are not, so the selected
-                // bytes have to be the ones install.json records.
-                if hash != *recorded {
-                    return Err(RepairError::Refused(format!(
-                        "{} does not hold what install.json records for {name} (recorded \
-                         {recorded}, the backup has {hash}). Restoring it would leave the install \
-                         describing a release its files are not. Pick a backup taken while the \
-                         install matched the record, or move the install to that release with \
-                         `marula update`.",
-                        source.display()
-                    )));
-                }
-                String::from_utf8(bytes).map_err(|error| {
-                    RepairError::Refused(format!(
-                        "{} is not text this build can write back: {error}",
-                        source.display()
-                    ))
-                })?
-            } else {
+            let contents = match restored.as_ref().and_then(|files| files.get(name)) {
+                Some(contents) => contents.clone(),
                 // A file the backup lacks must still be in place after the
                 // restore: skipping it starts the stack without a restart policy
                 // or a digest it was recorded with.
-                target.regenerate(record, name)?.ok_or_else(|| {
-                    RepairError::Refused(format!(
-                        "{} does not hold {name}, and this build cannot rebuild it from the \
-                         record. Pick a backup that holds every file the record owns.",
-                        from.display()
-                    ))
-                })?
+                None => regenerate_checked(target, record, name, &env, &dir, Some(from))?,
             };
             planned.push(name.clone());
             steps.push(write_step(
@@ -530,13 +568,7 @@ pub fn plan(
             if name == super::POOLER_MARKER {
                 continue;
             }
-            let contents = target.regenerate(record, name)?.ok_or_else(|| {
-                RepairError::Refused(format!(
-                    "{} is missing and this build cannot regenerate it from the record. \
-                     Restore it with `marula repair --restore-files --from <backup>`.",
-                    dir.join(name).display()
-                ))
-            })?;
+            let contents = regenerate_checked(target, record, name, &env, &dir, None)?;
             planned.push(name.clone());
             steps.push(write_step(
                 dir.join(name),
@@ -546,7 +578,7 @@ pub fn plan(
         }
         for name in &drifted {
             if name == super::POOLER_MARKER {
-                // The marker is not left alone: the plan restarts the pooler and
+                // The marker is not left alone: the plan reloads the pooler and
                 // writes it below, so a drift note would contradict its steps.
                 continue;
             }
@@ -566,12 +598,61 @@ pub fn plan(
         ));
     }
 
+    // `marula.pooler-auth` states which credentials the running PgBouncer
+    // loaded, which no env file can prove. Repair never copies it from a backup
+    // or rebuilds it from values: when the effective env dials the bundled
+    // pooler and the marker does not match it, the plan renders the auth file,
+    // restarts the pooler, starts what is down, and writes the marker last. A
+    // config that does not dial the pooler leaves the marker alone.
+    let pooled = target.uses_bundled_pooler(record, &env)?;
+    let fingerprint = super::compose::pooler_fingerprint(&env);
+    let marker_path = dir.join(super::POOLER_MARKER);
+    let marker_recorded = record.files.contains_key(super::POOLER_MARKER);
+    let marker_current = marker_recorded
+        && fingerprint.as_deref().is_some_and(|contents| {
+            std::fs::read_to_string(&marker_path)
+                .ok()
+                .is_some_and(|text| text.trim() == contents.trim())
+        });
+    let reload_pooler = pooled && marker_recorded && !marker_current;
+
     let expected = target.recorded_long_running_in(record, &env)?;
-    let down: Vec<&String> = expected
-        .iter()
-        .filter(|name| states.get(*name).is_none_or(|state| state != "running"))
-        .collect();
-    if from.is_some() || !down.is_empty() || rewrite_marker {
+    // A restore starts the stack from the backup's env, so the live probe does
+    // not decide it. Listing services as "not running" from a probe that was
+    // deferred would be a guess, not a reading.
+    let (down, unhealthy): (Vec<&String>, Vec<&str>) = if from.is_some() {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            expected
+                .iter()
+                .filter(|name| states.get(*name).is_none_or(|state| state != "running"))
+                .collect(),
+            expected
+                .iter()
+                .filter(|name| states.get(*name).is_some_and(|state| state == "unhealthy"))
+                .map(String::as_str)
+                .collect(),
+        )
+    };
+
+    if reload_pooler {
+        // Render and restart before the start: a healthcheck that dials the
+        // pooler with the new password would otherwise wait on a pooler that
+        // still holds the old one, and the start would fail before the restart
+        // that loads them ever ran.
+        steps.push(target.pooler_render_step(record, &env)?);
+        steps.push(target.repair_pooler_restart_step(record, &env)?);
+    }
+    if !unhealthy.is_empty() {
+        notes.push(format!(
+            "{} service(s) report an unhealthy container and are restarted: {}",
+            unhealthy.len(),
+            unhealthy.join(", ")
+        ));
+        steps.push(target.repair_restart_step(record, &env, &unhealthy)?);
+    }
+    if from.is_some() || !down.is_empty() || reload_pooler {
         steps.push(target.repair_up_step(record, &env, &planned)?);
         if !down.is_empty() {
             notes.push(format!(
@@ -584,23 +665,17 @@ pub fn plan(
             ));
         }
     }
-    if rewrite_marker {
-        // The start re-renders the pooler's auth file from this plan's env; the
-        // restart is what makes PgBouncer load it, and the marker is written
-        // only behind that restart so a failed apply is retried, not trusted.
+    if reload_pooler {
         match &fingerprint {
-            Some(contents) => {
-                steps.push(target.repair_pooler_restart_step(record, &env)?);
-                steps.push(Step {
-                    kind: StepKind::WriteFile {
-                        path: marker_path,
-                        contents: contents.clone(),
-                    },
-                    reason: "records the credentials PgBouncer loaded after the restart, so the next install does not restart it"
-                        .to_string(),
-                    source: "the pooler's rendered auth file".to_string(),
-                });
-            }
+            Some(contents) => steps.push(Step {
+                kind: StepKind::WriteFile {
+                    path: marker_path,
+                    contents: contents.clone(),
+                },
+                reason: "records the credentials PgBouncer loaded after the restart, so the next install does not restart it"
+                    .to_string(),
+                source: "the pooler's rendered auth file".to_string(),
+            }),
             None => notes.push(
                 "marula.pooler-auth is absent or stale and marula.env does not hold both passwords, \
                  so repair cannot say which credentials the pooler loaded. It leaves the marker \
@@ -622,31 +697,97 @@ pub fn plan(
     })
 }
 
-/// The values the install will run with once this plan has run.
+/// Reads the files a restore will write, once, and checks each against the record.
 ///
-/// A restore replaces `marula.env`, so the backup's bytes are the map the start,
-/// the service list and the password guard have to read; using the live file
-/// there would plan the shape that is being replaced. A missing live file is an
-/// empty map, which the callers only reach when a restore supplies one.
-fn effective_env(
+/// The map is both the integrity check and the source of the plan's effective
+/// env, so the bytes that were hashed are the bytes that are written. The pooler
+/// marker is never taken from a backup: an update backup does not hold it, and
+/// its value describes a running process, not a file.
+fn read_backup(
+    from: &Path,
+    files: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, RepairError> {
+    let mut restored = BTreeMap::new();
+    for (name, recorded) in files {
+        if name == super::POOLER_MARKER {
+            continue;
+        }
+        let source = from.join(name);
+        if !source.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(&source).map_err(|error| {
+            RepairError::Refused(format!("reading {}: {error}", source.display()))
+        })?;
+        let hash = record::sha256_hex(&bytes);
+        // A backup from before an update holds the previous release's file.
+        // Restoring it against the current record would leave the install
+        // claiming a version its files are not, so the selected bytes have to be
+        // the ones install.json records.
+        if hash != *recorded {
+            return Err(RepairError::Refused(format!(
+                "{} does not hold what install.json records for {name} (recorded {recorded}, the                  backup has {hash}). Restoring it would leave the install describing a release its                  files are not. Pick a backup taken while the install matched the record, or move                  the install to that release with `marula update`.",
+                source.display()
+            )));
+        }
+        let contents = String::from_utf8(bytes).map_err(|error| {
+            RepairError::Refused(format!(
+                "{} is not text this build can write back: {error}",
+                source.display()
+            ))
+        })?;
+        restored.insert(name.clone(), contents);
+    }
+    Ok(restored)
+}
+
+/// The values the install will run with once this plan has run.
+fn env_from_text(text: &str) -> BTreeMap<String, String> {
+    let mut env = doctor::parse_env_file(text);
+    plan::expand(&mut env);
+    env
+}
+
+/// Rebuilds a missing owned file from the record and the plan's own env.
+///
+/// A reconstruction that does not match the recorded hash is refused: writing it
+/// would leave the install holding a file the record does not describe, and the
+/// next repair would report the drift this one created.
+fn regenerate_checked(
     target: &ComposeTarget,
     record: &InstallRecord,
-    env_path: &Path,
+    name: &str,
+    env: &BTreeMap<String, String>,
+    dir: &Path,
     from: Option<&Path>,
-) -> Result<BTreeMap<String, String>, RepairError> {
-    if let Some(from) = from {
-        let path = from.join("marula.env");
-        let text = std::fs::read_to_string(&path).map_err(|error| {
-            RepairError::Refused(format!("reading {}: {error}", path.display()))
-        })?;
-        let mut env = doctor::parse_env_file(&text);
-        plan::expand(&mut env);
-        return Ok(env);
+) -> Result<String, RepairError> {
+    let contents = target.regenerate(record, name, env)?.ok_or_else(|| {
+        RepairError::Refused(match from {
+            Some(from) => format!(
+                "{} does not hold {name}, and this build cannot rebuild it from the record. Pick a \
+                 backup that holds every file the record owns.",
+                from.display()
+            ),
+            None => format!(
+                "{} is missing and this build cannot regenerate it from the record. Restore it \
+                 with `marula repair --restore-files --from <backup>`.",
+                dir.join(name).display()
+            ),
+        })
+    })?;
+    if record
+        .files
+        .get(name)
+        .is_some_and(|recorded| record::sha256_hex(contents.as_bytes()) != *recorded)
+    {
+        return Err(RepairError::Refused(format!(
+            "{} is missing, and this build's reconstruction of it does not match what install.json \
+             records. The record was written by another release: run `marula update` to the release \
+             it names, or restore the file from a backup taken while the install matched the record.",
+            dir.join(name).display()
+        )));
     }
-    if !env_path.is_file() {
-        return Ok(BTreeMap::new());
-    }
-    Ok(target.recorded_env(record)?)
+    Ok(contents)
 }
 
 fn ensure_same_dir(dir: &Path, record: &InstallRecord) -> Result<(), RepairError> {
@@ -665,31 +806,77 @@ fn ensure_same_dir(dir: &Path, record: &InstallRecord) -> Result<(), RepairError
     Ok(())
 }
 
-fn missing_env_message(dir: &Path, volume: &str) -> String {
-    let newest = newest_backup_env(dir);
-    match newest {
-        Some(backup) => format!(
+/// The refusal for a deleted `marula.env`, naming a backup a restore will take.
+///
+/// A restore refuses bytes that do not match the record, so recommending the
+/// newest directory that merely holds the file would send the operator to a
+/// command that refuses. The message names the newest backup a restore accepts,
+/// and says why when none is.
+fn missing_env_message(dir: &Path, volume: &str, record: &InstallRecord) -> String {
+    let env = dir.join("marula.env");
+    if let Some(backup) = restorable_backups(dir, record).first() {
+        return format!(
             "{} is missing, and the record holds no secrets to recreate it. The newest backup \
              that can restore it is {}: run `marula repair --restore-files --from {}`.",
-            dir.join("marula.env").display(),
+            env.display(),
             backup.join("marula.env").display(),
             backup.display()
-        ),
-        None => format!(
-            "{} is missing, and no backup holds it. Without the file there is no password the \
-             existing {volume} volume would accept, so repair refuses rather than writing a new \
-             one. Reinstall and decide what to do with the volume.",
-            dir.join("marula.env").display(),
-        ),
+        );
     }
+    if let Some(backup) = newest_backup_env(dir) {
+        return format!(
+            "{} is missing, and the record holds no secrets to recreate it. {} holds a marula.env, \
+             but not the bytes install.json records, so a restore would refuse it. Without the file \
+             there is no password the existing {volume} volume would accept: find a backup taken \
+             while this install matched the record, or reinstall and decide what to do with the \
+             volume.",
+            env.display(),
+            backup.display()
+        );
+    }
+    format!(
+        "{} is missing, and no backup holds it. Without the file there is no password the \
+         existing {volume} volume would accept, so repair refuses rather than writing a new one. \
+         Reinstall and decide what to do with the volume.",
+        env.display(),
+    )
 }
 
-/// The newest backup directory that holds `marula.env`.
+/// The backup directories a restore would accept, newest first.
 ///
-/// Two schemes share `backups/`: an update writes `<version>-<stamp>` and repair
-/// writes `repair-<stamp>`. Ordering the whole path compares the version against
-/// the literal `repair`, so an older update can outrank a newer repair; the
-/// stamp is the only part that orders both schemes chronologically.
+/// One of the two naming schemes is an update's `<version>-<stamp>` and the
+/// other is repair's `repair-<stamp>`, so the directory name does not order
+/// them; the stamp does. A candidate has to hold `marula.env`, and every owned
+/// file it holds has to match the record — the same check the restore planner
+/// applies. The pooler marker is exempt: no backup holds it.
+fn restorable_backups(dir: &Path, record: &InstallRecord) -> Vec<PathBuf> {
+    let backups = dir.join("backups");
+    let Ok(entries) = std::fs::read_dir(&backups) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && path.join("marula.env").is_file())
+        .filter(|path| {
+            record
+                .files
+                .iter()
+                .filter(|(name, _)| *name != super::POOLER_MARKER)
+                .filter(|(name, _)| path.join(name).is_file())
+                .all(|(name, recorded)| {
+                    std::fs::read(path.join(name))
+                        .map(|bytes| record::sha256_hex(&bytes) == *recorded)
+                        .unwrap_or(false)
+                })
+        })
+        .map(|path| (backup_stamp(&path), path))
+        .collect();
+    candidates.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    candidates.into_iter().rev().map(|(_, path)| path).collect()
+}
+
+/// The newest backup directory that holds `marula.env`, whatever its bytes.
 fn newest_backup_env(dir: &Path) -> Option<PathBuf> {
     let backups = dir.join("backups");
     let entries = std::fs::read_dir(&backups).ok()?;
@@ -907,12 +1094,11 @@ mod tests {
     }
 
     fn record(dir: &Path) -> InstallRecord {
-        let mut files = BTreeMap::new();
-        for name in ["marula.env", "marula.restart.yml", "VERSION"] {
-            let bytes = std::fs::read(dir.join(name)).expect("an owned file");
-            files.insert(name.to_string(), record::sha256_hex(&bytes));
-        }
-        InstallRecord::new(
+        let target = target(dir);
+        // The installer writes the restart override itself, so the fixture
+        // writes the same bytes: a stand-in would hash differently and every
+        // reconstruction would be refused as another release's file.
+        let mut record = InstallRecord::new(
             dir,
             "split",
             "compose",
@@ -920,8 +1106,22 @@ mod tests {
             ImageSource::Build,
             RestartPolicy::UnlessStopped,
             &dir.join("deploy/docker-compose.yml"),
-            files,
-        )
+            BTreeMap::new(),
+        );
+        let env = target.recorded_env(&record).expect("env");
+        let restart = target
+            .regenerate(&record, "marula.restart.yml", &env)
+            .expect("no error")
+            .expect("the restart override");
+        std::fs::write(dir.join("marula.restart.yml"), restart).expect("the restart override");
+
+        for name in ["marula.env", "marula.restart.yml", "VERSION"] {
+            let bytes = std::fs::read(dir.join(name)).expect("an owned file");
+            record
+                .files
+                .insert(name.to_string(), record::sha256_hex(&bytes));
+        }
+        record
     }
 
     fn target(dir: &Path) -> ComposeTarget {
@@ -1405,13 +1605,13 @@ mod tests {
     #[test]
     fn a_restore_into_a_volume_is_refused_when_the_backup_has_no_password() {
         let dir = scratch("restore-blank");
+        // The backup holds the file the record hashes, and that file has no
+        // owner password: the guard has to be what refuses it, not the
+        // integrity check.
+        std::fs::write(dir.join("marula.env"), "MARULA_APP_PASSWORD=apppassword\n")
+            .expect("a blank live password");
         let record = record(&dir);
         let backup = backup_of(&dir, "0.9.0-20261212T000000Z");
-        std::fs::write(
-            backup.join("marula.env"),
-            "MARULA_APP_PASSWORD=apppassword\n",
-        )
-        .expect("a blank backup password");
         let target = target(&dir);
 
         let error = plan(
@@ -1526,7 +1726,7 @@ mod tests {
         let target = target(&dir);
         assert!(
             target
-                .regenerate(&record, super::super::POOLER_MARKER)
+                .regenerate(&record, super::super::POOLER_MARKER, &record_marker_env())
                 .expect("no error")
                 .is_none(),
             "the marker is never rebuilt from values alone"
@@ -1541,24 +1741,30 @@ mod tests {
         )
         .expect("a plan");
 
-        let started = step_number(&plan, |step| {
-            matches!(&step.kind, StepKind::Run { args, .. } if args.contains(&"up".to_string()))
+        let rendered = step_number(&plan, |step| {
+            matches!(&step.kind, StepKind::Run { args, .. }
+                if args.iter().any(|arg| arg == "run")
+                    && args.iter().any(|arg| arg == "pooler-auth"))
         })
-        .expect("a start re-renders the auth file");
+        .expect("the auth file is rendered first");
         let restarted = step_number(&plan, |step| {
             matches!(&step.kind, StepKind::Run { args, .. }
                 if args.last() == Some(&"pgbouncer".to_string())
                     && args.iter().any(|arg| arg == "restart"))
         })
         .expect("the pooler is restarted");
+        let started = step_number(&plan, |step| {
+            matches!(&step.kind, StepKind::Run { args, .. } if args.contains(&"up".to_string()))
+        })
+        .expect("the stack is started");
         let written = step_number(&plan, |step| {
             matches!(&step.kind, StepKind::WriteFile { path, .. }
                 if path.ends_with(super::super::POOLER_MARKER))
         })
         .expect("the marker is written");
         assert!(
-            started < restarted && restarted < written,
-            "start, then restart, then the marker: {:?}",
+            rendered < restarted && restarted < started && started < written,
+            "render, restart, start, then the marker: {:?}",
             plan.steps
         );
         assert_eq!(
@@ -1570,6 +1776,145 @@ mod tests {
 
     fn record_marker_env() -> BTreeMap<String, String> {
         doctor::parse_env_file(POOLED_ENV)
+    }
+
+    #[test]
+    fn a_marker_with_no_pooler_in_the_effective_env_is_left_alone() {
+        let dir = scratch("marker-direct");
+        std::fs::write(dir.join("marula.env"), DIRECT_ENV).expect("a direct env");
+        let mut record = record(&dir);
+        record
+            .files
+            .insert(super::super::POOLER_MARKER.to_string(), "0".repeat(64));
+        let target = target(&dir);
+
+        let plan = plan(
+            &target,
+            &record,
+            &request(),
+            &running(&target, &record),
+            false,
+        )
+        .expect("a plan");
+
+        assert!(
+            !run_args(&plan).iter().any(|args| args
+                .iter()
+                .any(|arg| arg == "pooler-auth" || arg == "pgbouncer")),
+            "a config that does not dial the pooler never reloads it: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reconstruction_that_differs_from_the_record_is_refused() {
+        let dir = scratch("regen-mismatch");
+        let mut record = record(&dir);
+        record.files.insert(
+            "marula.restart.yml".to_string(),
+            record::sha256_hex(b"another release's override\n"),
+        );
+        std::fs::remove_file(dir.join("marula.restart.yml")).expect("delete the overlay");
+        let target = target(&dir);
+
+        let error = plan(
+            &target,
+            &record,
+            &request(),
+            &running(&target, &record),
+            false,
+        )
+        .expect_err("a file this build cannot reproduce is not written");
+
+        assert!(
+            error.to_string().contains("install.json records"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_deleted_env_names_a_backup_the_restore_accepts() {
+        let dir = scratch("restore-hint");
+        let record = record(&dir);
+        let matching = backup_of(&dir, "repair-20260303T000000Z");
+        let stale = backup_of(&dir, "0.9.0-20251212T000000Z");
+        std::fs::write(stale.join("marula.env"), "POSTGRES_PASSWORD=other\n")
+            .expect("a backup from another password");
+        std::fs::remove_file(dir.join("marula.env")).expect("delete the env");
+        let target = target(&dir);
+
+        let error = plan(
+            &target,
+            &record,
+            &request(),
+            &running(&target, &record),
+            true,
+        )
+        .expect_err("a deleted env is refused");
+
+        let message = error.to_string();
+        assert!(
+            message.contains(&matching.display().to_string()),
+            "the matching backup is named: {message}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_deleted_env_says_when_no_backup_matches() {
+        let dir = scratch("restore-hint-none");
+        let record = record(&dir);
+        let stale = backup_of(&dir, "0.9.0-20251212T000000Z");
+        std::fs::write(stale.join("marula.env"), "POSTGRES_PASSWORD=other\n")
+            .expect("a backup from another password");
+        std::fs::remove_file(dir.join("marula.env")).expect("delete the env");
+        let target = target(&dir);
+
+        let error = plan(
+            &target,
+            &record,
+            &request(),
+            &running(&target, &record),
+            true,
+        )
+        .expect_err("a deleted env is refused");
+
+        let message = error.to_string();
+        assert!(
+            message.contains("not the bytes install.json records"),
+            "a backup the restore would refuse is not recommended: {message}"
+        );
+        assert!(
+            !message.contains("--restore-files --from"),
+            "no command is offered for a backup that would be refused: {message}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_install_ignores_an_images_overlay_left_by_a_registry_one() {
+        let dir = scratch("images-stale");
+        let record = record(&dir);
+        // The file exists but the record says this is a build install, so the
+        // overlay would pin digests and drop the build the record names.
+        std::fs::write(dir.join("marula.images.yml"), "services: {}\n").expect("a stale overlay");
+        let target = target(&dir);
+        let mut states = running(&target, &record);
+        states.insert("core-api".to_string(), "exited".to_string());
+
+        let plan = plan(&target, &record, &request(), &states, false).expect("a plan");
+
+        let start = run_args(&plan)
+            .into_iter()
+            .find(|args| args.contains(&"up".to_string()))
+            .expect("an up step");
+        assert!(
+            !start.iter().any(|arg| arg.ends_with("marula.images.yml")),
+            "a build install does not pass a registry override: {start:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1587,6 +1932,13 @@ mod tests {
                 .iter()
                 .any(|args| args.contains(&"up".to_string())),
             "an unhealthy service still needs the start: {:?}",
+            plan.steps
+        );
+        assert!(
+            run_args(&plan).iter().any(|args| {
+                args.iter().any(|arg| arg == "restart") && args.iter().any(|arg| arg == "core-api")
+            }),
+            "a start leaves a running container alone, so it is restarted: {:?}",
             plan.steps
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1649,12 +2001,17 @@ mod tests {
             );
         }
         // The record owns the overlay and the file is gone, so the plan both
-        // writes it and starts from it.
+        // writes it and starts from it. The recorded hash is the one the
+        // installer wrote, which is what this build reconstructs.
+        let target = target(&dir);
+        let images = target
+            .regenerate(&record, "marula.images.yml", &record_marker_env())
+            .expect("no error")
+            .expect("the images override");
         record.files.insert(
             "marula.images.yml".to_string(),
-            record::sha256_hex(b"gone\n"),
+            record::sha256_hex(images.as_bytes()),
         );
-        let target = target(&dir);
         let mut states = running(&target, &record);
         states.insert("core-api".to_string(), "exited".to_string());
 

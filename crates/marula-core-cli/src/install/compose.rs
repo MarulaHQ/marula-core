@@ -69,12 +69,13 @@ impl ComposeTarget {
     }
 
     /// Points the target at the project the record names.
+    ///
+    /// The caller validates the recorded name first ([`valid_project`]): a
+    /// blank name is refused rather than replaced with the shipped default,
+    /// which would address one project while the volume probe read another.
     #[must_use]
     pub fn with_project(mut self, project: impl Into<String>) -> Self {
-        let project = project.into();
-        if !project.trim().is_empty() {
-            self.project = project;
-        }
+        self.project = project.into();
         self
     }
 
@@ -303,7 +304,9 @@ impl ComposeTarget {
             "--format".to_string(),
             "json".to_string(),
         ]);
-        let output = Command::new("docker").args(&args).output();
+        let mut command = Command::new("docker");
+        scrub_environment(&mut command);
+        let output = command.args(&args).output();
         let output = match output {
             Ok(output) if output.status.success() => output,
             Ok(output) => {
@@ -321,30 +324,19 @@ impl ComposeTarget {
             if line.is_empty() {
                 continue;
             }
-            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
-            let Some(name) = row.get("Service").and_then(|value| value.as_str()) else {
-                continue;
+            // Compose prints one object per line here. A version that prints a
+            // single array is read the same way rather than as "nothing ran",
+            // which would make every repair plan a start it does not need.
+            let rows: Vec<&serde_json::Value> = match &value {
+                serde_json::Value::Array(items) => items.iter().collect(),
+                other => vec![other],
             };
-            let state = row
-                .get("State")
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let health = row
-                .get("Health")
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let readiness = if state != "running" {
-                state
-            } else if health.is_empty() || health == "healthy" {
-                "running".to_string()
-            } else {
-                health
-            };
-            states.insert(name.to_string(), readiness);
+            for row in rows {
+                readiness_row(row, &mut states);
+            }
         }
         Ok(states)
     }
@@ -368,12 +360,24 @@ impl ComposeTarget {
         let pooled = self.recorded_pooled(profile, env);
         let dir = Path::new(&record.dir);
         let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
-        for name in ["marula.restart.yml", "marula.images.yml"] {
-            let path = dir.join(name);
-            if path.is_file() || planned.iter().any(|written| written == name) {
-                args.push("-f".to_string());
-                args.push(path.display().to_string());
-            }
+        // The restart policy is written for every install; the image override
+        // only for a registry one. A file left behind by an earlier registry
+        // install must not be passed to a build install, where it would pin
+        // digests and drop the build the record names.
+        if dir.join("marula.restart.yml").is_file()
+            || planned
+                .iter()
+                .any(|written| written == "marula.restart.yml")
+        {
+            args.push("-f".to_string());
+            args.push(dir.join("marula.restart.yml").display().to_string());
+        }
+        if record.images == ImageSource::Registry
+            && (dir.join("marula.images.yml").is_file()
+                || planned.iter().any(|written| written == "marula.images.yml"))
+        {
+            args.push("-f".to_string());
+            args.push(dir.join("marula.images.yml").display().to_string());
         }
         args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
         args.extend(self.service_list(profile, pooled));
@@ -424,12 +428,12 @@ impl ComposeTarget {
         &self,
         record: &record::InstallRecord,
         name: &str,
+        env: &BTreeMap<String, String>,
     ) -> Result<Option<String>, PlanError> {
         match name {
             "marula.restart.yml" => {
                 let profile = self.recorded_profile(record)?;
-                let env = self.recorded_env(record)?;
-                let pooled = self.recorded_pooled(profile, &env);
+                let pooled = self.recorded_pooled(profile, env);
                 let mut services = long_running(profile);
                 if pooled && !services.contains(&"pgbouncer") {
                     services.push("pgbouncer");
@@ -462,6 +466,156 @@ impl ComposeTarget {
             "marula.pooler-auth" => Ok(None),
             _ => Ok(None),
         }
+    }
+}
+
+/// Whether a recorded Compose project name is one Compose accepts.
+///
+/// The record writer stores the shipped name, so a name that is empty or
+/// carries anything Compose would read as a flag or a path came from an edited
+/// record. Repair refuses it instead of falling back to the default, because
+/// the fallback would start one project while the volume probe read another.
+#[must_use]
+pub fn valid_project(project: &str) -> bool {
+    !project.is_empty()
+        && project.len() <= 63
+        && project.chars().all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || character == '-'
+                || character == '_'
+        })
+        && !project.starts_with('-')
+}
+
+/// Adds one `ps` row to the readiness map.
+///
+/// The value is readiness, not raw state: `running` means running and past its
+/// healthcheck, and any other value is the state or health that is not settled.
+fn readiness_row(row: &serde_json::Value, states: &mut BTreeMap<String, String>) {
+    let Some(name) = row.get("Service").and_then(|value| value.as_str()) else {
+        return;
+    };
+    let state = row
+        .get("State")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let health = row
+        .get("Health")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let readiness = if state != "running" {
+        state
+    } else if health.is_empty() || health == "healthy" {
+        "running".to_string()
+    } else {
+        health
+    };
+    states.insert(name.to_string(), readiness);
+}
+
+/// The values a Compose invocation must take from the env file, not the shell.
+///
+/// Compose interpolates from the process environment before it reads
+/// `--env-file`, so an exported `MARULA_APP_DATABASE_URL` can make the stack
+/// dial the pooler while the plan, which read the file, started a shape without
+/// it. Every value here is one the install writes into `marula.env`, so the
+/// file is the authoritative copy and the child process reads it there.
+const FILE_OWNED: &[&str] = &[
+    "COMPOSE_FILE",
+    "COMPOSE_ENV_FILES",
+    "COMPOSE_PROFILES",
+    "COMPOSE_PROJECT_NAME",
+    "MARULA_ALL_IN_ONE",
+    "MARULA_DEMO_MODE",
+    "MARULA_DEV_TOOLS",
+    "MARULA_APP_DATABASE_URL",
+    "MARULA_WORKER_APP_DATABASE_URL",
+    "MARULA_LISTEN_DATABASE_URL",
+    "POSTGRES_PASSWORD",
+    "MARULA_APP_PASSWORD",
+];
+
+/// Removes the shell's copies of the values the env file owns.
+///
+/// Applies to every Compose command this target runs, so the plan it printed
+/// and the stack it starts read one set of values.
+pub fn scrub_environment(command: &mut Command) {
+    for name in FILE_OWNED {
+        command.env_remove(name);
+    }
+}
+
+impl ComposeTarget {
+    /// Whether the effective env dials the bundled pooler.
+    pub(crate) fn uses_bundled_pooler(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+    ) -> Result<bool, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        Ok(self.recorded_pooled(profile, env))
+    }
+
+    /// The step that renders the pooler's auth file from the effective env.
+    ///
+    /// `up` re-runs the one-shot too, but a repair that has to reload the
+    /// credentials must do it *before* the start: a healthcheck that dials the
+    /// pooler with the new password would otherwise wait on a pooler that still
+    /// holds the old one, and the start would fail before the restart ran.
+    pub(crate) fn pooler_render_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Step, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
+        let dir = Path::new(&record.dir);
+        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        args.extend([
+            "run".to_string(),
+            "--rm".to_string(),
+            "pooler-auth".to_string(),
+        ]);
+        Ok(Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "renders the pooler's auth file from the credentials in marula.env before anything dials it"
+                .to_string(),
+            source: "deploy/README.md#rotating-a-database-password".to_string(),
+        })
+    }
+
+    /// The step that restarts long-running services whose healthcheck failed.
+    ///
+    /// `up` leaves an unchanged container running, so a service that reports
+    /// `unhealthy` would stay unhealthy and the start's wait would time out.
+    pub(crate) fn repair_restart_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+        services: &[&str],
+    ) -> Result<Step, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
+        let dir = Path::new(&record.dir);
+        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        args.push("restart".to_string());
+        args.extend(services.iter().map(|service| (*service).to_string()));
+        Ok(Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "restarts the services whose healthcheck failed; a start alone leaves a \
+                     running container as it is"
+                .to_string(),
+            source: "install.json".to_string(),
+        })
     }
 }
 
@@ -872,6 +1026,8 @@ impl DeploymentTarget for ComposeTarget {
             &self.compose_file,
             record::owned_files(&selection.dir, &steps),
         );
+        // The project this plan starts is the one the next repair has to read.
+        record.compose_project = self.project.clone();
         if selection.images == ImageSource::Registry {
             record.image_base = selection.image_base.clone();
             record.image_digests = selection.image_digests.clone();
@@ -935,7 +1091,9 @@ impl DeploymentTarget for ComposeTarget {
                     done.push(format!("wrote {}", path.display()));
                 }
                 StepKind::Run { program, args } => {
-                    let output = Command::new(program).args(args).output();
+                    let mut command = Command::new(program);
+                    scrub_environment(&mut command);
+                    let output = command.args(args).output();
                     match output {
                         Ok(output) if output.status.success() => {
                             done.push(format!("{program} {}", args.join(" ")));
@@ -992,7 +1150,9 @@ impl DeploymentTarget for ComposeTarget {
         args.push("ps".to_string());
         args.push("--format".to_string());
         args.push("{{.Service}} {{.State}}".to_string());
-        let output = Command::new("docker").args(&args).output();
+        let mut command = Command::new("docker");
+        scrub_environment(&mut command);
+        let output = command.args(&args).output();
         match output {
             Ok(output) if output.status.success() => {
                 let services: Vec<String> = String::from_utf8_lossy(&output.stdout)
@@ -2404,6 +2564,71 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_record_names_the_project_the_plan_starts() {
+        let dir = temp("record-project");
+        let staged = target(&dir).with_project("staged");
+        let plan = staged
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let record = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with(crate::install::record::FILE_NAME))
+            .map(|(_, contents)| contents)
+            .expect("the install record");
+        assert!(
+            record.contains("\"compose_project\": \"staged\""),
+            "the record names the project the plan started: {record}"
+        );
+
+        let default = self::target(&dir);
+        let plan = default
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let record = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with(crate::install::record::FILE_NAME))
+            .map(|(_, contents)| contents)
+            .expect("the install record");
+        assert!(
+            record.contains("\"compose_project\": \"marula\""),
+            "the shipped project stays the default: {record}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_name_compose_would_not_accept_is_not_a_project_name() {
+        for name in ["", " ", "-staged", "Staged", "staged one", "../staged"] {
+            assert!(!valid_project(name), "{name:?} is refused");
+        }
+        for name in ["marula", "staged-1", "staged_1", "marula2"] {
+            assert!(valid_project(name), "{name:?} is accepted");
+        }
+    }
+
+    #[test]
+    fn the_shell_cannot_override_the_values_the_env_file_owns() {
+        let mut command = std::process::Command::new("docker");
+        scrub_environment(&mut command);
+
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().to_string())
+            .collect();
+        for name in [
+            "MARULA_APP_DATABASE_URL",
+            "MARULA_WORKER_APP_DATABASE_URL",
+            "POSTGRES_PASSWORD",
+            "COMPOSE_PROJECT_NAME",
+        ] {
+            assert!(removed.iter().any(|removed| removed == name), "{name}");
+        }
     }
 
     #[test]
