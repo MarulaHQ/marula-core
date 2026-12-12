@@ -1,7 +1,7 @@
 //! The update engine (Wave 60 lane W60-5).
 //!
-//! Purpose: `marula update` reads a signed manifest, says whether the installed
-//! version is behind, backs the install up, applies through the same
+//! Purpose: `marula update` reads a signed release document, says whether the
+//! installed version is behind, backs the install up, applies through the same
 //! [`DeploymentTarget`] the installer uses, verifies the result, and puts the
 //! files back if either the apply or the verdict fails.
 //!
@@ -17,6 +17,7 @@
 pub mod artifact;
 pub mod manifest;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -28,7 +29,9 @@ pub use artifact::{
     checksum_file, digest_hex, parse_sums, read_public_key, verify_signature, verify_signed_sums,
     verify_sums, SumEntry,
 };
-pub use manifest::{compare_versions, Advisory, Manifest, Release, Severity, SCHEMA_VERSION};
+pub use manifest::{
+    compare_versions, Advisory, Manifest, Release, Severity, RELEASE_SCHEMA, SCHEMA_VERSION,
+};
 
 #[derive(Debug, Error)]
 pub enum UpdateError {
@@ -187,6 +190,112 @@ pub fn record_version(dir: &Path, version: &str) -> Result<(), UpdateError> {
         path,
         error: error.to_string(),
     })
+}
+
+/// The images an unpacked release directory pins, tied to the signed version.
+///
+/// A registry update takes its compose files and its digests from the release
+/// directory the operator unpacked, so the plan pulls the release's images and
+/// never builds from source. The directory's own `release.json` is read by the
+/// same parser the installer uses, which is what "one document" means here: an
+/// update and a first install cannot disagree about what `release.json` says.
+///
+/// The version is checked here rather than in the caller because a digest from
+/// another release is not evidence for this one: pinning 0.3.0's images while
+/// recording 0.4.0 is an update the signed manifest did not describe.
+pub fn release_dir(
+    dir: &Path,
+    version: &str,
+) -> Result<crate::install::release::Images, UpdateError> {
+    if !dir.is_dir() {
+        return Err(UpdateError::Refused(format!(
+            "{} is not a directory, so it is not an unpacked release",
+            dir.display()
+        )));
+    }
+    let compose = dir.join("deploy").join("docker-compose.yml");
+    if !compose.is_file() {
+        return Err(UpdateError::Refused(format!(
+            "{} holds no deploy/docker-compose.yml, so it is not an unpacked release. Unpack the \
+             release archive and point --release at the directory it made.",
+            dir.display()
+        )));
+    }
+    let images = crate::install::release::resolve(dir, Some(&dir.join("release.json")))
+        .map_err(UpdateError::Refused)?
+        .ok_or_else(|| {
+            UpdateError::Refused(format!(
+                "{} holds no release.json, so the release's image digests are not available. \
+                 Unpack the release archive and point --release at it.",
+                dir.display()
+            ))
+        })?;
+    match images.version.as_deref() {
+        Some(named) if named == version => Ok(images),
+        Some(named) => Err(UpdateError::Refused(format!(
+            "the release directory at {} describes {named}, but the signed manifest names \
+             {version}. Refusing to pull images the signed update does not name.",
+            dir.display()
+        ))),
+        None => Err(UpdateError::Refused(format!(
+            "the release directory at {} does not name its version, so its image digests cannot \
+             be tied to the signed {version} release",
+            dir.display()
+        ))),
+    }
+}
+
+/// Checks that the images an update is about to run are the ones the signed
+/// document names.
+///
+/// The version string is not an identity: a directory that calls itself 0.4.0
+/// can carry another release's digests, and planning from it would record a
+/// version the install is not running. The document is what the project signed,
+/// so its `images` map decides. A document that names no images (a release cut
+/// without published digests) leaves the bundle to describe itself, which is
+/// the air-gapped case where the operator verified the archive by hand.
+pub fn require_signed_digests(
+    bundle: &crate::install::release::Images,
+    signed: &BTreeMap<String, String>,
+) -> Result<(), UpdateError> {
+    // A partial map is worse than none: the services it names are checked while
+    // the ones it omits are pulled from whatever the directory happens to hold.
+    // When the document publishes images, it has to publish every one the plan
+    // applies.
+    if !signed.is_empty() {
+        for service in bundle.digests.keys() {
+            if !signed.contains_key(service) {
+                return Err(UpdateError::Refused(format!(
+                    "the release directory pins {service}, and the signed release does not name \
+                     it. Refusing to pull an image the signed update does not authorize."
+                )));
+            }
+        }
+    }
+    for (service, reference) in signed {
+        let Some((_, digest)) = reference.rsplit_once('@') else {
+            return Err(UpdateError::Refused(format!(
+                "the signed release names {service} as {reference:?}, which pins no digest, so \
+                 the unpacked release cannot be checked against it"
+            )));
+        };
+        match bundle.digests.get(service) {
+            Some(found) if found == digest => {}
+            Some(found) => {
+                return Err(UpdateError::Refused(format!(
+                    "the release directory pins {service} at {found}, and the signed release \
+                     names {digest}. Refusing to run images the signed update does not name."
+                )))
+            }
+            None => {
+                return Err(UpdateError::Refused(format!(
+                    "the release directory does not pin {service}, and the signed release names \
+                     it at {digest}. Unpack the archive the release published."
+                )))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What a backup holds: the files an install owns, and where each came from.
@@ -821,5 +930,322 @@ mod tests {
         assert!(outcome.restored.is_empty());
         assert_eq!(outcome.manual, vec!["the backup destination".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The document the release pipeline signs, produced by
+    /// `scripts/release/assemble.mjs` (see `tests/fixtures/README.md`).
+    const FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/release.json"
+    ));
+
+    /// `--check` on the pipeline's document says what is available and quotes
+    /// the advisory that makes it urgent. This is the end-to-end case the issue
+    /// describes: no converter, no second file to fetch.
+    #[test]
+    fn the_release_document_is_checked_and_its_advisory_is_quoted() {
+        let manifest = Manifest::parse(FIXTURE).expect("the pipeline's document");
+        let check = check(&manifest, "0.3.0", "linux", "x64");
+        assert_eq!(check.availability, Availability::Available);
+        assert_eq!(check.latest.as_deref(), Some("0.4.0"));
+        assert_eq!(check.severity, Some(Severity::Security));
+        assert_eq!(check.advisories.len(), 1);
+        let sentence = check.sentence();
+        assert!(sentence.contains("security update"), "{sentence}");
+        assert!(sentence.contains("M-1"), "{sentence}");
+        assert!(sentence.contains("0.3.0"), "{sentence}");
+    }
+
+    /// The floor travels with the release too: an install the document revokes
+    /// is told to update now, not offered an upgrade.
+    #[test]
+    fn a_release_document_below_its_floor_revokes_the_install() {
+        let manifest = Manifest::parse(FIXTURE).expect("the pipeline's document");
+        let check = check(&manifest, "0.2.0", "linux", "x64");
+        assert!(check.revoked);
+        assert!(check.sentence().contains("revoked"), "{}", check.sentence());
+    }
+
+    /// A manifest whose bytes changed after signing is refused. The release job
+    /// signs `release.json` on its own, so this is the check that stops a
+    /// modified document reaching the plan.
+    #[test]
+    fn a_manifest_that_changed_after_signing_is_refused() {
+        use ed25519_dalek::Signer as _;
+        use plugin_host::distribution::TrustedSigningKey;
+
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32]);
+        let signature = hex::encode(signing.sign(FIXTURE.as_bytes()).to_bytes());
+        let trusted = TrustedSigningKey {
+            key_id: "test".to_string(),
+            public_key: hex::encode(signing.verifying_key().to_bytes()),
+        };
+        verify_signature(
+            std::slice::from_ref(&trusted),
+            FIXTURE.as_bytes(),
+            &signature,
+        )
+        .expect("the signature over the document");
+
+        let tampered = FIXTURE.replace("\"version\": \"0.4.0\"", "\"version\": \"0.5.0\"");
+        assert_ne!(tampered, FIXTURE, "the fixture names a version to change");
+        let refused = verify_signature(&[trusted], tampered.as_bytes(), &signature)
+            .expect_err("a changed document is not the one that was signed");
+        assert!(
+            matches!(refused, UpdateError::Signature(_)),
+            "refused as a signature failure: {refused}"
+        );
+    }
+
+    /// The release directory holds the images and the compose files. The
+    /// fixtures here are the document and a compose file, which is the shape a
+    /// person unpacks.
+    fn release_fixture_dir(version: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("marula-release-dir-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join("deploy")).expect("a deploy directory");
+        std::fs::write(dir.join("deploy/docker-compose.yml"), "services: {}\n")
+            .expect("a compose file");
+        std::fs::write(
+            dir.join("release.json"),
+            FIXTURE.replace(
+                "\"version\": \"0.4.0\"",
+                &format!("\"version\": \"{version}\""),
+            ),
+        )
+        .expect("a release document");
+        dir
+    }
+
+    #[test]
+    fn a_release_directory_yields_the_digests_the_document_pins() {
+        let dir = release_fixture_dir("0.4.0");
+        let images = release_dir(&dir, "0.4.0").expect("the release's images");
+        assert_eq!(images.base, "ghcr.io/marulahq/marula");
+        assert_eq!(images.digests.len(), 4);
+        assert_eq!(
+            images.digests["core-api"],
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        );
+        let signed = Manifest::parse(FIXTURE).expect("the document");
+        require_signed_digests(&images, &signed.images).expect("the document names these digests");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The version string is not an identity. A directory that carries another
+    /// release's digest under the right version is refused before the backup,
+    /// because the signed document, not the local file, says what to pull.
+    #[test]
+    fn a_same_version_directory_with_a_substituted_digest_is_refused() {
+        let dir = release_fixture_dir("0.4.0");
+        std::fs::write(
+            dir.join("release.json"),
+            FIXTURE.replace(
+                "marula-core-api@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                "marula-core-api@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+            ),
+        )
+        .expect("a tampered bundle");
+        let images = release_dir(&dir, "0.4.0").expect("the directory still names the version");
+        let signed = Manifest::parse(FIXTURE).expect("the document");
+        let refused = require_signed_digests(&images, &signed.images)
+            .expect_err("the document names a different digest");
+        assert!(refused.to_string().contains("core-api"), "{refused}");
+        assert!(refused.to_string().contains("signed release"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A document that names some of the images is not coverage for the rest.
+    /// A same-version directory could otherwise supply its own digest for a
+    /// service the signed map never mentioned.
+    #[test]
+    fn a_partial_signed_image_map_does_not_authorize_the_others() {
+        let dir = release_fixture_dir("0.4.0");
+        let images = release_dir(&dir, "0.4.0").expect("the release's images");
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        value["images"]
+            .as_object_mut()
+            .expect("images")
+            .remove("worker");
+        let partial = Manifest::parse(&value.to_string()).expect("the document still parses");
+
+        let refused = require_signed_digests(&images, &partial.images)
+            .expect_err("worker is not authorized by the document");
+        assert!(refused.to_string().contains("worker"), "{refused}");
+        assert!(refused.to_string().contains("does not name"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The published document is signed with `ssh-keygen`, not with a hex
+    /// signature. A real OpenSSH signature over its bytes verifies, and one
+    /// byte changed after signing is refused.
+    #[test]
+    fn an_openssh_signature_over_the_release_document_holds_until_the_document_changes() {
+        let dir = std::env::temp_dir().join(format!("marula-doc-sig-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let key = dir.join("release-key");
+        let generated = std::process::Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .output();
+        let Ok(generated) = generated else {
+            eprintln!("skipping: ssh-keygen is not on this machine");
+            return;
+        };
+        if !generated.status.success() {
+            eprintln!("skipping: ssh-keygen could not create a key");
+            return;
+        }
+
+        let document = dir.join("release.json");
+        std::fs::write(&document, FIXTURE).expect("the document");
+        let signed = std::process::Command::new("ssh-keygen")
+            .args(["-Y", "sign", "-f"])
+            .arg(&key)
+            .args(["-n", "file"])
+            .arg(&document)
+            .output()
+            .expect("sign");
+        assert!(signed.status.success(), "{signed:?}");
+
+        let public = std::process::Command::new("ssh-keygen")
+            .args(["-y", "-f"])
+            .arg(&key)
+            .output()
+            .expect("public key");
+        let allowed = dir.join("allowed_signers");
+        std::fs::write(
+            &allowed,
+            format!(
+                "releases@getmarula.com {}\n",
+                String::from_utf8_lossy(&public.stdout).trim()
+            ),
+        )
+        .expect("allowed signers");
+        let signature = dir.join("release.json.sig");
+
+        crate::update::artifact::verify_ssh_signature(
+            &document,
+            &signature,
+            &allowed,
+            "releases@getmarula.com",
+        )
+        .expect("the published signature format verifies");
+
+        std::fs::write(&document, FIXTURE.replace("\"0.4.0\"", "\"0.5.0\"")).expect("tamper");
+        assert!(
+            crate::update::artifact::verify_ssh_signature(
+                &document,
+                &signature,
+                &allowed,
+                "releases@getmarula.com"
+            )
+            .is_err(),
+            "a document changed after signing is refused"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A directory that describes another release is not evidence for this one.
+    #[test]
+    fn a_release_directory_that_names_another_version_is_refused() {
+        let dir = release_fixture_dir("0.5.0");
+        let refused = release_dir(&dir, "0.4.0").expect_err("a digest from another release");
+        assert!(refused.to_string().contains("0.5.0"), "{refused}");
+        assert!(refused.to_string().contains("0.4.0"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_directory_that_is_not_an_unpacked_release_is_refused() {
+        let dir = std::env::temp_dir().join(format!("marula-no-release-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let refused = release_dir(&dir, "0.4.0").expect_err("no archive was unpacked here");
+        assert!(
+            refused.to_string().contains("docker-compose.yml"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The digest plan: a registry install updated to the release document's
+    /// images writes an override that names every new digest and drops every
+    /// build, and the record it writes names the new version.
+    #[test]
+    fn a_registry_update_plans_the_release_digests_and_the_new_version() {
+        let install_dir =
+            std::env::temp_dir().join(format!("marula-update-plan-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&install_dir).expect("an install directory");
+        std::fs::write(install_dir.join("marula.env"), "MARULA_PROFILE=split\n").expect("an env");
+
+        let release = release_fixture_dir("0.4.0");
+        let images = release_dir(&release, "0.4.0").expect("the release's images");
+        let choices = crate::install::record::merge_images(
+            None,
+            &[],
+            &crate::install::record::Baseline::default(),
+            Some(images),
+        );
+        assert_eq!(
+            choices.base.as_deref(),
+            Some("ghcr.io/marulahq/marula"),
+            "the prefix comes from the release"
+        );
+
+        let mut selection = crate::install::plan::Selection::new("split", &install_dir);
+        selection.images = crate::install::plan::ImageSource::Registry;
+        selection.image_base = choices.base;
+        selection.image_digests = choices.digests;
+        let plan = crate::install::compose::ComposeTarget::new(
+            crate::deploy::descriptor(),
+            release.join("deploy/docker-compose.yml"),
+        )
+        .with_version("0.4.0")
+        .plan(
+            &HostFacts {
+                cores: 8,
+                ram_mb: Some(16384),
+                free_disk_gb: Some(100),
+                docker: Some("27.0.0".to_string()),
+                gpu: None,
+            },
+            &selection,
+        )
+        .expect("a plan");
+
+        let writes = plan.writes();
+        let images_override = writes
+            .iter()
+            .find(|(path, _)| path.ends_with("marula.images.yml"))
+            .expect("the generated images override")
+            .1;
+        for (service, digest) in [
+            ("core-api", "sha256:1111"),
+            ("worker", "sha256:4444"),
+            ("migrate", "sha256:2222"),
+            ("web", "sha256:3333"),
+        ] {
+            assert!(
+                images_override.contains(&format!(
+                    "image: ghcr.io/marulahq/marula-{service}@{digest}"
+                )),
+                "{service} is pinned to the release's digest: {images_override}"
+            );
+        }
+        assert_eq!(
+            images_override.matches("build: !reset null").count(),
+            4,
+            "no service builds on a server: {images_override}"
+        );
+
+        let record = writes
+            .iter()
+            .find(|(path, _)| path.ends_with("install.json"))
+            .expect("the install record")
+            .1;
+        assert!(record.contains("\"version\": \"0.4.0\""), "{record}");
+        assert!(record.contains("\"core-api\": \"sha256:1111"), "{record}");
+        let _ = std::fs::remove_dir_all(&install_dir);
+        let _ = std::fs::remove_dir_all(&release);
     }
 }

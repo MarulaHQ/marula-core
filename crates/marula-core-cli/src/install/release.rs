@@ -6,9 +6,11 @@
 //! `--image-digest` flags out of a signed document by hand: that is a step where
 //! a typo turns into a wrong image, and it is the step this module removes.
 //!
-//! The manifest is not the update manifest. `update` reads a channel document
-//! listing releases and advisories; this reads the bundle's own description of
-//! what it will run.
+//! `update` reads this file too, through this parser. The release-set document
+//! (the one beside the archives) carries the version, advisories and asset list
+//! that [`crate::update::Manifest`] reads; the bundle's copy carries the image
+//! map and the version an update checks against the signed document. One
+//! document, two readers, one parser for the image map.
 
 use std::collections::BTreeMap;
 
