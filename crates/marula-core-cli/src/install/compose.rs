@@ -882,6 +882,20 @@ impl DeploymentTarget for ComposeTarget {
             ));
         }
         let mut steps = Vec::new();
+        // Create the TLS directory as the installing user before any Docker
+        // bind mount could create it as root. Without this, a stack that starts
+        // with TLS off leaves a root-owned directory behind, and a later switch
+        // to TLS cannot write a certificate into it.
+        if !compose_state.tls_dir.exists() {
+            steps.push(Step {
+                kind: StepKind::CreateDir {
+                    path: compose_state.tls_dir.clone(),
+                },
+                reason: "creates the TLS directory as the installing user and private, before a compose bind mount could create it owned by root"
+                    .to_string(),
+                source: "MARULA_TLS_DIR".to_string(),
+            });
+        }
         // The server reads the leaf at start. On the first install that turns
         // TLS on, mint the CA before the env file that names it and the start
         // that reads it. `init` refuses to replace an existing root, so the
@@ -1199,6 +1213,16 @@ impl DeploymentTarget for ComposeTarget {
                     }
                     done.push(format!("wrote {}", path.display()));
                 }
+                StepKind::CreateDir { path } => {
+                    if let Err(error) = create_private_dir(path) {
+                        return Applied {
+                            done,
+                            failed: Some(format!("create {}: {error}", path.display())),
+                            manual: plan.manual.clone(),
+                        };
+                    }
+                    done.push(format!("created {}", path.display()));
+                }
                 StepKind::Run { program, args } => {
                     let mut command = Command::new(program);
                     scrub_environment(&mut command);
@@ -1419,6 +1443,21 @@ fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
             .map(|(name, _)| (*name).to_string()),
     );
     names
+}
+
+/// Creates a directory private to the installing user.
+///
+/// The caller only asks when the path is absent, so the mode is set on a
+/// directory this process just made; an existing directory keeps the mode its
+/// operator chose.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn write_file(path: &Path, contents: &str) -> std::io::Result<()> {
@@ -1646,6 +1685,12 @@ mod tests {
             "a new install offers TLS by default: {env}"
         );
         assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
+        assert!(
+            plan.steps
+                .iter()
+                .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
+            "the TLS directory is created as the operator before Docker can make it root-owned"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1727,6 +1772,12 @@ mod tests {
             .expect("a plan");
         assert!(!mints_a_ca(&plan), "nothing would read the leaf");
         assert!(env_contents(&plan).contains("MARULA_POSTGRES_SSL=off"));
+        assert!(
+            plan.steps
+                .iter()
+                .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
+            "a TLS-off install still creates the directory as the operator"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1955,7 +2006,7 @@ mod tests {
             .iter()
             .position(|step| match &step.kind {
                 StepKind::Run { args, .. } => args.contains(&"up".to_string()),
-                StepKind::WriteFile { .. } => false,
+                StepKind::WriteFile { .. } | StepKind::CreateDir { .. } => false,
             })
             .expect("an up step");
         assert!(
@@ -2407,7 +2458,9 @@ mod tests {
 
         let contents = match &plan.steps[record_index].kind {
             StepKind::WriteFile { contents, .. } => contents,
-            StepKind::Run { .. } => unreachable!("the record is a write"),
+            StepKind::Run { .. } | StepKind::CreateDir { .. } => {
+                unreachable!("the record is a write")
+            }
         };
         let record: crate::install::record::InstallRecord =
             serde_json::from_str(contents).expect("the record parses");

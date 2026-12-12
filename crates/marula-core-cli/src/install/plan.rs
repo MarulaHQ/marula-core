@@ -489,8 +489,22 @@ pub struct Step {
 /// What a step does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepKind {
-    WriteFile { path: PathBuf, contents: String },
-    Run { program: String, args: Vec<String> },
+    WriteFile {
+        path: PathBuf,
+        contents: String,
+    },
+    Run {
+        program: String,
+        args: Vec<String>,
+    },
+    /// Create a directory the plan needs before a start.
+    ///
+    /// Compose creates a missing bind-mount source as root, which a later
+    /// certificate write by a non-root operator cannot use. Creating it as the
+    /// operator, private, is the one thing that has to happen before `up`.
+    CreateDir {
+        path: PathBuf,
+    },
 }
 
 impl Step {
@@ -500,6 +514,7 @@ impl Step {
         match &self.kind {
             StepKind::WriteFile { path, .. } => format!("write {}", path.display()),
             StepKind::Run { program, args } => format!("run {program} {}", args.join(" ")),
+            StepKind::CreateDir { path } => format!("create {}", path.display()),
         }
     }
 }
@@ -684,7 +699,7 @@ impl Plan {
             .iter()
             .filter_map(|step| match &step.kind {
                 StepKind::WriteFile { path, contents } => Some((path.as_path(), contents.as_str())),
-                StepKind::Run { .. } => None,
+                StepKind::Run { .. } | StepKind::CreateDir { .. } => None,
             })
             .collect()
     }
@@ -775,14 +790,7 @@ impl ComposeState {
             })
             .unwrap_or(true);
         let mut values = BTreeMap::new();
-        // Forward slashes in the file: Compose reads the value as a bind-mount
-        // source, and a Windows path with backslashes in a `host:container`
-        // spec is ambiguous with the drive colon. `display` yields the native
-        // separator, so the file gets the portable form.
-        values.insert(
-            "MARULA_TLS_DIR",
-            tls_dir.display().to_string().replace('\\', "/"),
-        );
+        values.insert("MARULA_TLS_DIR", compose_path(&tls_dir));
         values.insert(
             "MARULA_POSTGRES_SSL",
             if postgres_tls { "on" } else { "off" }.to_string(),
@@ -792,6 +800,20 @@ impl ComposeState {
             postgres_tls,
             values,
         }
+    }
+}
+
+/// The path the compose env file carries.
+///
+/// Windows separators become forward slashes because the value is used as a
+/// `host:container` bind source, where a backslash is ambiguous with the drive
+/// colon. On Unix a backslash is an ordinary filename character and stays one.
+fn compose_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
     }
 }
 
