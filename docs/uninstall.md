@@ -1,0 +1,117 @@
+# Removing an install
+
+`marula uninstall` removes a recorded install without making you learn which
+Docker resources are yours. It prints a plan and removes nothing until
+`--apply`.
+
+```sh
+marula uninstall --dir /srv/marula
+marula uninstall --dir /srv/marula --apply
+```
+
+## Two reaches
+
+The default removes the containers and network for the Compose project the
+record names. It keeps the named volumes, `marula.env`, the overlays, `VERSION`,
+`install.json` and `backups/`. It prints where each one is and the line that
+starts the install again:
+
+```sh
+marula install --dir /srv/marula --apply
+```
+
+That command finds the record and the volumes and adopts them, so a later
+`uninstall` still knows what the install owns.
+
+`--purge` also removes the volumes whose labels match this install, the files
+the record names, the earlier backups and `install.json`. Files the record does
+not name are listed and left where they are. The directory itself is removed
+only when nothing else remains in it.
+
+`--remove-images` removes the image references the record pins, by digest. It is
+off by default, works with either reach, and removes nothing on a build install,
+which pins no images.
+
+## Ownership comes from labels
+
+A container is this install's when its `com.docker.compose.project` label equals
+the project in the record. When the container also carries
+`com.docker.compose.project.working_dir`, that directory must resolve to the
+install directory. A volume is checked the same way.
+
+A name is not proof. A volume called `marula_pgdata` whose label names another
+project, or names none, is reported and left alone. Under `--purge` it stops the
+run before anything is removed, because a purge that cannot prove the volume
+should not continue. Containers and volumes of another project are not named at
+all and are never touched.
+
+There is no `docker system prune`, no `docker volume prune` and no
+`docker compose down --volumes`. The volumes are removed one at a time, after
+their labels are read.
+
+## Confirmation and backup
+
+An interactive `--purge` asks you to type the install directory or `delete`.
+`--yes` is the non-interactive form. Without either, the command prints the plan,
+removes nothing and exits `3`. A piped run without `--yes` does not wait for
+input, and `--no-input` refuses instead of prompting.
+
+Before the first removal, a purge takes the documented `pg_dump` when Postgres is
+running and copies `marula.env` beside the dump:
+
+```text
+/srv/marula/backups/uninstall-20261212T101500Z/
+  marula.dump
+  marula.env
+```
+
+A failed dump stops the run before any removal, and the command names the step
+that failed. When the stack is down, no dump can be taken now; the command says
+so and requires `--no-backup`. `--no-backup` skips both the dump and the env
+copy.
+
+The backup directory the purge takes survives the purge: a backup the same run
+deletes is not a backup. The receipt names it, and deleting it is your decision.
+Earlier backups under `backups/` are removed.
+
+## The receipt
+
+Every run prints what it will remove, what it keeps, what it could not prove and
+what a person must still do. An applied run ends with a receipt listing what was
+removed, what was kept and what is manual. `--receipt <path>` writes the same
+document to a file; it defaults to stdout. `--json` prints one object after the
+outcome is known.
+
+A step that fails stops the run and names itself. Nothing after it runs. Running
+the same command again rebuilds the plan from what is left and finishes the work.
+
+## Exit codes
+
+- `0` — the plan was printed, or the removal completed.
+- `1` — a step failed.
+- `2` — refused before removing anything: no record, an unreadable record, a
+  resource whose ownership is not proved, a missing compose file, or a purge
+  that needs a dump it cannot take.
+- `3` — a person is needed: a purge that was not confirmed.
+
+## When there is no record
+
+An install from before `install.json` cannot be removed by this command. It
+refuses, because it has no way to prove which containers and volumes are yours,
+and it prints the manual path: `docker ps -a` and `docker volume ls` name the
+resources, and only the ones whose `com.docker.compose.project` label names the
+install's project are yours to remove.
+
+Adopt the install first and the record is written for you:
+
+```sh
+marula install --dir /srv/marula --apply
+marula uninstall --dir /srv/marula --apply
+```
+
+## What it does not remove
+
+Docker itself, the installer, the desktop client and a Kubernetes or cloud
+release are outside this verb. A target that cannot remove refuses and names who
+owns the act, rather than removing part of a release it does not control. The
+decision behind this page is [ADR 0038](adr/0038-removal-target.md).

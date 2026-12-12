@@ -277,6 +277,49 @@ enum Command {
         #[arg(long = "no-input")]
         no_input: bool,
     },
+    /// Remove an install in tiers (lifecycle issue #271).
+    /// The default removes the containers and network and keeps the volumes,
+    /// the env file, the overlays, `VERSION`, the record and `backups/`.
+    /// `--purge` also removes this install's volumes, owned files and backups,
+    /// after a typed confirmation and a backup. Prints the plan by default.
+    #[command(
+        after_help = "Examples:\n  marula uninstall --dir /srv/marula\n  marula uninstall --dir /srv/marula --apply\n  marula uninstall --dir /srv/marula --purge --apply\n\nWhat this will never do: prune broadly, remove a resource whose Compose labels are not this install's, or delete a volume by name alone."
+    )]
+    Uninstall {
+        /// Directory holding the install record.
+        #[arg(long, default_value = ".")]
+        dir: std::path::PathBuf,
+        /// Execute the plan.
+        #[arg(long)]
+        apply: bool,
+        /// Print the plan and remove nothing (the default).
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the numbered plan without the surrounding prose.
+        #[arg(long)]
+        plan: bool,
+        /// Print one stable JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Also remove this install's volumes, owned files and earlier backups.
+        #[arg(long)]
+        purge: bool,
+        /// Also remove the images the record pins, by digest.
+        #[arg(long = "remove-images")]
+        remove_images: bool,
+        /// Confirm a purge without the interactive prompt.
+        #[arg(long)]
+        yes: bool,
+        /// Refuse rather than prompt when a person is needed.
+        #[arg(long = "no-input")]
+        no_input: bool,
+        /// Purge without a database dump and an env copy.
+        #[arg(long = "no-backup")]
+        no_backup: bool,
+        /// Write the receipt here instead of stdout.
+        #[arg(long, value_name = "PATH")]
+        receipt: Option<std::path::PathBuf>,
+    },
 }
 
 /// Artifact verification verbs.
@@ -569,6 +612,44 @@ async fn main() -> anyhow::Result<()> {
             let code = tokio::task::spawn_blocking(move || install::repair::run(&dir, &request))
                 .await
                 .map_err(|error| anyhow::anyhow!("the repair task failed: {error}"))?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Command::Uninstall {
+            dir,
+            apply,
+            dry_run,
+            plan,
+            json,
+            purge,
+            remove_images,
+            yes,
+            no_input,
+            no_backup,
+            receipt,
+        } => {
+            anyhow::ensure!(
+                !(apply && dry_run),
+                "--apply executes the plan; --dry-run prints it. Pick one."
+            );
+            let request = install::removal::Request {
+                apply,
+                plan_only: plan,
+                json,
+                purge,
+                remove_images,
+                yes,
+                no_input,
+                no_backup,
+                receipt,
+            };
+            // Uninstall reads the record and the Docker state synchronously. Run
+            // it on a blocking worker like the install, update and repair reads.
+            let code = tokio::task::spawn_blocking(move || install::removal::run(&dir, &request))
+                .await
+                .map_err(|error| anyhow::anyhow!("the uninstall task failed: {error}"))?;
             if code != 0 {
                 std::process::exit(code);
             }

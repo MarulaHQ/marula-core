@@ -1,0 +1,1785 @@
+//! `marula uninstall` (lifecycle issue #271, ADR 0038).
+//!
+//! Purpose: remove an install in tiers without guessing what belongs to it.
+//! The default removes the Compose project's containers and network and keeps
+//! the data and the configuration. `--purge` also removes the volumes whose
+//! labels match, the files the record names and the earlier backups.
+//!
+//! Ownership is proved from Compose labels, never from a name. A resource that
+//! carries this project's label but another working directory, or a name that
+//! looks like this install's while its label names another project, is named
+//! and refused. There is no broad prune and no `down --volumes` shortcut.
+//!
+//! The plan is data: copy, run and remove steps, each naming its resource.
+//! `--dry-run` prints it and runs none of it; `--apply` executes the same
+//! object. Applied steps go through [`CommandSeam`], so a test asserts the
+//! exact command sequence without a Docker daemon.
+
+use std::io::IsTerminal as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use thiserror::Error;
+
+use super::compose;
+use super::record::{self, Detection, InstallRecord};
+use super::target::Applied;
+
+/// How far a removal goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// Remove the services and network, and keep the volumes, the env file, the
+    /// overlays, `VERSION`, the record and `backups/`.
+    #[default]
+    KeepData,
+    /// Also remove this install's volumes, owned files and earlier backups.
+    Purge,
+}
+
+impl Reach {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::KeepData => "keep-data",
+            Self::Purge => "purge",
+        }
+    }
+}
+
+/// What the operator asked uninstall to do.
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    /// Execute the plan. Without it, uninstall prints and removes nothing.
+    pub apply: bool,
+    /// Print the numbered plan without the surrounding prose.
+    pub plan_only: bool,
+    /// Print one stable JSON object instead of the human sections.
+    pub json: bool,
+    /// Take the destructive reach: volumes, owned files and earlier backups.
+    pub purge: bool,
+    /// Also remove the images the record pins, by digest.
+    pub remove_images: bool,
+    /// Confirm a purge without the interactive prompt.
+    pub yes: bool,
+    /// Refuse rather than prompt when a person is needed.
+    pub no_input: bool,
+    /// Purge without a database dump and an env copy.
+    pub no_backup: bool,
+    /// Write the receipt here instead of stdout.
+    pub receipt: Option<PathBuf>,
+}
+
+/// A refusal, a failure, or a result that needs a person.
+#[derive(Debug, Error)]
+pub enum RemovalError {
+    /// Nothing was removed. Exit 2.
+    #[error("{0}")]
+    Refused(String),
+    /// The act ran and a step failed. Exit 1.
+    #[error("{0}")]
+    Failed(String),
+    /// The act needs a person. Exit 3.
+    #[error("{0}")]
+    NeedsPerson(String),
+}
+
+/// A container as the daemon reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerFact {
+    pub name: String,
+    pub project: Option<String>,
+    pub working_dir: Option<String>,
+    pub service: Option<String>,
+    pub running: bool,
+}
+
+/// A volume as the daemon reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeFact {
+    pub name: String,
+    pub project: Option<String>,
+    pub working_dir: Option<String>,
+}
+
+/// What is on the host, read once before a plan is built.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Observed {
+    pub containers: Vec<ContainerFact>,
+    pub volumes: Vec<VolumeFact>,
+}
+
+/// What one step does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemovalStepKind {
+    /// Copy a file that must outlive the run.
+    CopyFile { from: PathBuf, to: PathBuf },
+    /// Run a command. `stdout_to` writes its output to a file, for a dump.
+    Run {
+        program: String,
+        args: Vec<String>,
+        stdout_to: Option<PathBuf>,
+    },
+    /// Remove one file.
+    RemoveFile { path: PathBuf },
+    /// Remove a directory and everything under it.
+    RemoveDirTree { path: PathBuf },
+    /// Remove a directory only when it is empty.
+    RemoveDirIfEmpty { path: PathBuf },
+}
+
+/// One step of a removal plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalStep {
+    pub kind: RemovalStepKind,
+    /// The resource this step acts on, as the receipt names it.
+    pub resource: String,
+    /// Why the step exists.
+    pub reason: String,
+}
+
+impl RemovalStep {
+    /// The step in one line.
+    #[must_use]
+    pub fn headline(&self) -> String {
+        match &self.kind {
+            RemovalStepKind::CopyFile { from, to } => {
+                format!("copy {} to {}", from.display(), to.display())
+            }
+            RemovalStepKind::Run {
+                program,
+                args,
+                stdout_to: Some(to),
+            } => format!("run {program} {} > {}", args.join(" "), to.display()),
+            RemovalStepKind::Run { program, args, .. } => {
+                format!("run {program} {}", args.join(" "))
+            }
+            RemovalStepKind::RemoveFile { path } => format!("remove {}", path.display()),
+            RemovalStepKind::RemoveDirTree { path } => {
+                format!("remove the directory {}", path.display())
+            }
+            RemovalStepKind::RemoveDirIfEmpty { path } => {
+                format!("remove {} when it is empty", path.display())
+            }
+        }
+    }
+}
+
+/// A complete removal plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalPlan {
+    pub target: &'static str,
+    pub reach: Reach,
+    pub dir: PathBuf,
+    pub steps: Vec<RemovalStep>,
+    /// Resources this plan keeps, each with where it is and why.
+    pub kept: Vec<String>,
+    /// Resources that look like this install's but whose labels disagree and
+    /// which the plan would remove. Any entry stops the run before it starts.
+    pub refused: Vec<String>,
+    /// Resources named and left alone that do not block the run.
+    pub left: Vec<String>,
+    pub manual: Vec<String>,
+    pub notes: Vec<String>,
+    /// The backup directory a purge takes before it removes anything.
+    pub backup: Option<PathBuf>,
+    /// The image references this plan removes, when `--remove-images` was given.
+    pub images: Vec<String>,
+}
+
+impl RemovalPlan {
+    /// Every command this plan runs, in order, as a test asserts it.
+    #[must_use]
+    pub fn commands(&self) -> Vec<(String, Vec<String>)> {
+        self.steps
+            .iter()
+            .filter_map(|step| match &step.kind {
+                RemovalStepKind::Run { program, args, .. } => Some((program.clone(), args.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A place an install can be removed from.
+///
+/// A target that cannot remove returns a refusal that names the owner of the
+/// act. It never pretends, and it never removes part of a release it does not
+/// own.
+pub trait RemovalTarget {
+    /// The target's name, as the plan and the receipt print it.
+    fn name(&self) -> &'static str;
+
+    /// Reads the containers and volumes on the host and their labels.
+    fn observe(&self, seam: &mut dyn CommandSeam) -> Result<Observed, RemovalError>;
+
+    /// The plan for this record, request and observed host. A pure function:
+    /// it reads no daemon and writes nothing.
+    fn plan_removal(
+        &self,
+        record: &InstallRecord,
+        request: &Request,
+        observed: &Observed,
+    ) -> Result<RemovalPlan, RemovalError>;
+
+    /// Executes a plan, stopping at the first failure and naming the step.
+    fn apply_removal(&self, plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Applied {
+        apply_plan(plan, seam)
+    }
+}
+
+/// Runs a command and returns its stdout, or the failure a person reads.
+///
+/// Stdout is bytes, not text: a `pg_dump -Fc` is a binary archive, and a seam
+/// that decoded it would corrupt the one artifact a purge takes.
+pub trait CommandSeam {
+    fn run(&mut self, program: &str, args: &[String]) -> Result<Vec<u8>, String>;
+}
+
+/// The seam that runs a real process.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ProcessSeam;
+
+impl CommandSeam for ProcessSeam {
+    fn run(&mut self, program: &str, args: &[String]) -> Result<Vec<u8>, String> {
+        let mut command = Command::new(program);
+        compose::scrub_environment(&mut command);
+        let output = command
+            .args(args)
+            .output()
+            .map_err(|error| format!("could not run {program}: {error}"))?;
+        if !output.status.success() {
+            let tail = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" / ");
+            return Err(format!(
+                "{program} {} exited {}: {tail}",
+                args.join(" "),
+                output.status
+            ));
+        }
+        Ok(output.stdout)
+    }
+}
+
+/// Executes a plan's steps in order.
+pub(crate) fn apply_plan(plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Applied {
+    let mut done = Vec::new();
+    for step in &plan.steps {
+        let result = match &step.kind {
+            RemovalStepKind::CopyFile { from, to } => copy_file(from, to),
+            RemovalStepKind::Run {
+                program,
+                args,
+                stdout_to,
+            } => run_step(seam, program, args, stdout_to.as_deref()),
+            RemovalStepKind::RemoveFile { path } => remove_file(path),
+            RemovalStepKind::RemoveDirTree { path } => remove_tree(path),
+            RemovalStepKind::RemoveDirIfEmpty { path } => remove_if_empty(path),
+        };
+        match result {
+            Ok(line) => done.push(line),
+            Err(message) => {
+                return Applied {
+                    done,
+                    failed: Some(format!("{}: {message}", step.resource)),
+                    manual: plan.manual.clone(),
+                }
+            }
+        }
+    }
+    Applied {
+        done,
+        failed: None,
+        manual: plan.manual.clone(),
+    }
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(from)
+        .map_err(|error| format!("could not read {}: {error}", from.display()))?;
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    }
+    write_owner_only(to, &bytes)?;
+    Ok(format!("copied {} to {}", from.display(), to.display()))
+}
+
+fn run_step(
+    seam: &mut dyn CommandSeam,
+    program: &str,
+    args: &[String],
+    stdout_to: Option<&Path>,
+) -> Result<String, String> {
+    let stdout = seam.run(program, args)?;
+    match stdout_to {
+        None => Ok(format!("{program} {}", args.join(" "))),
+        Some(path) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+            }
+            write_owner_only(path, &stdout)?;
+            Ok(format!("wrote {}", path.display()))
+        }
+    }
+}
+
+fn remove_file(path: &Path) -> Result<String, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Err(format!(
+            "{} is a directory, not the file the record names",
+            path.display()
+        )),
+        Ok(_) => std::fs::remove_file(path)
+            .map(|()| format!("removed {}", path.display()))
+            .map_err(|error| format!("could not remove {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(format!("{} was already absent", path.display()))
+        }
+        Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+    }
+}
+
+fn remove_tree(path: &Path) -> Result<String, String> {
+    match std::fs::symlink_metadata(path) {
+        // A symlink is removed as a link. Following it would delete whatever it
+        // points at, which may be outside the install directory.
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            remove_file(path)
+        }
+        Ok(_) => std::fs::remove_dir_all(path)
+            .map(|()| format!("removed the directory {}", path.display()))
+            .map_err(|error| format!("could not remove {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(format!("{} was already absent", path.display()))
+        }
+        Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+    }
+}
+
+fn remove_if_empty(path: &Path) -> Result<String, String> {
+    match std::fs::read_dir(path) {
+        Ok(entries) => {
+            let mut entries = entries;
+            if entries.next().is_none() {
+                std::fs::remove_dir(path)
+                    .map(|()| format!("removed the empty directory {}", path.display()))
+                    .map_err(|error| format!("could not remove {}: {error}", path.display()))
+            } else {
+                Ok(format!("kept {}: it still holds files", path.display()))
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(format!("{} was already absent", path.display()))
+        }
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+    }
+}
+
+/// Writes a file owner-only.
+///
+/// The dump and the env copy carry the install's data and secrets. A stock
+/// umask would leave them at 0644, which is how a backup becomes a leak.
+fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Verdict {
+    #[default]
+    Ok,
+    Refused,
+    Failed,
+    NeedsPerson,
+}
+
+impl Verdict {
+    fn code(self) -> i32 {
+        match self {
+            Self::Ok => 0,
+            Self::Failed => 1,
+            Self::Refused => 2,
+            Self::NeedsPerson => 3,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+            Self::NeedsPerson => "needs-person",
+        }
+    }
+}
+
+/// What a run reached, so both renderers read one result.
+#[derive(Default)]
+struct Outcome {
+    record: Option<InstallRecord>,
+    plan: Option<RemovalPlan>,
+    /// The steps that ran, in the order they ran.
+    applied: Vec<String>,
+    /// The step that stopped the run, when one did.
+    failed: Option<String>,
+    verdict: Verdict,
+    /// The sentence a person reads, on a refusal, a failure or a hand-off.
+    message: Option<String>,
+}
+
+impl Outcome {
+    fn code(&self) -> i32 {
+        self.verdict.code()
+    }
+
+    fn json(&self) -> String {
+        let plan = self.plan.as_ref();
+        let steps: Vec<serde_json::Value> = plan
+            .map(|plan| {
+                plan.steps
+                    .iter()
+                    .enumerate()
+                    .map(|(index, step)| {
+                        serde_json::json!({
+                            "step": index + 1,
+                            "action": step.headline(),
+                            "resource": step.resource,
+                            "reason": step.reason,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let error = self
+            .message
+            .as_ref()
+            .map(|message| serde_json::json!({ "kind": self.verdict.name(), "message": message }));
+        serde_json::json!({
+            "schema": 1,
+            "installed": self.record.is_some(),
+            "target": plan.map(|plan| plan.target).unwrap_or("compose"),
+            "reach": plan.map(|plan| plan.reach.name()).unwrap_or("keep-data"),
+            "dir": self.record.as_ref().map(|record| record.dir.clone()),
+            "plan": steps,
+            "kept": plan.map(|plan| plan.kept.clone()).unwrap_or_default(),
+            "left": plan.map(|plan| plan.left.clone()).unwrap_or_default(),
+            "refused": plan.map(|plan| plan.refused.clone()).unwrap_or_default(),
+            "manual": plan.map(|plan| plan.manual.clone()).unwrap_or_default(),
+            "removed": self.applied,
+            "failed": self.failed,
+            "backup": plan.and_then(|plan| plan.backup.as_ref()).map(|path| path.display().to_string()),
+            "error": error,
+        })
+        .to_string()
+    }
+}
+
+/// Runs the verb and returns the process exit code.
+pub fn run(dir: &Path, request: &Request) -> i32 {
+    let mut seam = ProcessSeam;
+    let outcome = execute(dir, request, &mut seam);
+    let receipt_ok = emit(&outcome, request);
+    if !receipt_ok {
+        return 1;
+    }
+    outcome.code()
+}
+
+fn emit(outcome: &Outcome, request: &Request) -> bool {
+    let text = if request.json {
+        outcome.json()
+    } else if request.plan_only {
+        outcome
+            .plan
+            .as_ref()
+            .map(|plan| {
+                plan.steps
+                    .iter()
+                    .enumerate()
+                    .map(|(index, step)| format!("{:02}  {}", index + 1, step.headline()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    } else {
+        render_human(outcome)
+    };
+    let mut receipt_ok = true;
+    if let Some(path) = &request.receipt {
+        if let Err(error) = write_owner_only(path, format!("{text}\n").as_bytes()) {
+            eprintln!("could not write the receipt to {}: {error}", path.display());
+            receipt_ok = false;
+        }
+    }
+    if !text.is_empty() {
+        println!("{text}");
+    }
+    if let Some(message) = &outcome.message {
+        eprintln!("{message}");
+    }
+    receipt_ok
+}
+
+fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome {
+    let mut outcome = Outcome::default();
+    let descriptor = crate::deploy::descriptor();
+    let record = match record::detect(dir, descriptor.core_version) {
+        Detection::Recorded(record) => record,
+        Detection::Adopted { profile, .. } => {
+            outcome.verdict = Verdict::Refused;
+            outcome.message = Some(no_record_message(dir, profile.as_deref()));
+            return outcome;
+        }
+        Detection::None => {
+            outcome.verdict = Verdict::Refused;
+            outcome.message = Some(no_record_message(dir, None));
+            return outcome;
+        }
+        Detection::Refused { reason } => {
+            outcome.verdict = Verdict::Refused;
+            outcome.message = Some(reason);
+            return outcome;
+        }
+    };
+    outcome.record = Some(record.clone());
+    let target = super::removal_compose::ComposeRemoval::new(&record, dir);
+    match converge(&record, &target, request, seam, &mut outcome) {
+        Ok(()) => {}
+        Err(RemovalError::Refused(message)) => {
+            outcome.verdict = Verdict::Refused;
+            outcome.message = Some(message);
+        }
+        Err(RemovalError::Failed(message)) => {
+            outcome.verdict = Verdict::Failed;
+            outcome.message = Some(message);
+        }
+        Err(RemovalError::NeedsPerson(message)) => {
+            outcome.verdict = Verdict::NeedsPerson;
+            outcome.message = Some(message);
+        }
+    }
+    outcome
+}
+
+fn converge(
+    record: &InstallRecord,
+    target: &dyn RemovalTarget,
+    request: &Request,
+    seam: &mut dyn CommandSeam,
+    outcome: &mut Outcome,
+) -> Result<(), RemovalError> {
+    let observed = target.observe(seam)?;
+    let plan = target.plan_removal(record, request, &observed)?;
+    let needs_confirmation = plan.reach == Reach::Purge && request.apply && !request.yes;
+    outcome.plan = Some(plan.clone());
+    if !plan.refused.is_empty() {
+        return Err(RemovalError::Refused(plan.refused.join("\n")));
+    }
+    if needs_confirmation {
+        confirm(record, request)?;
+    }
+    if !request.apply {
+        return Ok(());
+    }
+    let applied = target.apply_removal(&plan, seam);
+    outcome.applied = applied.done;
+    outcome.failed = applied.failed.clone();
+    if let Some(failed) = applied.failed {
+        return Err(RemovalError::Failed(format!(
+            "the removal stopped: {failed}. Nothing after that step ran; run the same command \
+             again to finish what is left."
+        )));
+    }
+    Ok(())
+}
+
+/// The typed confirmation a purge requires.
+fn confirm(record: &InstallRecord, request: &Request) -> Result<(), RemovalError> {
+    if request.no_input {
+        return Err(RemovalError::Refused(
+            "--purge with --no-input is refused: a purge needs a typed confirmation, and --yes \
+             is the non-interactive form."
+                .to_string(),
+        ));
+    }
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(RemovalError::NeedsPerson(
+            "a purge needs a typed confirmation, and this run is not interactive. Pass --yes to \
+             confirm it in a script, or run it from a terminal."
+                .to_string(),
+        ));
+    }
+    eprintln!(
+        "This removes {}'s volumes, owned files and backups.\n\
+         Type the install directory ({}) or `delete` to confirm:",
+        record.dir, record.dir
+    );
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut stdin.lock(), &mut line).map_err(|error| {
+        RemovalError::Failed(format!("could not read the confirmation: {error}"))
+    })?;
+    let answer = line.trim();
+    let expected = Path::new(&record.dir);
+    let typed_path = Path::new(answer);
+    if answer == "delete" || same_dir(answer, expected) || typed_path == expected {
+        return Ok(());
+    }
+    Err(RemovalError::NeedsPerson(
+        "the confirmation did not match, so nothing was removed.".to_string(),
+    ))
+}
+
+/// Whether two paths name the same directory.
+pub(crate) fn same_dir(left: &str, right: &Path) -> bool {
+    if left.trim().is_empty() {
+        return false;
+    }
+    let left = Path::new(left);
+    same_path(left, right)
+}
+
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn no_record_message(dir: &Path, adopted: Option<&str>) -> String {
+    let mut message = format!(
+        "No install record in {}, so uninstall cannot prove which containers and volumes are \
+         this install's. Nothing was removed. A directory from before `install.json` can be \
+         adopted first: `marula install --dir {} --apply`, then run this again.",
+        dir.display(),
+        dir.display()
+    );
+    if let Some(profile) = adopted {
+        message.push_str(&format!(
+            " The env file looks like the {profile} shape; the install command records it."
+        ));
+    }
+    message.push_str(
+        " To remove it by hand, list the containers with `docker ps -a` and the volumes with \
+         `docker volume ls`, and remove only the ones whose `com.docker.compose.project` label \
+         names the project this install ran under.",
+    );
+    message
+}
+
+fn render_human(outcome: &Outcome) -> String {
+    let mut text = String::new();
+    let Some(record) = &outcome.record else {
+        return String::new();
+    };
+    text.push_str(&format!(
+        "Marula {} at {} ({})\n\n",
+        record.version, record.dir, record.profile
+    ));
+    if let Some(plan) = &outcome.plan {
+        let refused = !plan.refused.is_empty();
+        if plan.steps.is_empty() {
+            text.push_str(
+                "What uninstall will do\n  nothing: no resource of this install is left.\n",
+            );
+        } else if refused {
+            text.push_str(
+                "What uninstall would do, if every resource were proved this install's\n",
+            );
+            for (index, step) in plan.steps.iter().enumerate() {
+                text.push_str(&format!(
+                    "  {:02}  {}  ({})\n",
+                    index + 1,
+                    step.headline(),
+                    step.reason
+                ));
+            }
+        } else {
+            text.push_str("What uninstall will do\n");
+            for (index, step) in plan.steps.iter().enumerate() {
+                text.push_str(&format!(
+                    "  {:02}  {}  ({})\n",
+                    index + 1,
+                    step.headline(),
+                    step.reason
+                ));
+            }
+        }
+        if refused {
+            text.push('\n');
+            text.push_str("What it refused, because ownership is not proved\n");
+            for item in &plan.refused {
+                text.push_str(&format!("  - {item}\n"));
+            }
+        }
+        text.push('\n');
+        text.push_str("What it will keep\n");
+        if plan.kept.is_empty() {
+            text.push_str("  nothing\n");
+        }
+        for item in &plan.kept {
+            text.push_str(&format!("  - {item}\n"));
+        }
+        if !plan.left.is_empty() {
+            text.push('\n');
+            text.push_str("What it could not prove, and left alone\n");
+            for item in &plan.left {
+                text.push_str(&format!("  - {item}\n"));
+            }
+        }
+        if !plan.notes.is_empty() {
+            text.push('\n');
+            text.push_str("Notes\n");
+            for item in &plan.notes {
+                text.push_str(&format!("  - {item}\n"));
+            }
+        }
+        let done = !outcome.applied.is_empty();
+        if !done {
+            text.push('\n');
+            text.push_str("After this\n");
+            if plan.manual.is_empty() {
+                text.push_str("  nothing\n");
+            }
+            for item in &plan.manual {
+                text.push_str(&format!("  - {item}\n"));
+            }
+        }
+    }
+    if !outcome.applied.is_empty() {
+        text.push('\n');
+        text.push_str("Receipt\n");
+        text.push_str("  what ran:\n");
+        for line in &outcome.applied {
+            text.push_str(&format!("    - {line}\n"));
+        }
+        if let Some(failed) = &outcome.failed {
+            text.push_str(&format!("  stopped at: {failed}\n"));
+        }
+        if let Some(plan) = &outcome.plan {
+            text.push_str("  kept:\n");
+            for item in &plan.kept {
+                text.push_str(&format!("    - {item}\n"));
+            }
+            text.push_str("  manual:\n");
+            for item in &plan.manual {
+                text.push_str(&format!("    - {item}\n"));
+            }
+        }
+    }
+    if let Some(message) = &outcome.message {
+        text.push('\n');
+        text.push_str(message);
+        text.push('\n');
+    }
+    text.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::install::plan::{ImageSource, RestartPolicy};
+    use std::sync::Mutex;
+
+    const ENV: &str = "POSTGRES_PASSWORD=ownerpassword\n\
+                       MARULA_APP_PASSWORD=apppassword\n\
+                       MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@postgres:5432/marula\n";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("marula-uninstall-{name}-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join("deploy")).expect("a scratch dir");
+        std::fs::write(dir.join("deploy/docker-compose.yml"), "services: {}\n")
+            .expect("a compose file");
+        std::fs::write(dir.join("marula.env"), ENV).expect("env");
+        std::fs::write(dir.join("VERSION"), "0.9.0\n").expect("version");
+        dir
+    }
+
+    fn record(dir: &Path) -> InstallRecord {
+        let mut record = InstallRecord::new(
+            dir,
+            "split",
+            "compose",
+            "0.9.0",
+            ImageSource::Build,
+            RestartPolicy::UnlessStopped,
+            &dir.join("deploy/docker-compose.yml"),
+            std::collections::BTreeMap::new(),
+        );
+        for name in ["marula.env", "VERSION"] {
+            let bytes = std::fs::read(dir.join(name)).expect("an owned file");
+            record
+                .files
+                .insert(name.to_string(), record::sha256_hex(&bytes));
+        }
+        record
+    }
+
+    fn registry_record(dir: &Path) -> InstallRecord {
+        let mut record = record(dir);
+        record.images = ImageSource::Registry;
+        record.image_base = Some("ghcr.io/marulahq/marula".to_string());
+        record.image_digests.insert(
+            "core-api".to_string(),
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_string(),
+        );
+        record.image_digests.insert(
+            "web".to_string(),
+            "sha256:2222222222222222222222222222222222222222222222222222222222222222".to_string(),
+        );
+        record
+    }
+
+    fn target(dir: &Path) -> super::super::removal_compose::ComposeRemoval {
+        super::super::removal_compose::ComposeRemoval::new(&record(dir), dir)
+    }
+
+    fn container(
+        name: &str,
+        project: &str,
+        dir: &Path,
+        service: &str,
+        running: bool,
+    ) -> ContainerFact {
+        ContainerFact {
+            name: name.to_string(),
+            project: Some(project.to_string()),
+            working_dir: Some(dir.display().to_string()),
+            service: Some(service.to_string()),
+            running,
+        }
+    }
+
+    fn volume(name: &str, project: &str, dir: &Path) -> VolumeFact {
+        VolumeFact {
+            name: name.to_string(),
+            project: Some(project.to_string()),
+            working_dir: Some(dir.display().to_string()),
+        }
+    }
+
+    /// A seam that records every command and fails the one a test names.
+    #[derive(Default)]
+    struct Recording {
+        commands: Mutex<Vec<(String, Vec<String>)>>,
+        fail_on: Option<&'static str>,
+    }
+
+    impl Recording {
+        fn failing_on(needle: &'static str) -> Self {
+            Self {
+                commands: Mutex::new(Vec::new()),
+                fail_on: Some(needle),
+            }
+        }
+
+        fn taken(&self) -> Vec<(String, Vec<String>)> {
+            self.commands.lock().expect("the recording").clone()
+        }
+    }
+
+    impl CommandSeam for Recording {
+        fn run(&mut self, program: &str, args: &[String]) -> Result<Vec<u8>, String> {
+            self.commands
+                .lock()
+                .expect("the recording")
+                .push((program.to_string(), args.to_vec()));
+            if let Some(needle) = self.fail_on {
+                if args.iter().any(|arg| arg == needle) {
+                    return Err(format!("{program} refused"));
+                }
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    /// A target that answers observation from a fixture instead of a daemon.
+    struct FixedTarget {
+        inner: super::super::removal_compose::ComposeRemoval,
+        observed: Observed,
+    }
+
+    impl RemovalTarget for FixedTarget {
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+
+        fn observe(&self, _seam: &mut dyn CommandSeam) -> Result<Observed, RemovalError> {
+            Ok(self.observed.clone())
+        }
+
+        fn plan_removal(
+            &self,
+            record: &InstallRecord,
+            request: &Request,
+            observed: &Observed,
+        ) -> Result<RemovalPlan, RemovalError> {
+            self.inner.plan_removal(record, request, observed)
+        }
+    }
+
+    #[test]
+    fn the_default_plan_removes_services_and_keeps_the_data() {
+        let dir = scratch("default");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![
+                container("marula-core-api-1", "marula", &dir, "core-api", true),
+                container("marula-postgres-1", "marula", &dir, "postgres", true),
+            ],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+
+        let plan = target
+            .plan_removal(&record, &Request::default(), &observed)
+            .expect("a plan");
+
+        assert_eq!(plan.reach, Reach::KeepData);
+        assert_eq!(plan.commands().len(), 1, "{:#?}", plan.commands());
+        let (program, args) = &plan.commands()[0];
+        assert_eq!(program, "docker");
+        assert!(args.iter().any(|arg| arg == "down"), "{args:?}");
+        assert!(!args.iter().any(|arg| arg == "--volumes"), "{args:?}");
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::RemoveFile { path } if path.ends_with("marula.env")
+            )),
+            "the env file is kept: {:#?}",
+            plan.steps
+        );
+        assert!(
+            plan.kept.iter().any(|item| item.contains("marula_pgdata")),
+            "the volume is named as kept: {:#?}",
+            plan.kept
+        );
+        assert!(
+            plan.manual
+                .iter()
+                .any(|item| item.contains("marula install --dir")),
+            "the restart line is printed: {:#?}",
+            plan.manual
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_removes_only_the_volumes_whose_labels_match() {
+        let dir = scratch("purge");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![
+                volume("marula_pgdata", "marula", &dir),
+                // Another project's volume: not named, not touched.
+                volume("other_pgdata", "other", &dir),
+            ],
+        };
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        let removals: Vec<&String> = plan
+            .steps
+            .iter()
+            .filter_map(|step| match &step.kind {
+                RemovalStepKind::Run { args, .. }
+                    if args.first().is_some_and(|a| a == "volume") =>
+                {
+                    args.get(2)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removals, vec!["marula_pgdata"], "{:#?}", plan.steps);
+        assert!(
+            !plan.steps.iter().any(|step| {
+                matches!(&step.kind, RemovalStepKind::Run { args, .. }
+                    if args.iter().any(|arg| arg == "other_pgdata"))
+            }),
+            "another project's volume is untouched: {:#?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_volume_named_like_ours_and_labelled_for_another_project_is_refused() {
+        let dir = scratch("foreign-volume");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![VolumeFact {
+                name: "marula_pgdata".to_string(),
+                project: Some("someone-else".to_string()),
+                working_dir: Some("/srv/other".to_string()),
+            }],
+        };
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        assert_eq!(plan.refused.len(), 1, "{:#?}", plan.refused);
+        assert!(plan.refused[0].contains("marula_pgdata"));
+        assert!(
+            !plan
+                .commands()
+                .iter()
+                .any(|(_, args)| args.iter().any(|arg| arg == "marula_pgdata")),
+            "the foreign volume is never a command argument: {:#?}",
+            plan.commands()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_foreign_volume_does_not_block_the_default_reach() {
+        let dir = scratch("foreign-keep");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-core-api-1",
+                "marula",
+                &dir,
+                "core-api",
+                true,
+            )],
+            volumes: vec![VolumeFact {
+                name: "marula_pgdata".to_string(),
+                project: Some("someone-else".to_string()),
+                working_dir: Some("/srv/other".to_string()),
+            }],
+        };
+
+        let plan = target
+            .plan_removal(&record, &Request::default(), &observed)
+            .expect("a plan");
+
+        assert!(plan.refused.is_empty(), "{:#?}", plan.refused);
+        assert!(
+            plan.left.iter().any(|item| item.contains("marula_pgdata")),
+            "the foreign volume is named: {:#?}",
+            plan.left
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_container_with_this_project_and_another_working_dir_is_refused() {
+        let dir = scratch("foreign-container");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![ContainerFact {
+                name: "marula-core-api-1".to_string(),
+                project: Some("marula".to_string()),
+                working_dir: Some("/srv/other".to_string()),
+                service: Some("core-api".to_string()),
+                running: true,
+            }],
+            volumes: Vec::new(),
+        };
+
+        let plan = target
+            .plan_removal(&record, &Request::default(), &observed)
+            .expect("a plan");
+
+        assert_eq!(plan.refused.len(), 1, "{:#?}", plan.refused);
+        assert!(plan.refused[0].contains("/srv/other"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_images_removes_only_the_pinned_images() {
+        let dir = scratch("images");
+        let record = registry_record(&dir);
+        let target = super::super::removal_compose::ComposeRemoval::new(&record, &dir);
+        let observed = Observed::default();
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    remove_images: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        let images: Vec<String> = plan.images.clone();
+        assert_eq!(images.len(), 2, "{images:?}");
+        assert!(images.iter().all(|image| image.contains("@sha256:")));
+        assert!(
+            plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::Run { program, args, .. }
+                    if program == "docker" && args.first().is_some_and(|a| a == "image")
+            )),
+            "the image removal is a step: {:#?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn images_stay_when_the_flag_is_absent() {
+        let dir = scratch("no-images");
+        let record = registry_record(&dir);
+        let target = super::super::removal_compose::ComposeRemoval::new(&record, &dir);
+
+        let plan = target
+            .plan_removal(&record, &Request::default(), &Observed::default())
+            .expect("a plan");
+
+        assert!(plan.images.is_empty(), "{:#?}", plan.images);
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::Run { args, .. } if args.first().is_some_and(|a| a == "image")
+            )),
+            "no image is removed by default: {:#?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_compose_down_stops_the_run_and_a_rerun_completes_it() {
+        let dir = scratch("down-fails");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let request = Request {
+            purge: true,
+            no_backup: true,
+            apply: true,
+            yes: true,
+            ..Request::default()
+        };
+        let plan = target
+            .plan_removal(&record, &request, &observed)
+            .expect("a plan");
+
+        let mut failing = Recording::failing_on("down");
+        let applied = target.apply_removal(&plan, &mut failing);
+        assert!(
+            applied
+                .failed
+                .as_ref()
+                .is_some_and(|f| f.contains("Compose project")),
+            "{applied:#?}"
+        );
+        assert!(
+            !failing
+                .taken()
+                .iter()
+                .any(|(_, args)| args.first().is_some_and(|arg| arg == "volume")),
+            "no volume was removed after the failure: {:#?}",
+            failing.taken()
+        );
+
+        let mut second = Recording::default();
+        let applied = target.apply_removal(&plan, &mut second);
+        assert!(applied.failed.is_none(), "{applied:#?}");
+        assert_eq!(
+            second
+                .taken()
+                .iter()
+                .filter(|(_, args)| args.first().is_some_and(|a| a == "volume"))
+                .count(),
+            1,
+            "the rerun removed the volume: {:#?}",
+            second.taken()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_purge_without_confirmation_removes_nothing() {
+        let dir = scratch("confirm");
+        let record = record(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let target = FixedTarget {
+            inner: target(&dir),
+            observed,
+        };
+        let request = Request {
+            purge: true,
+            no_backup: true,
+            apply: true,
+            no_input: true,
+            ..Request::default()
+        };
+        let mut seam = Recording::default();
+        let mut outcome = Outcome::default();
+
+        let error = converge(&record, &target, &request, &mut seam, &mut outcome)
+            .expect_err("a purge needs a confirmation");
+
+        assert!(matches!(error, RemovalError::Refused(_)), "{error:?}");
+        assert!(seam.taken().is_empty(), "nothing ran: {:#?}", seam.taken());
+        assert!(outcome.plan.is_some(), "the plan is still printed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_only_purge_does_not_ask_for_confirmation() {
+        let dir = scratch("plan-purge");
+        let record = record(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let target = FixedTarget {
+            inner: target(&dir),
+            observed,
+        };
+        let request = Request {
+            purge: true,
+            no_backup: true,
+            no_input: true,
+            ..Request::default()
+        };
+        let mut seam = Recording::default();
+        let mut outcome = Outcome::default();
+
+        converge(&record, &target, &request, &mut seam, &mut outcome)
+            .expect("a plan-only purge is not an act");
+
+        assert_eq!(outcome.verdict, Verdict::Ok);
+        assert!(seam.taken().is_empty(), "nothing ran: {:#?}", seam.taken());
+        assert!(outcome.plan.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mismatched_volume_working_dir_does_not_block_the_default_reach() {
+        let dir = scratch("volume-wd");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-core-api-1",
+                "marula",
+                &dir,
+                "core-api",
+                true,
+            )],
+            volumes: vec![VolumeFact {
+                name: "marula_pgdata".to_string(),
+                project: Some("marula".to_string()),
+                working_dir: Some("/srv/other".to_string()),
+            }],
+        };
+
+        let plan = target
+            .plan_removal(&record, &Request::default(), &observed)
+            .expect("a plan");
+
+        assert!(plan.refused.is_empty(), "{:#?}", plan.refused);
+        assert!(
+            plan.left.iter().any(|item| item.contains("marula_pgdata")),
+            "the volume is named: {:#?}",
+            plan.left
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dump_failure_stops_the_purge_before_a_removal() {
+        let dir = scratch("dump-fails");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let request = Request {
+            purge: true,
+            apply: true,
+            yes: true,
+            ..Request::default()
+        };
+        let plan = target
+            .plan_removal(&record, &request, &observed)
+            .expect("a plan");
+        assert!(plan.backup.is_some(), "the plan takes a backup");
+
+        let mut failing = Recording::failing_on("pg_dump");
+        let applied = target.apply_removal(&plan, &mut failing);
+        assert!(applied.failed.as_ref().is_some_and(|f| f.contains("dump")));
+        assert!(
+            !failing
+                .taken()
+                .iter()
+                .any(|(_, args)| args.iter().any(|arg| arg == "down")),
+            "the compose project is not taken down after a failed dump: {:#?}",
+            failing.taken()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_purge_with_the_stack_down_needs_no_backup() {
+        let dir = scratch("down-stack");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![ContainerFact {
+                name: "marula-postgres-1".to_string(),
+                project: Some("marula".to_string()),
+                working_dir: Some(dir.display().to_string()),
+                service: Some("postgres".to_string()),
+                running: false,
+            }],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+
+        let error = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect_err("a dump cannot be taken");
+        assert!(matches!(error, RemovalError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("--no-backup"));
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("--no-backup lets it proceed");
+        assert!(plan.backup.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_record_refuses_and_names_the_manual_path() {
+        let dir = scratch("no-record");
+        let mut seam = Recording::default();
+        let outcome = execute(&dir, &Request::default(), &mut seam);
+
+        assert_eq!(outcome.code(), 2);
+        let message = outcome.message.expect("a message");
+        assert!(message.contains("docker ps -a"), "{message}");
+        assert!(message.contains("docker volume ls"), "{message}");
+        assert!(seam.taken().is_empty(), "nothing ran: {:#?}", seam.taken());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_command_sequence_is_exact() {
+        let dir = scratch("sequence");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        let commands = plan.commands();
+        assert_eq!(commands.len(), 2, "{commands:#?}");
+        assert_eq!(commands[0].0, "docker");
+        // The record stores the compose file canonical, so the command names the
+        // canonical path even when the install directory came in through a
+        // symlinked parent (`/tmp` on macOS).
+        let compose_file =
+            std::fs::canonicalize(dir.join("deploy/docker-compose.yml")).expect("the compose file");
+        let expected_down: Vec<String> = vec![
+            "compose".to_string(),
+            "--project-name".to_string(),
+            "marula".to_string(),
+            "--env-file".to_string(),
+            dir.join("marula.env").display().to_string(),
+            "-f".to_string(),
+            compose_file.display().to_string(),
+            "down".to_string(),
+            "--remove-orphans".to_string(),
+        ];
+        assert_eq!(commands[0].1, expected_down);
+        assert_eq!(
+            commands[1].1,
+            vec![
+                "volume".to_string(),
+                "rm".to_string(),
+                "marula_pgdata".to_string()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_backup_dump_uses_the_documented_command() {
+        let dir = scratch("dump-command");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        let dump = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                RemovalStepKind::Run {
+                    args,
+                    stdout_to: Some(path),
+                    ..
+                } if args.iter().any(|arg| arg == "pg_dump") => Some((args.clone(), path.clone())),
+                _ => None,
+            })
+            .expect("a dump step");
+        let compose_file =
+            std::fs::canonicalize(dir.join("deploy/docker-compose.yml")).expect("the compose file");
+        assert_eq!(
+            dump.0,
+            vec![
+                "compose".to_string(),
+                "--project-name".to_string(),
+                "marula".to_string(),
+                "--env-file".to_string(),
+                dir.join("marula.env").display().to_string(),
+                "-f".to_string(),
+                compose_file.display().to_string(),
+                "exec".to_string(),
+                "-T".to_string(),
+                "postgres".to_string(),
+                "pg_dump".to_string(),
+                "-U".to_string(),
+                "marula".to_string(),
+                "-d".to_string(),
+                "marula".to_string(),
+                "-Fc".to_string(),
+            ]
+        );
+        assert!(dump.1.ends_with("marula.dump"), "{}", dump.1.display());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_secret_never_reaches_the_rendered_plan() {
+        let dir = scratch("secret");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![
+                container("marula-core-api-1", "marula", &dir, "core-api", true),
+                container("marula-postgres-1", "marula", &dir, "postgres", true),
+            ],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+        let outcome = Outcome {
+            record: Some(record.clone()),
+            plan: Some(plan),
+            ..Outcome::default()
+        };
+        let text = render_human(&outcome);
+        let json = outcome.json();
+
+        for secret in ["ownerpassword", "apppassword"] {
+            assert!(!text.contains(secret), "{text}");
+            assert!(!json.contains(secret), "{json}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_files_are_named_and_left() {
+        let dir = scratch("unknown");
+        let record = record(&dir);
+        std::fs::write(dir.join("operator-notes.txt"), "mine\n").expect("an unknown file");
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-core-api-1",
+                "marula",
+                &dir,
+                "core-api",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        assert!(
+            plan.left
+                .iter()
+                .any(|item| item.contains("operator-notes.txt")),
+            "the unknown file is named: {:#?}",
+            plan.left
+        );
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::RemoveFile { path } if path.ends_with("operator-notes.txt")
+            )),
+            "the unknown file is not removed: {:#?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_purge_writes_the_backup_before_it_removes_anything() {
+        let dir = scratch("purge-backup");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let request = Request {
+            purge: true,
+            apply: true,
+            yes: true,
+            ..Request::default()
+        };
+        let plan = target
+            .plan_removal(&record, &request, &observed)
+            .expect("a plan");
+        let leaf = plan.backup.clone().expect("a backup leaf");
+
+        let mut seam = Recording::default();
+        let applied = target.apply_removal(&plan, &mut seam);
+        assert!(applied.failed.is_none(), "{applied:#?}");
+        assert!(
+            leaf.join("marula.env").is_file(),
+            "the env copy is taken: {}",
+            leaf.display()
+        );
+        assert!(
+            leaf.join("marula.dump").is_file(),
+            "the dump is written: {}",
+            leaf.display()
+        );
+        assert_eq!(
+            std::fs::read_to_string(leaf.join("marula.env")).expect("the copy"),
+            ENV,
+            "the env copy is the file's bytes"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(leaf.join("marula.dump"))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "the dump is owner-only");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_receipt_is_written_owner_only() {
+        let dir = scratch("receipt-mode");
+        let path = dir.join("receipt.txt");
+        write_owner_only(&path, b"removed marula_pgdata\n").expect("a write");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the receipt"),
+            "removed marula_pgdata\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_install_pins_no_image_to_remove() {
+        let dir = scratch("build-images");
+        let record = record(&dir);
+        let target = target(&dir);
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    remove_images: true,
+                    ..Request::default()
+                },
+                &Observed::default(),
+            )
+            .expect("a plan");
+
+        assert!(plan.images.is_empty());
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("builds its images")),
+            "{:#?}",
+            plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
