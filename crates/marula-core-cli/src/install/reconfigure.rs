@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use super::compose::ComposeTarget;
+use super::compose::{ComposeTarget, PinsValidated};
 use super::doctor;
 use super::plan::{self, ImageSource, Plan, Selection, Step, StepKind};
 use super::record::{self, Detection, InstallRecord};
@@ -806,16 +806,48 @@ where
     }
     let (backup, files) = save(&plan.dir, &plan.saved)?;
     let install_plan = install_plan_of(plan);
-    // The record is written before the doctor reads the stack back. Mark the run
-    // incomplete until that check passes, so a later apply resumes it instead of
-    // reporting "nothing to change" over a stack nobody verified.
-    mark_pending(
-        &plan.dir,
-        pending_before.stopped_at_service,
-        plan.allow_unfit,
+    // The record this run would leave is written beside the marker, not over
+    // `install.json`: repair and every other reader keep seeing the install that
+    // exists until the doctor proves the new one. The marker starts at the
+    // conservative state, because a crash during the run is indistinguishable
+    // from a container step that ran and left a mix.
+    let record_text = record_write(plan)
+        .map(|(_, contents)| contents.to_string())
+        .ok_or_else(|| {
+            ReconfigureError::Refused(
+                "the plan has no record write, so reconfigure cannot say what this install would \
+                 become. Nothing was written."
+                    .to_string(),
+            )
+        })?;
+    super::compose::write_bytes(&candidate_record(&plan.dir), record_text.as_bytes()).map_err(
+        |error| {
+            ReconfigureError::Refused(format!(
+                "the candidate record at {} could not be written ({error}). Nothing was written.",
+                candidate_record(&plan.dir).display()
+            ))
+        },
     )?;
+    if let Err(error) = mark_pending(&plan.dir, true, plan.allow_unfit) {
+        let _ = std::fs::remove_file(candidate_record(&plan.dir));
+        return Err(error);
+    }
     let applied: Applied = run(&install_plan);
     outcome.applied = applied.done.clone();
+    // Every step reached Compose, so the live stack now reads the files this
+    // plan wrote: what remains is verification, not a half-applied container.
+    // Saying so keeps a later verification-only retry read-only; a crash before
+    // this point keeps the conservative state the marker started in.
+    if applied.failed.is_none() {
+        write_pending(&plan.dir, false, plan.allow_unfit).map_err(|error| {
+            ReconfigureError::NeedsPerson(format!(
+                "the stack started, but {} could not be updated ({error}). A later apply will \
+                 treat this run as a failed container step and ask you to converge; the values \
+                 are on disk.",
+                pending_marker(&plan.dir).display()
+            ))
+        })?;
+    }
 
     // A step at the boundary either completed or is the one that failed, so a
     // failed `up` counts: Compose may have recreated a container before its
@@ -876,9 +908,11 @@ where
             // have recreated containers. The values are back on disk but the
             // running stack is not necessarily the old one, so this is not a
             // clean failure. The marker says the run stopped at a container
-            // step, so the next apply reads the live configuration before it
-            // clears anything rather than trusting the restored file.
+            // step, so the next apply refuses to settle it on readiness alone
+            // and asks for convergence. The candidate record hashes values that
+            // are no longer on disk, so it cannot be published either.
             let _ = mark_pending(&plan.dir, true, plan.allow_unfit);
+            let _ = std::fs::remove_file(candidate_record(&plan.dir));
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}. The previous marula.env is back in place, but a \
                  container step ran, so the stack may be running a mix of the old and new values. \
@@ -896,7 +930,11 @@ where
         // A marker an earlier run left is not this file failure's to settle.
         // Restore it as it was, waiver included, so its own resume still knows
         // what that operation was allowed to skip. Only a marker this attempt
-        // wrote is cleared.
+        // wrote is cleared. The candidate this run wrote describes values that
+        // have just been rolled back, so it goes with them; an earlier run's
+        // candidate was overwritten and the next resume falls back to the
+        // on-disk record, which is what it verifies anyway.
+        let _ = std::fs::remove_file(candidate_record(&plan.dir));
         if pending_before.exists {
             let _ = mark_pending(
                 &plan.dir,
@@ -913,7 +951,9 @@ where
         )));
     }
 
-    settle_verification(&plan.dir, outcome, verify(plan.allow_unfit))
+    // The record is published only after the stack verifies. Until the rename,
+    // `install.json` still describes the install that existed before this run.
+    settle_verification(&plan.dir, outcome, verify(plan.allow_unfit), true)
 }
 
 /// Whether a step is the Compose start.
@@ -997,6 +1037,80 @@ fn pending_marker(dir: &Path) -> PathBuf {
     dir.join(PENDING_NAME)
 }
 
+/// The record a run will publish once the stack verifies.
+///
+/// Kept beside the marker rather than written to `install.json` before the
+/// doctor: repair and every other record reader see the install that exists
+/// until this run has proved the new one, and a failed readback leaves the
+/// candidate here for the next apply to verify against or discard.
+const CANDIDATE_NAME: &str = "reconfigure.pending.json";
+
+fn candidate_record(dir: &Path) -> PathBuf {
+    dir.join(CANDIDATE_NAME)
+}
+
+/// The record write in a plan, which is executed only after verification.
+fn record_write(plan: &ReconfigurePlan) -> Option<(&Path, &str)> {
+    plan.steps.iter().find_map(|step| match &step.kind {
+        StepKind::WriteFile { path, contents } if path.ends_with(record::FILE_NAME) => {
+            Some((path.as_path(), contents.as_str()))
+        }
+        _ => None,
+    })
+}
+
+/// Whether a step is the record write.
+fn is_record_step(step: &Step) -> bool {
+    matches!(&step.kind, StepKind::WriteFile { path, .. } if path.ends_with(record::FILE_NAME))
+}
+
+/// Moves the verified candidate record into `install.json`.
+///
+/// The rename is atomic and over the old record, so no reader sees a half
+/// written one. The bytes are the plan's own, already re-checked against the
+/// file hashes at apply time.
+fn publish_candidate(dir: &Path) -> Result<(), String> {
+    let candidate = candidate_record(dir);
+    let target = dir.join(record::FILE_NAME);
+    std::fs::rename(&candidate, &target).map_err(|error| {
+        format!(
+            "the verified record at {} could not be published as {}: {error}",
+            candidate.display(),
+            target.display()
+        )
+    })
+}
+
+/// Reads the candidate record an earlier run left for verification.
+///
+/// `None` means no candidate: an older marker, or a verification-only run
+/// written before this build kept one. A file this build cannot parse is a
+/// refusal, not an absence, because verifying against the wrong shape would
+/// blame the wrong record.
+fn read_candidate(dir: &Path) -> Result<Option<InstallRecord>, ReconfigureError> {
+    let path = candidate_record(dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "{} could not be read ({error}), so reconfigure cannot tell which record the \
+                 pending verification was written for. The values are on disk; fix its \
+                 permissions and run the apply again.",
+                path.display()
+            )))
+        }
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+        ReconfigureError::NeedsPerson(format!(
+            "{} is not an install record this build can read ({error}), so the pending \
+             verification has no candidate to prove. The values are on disk; run `marula install \
+             --dir <this directory> --apply` to converge the record.",
+            path.display()
+        ))
+    })
+}
+
 /// Whether the marker exists, and a refusal for a marker this build cannot read.
 ///
 /// Only `NotFound` is absence. A directory or an unreadable file at the marker's
@@ -1049,6 +1163,17 @@ fn mark_pending(
     stopped_at_service: bool,
     allow_unfit: bool,
 ) -> Result<(), ReconfigureError> {
+    write_pending(dir, stopped_at_service, allow_unfit).map_err(|error| {
+        ReconfigureError::Refused(format!(
+            "{} could not be written ({error}), so a later run could not tell that this apply needs \
+             verification. Nothing was written.",
+            pending_marker(dir).display()
+        ))
+    })
+}
+
+/// Writes the marker, with the caller choosing how a failure is reported.
+fn write_pending(dir: &Path, stopped_at_service: bool, allow_unfit: bool) -> std::io::Result<()> {
     let path = pending_marker(dir);
     let text = format!(
         "state={}\nallow_unfit={}\nA reconfigure run wrote its values but did not finish \
@@ -1061,13 +1186,7 @@ fn mark_pending(
         },
         u8::from(allow_unfit)
     );
-    super::compose::write_bytes(&path, text.as_bytes()).map_err(|error| {
-        ReconfigureError::Refused(format!(
-            "{} could not be written ({error}), so a later run could not tell that this apply needs \
-             verification. Nothing was written.",
-            path.display()
-        ))
-    })
+    super::compose::write_bytes(&path, text.as_bytes())
 }
 
 /// Removes the marker. A marker another process removed is already settled;
@@ -1136,14 +1255,53 @@ fn resume_verification(
         return Ok(());
     }
     let pending = pending_state(&plan.dir)?;
-    // The record is written last. If it still names the previous env, the
-    // previous apply stopped between the file and the record, and no doctor run
-    // can prove a stack the record does not describe.
-    if record.files.get("marula.env") != Some(&env_hash) {
+    // A run that stopped at a container step restored the file but not the
+    // container. Readiness and ports cannot prove what environment the running
+    // container holds, so a read-only check would clear the marker while the API
+    // still answers with the value that run wrote. Convergence is not this
+    // verb's to run unasked: the record names the base file and its own
+    // overlays, not every overlay the operator started with (the documented edge
+    // proxy is one). So the honest answer is to ask for a real apply, which
+    // rewrites the values and starts the stack again.
+    if pending.stopped_at_service {
         return Err(ReconfigureError::NeedsPerson(format!(
-            "an earlier reconfigure wrote marula.env but did not finish: install.json still \
-             records {3} for that file. Run `marula install --dir {0} --compose-file {1} \
-             --profile {2} --apply` to converge the install, then reconfigure again.",
+            "an earlier reconfigure stopped at a container step: marula.env is back in place, but \
+             a container may still be running the value that run wrote, and reading the stack \
+             back cannot prove a container's environment. Run `marula reconfigure --dir {0} \
+             --apply` with the values you meant to set, or `marula install --dir {0} \
+             --compose-file {1} --profile {2} --apply` to converge the recorded shape. Nothing \
+             was changed by this run.",
+            shell_quote(&plan.dir.display().to_string()),
+            shell_quote(&record.compose_file),
+            record.profile
+        )));
+    }
+    // The candidate is the record for the values on disk. The published record
+    // still describes the install before this operation, so verifying the shape
+    // from it would blame the wrong service list. A candidate that does not
+    // name this env is stale (another run converged the install since), and the
+    // published record is then the one to verify.
+    let candidate = read_candidate(&plan.dir)?;
+    let candidate_names_env = candidate
+        .as_ref()
+        .is_some_and(|candidate| candidate.files.get("marula.env") == Some(&env_hash));
+    let verification_record = match &candidate {
+        Some(candidate) if candidate_names_env => candidate,
+        _ => &record,
+    };
+    // If the published record already names this env, the previous apply stopped
+    // between publishing the record and clearing the marker. If the candidate
+    // names it, the previous run stopped between the start and the readback.
+    // Either way a doctor run can prove the stack. A record that names neither
+    // is an install whose file and record disagree, and no doctor run can fix
+    // that.
+    let record_names_env = candidate_names_env || record.files.get("marula.env") == Some(&env_hash);
+    if !record_names_env {
+        return Err(ReconfigureError::NeedsPerson(format!(
+            "an earlier reconfigure wrote marula.env but did not finish: neither install.json nor \
+             its pending candidate records {3} for that file. Run `marula install --dir {0} \
+             --compose-file {1} --profile {2} --apply` to converge the install, then reconfigure \
+             again.",
             shell_quote(&plan.dir.display().to_string()),
             shell_quote(&record.compose_file),
             record.profile,
@@ -1154,38 +1312,49 @@ fn resume_verification(
                 .unwrap_or_else(|| "no hash".to_string())
         )));
     }
-    // Convergence is not this verb's to run: the record names the base file and
-    // its own overlays, not every overlay the operator started with (the
-    // documented edge proxy is one), so starting the recorded shape could undo a
-    // posture the record cannot describe. A run that stopped at a container
-    // step therefore verifies the live state it can see and keeps the marker
-    // for a person to converge; the message says so.
     let diagnosis = diagnose(
         target,
-        &record,
+        verification_record,
         descriptor,
         &plan.dir,
         plan.allow_unfit || pending.waived_floors,
     );
-    settle_verification(&plan.dir, outcome, diagnosis)
+    settle_verification(&plan.dir, outcome, diagnosis, candidate_names_env)
 }
 
-/// Hands a diagnosis to the outcome and clears the pending marker only when the
-/// stack checked out.
+/// Hands a diagnosis to the outcome, publishes the verified record and clears
+/// the pending marker only when the stack checked out.
 ///
-/// A marker that cannot be removed is not a passing result: the next apply would
-/// re-run this check against the same stack, and reporting "verified" while the
-/// marker survives hides that. `NotFound` is success, because another run
-/// removed it.
+/// The order is the promise: verify, publish, clear. A failure in the first
+/// step leaves the previous record in place for repair; a failure in the second
+/// leaves the marker so the next apply retries the publish instead of reporting
+/// an install whose record this run never wrote. A marker that cannot be
+/// removed is not a passing result either: the next apply would re-run this
+/// check against the same stack, and reporting "verified" while the marker
+/// survives hides that. `NotFound` is success, because another run removed it.
 fn settle_verification(
     dir: &Path,
     outcome: &mut Outcome,
     diagnosis: Result<Diagnosis, ReconfigureError>,
+    publish: bool,
 ) -> Result<(), ReconfigureError> {
     let diagnosis = diagnosis?;
     outcome.checks = diagnosis.checks;
     if let Some(message) = diagnosis.verdict {
         return Err(ReconfigureError::NeedsPerson(message));
+    }
+    if publish {
+        if let Err(error) = publish_candidate(dir) {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "the stack verified, but {error}. The pending marker is kept, so the next \
+                 `marula reconfigure --apply` republishes the record instead of reporting this \
+                 run as finished."
+            )));
+        }
+    } else {
+        // A candidate that does not describe the verified env is stale; the
+        // published record is already the right one.
+        let _ = std::fs::remove_file(candidate_record(dir));
     }
     if let Err(error) = clear_pending(dir) {
         return Err(ReconfigureError::NeedsPerson(format!(
@@ -1482,6 +1651,11 @@ pub fn plan(
                 to_profile.name
             )));
         }
+        // A URL the overlay replaces rather than reads is the same defect in a
+        // different field: `MARULA_APP_DATABASE_URL` on all-in-one/demo and
+        // `MARULA_WORKER_APP_DATABASE_URL` on demo are never dialled, so the
+        // value would change the file and not the running stack.
+        plan::check_overlay_reads_url(to_profile.name, name)?;
     }
     // The demo overlay replaces the published ports with its own levers, so
     // writing the general one there would be a value nothing reads.
@@ -1858,19 +2032,25 @@ pub fn plan(
                  worker starts",
             )?);
         }
-        // Only the services this transition actually retires are removed, by
-        // name. `--remove-orphans` cannot be used: the project may also run an
-        // operator's edge overlay, whose proxy is an orphan to this file set,
-        // and removing it would take the public HTTPS endpoint down.
-        if !services.removed.is_empty() {
-            steps.push(target.retire_step(
-                record,
-                before,
-                &services.removed,
-                "removes the containers the old shape started and the new one does not, by name, \
-                 so nothing else running in this project is touched",
-            )?);
-        }
+    }
+
+    // Only the services this transition actually retires are removed, by name.
+    // The list is the difference between the old and new long-running service
+    // sets, so it is computed independently of the profile name: a split install
+    // whose application URLs move back to direct Postgres drops PgBouncer
+    // without changing shape, and the new start would otherwise leave the pooler
+    // running against the same project. `--remove-orphans` cannot be used: the
+    // project may also run an operator's edge overlay, whose proxy is an orphan
+    // to this file set, and removing it would take the public HTTPS endpoint
+    // down.
+    if !services.removed.is_empty() {
+        steps.push(target.retire_step(
+            record,
+            before,
+            &services.removed,
+            "removes the containers the old service set started and the new one does not, by \
+             name, so nothing else running in this project is touched",
+        )?);
     }
 
     // A registry install starts only signed images: `up` passes
@@ -1909,7 +2089,7 @@ pub fn plan(
             planned.push(name.to_string());
         }
     }
-    steps.push(target.up_step_for(&next, &effective, &planned)?);
+    steps.push(target.up_step_for(&next, &effective, &planned, PinsValidated::PlanChecked)?);
 
     let record_text = next.to_json().map_err(|error| {
         ReconfigureError::Refused(format!("the record could not be written: {error}"))
@@ -1953,7 +2133,7 @@ pub fn plan(
         committed,
         allow_unfit: request.allow_unfit,
         redactions: credentials.values.clone(),
-        withhold_failure_detail: !credentials.short.is_empty(),
+        withhold_failure_detail: !credentials.short.is_empty() || !credentials.short_url.is_empty(),
     })
 }
 
@@ -2111,12 +2291,22 @@ fn missing_secret_message(name: &str) -> String {
 }
 
 /// The plan shape the target applies, built from the reconfigure steps.
+///
+/// The record write is deliberately left out: `apply_with` runs every other
+/// step, verifies the stack, and publishes the record only when the doctor
+/// passes. A failure between the start and the readback therefore leaves the
+/// previous `install.json` in place for repair and every other record reader.
 fn install_plan_of(plan: &ReconfigurePlan) -> Plan {
     Plan {
         target: "compose",
         profile: plan.to_profile.clone(),
         facts: HostFacts::detect(&plan.dir),
-        steps: plan.steps.clone(),
+        steps: plan
+            .steps
+            .iter()
+            .filter(|step| !is_record_step(step))
+            .cloned()
+            .collect(),
         manual: plan.manual.clone(),
         notes: plan.notes.clone(),
         secret_names: Vec::new(),
@@ -2278,9 +2468,28 @@ fn services(diff: &Diff, from: &Profile, to: &Profile, old: &[String], new: &[St
                 .collect()
         }
     };
-    let restart = recreate.is_empty() && !diff.is_empty();
+    // The two sets are computed independently. A mixed change can recreate the
+    // web container for a new port while the API restarts on a new origin, and
+    // dropping every restart because one service recreates would hide half of
+    // what Compose does. The restart candidate is every kept application
+    // service when the diff has an effect a restart applies (`Restart`, or
+    // `SignsOut`, which is a restart whose consequence is that sessions end);
+    // the descriptor does not say which process reads a lever, so the
+    // conservative answer names them all. A shape change recreates the kept
+    // services instead. Either way, a service already listed under recreate is
+    // not also listed as restarted.
+    let mut restart: Vec<String> = if !shape_changed
+        && diff
+            .rows()
+            .any(|row| matches!(row.effect, Effect::Restart | Effect::SignsOut))
+    {
+        kept.clone()
+    } else {
+        Vec::new()
+    };
+    restart.retain(|service| !recreate.contains(service));
     Services {
-        restart: if restart { kept } else { Vec::new() },
+        restart,
         recreate,
         added,
         removed,
@@ -2546,6 +2755,14 @@ fn display(value: &str, secret: bool, credentials: &Credentials) -> String {
 struct Credentials {
     values: Vec<String>,
     short: Vec<String>,
+    /// URL userinfo passwords under eight bytes.
+    ///
+    /// They are hidden in the row (the whole URL is masked), but they are not
+    /// added to `short`: a one-character password would hide every unrelated
+    /// row that happened to contain the same character. They still suppress a
+    /// failed step's output, because that text is not a row this code can mask
+    /// field by field.
+    short_url: Vec<String>,
 }
 
 /// Collects the credentials embedded in an install's before and after values.
@@ -2568,11 +2785,18 @@ fn credentials_of(
     let mut values = plan::secret_values(&names, &material);
     // A URL can carry credentials of its own that never appear in a row named
     // secret. They are masked in the rendering and must be redacted from a
-    // failure message too.
+    // failure message too. A password too short to replace safely in arbitrary
+    // text is not added to `values`; it suppresses the failure's detail instead,
+    // the same rule a short secret follows.
+    let mut short_url = Vec::new();
     for value in before.values().chain(after.values()) {
         if let Some(password) = url_userinfo_password(value) {
-            if password.len() >= 8 && !values.iter().any(|known| known == password) {
-                values.push(password.to_string());
+            if password.len() >= 8 {
+                if !values.iter().any(|known| known == password) {
+                    values.push(password.to_string());
+                }
+            } else if !short_url.iter().any(|known| known == password) {
+                short_url.push(password.to_string());
             }
         }
     }
@@ -2587,7 +2811,12 @@ fn credentials_of(
         .collect();
     short.sort_by_key(|value| std::cmp::Reverse(value.len()));
     short.dedup();
-    Credentials { values, short }
+    short_url.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    Credentials {
+        values,
+        short,
+        short_url,
+    }
 }
 
 /// Whether a value contains one of the install's credentials.
@@ -2596,6 +2825,7 @@ fn carries_credential(value: &str, credentials: &Credentials) -> bool {
         .values
         .iter()
         .chain(&credentials.short)
+        .chain(&credentials.short_url)
         .any(|secret| value.contains(secret.as_str()))
 }
 
@@ -3104,6 +3334,7 @@ mod tests {
         let credentials = Credentials {
             values: vec!["apppassword".to_string()],
             short: Vec::new(),
+            short_url: Vec::new(),
         };
         assert_eq!(
             display("http://user:apppassword@host", false, &credentials),
@@ -3213,6 +3444,11 @@ mod tests {
         assert_eq!(row.before.as_deref(), Some(plan::MASK));
         assert_eq!(row.after.as_deref(), Some(plan::MASK));
         assert_eq!(row.effect, Effect::SignsOut);
+        assert!(
+            plan.services.restart.contains(&"core-api".to_string()),
+            "a signing-key rotation restarts the API that signs: {:?}",
+            plan.services
+        );
         let rendered = format!("{:?}", plan.diff);
         assert!(
             !rendered.contains(&secret) && !rendered.contains("0123456789abcdef"),
@@ -4166,6 +4402,7 @@ mod tests {
         let credentials = Credentials {
             values: Vec::new(),
             short: Vec::new(),
+            short_url: Vec::new(),
         };
         let command = rerun(&crate::deploy::descriptor(), &request, &plan, &credentials);
         assert!(
@@ -4440,6 +4677,7 @@ mod tests {
                 checks: Vec::new(),
                 verdict: Some("the new shape is not running".to_string()),
             }),
+            false,
         );
         assert!(matches!(result, Err(ReconfigureError::NeedsPerson(_))));
         assert!(
@@ -4454,6 +4692,7 @@ mod tests {
                 checks: Vec::new(),
                 verdict: None,
             }),
+            false,
         );
         result.expect("a clean stack settles the run");
         assert!(
@@ -4501,9 +4740,25 @@ mod tests {
             matches!(error, ReconfigureError::NeedsPerson(_)),
             "{error:?}"
         );
+        // The record is not published before verification: repair and every
+        // other reader still see the install that exists.
+        let published = std::fs::read_to_string(dir.join(record::FILE_NAME)).expect("record");
         assert!(
-            dir.join(record::FILE_NAME).exists(),
-            "the record describes the files on disk"
+            published.contains(&plan.env_hash),
+            "install.json still describes the env from before this run"
+        );
+        assert!(
+            !published.contains(
+                plan.record
+                    .files
+                    .get("marula.env")
+                    .expect("the new env hash")
+            ),
+            "the new record is not visible before the doctor passes"
+        );
+        assert!(
+            candidate_record(&dir).exists(),
+            "the candidate waits beside the marker for verification"
         );
         assert!(
             pending_marker(&dir).exists(),
@@ -4531,9 +4786,84 @@ mod tests {
                 checks: Vec::new(),
                 verdict: None,
             }),
+            true,
         )
         .expect("the resumed check passes");
         assert!(!pending_marker(&dir).exists());
+        assert!(
+            !candidate_record(&dir).exists(),
+            "the candidate is published"
+        );
+        let published = std::fs::read_to_string(dir.join(record::FILE_NAME)).expect("record");
+        assert!(
+            published.contains(
+                plan.record
+                    .files
+                    .get("marula.env")
+                    .expect("the new env hash")
+            ),
+            "the record is published only after the stack verifies"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_verification_only_failure_publishes_the_record_after_the_doctor_passes() {
+        let dir = scratch("publish-after-doctor");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let executed = install_plan_of(&plan);
+        assert!(
+            plan.steps.last().is_some_and(is_record_step),
+            "the preview names the record write last"
+        );
+        assert!(
+            executed.steps.iter().all(|step| !is_record_step(step)),
+            "the executed steps stop before the record"
+        );
+        assert!(
+            record_write(&plan).is_some(),
+            "the apply publishes the record from the plan's own bytes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_incomplete_apply_is_not_settled_by_a_read_only_retry() {
+        let dir = scratch("incomplete-retry");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        std::fs::write(pending_marker(&dir), "state=incomplete\nallow_unfit=0\n").expect("marker");
+        let compose = target(&dir);
+        let mut outcome = Outcome::default();
+        let error = resume_verification(&compose, &plan, &compose.descriptor, &mut outcome)
+            .expect_err("readiness and ports cannot prove a container's environment");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("stopped at a container step"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("reconfigure --dir"),
+            "the way forward is a real apply: {error}"
+        );
+        assert!(
+            pending_marker(&dir).exists(),
+            "the marker survives the refusal"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4551,6 +4881,7 @@ mod tests {
                 checks: Vec::new(),
                 verdict: None,
             }),
+            false,
         )
         .expect_err("a verified stack with a marker left behind is not a pass");
         assert!(
@@ -4579,6 +4910,7 @@ mod tests {
                 checks: Vec::new(),
                 verdict: None,
             }),
+            false,
         )
         .expect("a missing marker is success");
         let _ = std::fs::remove_dir_all(&dir);
@@ -4611,6 +4943,128 @@ mod tests {
         assert!(note.contains("needs more machine"), "{note}");
         assert!(note.contains("40 GB free disk (has 35)"), "{note}");
         assert!(note.contains("waived"), "{note}");
+    }
+
+    #[test]
+    fn an_overlay_that_replaces_a_url_refuses_its_override() {
+        let dir = scratch("overlay-url");
+        installed(&dir);
+        let all_in_one = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            sets: vec![
+                "MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@elsewhere:5432/marula"
+                    .to_string(),
+            ],
+            ..Request::default()
+        };
+        let error = built(&dir, &all_in_one, plan::VolumeState::Absent)
+            .expect_err("the all-in-one overlay writes the API URL itself");
+        assert!(
+            error.to_string().contains("MARULA_APP_DATABASE_URL"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("never reads"), "{error}");
+
+        let demo = Request {
+            profile: Some(plan::DEMO_PROFILE.to_string()),
+            allow_unfit: true,
+            sets: vec![
+                "MARULA_WORKER_APP_DATABASE_URL=postgres://marula:ownerpassword@elsewhere:5432/marula"
+                    .to_string(),
+            ],
+            ..Request::default()
+        };
+        let error = built(&dir, &demo, plan::VolumeState::Absent)
+            .expect_err("the demo overlay writes the worker URL itself");
+        assert!(
+            error.to_string().contains("MARULA_WORKER_APP_DATABASE_URL"),
+            "{error}"
+        );
+
+        // The split shape reads both levers, so a plan there keeps working.
+        built(
+            &dir,
+            &request(
+                &["MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@postgres:5432/marula"],
+                None,
+            ),
+            plan::VolumeState::Absent,
+        )
+        .expect("split reads the app URL");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pooled_split_change_back_to_direct_postgres_retires_the_pooler() {
+        let dir = scratch("retire-pooler");
+        let text = installed(&dir);
+        write_env(
+            &dir,
+            &format!(
+                "{text}MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@pgbouncer:6432/marula\n\
+                 MARULA_WORKER_APP_DATABASE_URL=postgres://marula:ownerpassword@pgbouncer:6432/marula\n"
+            ),
+        );
+        let plan = built(
+            &dir,
+            &request(
+                &[
+                    "MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@postgres:5432/marula",
+                    "MARULA_WORKER_APP_DATABASE_URL=postgres://marula:ownerpassword@postgres:5432/marula",
+                ],
+                None,
+            ),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert_eq!(plan.from_profile, "split", "the shape does not change");
+        assert!(
+            plan.services.removed.contains(&"pgbouncer".to_string()),
+            "the pooler is no longer in the new service set: {:?}",
+            plan.services
+        );
+        assert!(
+            plan.steps.iter().any(|step| {
+                step.headline().contains("rm --stop --force")
+                    && step.headline().contains("pgbouncer")
+            }),
+            "retirement is scheduled from the service lists, not the profile name: {:?}",
+            plan.steps.iter().map(Step::headline).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mixed_port_and_origin_change_reports_both_effects() {
+        let dir = scratch("mixed-effects");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(
+                &["MARULA_WEB_PORT=3001", "CORS_ORIGIN=http://localhost:3001"],
+                None,
+            ),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert_eq!(
+            plan.services.recreate,
+            vec!["web".to_string()],
+            "the port change recreates the web container: {:?}",
+            plan.services
+        );
+        assert!(
+            plan.services.restart.contains(&"core-api".to_string()),
+            "the origin change restarts the API: {:?}",
+            plan.services
+        );
+        assert!(
+            !plan.services.restart.contains(&"web".to_string()),
+            "a service already listed under recreate is not also restarted: {:?}",
+            plan.services
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4803,6 +5257,7 @@ mod tests {
             &Credentials {
                 values: Vec::new(),
                 short: Vec::new(),
+                short_url: Vec::new(),
             },
         );
         assert!(
@@ -4991,6 +5446,36 @@ mod tests {
         .expect_err("the start failed");
         assert!(error.to_string().contains("withheld"), "{error}");
         assert!(!error.to_string().contains("dial :abc"), "{error}");
+
+        // A short password inside a URL's userinfo is not a named secret either.
+        // It hides the row, and it must also withhold a failed step's output
+        // rather than print it.
+        let short_userinfo = built(
+            &dir,
+            &request(&["PUBLIC_BASE_URL=https://alice:abc@marula.example"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert!(
+            short_userinfo.withhold_failure_detail,
+            "a short userinfo password suppresses the failure detail"
+        );
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &short_userinfo,
+            |_| Applied {
+                done: Vec::new(),
+                failed: Some(
+                    "docker compose up exited 1: https://alice:abc@marula.example".to_string(),
+                ),
+                manual: Vec::new(),
+            },
+            &mut outcome,
+        )
+        .expect_err("the start failed");
+        assert!(error.to_string().contains("withheld"), "{error}");
+        assert!(!error.to_string().contains("alice:abc"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5024,6 +5509,7 @@ mod tests {
         let credentials = Credentials {
             values: Vec::new(),
             short: Vec::new(),
+            short_url: Vec::new(),
         };
         let command = rerun(
             &crate::deploy::descriptor(),

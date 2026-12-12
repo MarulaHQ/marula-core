@@ -21,6 +21,23 @@ use super::plan::{missing_for, render_env, Plan, PlanError, Selection, Step, Ste
 use super::record;
 use super::target::{Applied, DeploymentTarget, Status};
 
+/// Whether the caller already checked the registry pin file's bytes.
+///
+/// `up` passes `marula.images.yml` only when that file is the one the record
+/// names: a drifted file would pin a digest install.json does not carry, and a
+/// missing one would let Compose build the base definitions. A plan compares
+/// the bytes once and hands that decision here, so the start cannot re-read a
+/// file an editor briefly replaced; a caller that did not check (repair) lets
+/// the start compare the bytes itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinsValidated {
+    /// The plan compared the file with the record and the apply re-checks it.
+    PlanChecked,
+    /// The caller did not compare; the start may pass it only when the bytes
+    /// still match the record.
+    Recorded,
+}
+
 /// The compose target.
 #[derive(Debug, Clone)]
 pub struct ComposeTarget {
@@ -449,7 +466,7 @@ impl ComposeTarget {
         env: &BTreeMap<String, String>,
         planned: &[String],
     ) -> Result<Step, PlanError> {
-        self.up_step_for(record, env, planned)
+        self.up_step_for(record, env, planned, PinsValidated::Recorded)
     }
 
     /// The start step.
@@ -466,6 +483,7 @@ impl ComposeTarget {
         record: &record::InstallRecord,
         env: &BTreeMap<String, String>,
         planned: &[String],
+        pins: PinsValidated,
     ) -> Result<Step, PlanError> {
         let profile = self.recorded_profile(record)?;
         let pooled = self.recorded_pooled(profile, env);
@@ -484,16 +502,23 @@ impl ComposeTarget {
             args.push(dir.join("marula.restart.yml").display().to_string());
         }
         // A drifted image override would pin a digest install.json does not
-        // name, so only the recorded bytes are passed: the plan writes them
-        // (checked against the record) or the file on disk matches the hash.
-        let images_match = record
-            .files
-            .get("marula.images.yml")
-            .is_some_and(|recorded| {
-                std::fs::read(dir.join("marula.images.yml"))
-                    .map(|bytes| record::sha256_hex(&bytes) == *recorded)
-                    .unwrap_or(false)
-            });
+        // name. The reconfigure planner compares the file with the record once
+        // and hands that decision here, so a replacement between the plan and
+        // the start cannot make the command omit a file the apply already
+        // checked; the apply's own hash check refuses the replacement.
+        let images_match = match pins {
+            PinsValidated::PlanChecked => true,
+            PinsValidated::Recorded => {
+                record
+                    .files
+                    .get("marula.images.yml")
+                    .is_some_and(|recorded| {
+                        std::fs::read(dir.join("marula.images.yml"))
+                            .map(|bytes| record::sha256_hex(&bytes) == *recorded)
+                            .unwrap_or(false)
+                    })
+            }
+        };
         if record.images == ImageSource::Registry
             && (images_match || planned.iter().any(|written| written == "marula.images.yml"))
         {
@@ -737,17 +762,18 @@ const FILE_OWNED: &[&str] = &[
 /// Removes the shell's copies of the values the env file owns.
 ///
 /// Applies to every Compose command this target runs, so the plan it printed
-/// and the stack it starts read one set of values. The list is the descriptor
-/// rather than a hand copy, which is what keeps a signing key such as
-/// `JWT_SECRET` or `MARULA_SECRET_KEY` from being inherited over the value the
-/// reviewed plan wrote.
+/// and the stack it starts read one set of values. The names come from the
+/// descriptor's catalogue projection rather than a hand copy, which is what
+/// keeps a signing key such as `JWT_SECRET` or `MARULA_SECRET_KEY` from being
+/// inherited over the value the reviewed plan wrote. The projection deliberately
+/// skips the descriptor's embedding section: it resolves host capacity, and
+/// this runs for every child process.
 pub fn scrub_environment(command: &mut Command) {
     for name in FILE_OWNED {
         command.env_remove(name);
     }
-    let descriptor = crate::deploy::descriptor();
-    for param in &descriptor.params {
-        command.env_remove(param.name);
+    for name in crate::deploy::parameter_names() {
+        command.env_remove(name);
     }
     for (name, _, _) in super::plan::infra_requirements() {
         command.env_remove(name);
@@ -922,6 +948,12 @@ impl DeploymentTarget for ComposeTarget {
         // outside the set is one the process ignores or falls back from.
         for (name, value) in &selection.overrides {
             crate::install::plan::check_closed_value(&self.descriptor, name, value)?;
+        }
+        // A URL override the selected overlay replaces does not reach the
+        // service either: the overlay writes the container's own connection
+        // string, and the value in `marula.env` would be inert.
+        for name in selection.overrides.keys() {
+            crate::install::plan::check_overlay_reads_url(profile.name, name)?;
         }
         // A profile whose overlay is absent is refused before a single write:
         // dropping the missing `-f` would start the base configuration and
@@ -3001,5 +3033,82 @@ mod tests {
             "{refused}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_validated_pin_file_is_passed_without_reading_it_again() {
+        let dir = temp("pin-validated");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut record = record::InstallRecord {
+            schema_version: record::SCHEMA_VERSION,
+            dir: dir.display().to_string(),
+            profile: "split".to_string(),
+            target: "compose".to_string(),
+            version: "0.7.3".to_string(),
+            images: ImageSource::Registry,
+            image_base: Some("ghcr.io/marulahq/marula".to_string()),
+            image_digests: BTreeMap::new(),
+            restart: crate::install::plan::RestartPolicy::UnlessStopped,
+            compose_project: "marula".to_string(),
+            compose_file: dir.join("docker-compose.yml").display().to_string(),
+            files: BTreeMap::new(),
+        };
+        record.files.insert(
+            "marula.images.yml".to_string(),
+            record::sha256_hex(b"the validated pin file\n"),
+        );
+        // The file on disk is not the one the plan validated: a replacement
+        // between the plan and the start must not make the command omit it.
+        std::fs::write(dir.join("marula.images.yml"), "replaced bytes\n").expect("pin file");
+
+        let planned = target(&dir)
+            .up_step_for(&record, &BTreeMap::new(), &[], PinsValidated::PlanChecked)
+            .expect("a start step");
+        assert!(
+            planned.headline().contains("marula.images.yml"),
+            "the validated decision includes the file explicitly: {}",
+            planned.headline()
+        );
+
+        let recorded = target(&dir)
+            .up_step_for(&record, &BTreeMap::new(), &[], PinsValidated::Recorded)
+            .expect("a start step");
+        assert!(
+            !recorded.headline().contains("marula.images.yml"),
+            "a caller that did not validate omits a file that no longer matches: {}",
+            recorded.headline()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scrub_list_is_the_catalogue_without_the_embedding_section() {
+        let mut command = std::process::Command::new("docker");
+        for name in ["JWT_SECRET", "MARULA_ALL_IN_ONE", "DOCKER_HOST"] {
+            command.env(name, "from-the-shell");
+        }
+        scrub_environment(&mut command);
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        assert!(removed.contains(&"JWT_SECRET".to_string()), "{removed:?}");
+        assert!(
+            removed.contains(&"MARULA_ALL_IN_ONE".to_string()),
+            "{removed:?}"
+        );
+        assert!(
+            !removed.contains(&"DOCKER_HOST".to_string()),
+            "Docker connection settings belong to the child: {removed:?}"
+        );
+        // The names come from the catalogue projection, not a copy that can go
+        // stale: every descriptor parameter is scrubbed.
+        for name in deploy::parameter_names() {
+            assert!(
+                removed.iter().any(|removed| removed == name),
+                "{name} is not scrubbed"
+            );
+        }
     }
 }

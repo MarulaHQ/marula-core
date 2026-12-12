@@ -76,8 +76,8 @@ check refuses a classification that contradicts the lever.
    stack that started since the plan may have initialised one. The probe runs
    under the lock, after both file checks and immediately before the backup, so
    nothing this verb controls can move between the answer and the write. A direct
-   `docker compose up` or a parallel `marula install --apply` takes no such lock;
-   the plan says so, and that window is why the check refuses on anything but a
+   `docker compose up` or a parallel `marula install --apply` takes no such lock.
+   The plan says so, and that window is why the check refuses on anything but a
    confirmed absence. Then it copies
    `marula.env` to `backups/reconfigure-<stamp>/`. A shape change also
    saves `marula.restart.yml` and, on a registry install, `marula.images.yml`,
@@ -87,23 +87,29 @@ check refuses a classification that contradicts the lever.
    every file this installer writes.
 4. Stops the service a shape change would leave holding a port: the split
    `worker` before all-in-one takes 8082, the all-in-one API before the split
-   worker takes it. It removes the containers the old shape started and the new
-   one does not, by name, then runs `docker compose up -d --wait` for the new
-   service list and returns only when every healthcheck passes. It never passes
-   `--remove-orphans`: an operator's edge overlay runs in the same Compose
-   project, and its proxy is an orphan to this file set.
-5. Writes `install.json` with the new shape and the hashes of the bytes it
-   wrote, as the last step of the apply, then runs the doctor. The record names
-   the install that exists, so the next `marula repair` reads that rather than
-   the one it replaced. The run is not complete until that check passes: a
-   `reconfigure.pending` marker is written before the first file and removed only
-   when the doctor passes, so a run that stops before verification leaves an
-   install the next `--apply` finishes checking. That later run verifies the
-   stack under the lock even when it has no value to write; it does not print
-   `nothing to change` and exit zero over a check nobody made. A run that stopped
-   at a container step marks that state, and the next run also compares the live
-   published ports with the recorded values before it clears anything: a failed
-   `up` can leave a container on the new port while the old file is back.
+   worker takes it. It removes the containers the old service set started and the
+   new one does not, by name: that list is the difference between the two service
+   sets, so a split install whose URLs move back to direct Postgres retires
+   PgBouncer without changing shape. The edge proxy is outside the list. Then it
+   runs `docker compose up -d --wait` for the new service list and returns only
+   when every healthcheck passes. It never passes `--remove-orphans`: an
+   operator's edge overlay runs in the same Compose project, and its proxy is an
+   orphan to this file set.
+5. Verifies the stack before publishing the record. The new record is written
+   beside the pending marker as `reconfigure.pending.json`, the doctor reads the
+   shape and values it names, and only a passing run renames it over
+   `install.json`. The record names the install that exists, so `marula repair`
+   and every other reader keep seeing the previous install until the new one is
+   proved. A failed readback leaves that record untouched. The run is not
+   complete until the doctor passes: the `reconfigure.pending` marker is written
+   before the first file and removed only after the record is published, so a run
+   that stops before verification leaves an install the next `--apply` finishes
+   checking. That later run verifies the stack under the lock even when it has no
+   value to write. It does not print `nothing to change` and exit zero over a
+   check nobody made. A run that stopped at a container step marks that state,
+   and a read-only retry will not settle it: readiness and published ports cannot
+   prove what environment a running container holds, so the next run asks for a
+   real apply or an install convergence instead of clearing the marker.
 
 A failed step names itself and the copy in `backups/` stays. What happens to the
 file, and what the exit code says, depends on how far the run got.
@@ -111,8 +117,8 @@ file, and what the exit code says, depends on how far the run got.
 - A failure before any container step is exit `1`. The old file is back and no
   service was touched, so the install still runs the values it had.
 - A failure at or after a stop or a start is exit `3`. Compose may have recreated
-  a container before a healthcheck said no, so the stack can be running a mix;
-  the old file is restored and the message names the command that converges the
+  a container before a healthcheck said no, so the stack can be running a mix.
+  The old file is restored and the message names the command that converges the
   recorded shape (`marula install --dir <dir> --compose-file <recorded>
   --profile <recorded> --apply`). It does not claim an undo the services may not
   have performed.
@@ -121,9 +127,11 @@ file, and what the exit code says, depends on how far the run got.
   initdb commit a credential no file can take back, so putting the old file there
   would leave the install holding a password the database no longer accepts.
 - A run whose writes and start succeeded but whose stack read or doctor failed is
-  exit `3` with the new file and `reconfigure.pending` in place. The values are
-  the ones the install should run; what is missing is the check that says so, and
-  the next `--apply` makes it.
+  exit `3` with the new `marula.env`, `reconfigure.pending` and
+  `reconfigure.pending.json` in place, and `install.json` still naming the
+  previous install. The values are the ones the install should run. What is
+  missing is the check that says so, and the next `--apply` makes it and
+  publishes the record.
 
 ## A profile change
 
@@ -136,7 +144,7 @@ keeps its data and the password it was initialised with.
 A shape the host cannot carry is refused with the floors it misses. `--allow-unfit`
 plans it anyway, for a developer install, and the plan names what is short. That
 waiver covers the doctor's host-floors check for the apply and for a later run
-that resumes its verification; service readiness and every other check still
+that resumes its verification. Service readiness and every other check still
 gate the result.
 
 `MARULA_ALL_IN_ONE` and `MARULA_DEMO_MODE` are the shape selectors, and `--set`
@@ -153,7 +161,7 @@ seeder has no published image and is built from a source checkout.
 
 A value the selected shape's overlay hard-codes is refused as well. The
 all-in-one overlay writes its own cadence block (including `QUEUE_IDLE_MS`) and
-database URLs; the demo overlay writes `CORS_ORIGIN`, the embedding tier and its
+database URLs. The demo overlay writes `CORS_ORIGIN`, the embedding tier and its
 database URLs. The service environment wins over `marula.env`, so a written
 value would never be read.
 
@@ -165,7 +173,7 @@ as a value nothing reads.
 ## The published ports
 
 `MARULA_HTTP_PORT` and `MARULA_WEB_PORT` move the host side of the API and web
-containers; both keep listening on 8080 and 3000 inside. Two clients do not
+containers. Both keep listening on 8080 and 3000 inside. Two clients do not
 follow the value on their own, and the diff says so:
 
 - `CORS_ORIGIN` is the browser origin the API accepts. A web port on a new
@@ -180,7 +188,7 @@ An install from an earlier release pins `8080:8080` as a literal, so the plan
 refuses and says to update rather than reporting a move the file does not make.
 The shipped file also passes `PUBLIC_BASE_URL` and `WEB_BASE_URL` to the API, so
 a URL change reaches the container that builds links and SSO callbacks from
-them; a recorded file that does not pass them is refused for the same reason.
+them. A recorded file that does not pass them is refused for the same reason.
 
 ## When it refuses
 
@@ -218,8 +226,8 @@ It stops before writing, with exit code `2`, in these cases.
   holds the install.
 - A port lever is set and the compose file the record names does not read it.
 - `PUBLIC_BASE_URL` or `WEB_BASE_URL` changes and the compose file the record
-  names does not pass that variable to the API. The shipped file passes both;
-  an install from an older release carries a file that does not, so the edit is
+  names does not pass that variable to the API. The shipped file passes both.
+  An install from an older release carries a file that does not, so the edit is
   refused rather than reported as one the container applies.
 
 ## What it will not do
@@ -233,7 +241,7 @@ byte for byte.
 `--plan` prints the numbered steps and the plan's notes without the surrounding
 prose. `--json` prints exactly one object after the outcome is known, carrying
 `schema`, `installed`, `target`, `profile`, `changes`, `services`, `plan`,
-`keeps`, `manual`, `notes`, `applied`, `doctor` and `error`; the notes are the
+`keeps`, `manual`, `notes`, `applied`, `doctor` and `error`. The notes are the
 same safety sentences the human preview prints. Progress text stays off stdout,
 so the stream is always one valid document.
 
@@ -254,5 +262,6 @@ Exit codes follow the lifecycle verbs:
   back in place.
 - `2` — refused before writing, including another reconfigure holding the lock.
 - `3` — a person is needed: a doctor check still fails, a service is not running,
-  a container step had run (or failed) when the run stopped, a credential reached
-  the database, or the live published ports do not match the recorded values.
+  a container step had run (or failed) when the run stopped and the stack needs
+  convergence, a credential reached the database, or the live published ports do
+  not match the recorded values.

@@ -237,6 +237,13 @@ pub enum PlanError {
         profile: String,
         name: String,
     },
+    /// A selected shape's Compose overlay replaces this URL instead of reading
+    /// it, so the override would sit in `marula.env` while the service kept
+    /// dialling the bundled database.
+    OverlayIgnoresUrl {
+        profile: String,
+        name: String,
+    },
     /// A registry install with no digest for a service it would start. A tag is
     /// mutable; a digest is what the release signed.
     ImageDigestMissing {
@@ -307,6 +314,13 @@ impl std::fmt::Display for PlanError {
                 "{name} is hard-coded in the {profile} shape's Compose overlay, so writing it \
                  would report a change the running service never reads. Edit the overlay \
                  deliberately if the shape should change, or leave the value alone"
+            ),
+            Self::OverlayIgnoresUrl { profile, name } => write!(
+                f,
+                "the {profile} shape's Compose overlay writes the service's connection URL \
+                 itself, so it never reads {name}: the value would sit in marula.env while the \
+                 container kept dialling the bundled Postgres. Set it on the split shape, or \
+                 edit the overlay deliberately if the shape should change"
             ),
             Self::ImageDigestMissing { service } => write!(
                 f,
@@ -950,18 +964,53 @@ pub fn check_closed_value(
 ///
 /// `EMAIL_TRANSPORT` is the one lever whose runtime parser trims and lowercases
 /// before it matches (`core_mail::TransportKind::parse`), so `SES` selects the
-/// `ses` transport. Every other closed lever compares exactly, because its
-/// parser does.
+/// `ses` transport. `MARULA_EMBEDDING_TIER` goes through
+/// `EmbeddingTier::parse`, the same case-insensitive parser the fit calculation
+/// and the boot path use, so `MINIMAL` is the tier the process selects. Every
+/// other closed lever compares exactly, because its parser does.
 #[must_use]
 pub fn value_is_allowed(name: &str, allowed: &[&str], value: &str) -> bool {
-    if name == "EMAIL_TRANSPORT" {
-        let value = value.trim();
-        allowed
-            .iter()
-            .any(|choice| choice.eq_ignore_ascii_case(value))
-    } else {
-        allowed.contains(&value)
+    match name {
+        "EMAIL_TRANSPORT" => {
+            let value = value.trim();
+            allowed
+                .iter()
+                .any(|choice| choice.eq_ignore_ascii_case(value))
+        }
+        "MARULA_EMBEDDING_TIER" => core_domain::embedding::EmbeddingTier::parse(value)
+            .is_some_and(|tier| allowed.contains(&tier.as_str())),
+        _ => allowed.contains(&value),
     }
+}
+
+/// Whether a shape's Compose overlay replaces this URL override instead of
+/// reading it.
+///
+/// The base file passes `MARULA_APP_DATABASE_URL` into the API's `DATABASE_URL`
+/// and `MARULA_WORKER_APP_DATABASE_URL` into the worker's, so both are real
+/// levers on the split shape. The all-in-one overlay writes the API's
+/// `DATABASE_URL` itself (and runs the worker loops inside the API), and the
+/// demo overlay writes both services' URLs, so on those shapes the override sits
+/// in `marula.env` while the container keeps dialling the bundled Postgres.
+/// Writing one would report a change the running stack never reads.
+#[must_use]
+pub fn overlay_ignores_url(profile: &str, name: &str) -> bool {
+    match name {
+        "MARULA_APP_DATABASE_URL" => profile == "all-in-one" || profile == DEMO_PROFILE,
+        "MARULA_WORKER_APP_DATABASE_URL" => profile == DEMO_PROFILE,
+        _ => false,
+    }
+}
+
+/// Refuses an override the selected shape's overlay does not read.
+pub fn check_overlay_reads_url(profile: &str, name: &str) -> Result<(), PlanError> {
+    if overlay_ignores_url(profile, name) {
+        return Err(PlanError::OverlayIgnoresUrl {
+            profile: profile.to_string(),
+            name: name.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// The levers a shape's Compose overlay hard-codes in a service environment.
@@ -1726,6 +1775,43 @@ mod tests {
         // Another closed lever keeps its exact comparison.
         check_closed_value(&desc, "OBJECT_STORE", "S3")
             .expect_err("the store's parser is case-sensitive");
+    }
+
+    #[test]
+    fn the_embedding_tier_accepts_the_spellings_its_parser_accepts() {
+        let desc = deploy::descriptor();
+        // The fit calculation and the boot path both call `EmbeddingTier::parse`,
+        // which trims and compares case-insensitively.
+        for value in ["minimal", "MINIMAL", " Minimal ", "advanced"] {
+            check_closed_value(&desc, "MARULA_EMBEDDING_TIER", value)
+                .unwrap_or_else(|error| panic!("{value:?} is a tier the parser accepts: {error}"));
+        }
+        check_closed_value(&desc, "MARULA_EMBEDDING_TIER", "bogus")
+            .expect_err("an unknown tier is still refused");
+        // The tier is normalised; a lever whose parser compares exactly keeps
+        // rejecting another case.
+        check_closed_value(&desc, "OBJECT_STORE", "S3")
+            .expect_err("the store's parser is case-sensitive");
+    }
+
+    #[test]
+    fn an_overlay_that_replaces_a_url_does_not_read_its_override() {
+        // The split overlay passes the base file's URL levers through.
+        for name in ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"] {
+            check_overlay_reads_url("split", name)
+                .unwrap_or_else(|error| panic!("split reads {name}: {error}"));
+        }
+        // All-in-one writes the API's DATABASE_URL itself and runs the worker
+        // loops inside it, so the app URL never reaches a container.
+        check_overlay_reads_url("all-in-one", "MARULA_APP_DATABASE_URL")
+            .expect_err("all-in-one replaces the API URL");
+        // The demo overlay writes the worker's URL too.
+        check_overlay_reads_url("demo", "MARULA_APP_DATABASE_URL")
+            .expect_err("demo replaces the API URL");
+        check_overlay_reads_url("demo", "MARULA_WORKER_APP_DATABASE_URL")
+            .expect_err("demo replaces the worker URL");
+        // Every other lever is not a URL override.
+        check_overlay_reads_url("demo", "MARULA_HTTP_PORT").expect("not a URL override");
     }
 
     #[test]

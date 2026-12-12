@@ -795,6 +795,18 @@ fn requires(
     }
 }
 
+/// The published parameter names, without building the descriptor.
+///
+/// [`descriptor`] resolves the embedding section, which reads this environment
+/// and, when no memory value is declared, probes the host's capacity — a
+/// subprocess on macOS. A caller that only needs the names (the environment
+/// scrub before every Compose command) reads this projection instead, so one
+/// catalogue entry added to `params()` is still scrubbed the day it is added,
+/// without paying for a section it does not read.
+pub fn parameter_names() -> impl Iterator<Item = &'static str> {
+    params().into_iter().map(|param| param.name)
+}
+
 /// The full descriptor, built fresh (cheap, all static).
 #[must_use]
 pub fn descriptor() -> DeployDescriptor {
@@ -3647,6 +3659,19 @@ mod tests {
             "split, all-in-one and the demo tier"
         );
         assert!(!v["core_version"].as_str().unwrap_or("").is_empty());
+    }
+
+    #[test]
+    fn the_parameter_names_projection_matches_the_descriptor() {
+        // The scrub reads this projection instead of building the descriptor,
+        // because the descriptor's embedding section probes host memory. It has
+        // to name every parameter the descriptor publishes, or a lever the
+        // install writes could be outranked by the shell's copy.
+        let projected: Vec<&str> = parameter_names().collect();
+        let published: Vec<&str> = descriptor().params.iter().map(|param| param.name).collect();
+        assert_eq!(projected, published);
+        assert!(projected.contains(&"JWT_SECRET"));
+        assert!(projected.contains(&"MARULA_HTTP_PORT"));
     }
 
     /// Schema 3 is the shape a consumer pins: every lever states its
