@@ -37,13 +37,19 @@ which pins no images.
 A container is this install's when its `com.docker.compose.project` label equals
 the project in the record. When the container also carries
 `com.docker.compose.project.working_dir`, that directory must resolve to the
-install directory. A volume is checked the same way.
+install directory or to the directory holding the compose file. Compose records
+the first compose file's parent, which is `<dir>/deploy` in a normal install, so
+both are accepted. A container with the project label and no working-directory
+label is refused: `down` selects by project label, and absent evidence is not
+evidence of ownership. A volume is checked the same way, and its labels are read
+again at the moment it is removed.
 
 A name is not proof. A volume called `marula_pgdata` whose label names another
 project, or names none, is reported and left alone. Under `--purge` it stops the
 run before anything is removed, because a purge that cannot prove the volume
 should not continue. Containers and volumes of another project are not named at
-all and are never touched.
+all and are never touched. A volume that was replaced after the plan was built
+is refused at removal time.
 
 There is no `docker system prune`, no `docker volume prune` and no
 `docker compose down --volumes`. The volumes are removed one at a time, after
@@ -72,15 +78,24 @@ copy.
 
 The backup directory the purge takes survives the purge: a backup the same run
 deletes is not a backup. The receipt names it, and deleting it is your decision.
-Earlier backups under `backups/` are removed.
+The dump is streamed to a private temporary file and published only after
+`pg_dump` exits zero, so a failed dump never leaves a file that looks like a
+backup. The directory is reserved exclusively, and a second run that finds it
+taken stops before writing. Earlier backups under `backups/` are removed.
+
+A purge writes `uninstall-pending` beside the record, naming its backup. If a
+step fails after the stack is down, the next run reads that checkpoint and
+resumes from the same dump rather than demanding `--no-backup` for a database it
+can no longer reach. The checkpoint is removed when the run completes.
 
 ## The receipt
 
 Every run prints what it will remove, what it keeps, what it could not prove and
 what a person must still do. An applied run ends with a receipt listing what was
 removed, what was kept and what is manual. `--receipt <path>` writes the same
-document to a file; it defaults to stdout. `--json` prints one object after the
-outcome is known.
+document to a new file; it defaults to stdout and refuses a path that already
+exists, so it cannot replace one of the install's files. `--json` prints one
+object after the outcome is known.
 
 A step that fails stops the run and names itself. Nothing after it runs. Running
 the same command again rebuilds the plan from what is left and finishes the work.

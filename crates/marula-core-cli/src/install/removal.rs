@@ -16,6 +16,7 @@
 //! exact command sequence without a Docker daemon.
 
 use std::io::IsTerminal as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -113,12 +114,20 @@ pub struct Observed {
 pub enum RemovalStepKind {
     /// Copy a file that must outlive the run.
     CopyFile { from: PathBuf, to: PathBuf },
-    /// Run a command. `stdout_to` writes its output to a file, for a dump.
+    /// Write a file, owner-only.
+    WriteFile { path: PathBuf, contents: String },
+    /// Reserve a directory that must not already exist.
+    CreateDir { path: PathBuf },
+    /// Run a command. `stdout_to` streams its output to a file, for a dump.
     Run {
         program: String,
         args: Vec<String>,
         stdout_to: Option<PathBuf>,
     },
+    /// Remove a volume after re-reading its labels.
+    RemoveVolume { name: String, project: String },
+    /// Remove an image. An absent image counts as removed.
+    RemoveImage { reference: String },
     /// Remove one file.
     RemoveFile { path: PathBuf },
     /// Remove a directory and everything under it.
@@ -145,6 +154,10 @@ impl RemovalStep {
             RemovalStepKind::CopyFile { from, to } => {
                 format!("copy {} to {}", from.display(), to.display())
             }
+            RemovalStepKind::WriteFile { path, .. } => format!("write {}", path.display()),
+            RemovalStepKind::CreateDir { path } => {
+                format!("create the directory {}", path.display())
+            }
             RemovalStepKind::Run {
                 program,
                 args,
@@ -153,6 +166,8 @@ impl RemovalStep {
             RemovalStepKind::Run { program, args, .. } => {
                 format!("run {program} {}", args.join(" "))
             }
+            RemovalStepKind::RemoveVolume { name, .. } => format!("remove the volume {name}"),
+            RemovalStepKind::RemoveImage { reference } => format!("remove the image {reference}"),
             RemovalStepKind::RemoveFile { path } => format!("remove {}", path.display()),
             RemovalStepKind::RemoveDirTree { path } => {
                 format!("remove the directory {}", path.display())
@@ -192,9 +207,31 @@ impl RemovalPlan {
     pub fn commands(&self) -> Vec<(String, Vec<String>)> {
         self.steps
             .iter()
-            .filter_map(|step| match &step.kind {
-                RemovalStepKind::Run { program, args, .. } => Some((program.clone(), args.clone())),
-                _ => None,
+            .flat_map(|step| match &step.kind {
+                RemovalStepKind::Run { program, args, .. } => {
+                    vec![(program.clone(), args.clone())]
+                }
+                RemovalStepKind::RemoveVolume { name, .. } => vec![
+                    (
+                        "docker".to_string(),
+                        vec![
+                            "volume".to_string(),
+                            "inspect".to_string(),
+                            name.clone(),
+                            "--format".to_string(),
+                            "{{json .Labels}}".to_string(),
+                        ],
+                    ),
+                    (
+                        "docker".to_string(),
+                        vec!["volume".to_string(), "rm".to_string(), name.clone()],
+                    ),
+                ],
+                RemovalStepKind::RemoveImage { reference } => vec![(
+                    "docker".to_string(),
+                    vec!["image".to_string(), "rm".to_string(), reference.clone()],
+                )],
+                _ => Vec::new(),
             })
             .collect()
     }
@@ -233,6 +270,22 @@ pub trait RemovalTarget {
 /// that decoded it would corrupt the one artifact a purge takes.
 pub trait CommandSeam {
     fn run(&mut self, program: &str, args: &[String]) -> Result<Vec<u8>, String>;
+
+    /// Runs a command and streams stdout into `sink`.
+    ///
+    /// The default buffers through [`Self::run`], which a test seam wants. The
+    /// real seam overrides it: a database dump can be larger than the process's
+    /// memory, so it is copied to the file as the command writes it.
+    fn run_to(
+        &mut self,
+        program: &str,
+        args: &[String],
+        sink: &mut dyn std::io::Write,
+    ) -> Result<(), String> {
+        let bytes = self.run(program, args)?;
+        sink.write_all(&bytes)
+            .map_err(|error| format!("could not write the output: {error}"))
+    }
 }
 
 /// The seam that runs a real process.
@@ -248,23 +301,61 @@ impl CommandSeam for ProcessSeam {
             .output()
             .map_err(|error| format!("could not run {program}: {error}"))?;
         if !output.status.success() {
-            let tail = String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .rev()
-                .take(3)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join(" / ");
-            return Err(format!(
-                "{program} {} exited {}: {tail}",
-                args.join(" "),
-                output.status
-            ));
+            return Err(command_failed(program, args, &output.stderr, output.status));
         }
         Ok(output.stdout)
     }
+
+    fn run_to(
+        &mut self,
+        program: &str,
+        args: &[String],
+        sink: &mut dyn std::io::Write,
+    ) -> Result<(), String> {
+        use std::process::Stdio;
+        let mut command = Command::new(program);
+        compose::scrub_environment(&mut command);
+        let mut child = command
+            .args(args)
+            .stdout(Stdio::piped())
+            // The command's message goes to the terminal as it writes it. Piping
+            // both streams and copying one at a time can deadlock on a full
+            // pipe, and this is the command whose output is the artifact.
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| format!("could not run {program}: {error}"))?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("{program} produced no stdout to stream"))?;
+        std::io::copy(&mut stdout, sink)
+            .map_err(|error| format!("could not stream the output of {program}: {error}"))?;
+        let status = child
+            .wait()
+            .map_err(|error| format!("could not wait for {program}: {error}"))?;
+        if !status.success() {
+            return Err(format!("{program} {} exited {status}", args.join(" ")));
+        }
+        Ok(())
+    }
+}
+
+fn command_failed(
+    program: &str,
+    args: &[String],
+    stderr: &[u8],
+    status: std::process::ExitStatus,
+) -> String {
+    let tail = String::from_utf8_lossy(stderr)
+        .lines()
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join(" / ");
+    format!("{program} {} exited {status}: {tail}", args.join(" "))
 }
 
 /// Executes a plan's steps in order.
@@ -273,11 +364,18 @@ pub(crate) fn apply_plan(plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Appl
     for step in &plan.steps {
         let result = match &step.kind {
             RemovalStepKind::CopyFile { from, to } => copy_file(from, to),
+            RemovalStepKind::WriteFile { path, contents } => {
+                write_owner_only(path, contents.as_bytes())
+                    .map(|()| format!("wrote {}", path.display()))
+            }
+            RemovalStepKind::CreateDir { path } => create_dir(path),
             RemovalStepKind::Run {
                 program,
                 args,
                 stdout_to,
             } => run_step(seam, program, args, stdout_to.as_deref()),
+            RemovalStepKind::RemoveVolume { name, project } => remove_volume(seam, name, project),
+            RemovalStepKind::RemoveImage { reference } => remove_image(seam, reference),
             RemovalStepKind::RemoveFile { path } => remove_file(path),
             RemovalStepKind::RemoveDirTree { path } => remove_tree(path),
             RemovalStepKind::RemoveDirIfEmpty { path } => remove_if_empty(path),
@@ -311,24 +409,136 @@ fn copy_file(from: &Path, to: &Path) -> Result<String, String> {
     Ok(format!("copied {} to {}", from.display(), to.display()))
 }
 
+/// Reserves a directory no other run has taken.
+fn create_dir(path: &Path) -> Result<String, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    }
+    match std::fs::create_dir(path) {
+        Ok(()) => Ok(format!("created {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "{} already exists. Another run chose the same backup directory; nothing in it was \
+             touched, and nothing was removed.",
+            path.display()
+        )),
+        Err(error) => Err(format!("could not create {}: {error}", path.display())),
+    }
+}
+
 fn run_step(
     seam: &mut dyn CommandSeam,
     program: &str,
     args: &[String],
     stdout_to: Option<&Path>,
 ) -> Result<String, String> {
-    let stdout = seam.run(program, args)?;
-    match stdout_to {
-        None => Ok(format!("{program} {}", args.join(" "))),
-        Some(path) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    let Some(path) = stdout_to else {
+        seam.run(program, args)?;
+        return Ok(format!("{program} {}", args.join(" ")));
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    }
+    // Stream into a private temporary file and publish only after the command
+    // exits zero. A dump interrupted halfway must not leave a file that looks
+    // like a backup, and a process with less memory than the database must
+    // still be able to take one.
+    let partial = path.with_file_name(format!(
+        ".{}.partial",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "dump".to_string())
+    ));
+    let result = (|| {
+        let mut file = create_owner_only(&partial)?;
+        seam.run_to(program, args, &mut file)?;
+        file.flush()
+            .map_err(|error| format!("could not write {}: {error}", partial.display()))?;
+        drop(file);
+        std::fs::rename(&partial, path)
+            .map_err(|error| format!("could not publish {}: {error}", path.display()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result.map(|()| format!("wrote {}", path.display()))
+}
+
+fn remove_volume(seam: &mut dyn CommandSeam, name: &str, project: &str) -> Result<String, String> {
+    // Re-read the labels at the moment of removal. The plan was built before a
+    // confirmation and a dump, and a volume with this name can be replaced in
+    // between; deleting the replacement would delete another install's data.
+    let labels = match seam.run(
+        "docker",
+        &[
+            "volume".to_string(),
+            "inspect".to_string(),
+            name.to_string(),
+            "--format".to_string(),
+            "{{json .Labels}}".to_string(),
+        ],
+    ) {
+        Ok(bytes) => json_labels(&bytes),
+        Err(_) => return Ok(format!("the volume {name} was already absent")),
+    };
+    let found = labels.get("com.docker.compose.project").map(String::as_str);
+    if found != Some(project) {
+        return Err(format!(
+            "the volume {name} now carries the Compose project label {}, not {project}. It was \
+             not removed.",
+            found.unwrap_or("missing")
+        ));
+    }
+    seam.run(
+        "docker",
+        &["volume".to_string(), "rm".to_string(), name.to_string()],
+    )?;
+    Ok(format!("removed the volume {name}"))
+}
+
+fn remove_image(seam: &mut dyn CommandSeam, reference: &str) -> Result<String, String> {
+    let args = vec!["image".to_string(), "rm".to_string(), reference.to_string()];
+    match seam.run("docker", &args) {
+        Ok(_) => Ok(format!("removed the image {reference}")),
+        Err(error) => {
+            // A rerun reaches an image the first run already removed. Docker
+            // reports that as a failure, and `inspect` is what tells the two
+            // apart: an image still there fails its own removal, an absent one
+            // fails `inspect`.
+            match seam.run(
+                "docker",
+                &[
+                    "image".to_string(),
+                    "inspect".to_string(),
+                    reference.to_string(),
+                ],
+            ) {
+                Ok(_) => Err(format!("could not remove the image {reference}: {error}")),
+                Err(_) => Ok(format!("the image {reference} was already absent")),
             }
-            write_owner_only(path, &stdout)?;
-            Ok(format!("wrote {}", path.display()))
         }
     }
+}
+
+fn json_labels(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
+    let text = String::from_utf8_lossy(bytes);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return std::collections::BTreeMap::new();
+    };
+    value
+        .as_object()
+        .map(|labels| {
+            labels
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .as_str()
+                        .map(|value| (name.clone(), value.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn remove_file(path: &Path) -> Result<String, String> {
@@ -390,7 +600,6 @@ fn remove_if_empty(path: &Path) -> Result<String, String> {
 fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
-        use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -406,6 +615,35 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
     {
         std::fs::write(path, bytes)
             .map_err(|error| format!("could not write {}: {error}", path.display()))
+    }
+}
+
+/// Writes a file that must not exist yet, owner-only.
+fn write_new_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = create_owner_only(path)?;
+    file.write_all(bytes)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
+}
+
+/// Creates a new file, owner-only, and fails when it already exists.
+fn create_owner_only(path: &Path) -> Result<std::fs::File, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| format!("could not create {}: {error}", path.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|error| format!("could not create {}: {error}", path.display()))
     }
 }
 
@@ -500,8 +738,26 @@ impl Outcome {
     }
 }
 
+/// The file a purge leaves until its run completes, naming the backup it took.
+pub(crate) const PENDING: &str = "uninstall-pending";
+
 /// Runs the verb and returns the process exit code.
 pub fn run(dir: &Path, request: &Request) -> i32 {
+    if let Err(message) = check_receipt(request) {
+        if request.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "schema": 1,
+                    "installed": false,
+                    "error": { "kind": "refused", "message": message },
+                })
+            );
+        } else {
+            eprintln!("{message}");
+        }
+        return 2;
+    }
     let mut seam = ProcessSeam;
     let outcome = execute(dir, request, &mut seam);
     let receipt_ok = emit(&outcome, request);
@@ -509,6 +765,22 @@ pub fn run(dir: &Path, request: &Request) -> i32 {
         return 1;
     }
     outcome.code()
+}
+
+/// A receipt is a new file. Writing over an existing path could replace one of
+/// the install's own files, and a preview writes the receipt too.
+fn check_receipt(request: &Request) -> Result<(), String> {
+    let Some(path) = &request.receipt else {
+        return Ok(());
+    };
+    if path.exists() {
+        return Err(format!(
+            "the receipt path {} already exists. Uninstall writes a receipt to a new file so it \
+             cannot replace one of the install's files; choose a path that does not exist.",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn emit(outcome: &Outcome, request: &Request) -> bool {
@@ -532,7 +804,7 @@ fn emit(outcome: &Outcome, request: &Request) -> bool {
     };
     let mut receipt_ok = true;
     if let Some(path) = &request.receipt {
-        if let Err(error) = write_owner_only(path, format!("{text}\n").as_bytes()) {
+        if let Err(error) = write_new_owner_only(path, format!("{text}\n").as_bytes()) {
             eprintln!("could not write the receipt to {}: {error}", path.display());
             receipt_ok = false;
         }
@@ -607,6 +879,19 @@ fn converge(
     if !request.apply {
         return Ok(());
     }
+    // The plan waited while the operator confirmed and (for a purge) while the
+    // dump ran. Read the daemon again and refuse if a resource that looks like
+    // this install's can no longer be proved; `down` selects by project label
+    // at execution time, so a conflict that appeared after planning must stop
+    // the run rather than be discovered by it.
+    let fresh = target.observe(seam)?;
+    let check = target.plan_removal(record, request, &fresh)?;
+    if !check.refused.is_empty() {
+        return Err(RemovalError::Refused(format!(
+            "the daemon changed while this plan waited: {}. Nothing was removed.",
+            check.refused.join(" ")
+        )));
+    }
     let applied = target.apply_removal(&plan, seam);
     outcome.applied = applied.done;
     outcome.failed = applied.failed.clone();
@@ -616,7 +901,22 @@ fn converge(
              again to finish what is left."
         )));
     }
+    clear_pending(record);
     Ok(())
+}
+
+/// Clears the purge checkpoint once a run has completed.
+///
+/// A stale checkpoint is harmless (the next purge resumes from a backup that is
+/// still there), so a failure to remove it is reported and does not fail a run
+/// that already removed everything.
+fn clear_pending(record: &InstallRecord) {
+    let path = Path::new(&record.dir).join(PENDING);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!("could not remove {}: {error}", path.display()),
+    }
 }
 
 /// The typed confirmation a purge requires.
@@ -890,6 +1190,8 @@ mod tests {
     struct Recording {
         commands: Mutex<Vec<(String, Vec<String>)>>,
         fail_on: Option<&'static str>,
+        /// The project a `docker volume inspect` answers with.
+        volume_project: Option<String>,
     }
 
     impl Recording {
@@ -897,6 +1199,15 @@ mod tests {
             Self {
                 commands: Mutex::new(Vec::new()),
                 fail_on: Some(needle),
+                volume_project: None,
+            }
+        }
+
+        fn with_volume_project(project: &str) -> Self {
+            Self {
+                commands: Mutex::new(Vec::new()),
+                fail_on: None,
+                volume_project: Some(project.to_string()),
             }
         }
 
@@ -911,10 +1222,17 @@ mod tests {
                 .lock()
                 .expect("the recording")
                 .push((program.to_string(), args.to_vec()));
+            let (program, args) = (program.to_string(), args.to_vec());
             if let Some(needle) = self.fail_on {
                 if args.iter().any(|arg| arg == needle) {
                     return Err(format!("{program} refused"));
                 }
+            }
+            if args.first().map(String::as_str) == Some("volume")
+                && args.get(1).map(String::as_str) == Some("inspect")
+            {
+                let project = self.volume_project.as_deref().unwrap_or("marula");
+                return Ok(format!("{{\"com.docker.compose.project\":\"{project}\"}}").into_bytes());
             }
             Ok(Vec::new())
         }
@@ -1027,11 +1345,7 @@ mod tests {
             .steps
             .iter()
             .filter_map(|step| match &step.kind {
-                RemovalStepKind::Run { args, .. }
-                    if args.first().is_some_and(|a| a == "volume") =>
-                {
-                    args.get(2)
-                }
+                RemovalStepKind::RemoveVolume { name, .. } => Some(name),
                 _ => None,
             })
             .collect();
@@ -1040,6 +1354,8 @@ mod tests {
             !plan.steps.iter().any(|step| {
                 matches!(&step.kind, RemovalStepKind::Run { args, .. }
                     if args.iter().any(|arg| arg == "other_pgdata"))
+                    || matches!(&step.kind, RemovalStepKind::RemoveVolume { name, .. }
+                        if name == "other_pgdata")
             }),
             "another project's volume is untouched: {:#?}",
             plan.steps
@@ -1172,11 +1488,9 @@ mod tests {
         assert_eq!(images.len(), 2, "{images:?}");
         assert!(images.iter().all(|image| image.contains("@sha256:")));
         assert!(
-            plan.steps.iter().any(|step| matches!(
-                &step.kind,
-                RemovalStepKind::Run { program, args, .. }
-                    if program == "docker" && args.first().is_some_and(|a| a == "image")
-            )),
+            plan.steps
+                .iter()
+                .any(|step| matches!(step.kind, RemovalStepKind::RemoveImage { .. })),
             "the image removal is a step: {:#?}",
             plan.steps
         );
@@ -1195,10 +1509,10 @@ mod tests {
 
         assert!(plan.images.is_empty(), "{:#?}", plan.images);
         assert!(
-            !plan.steps.iter().any(|step| matches!(
-                &step.kind,
-                RemovalStepKind::Run { args, .. } if args.first().is_some_and(|a| a == "image")
-            )),
+            !plan
+                .steps
+                .iter()
+                .any(|step| matches!(step.kind, RemovalStepKind::RemoveImage { .. })),
             "no image is removed by default: {:#?}",
             plan.steps
         );
@@ -1256,7 +1570,8 @@ mod tests {
             second
                 .taken()
                 .iter()
-                .filter(|(_, args)| args.first().is_some_and(|a| a == "volume"))
+                .filter(|(_, args)| args.first().is_some_and(|a| a == "volume")
+                    && args.get(1).is_some_and(|a| a == "rm"))
                 .count(),
             1,
             "the rerun removed the volume: {:#?}",
@@ -1497,7 +1812,7 @@ mod tests {
             .expect("a plan");
 
         let commands = plan.commands();
-        assert_eq!(commands.len(), 2, "{commands:#?}");
+        assert_eq!(commands.len(), 3, "{commands:#?}");
         assert_eq!(commands[0].0, "docker");
         // The record stores the compose file canonical, so the command names the
         // canonical path even when the install directory came in through a
@@ -1518,6 +1833,17 @@ mod tests {
         assert_eq!(commands[0].1, expected_down);
         assert_eq!(
             commands[1].1,
+            vec![
+                "volume".to_string(),
+                "inspect".to_string(),
+                "marula_pgdata".to_string(),
+                "--format".to_string(),
+                "{{json .Labels}}".to_string()
+            ],
+            "the volume's labels are re-read at removal time"
+        );
+        assert_eq!(
+            commands[2].1,
             vec![
                 "volume".to_string(),
                 "rm".to_string(),
@@ -1780,6 +2106,331 @@ mod tests {
             "{:#?}",
             plan.notes
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_normal_install_is_labelled_with_the_compose_parent() {
+        let dir = scratch("compose-parent");
+        let record = record(&dir);
+        let target = target(&dir);
+        // Compose's project directory is the first compose file's parent, so a
+        // normal install in `<dir>` with its file in `<dir>/deploy` records
+        // `<dir>/deploy`.
+        let observed = Observed {
+            containers: vec![container(
+                "marula-core-api-1",
+                "marula",
+                &dir.join("deploy"),
+                "core-api",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+
+        let plan = target
+            .plan_removal(&record, &Request::default(), &observed)
+            .expect("a plan");
+
+        assert!(plan.refused.is_empty(), "{:#?}", plan.refused);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_container_without_a_working_dir_label_is_refused() {
+        let dir = scratch("no-working-dir");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![ContainerFact {
+                name: "marula-core-api-1".to_string(),
+                project: Some("marula".to_string()),
+                working_dir: None,
+                service: Some("core-api".to_string()),
+                running: true,
+            }],
+            volumes: Vec::new(),
+        };
+
+        let plan = target
+            .plan_removal(&record, &Request::default(), &observed)
+            .expect("a plan");
+
+        assert_eq!(plan.refused.len(), 1, "{:#?}", plan.refused);
+        assert!(plan.refused[0].contains("no working-directory label"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_volume_relabelled_before_removal_is_not_deleted() {
+        let dir = scratch("relabelled");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        let mut seam = Recording::with_volume_project("another-project");
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(
+            applied
+                .failed
+                .as_ref()
+                .is_some_and(|f| f.contains("another-project")),
+            "{applied:#?}"
+        );
+        assert!(
+            !seam
+                .taken()
+                .iter()
+                .any(|(_, args)| args.first().is_some_and(|a| a == "volume")
+                    && args.get(1).is_some_and(|a| a == "rm")),
+            "the relabelled volume is not removed: {:#?}",
+            seam.taken()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_backups_root_is_refused() {
+        let dir = scratch("symlink-backups");
+        let record = record(&dir);
+        let target = target(&dir);
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("the target directory");
+        std::os::unix::fs::symlink(&elsewhere, dir.join("backups")).expect("the symlink");
+
+        let error = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![container(
+                        "marula-postgres-1",
+                        "marula",
+                        &dir,
+                        "postgres",
+                        true,
+                    )],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect_err("a purge does not follow a symlinked backups root");
+
+        assert!(matches!(error, RemovalError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("symlink"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_purge_resumes_from_its_checkpoint() {
+        let dir = scratch("resume");
+        let record = record(&dir);
+        let target = target(&dir);
+        let leaf = dir.join("backups/uninstall-20261212T101500Z");
+        std::fs::create_dir_all(&leaf).expect("the backup leaf");
+        std::fs::write(leaf.join("marula.dump"), "a dump\n").expect("the dump");
+        std::fs::write(dir.join(PENDING), format!("{}\n", leaf.display())).expect("the checkpoint");
+
+        // Postgres is down: a fresh purge would refuse, and this one resumes.
+        let observed = Observed {
+            containers: vec![ContainerFact {
+                name: "marula-postgres-1".to_string(),
+                project: Some("marula".to_string()),
+                working_dir: Some(dir.display().to_string()),
+                service: Some("postgres".to_string()),
+                running: false,
+            }],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        assert_eq!(plan.backup.as_deref(), Some(leaf.as_path()));
+        assert!(
+            !plan
+                .commands()
+                .iter()
+                .any(|(_, args)| args.iter().any(|arg| arg == "pg_dump")),
+            "no second dump is taken: {:#?}",
+            plan.commands()
+        );
+        assert!(
+            plan.notes.iter().any(|note| note.contains("resuming")),
+            "{:#?}",
+            plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_volume_removal_keeps_the_record_for_a_rerun() {
+        let dir = scratch("volume-fails");
+        let record = record(&dir);
+        std::fs::write(dir.join(record::FILE_NAME), "{}\n").expect("the record");
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+
+        let mut seam = Recording::failing_on("rm");
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(applied.failed.is_some(), "{applied:#?}");
+        assert!(
+            dir.join(record::FILE_NAME).is_file(),
+            "the record survives a failed volume removal"
+        );
+        assert!(dir.join("marula.env").is_file(), "the env survives too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_absent_image_counts_as_removed() {
+        let dir = scratch("absent-image");
+        let record = registry_record(&dir);
+        let target = super::super::removal_compose::ComposeRemoval::new(&record, &dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    remove_images: true,
+                    ..Request::default()
+                },
+                &Observed::default(),
+            )
+            .expect("a plan");
+
+        // `image rm` and `image inspect` both fail, which is what an image the
+        // previous run removed looks like.
+        let mut seam = Recording::failing_on("image");
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(applied.failed.is_none(), "{applied:#?}");
+        assert!(
+            applied
+                .done
+                .iter()
+                .any(|line| line.contains("already absent")),
+            "{:#?}",
+            applied.done
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_leaf_collision_stops_before_writing() {
+        let dir = scratch("leaf-collision");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+        let leaf = plan.backup.clone().expect("a backup leaf");
+        std::fs::create_dir_all(&leaf).expect("another run's leaf");
+        std::fs::write(leaf.join("marula.env"), "another run's copy\n").expect("its file");
+
+        let mut seam = Recording::default();
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(
+            applied
+                .failed
+                .as_ref()
+                .is_some_and(|f| f.contains("already exists")),
+            "{applied:#?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(leaf.join("marula.env")).expect("the other run's copy"),
+            "another run's copy\n",
+            "the other run's backup is not truncated"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_receipt_path_that_exists_is_refused() {
+        let dir = scratch("receipt-exists");
+        let taken = dir.join("marula.env");
+        let request = Request {
+            receipt: Some(taken.clone()),
+            ..Request::default()
+        };
+
+        let error = check_receipt(&request).expect_err("an existing path is refused");
+        assert!(error.contains("already exists"), "{error}");
+
+        let fresh = Request {
+            receipt: Some(dir.join("receipt.txt")),
+            ..Request::default()
+        };
+        check_receipt(&fresh).expect("a new path is accepted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -49,7 +49,11 @@ impl ComposeRemoval {
     }
 
     /// The Compose prefix every command in this plan passes.
-    fn compose_args(&self) -> Vec<String> {
+    ///
+    /// The install's own files are passed, overlays included, so removal
+    /// resolves the model the install resolved: a demo or all-in-one install
+    /// carries services in its overlay that the base file does not describe.
+    fn compose_args(&self, record: &InstallRecord) -> Vec<String> {
         let mut args = vec![
             "compose".to_string(),
             "--project-name".to_string(),
@@ -61,16 +65,58 @@ impl ComposeRemoval {
                 self.env_file.display().to_string(),
             ]);
         }
-        args.extend(["-f".to_string(), self.compose_file.display().to_string()]);
+        for file in self.compose_files(record) {
+            args.extend(["-f".to_string(), file.display().to_string()]);
+        }
         args
     }
 
-    fn down_step(&self) -> RemovalStep {
-        let mut args = self.compose_args();
+    /// The compose files the install ran with.
+    ///
+    /// The base file is the record's. The overlay is the profile's, when it is
+    /// there: a removal must not fail on a deleted overlay, and the base model
+    /// plus `down --remove-orphans` still addresses every container the
+    /// project owns.
+    fn compose_files(&self, record: &InstallRecord) -> Vec<PathBuf> {
+        let base = self.compose_file.parent().unwrap_or_else(|| Path::new("."));
+        let mut files = vec![self.compose_file.clone()];
+        let overlay = match record.profile.as_str() {
+            "all-in-one" => Some(base.join("docker-compose.all-in-one.yml")),
+            "demo" => Some(base.join("docker-compose.demo.yml")),
+            _ => None,
+        };
+        if let Some(overlay) = overlay.filter(|path| path.is_file()) {
+            files.push(overlay);
+        }
+        files
+    }
+
+    /// The directories a working-directory label may name.
+    ///
+    /// Compose records the project directory, which defaults to the parent of
+    /// the first compose file. A normal install keeps that file in `deploy/`,
+    /// so the label is `<dir>/deploy` even though the install root is `<dir>`.
+    /// Both are accepted; any other directory is another install's.
+    fn project_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.dir.clone()];
+        if let Some(parent) = self.compose_file.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+        dirs
+    }
+
+    fn owns_working_dir(&self, label: &str) -> bool {
+        self.project_dirs()
+            .iter()
+            .any(|dir| super::removal::same_dir(label, dir))
+    }
+
+    fn down_step(&self, record: &InstallRecord) -> RemovalStep {
+        let mut args = self.compose_args(record);
         // `--remove-orphans` targets containers that carry this project's label
         // and no longer appear in the file, which is still this install's work.
         // `-v` is never passed: the volumes are removed one at a time, after
-        // their labels are checked.
+        // their labels are re-read.
         args.extend(["down".to_string(), "--remove-orphans".to_string()]);
         RemovalStep {
             kind: RemovalStepKind::Run {
@@ -83,8 +129,8 @@ impl ComposeRemoval {
         }
     }
 
-    fn dump_step(&self, leaf: &Path) -> RemovalStep {
-        let mut args = self.compose_args();
+    fn dump_step(&self, record: &InstallRecord, leaf: &Path) -> RemovalStep {
+        let mut args = self.compose_args(record);
         args.extend([
             "exec".to_string(),
             "-T".to_string(),
@@ -139,6 +185,76 @@ impl ComposeRemoval {
             suffix += 1;
         }
         leaf
+    }
+
+    /// The backup a failed purge already took, when its checkpoint names one.
+    ///
+    /// A purge that failed after `down` leaves no running Postgres, so a fresh
+    /// dump is impossible. The checkpoint lets the same command resume instead
+    /// of demanding `--no-backup` and losing the protection the first run had.
+    fn resume_leaf(&self) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(self.dir.join(super::removal::PENDING)).ok()?;
+        let leaf = PathBuf::from(text.trim());
+        // The checkpoint is a file an operator can edit. Only a leaf directly
+        // under this install's backups directory counts.
+        if leaf.parent() != Some(self.dir.join("backups").as_path()) {
+            return None;
+        }
+        if !leaf.join("marula.dump").is_file() {
+            return None;
+        }
+        Some(leaf)
+    }
+
+    /// Refuses a backups root a purge cannot safely read or write.
+    fn ensure_backups_root(&self) -> Result<(), RemovalError> {
+        let backups = self.dir.join("backups");
+        match std::fs::symlink_metadata(&backups) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Err(RemovalError::Refused(format!(
+                    "{} is a symlink. A purge reads and removes what is under it, so it will not \
+                     follow the link. Replace it with a real directory and run this again.",
+                    backups.display()
+                )))
+            }
+            Ok(metadata) if !metadata.is_dir() => Err(RemovalError::Refused(format!(
+                "{} is not a directory. A purge keeps its backup there and cannot proceed.",
+                backups.display()
+            ))),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(RemovalError::Refused(format!(
+                "{} cannot be inspected: {error}. Nothing was removed.",
+                backups.display()
+            ))),
+        }
+    }
+
+    /// The entries under `backups/`, or why they cannot be listed.
+    fn backup_entries(&self, backups: &Path) -> Result<Vec<PathBuf>, RemovalError> {
+        let entries = match std::fs::read_dir(backups) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(RemovalError::Refused(format!(
+                    "{} cannot be listed: {error}. A purge will not remove the record while it \
+                     cannot see the backups beside it.",
+                    backups.display()
+                )))
+            }
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                RemovalError::Refused(format!(
+                    "{} cannot be read: {error}. Nothing was removed.",
+                    backups.display()
+                ))
+            })?;
+            paths.push(entry.path());
+        }
+        paths.sort();
+        Ok(paths)
     }
 
     fn image_steps(
@@ -277,19 +393,30 @@ impl RemovalTarget for ComposeRemoval {
 
         // Ownership, from labels only. A container or volume whose name looks
         // like this install's is not proof; it is a reason to look at the label
-        // and refuse when it disagrees.
+        // and refuse when it disagrees. A container without the working-directory
+        // label is refused too: `down` selects by project label at execution
+        // time, so absent evidence is not evidence of ownership.
         for container in &observed.containers {
             if container.project.as_deref() == Some(project) {
-                if let Some(working_dir) = &container.working_dir {
-                    if !super::removal::same_dir(working_dir, &self.dir) {
-                        refused.push(format!(
-                            "container {} carries this install's project label but the working \
-                             directory {working_dir}, not {}. It is not removed; a person must \
-                             decide whose it is.",
-                            container.name,
-                            self.dir.display()
-                        ));
-                    }
+                match container.working_dir.as_deref() {
+                    Some(working_dir) if self.owns_working_dir(working_dir) => {}
+                    Some(working_dir) => refused.push(format!(
+                        "container {} carries this install's project label but the working \
+                         directory {working_dir}, not {}. It is not removed; a person must \
+                         decide whose it is.",
+                        container.name,
+                        self.project_dirs()
+                            .iter()
+                            .map(|dir| dir.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(" or ")
+                    )),
+                    None => refused.push(format!(
+                        "container {} carries this install's project label but no \
+                         working-directory label, so uninstall cannot prove which install created \
+                         it. It is not removed; a person must decide whose it is.",
+                        container.name
+                    )),
                 }
             } else if looks_like_install(project, &container.name) {
                 left.push(format!(
@@ -304,10 +431,12 @@ impl RemovalTarget for ComposeRemoval {
         let mut owned_volumes: Vec<&VolumeFact> = Vec::new();
         for volume in &observed.volumes {
             if volume.project.as_deref() == Some(project) {
+                // Compose does not label volumes with the project directory, so
+                // an absent label is normal here; a present one must match.
                 let same_working_dir = volume
                     .working_dir
                     .as_deref()
-                    .is_none_or(|working_dir| super::removal::same_dir(working_dir, &self.dir));
+                    .is_none_or(|working_dir| self.owns_working_dir(working_dir));
                 if same_working_dir {
                     owned_volumes.push(volume);
                 } else if reach == Reach::Purge {
@@ -350,15 +479,23 @@ impl RemovalTarget for ComposeRemoval {
         // A purge takes its backup before it removes anything. The dump lives
         // in a leaf of its own under backups/, and that leaf is the one entry
         // the purge does not remove: a backup the same run deletes is not a
-        // backup.
+        // backup. The leaf is reserved at apply time so two concurrent runs
+        // cannot write into each other's directory.
         let mut backup = None;
         if reach == Reach::Purge {
+            self.ensure_backups_root()?;
             if request.no_backup {
                 notes.push(
                     "--no-backup: no database dump and no marula.env copy were taken before the \
                      purge."
                         .to_string(),
                 );
+            } else if let Some(leaf) = self.resume_leaf() {
+                notes.push(format!(
+                    "resuming the purge whose backup is at {}; no second dump is taken",
+                    leaf.display()
+                ));
+                backup = Some(leaf);
             } else {
                 let postgres_up = observed.containers.iter().any(|container| {
                     container.project.as_deref() == Some(project)
@@ -374,25 +511,52 @@ impl RemovalTarget for ComposeRemoval {
                     )));
                 }
                 let leaf = self.backup_leaf();
+                steps.push(RemovalStep {
+                    kind: RemovalStepKind::CreateDir { path: leaf.clone() },
+                    resource: format!("the backup directory {}", leaf.display()),
+                    reason: "reserved before anything is written, so two runs cannot share it"
+                        .to_string(),
+                });
                 if let Some(step) = self.env_copy_step(&leaf) {
                     steps.push(step);
                 }
-                steps.push(self.dump_step(&leaf));
+                steps.push(self.dump_step(record, &leaf));
+                steps.push(RemovalStep {
+                    kind: RemovalStepKind::WriteFile {
+                        path: self.dir.join(super::removal::PENDING),
+                        contents: format!("{}\n", leaf.display()),
+                    },
+                    resource: "the purge checkpoint".to_string(),
+                    reason: "lets a purge that fails after down resume without a second dump"
+                        .to_string(),
+                });
                 backup = Some(leaf);
             }
         }
 
-        steps.push(self.down_step());
+        steps.push(self.down_step(record));
+
+        // Images come before the record and the files: a failed image removal
+        // must leave enough state for the next run to retry it.
+        let images = self.image_steps(record, request, &mut notes);
+        for image in &images {
+            steps.push(RemovalStep {
+                kind: RemovalStepKind::RemoveImage {
+                    reference: image.clone(),
+                },
+                resource: format!("the image {image}"),
+                reason: "the record pins it by digest and --remove-images was given".to_string(),
+            });
+        }
 
         if reach == Reach::Purge {
             let mut volumes: Vec<&VolumeFact> = owned_volumes.clone();
             volumes.sort_by(|left, right| left.name.cmp(&right.name));
             for volume in &volumes {
                 steps.push(RemovalStep {
-                    kind: RemovalStepKind::Run {
-                        program: "docker".to_string(),
-                        args: vec!["volume".to_string(), "rm".to_string(), volume.name.clone()],
-                        stdout_to: None,
+                    kind: RemovalStepKind::RemoveVolume {
+                        name: volume.name.clone(),
+                        project: project.to_string(),
                     },
                     resource: format!("the volume {}", volume.name),
                     reason: "its com.docker.compose.project label names this install".to_string(),
@@ -414,15 +578,21 @@ impl RemovalTarget for ComposeRemoval {
                 });
             }
 
-            // Earlier backups go; the one this run took stays.
+            // Earlier backups go; the one this run took (or resumed) stays.
             let backups = self.dir.join("backups");
             if backups.is_dir() {
-                let mut entries: Vec<PathBuf> = std::fs::read_dir(&backups)
-                    .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-                    .unwrap_or_default();
-                entries.sort();
-                for entry in entries {
+                for entry in self.backup_entries(&backups)? {
                     if backup.as_ref() == Some(&entry) {
+                        continue;
+                    }
+                    if entry.parent() != Some(backups.as_path()) {
+                        // A path with a parent component that escapes the root
+                        // is not one this plan will follow.
+                        left.push(format!(
+                            "{} is not directly under {} and is left in place",
+                            entry.display(),
+                            backups.display()
+                        ));
                         continue;
                     }
                     let symlink = std::fs::symlink_metadata(&entry)
@@ -465,19 +635,33 @@ impl RemovalTarget for ComposeRemoval {
             let mut known: BTreeSet<String> = record.files.keys().cloned().collect();
             known.insert(record::FILE_NAME.to_string());
             known.insert("backups".to_string());
-            if let Ok(entries) = std::fs::read_dir(&self.dir) {
-                let mut unknown: Vec<String> = entries
-                    .flatten()
-                    .map(|entry| entry.file_name().to_string_lossy().to_string())
-                    .filter(|name| !known.contains(name))
-                    .collect();
-                unknown.sort();
-                for name in unknown {
-                    left.push(format!(
-                        "{} is not a file the record names and is left in place",
-                        self.dir.join(&name).display()
-                    ));
+            known.insert(super::removal::PENDING.to_string());
+            let entries = std::fs::read_dir(&self.dir).map_err(|error| {
+                RemovalError::Refused(format!(
+                    "{} cannot be listed: {error}. A purge will not remove the record while it \
+                     cannot see what else is in the directory.",
+                    self.dir.display()
+                ))
+            })?;
+            let mut unknown: Vec<String> = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|error| {
+                    RemovalError::Refused(format!(
+                        "{} cannot be read: {error}. Nothing was removed.",
+                        self.dir.display()
+                    ))
+                })?;
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !known.contains(&name) {
+                    unknown.push(name);
                 }
+            }
+            unknown.sort();
+            for name in unknown {
+                left.push(format!(
+                    "{} is not a file the record names and is left in place",
+                    self.dir.join(&name).display()
+                ));
             }
 
             steps.push(RemovalStep {
@@ -529,24 +713,12 @@ impl RemovalTarget for ComposeRemoval {
             ));
         }
 
-        let images = self.image_steps(record, request, &mut notes);
         if reach == Reach::Purge && !request.yes && !request.apply {
             notes.push(
                 "this run only prints the plan. When you apply it, the purge asks you to type \
                  the install directory or `delete`, or pass --yes."
                     .to_string(),
             );
-        }
-        for image in &images {
-            steps.push(RemovalStep {
-                kind: RemovalStepKind::Run {
-                    program: "docker".to_string(),
-                    args: vec!["image".to_string(), "rm".to_string(), image.clone()],
-                    stdout_to: None,
-                },
-                resource: format!("the image {image}"),
-                reason: "the record pins it by digest and --remove-images was given".to_string(),
-            });
         }
 
         Ok(RemovalPlan {

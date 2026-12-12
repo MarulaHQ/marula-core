@@ -59,8 +59,14 @@ object. The two cannot describe different work.
 
 An owned container carries `com.docker.compose.project` equal to the record's
 project. When it also carries `com.docker.compose.project.working_dir`, that
-directory must resolve to the install directory. An owned volume carries the
-same project label, and its working-directory label is checked the same way.
+directory must resolve to the install directory or to the compose file's
+directory: Compose records the first compose file's parent, which is
+`<dir>/deploy` in a normal install, so both are accepted. A container with the
+project label and no working-directory label is refused, because `down` selects
+by project label and absent evidence is not evidence of ownership. An owned
+volume carries the same project label, and its working-directory label is
+checked the same way when it is present. Its labels are read again immediately
+before it is removed.
 
 A resource whose name looks like this install's, such as `marula_pgdata` or a
 `marula-…` container, but whose label names another project or names none, is
@@ -93,19 +99,25 @@ non-interactive form. Without either the verb prints the plan, removes nothing
 and exits non-zero. A piped run without `--yes` does not wait for input.
 
 Before the first removal, a purge runs the documented `pg_dump` when Postgres
-is running and copies `marula.env` beside the dump. A failed dump stops the run.
-`--no-backup` skips the dump and the copy. When the stack is down, the verb says
-no dump can be taken now and requires `--no-backup`. The dump is written under
-`<dir>/backups/uninstall-<stamp>/` and that one directory survives the purge:
-a backup the same run deletes is not a backup. The receipt names it.
+is running and copies `marula.env` beside the dump. The dump streams to a
+private temporary file and is published only after the command exits zero. A
+failed dump stops the run; `--no-backup` skips the dump and the copy. When the
+stack is down, the verb says no dump can be taken now and requires `--no-backup`
+unless its checkpoint names a backup an earlier run already took, in which case
+it resumes from that backup. The dump is written under
+`<dir>/backups/uninstall-<stamp>/`. The directory is reserved exclusively before
+anything is written, and that one directory survives the purge: a backup the
+same run deletes is not a backup. The receipt names it.
 
 ### 6. One operation at a time, and a receipt
 
 The steps run in order and stop at the first failure, naming the step. A rerun
 rebuilds the plan from what is there now, so it completes what the failed run
-left. The receipt lists what was removed, what was kept and what a person must
-do. It goes to stdout, or to `--receipt <path>`. `--json` is one object after
-the outcome is known.
+left. A checkpoint written beside the record lets a purge that failed after
+`down` resume from the dump it already took. The receipt lists what was removed,
+what was kept and what a person must do. It goes to stdout, or to a new file
+named by `--receipt`; an existing path is refused so a preview cannot replace an
+install file. `--json` is one object after the outcome is known.
 
 Exit codes follow the lifecycle verbs: `0` removed or planned, `1` a step
 failed, `2` refused before removing, `3` a person is needed.
