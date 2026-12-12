@@ -30,6 +30,7 @@ pub mod host;
 pub mod plan;
 pub mod record;
 pub mod release;
+pub mod repair;
 pub mod server;
 pub mod target;
 pub mod view;

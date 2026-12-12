@@ -386,7 +386,7 @@ pub fn baseline(dir: &Path, fallback_version: &str) -> Baseline {
 /// Missing is an empty map — a fresh install has none. Present but unreadable is
 /// a refusal: planning over an empty map would replace the operator's settings
 /// and generate new secrets, and the failure would arrive from Compose later.
-fn read_existing_env(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+pub(crate) fn read_existing_env(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let path = dir.join("marula.env");
     match regular_file(&path)? {
         false => Ok(BTreeMap::new()),

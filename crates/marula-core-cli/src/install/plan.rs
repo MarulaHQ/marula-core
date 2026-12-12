@@ -590,9 +590,16 @@ impl Plan {
     /// The plan as an operator reads it before applying it.
     #[must_use]
     pub fn render(&self) -> String {
+        self.render_titled("install plan")
+    }
+
+    /// The same rendering under another verb's name, so repair prints a repair
+    /// plan without pretending it is an install.
+    #[must_use]
+    pub fn render_titled(&self, title: &str) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "install plan — profile {}, target {}\n\n",
+            "{title} — profile {}, target {}\n\n",
             self.profile, self.target
         ));
         out.push_str("this host:\n");

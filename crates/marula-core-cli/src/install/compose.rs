@@ -151,6 +151,217 @@ impl ComposeTarget {
     }
 }
 
+/// Services that run once and exit. A repair does not treat an exited one-shot
+/// as a stopped install, and it never expects one to stay up.
+const ONE_SHOTS: &[&str] = &[
+    "migrate",
+    "pooler-auth",
+    "dev-posture",
+    "app-role-password",
+    "object-init",
+    "db-grants",
+    "demo-seed",
+    "ollama-model",
+];
+
+impl ComposeTarget {
+    /// The profile a record names, or the refusal that lists the shipped ones.
+    pub(crate) fn recorded_profile(
+        &self,
+        record: &record::InstallRecord,
+    ) -> Result<&Profile, PlanError> {
+        self.descriptor
+            .profiles
+            .iter()
+            .find(|profile| profile.name == record.profile)
+            .ok_or_else(|| PlanError::UnknownProfile {
+                asked: record.profile.clone(),
+                known: self
+                    .descriptor
+                    .profiles
+                    .iter()
+                    .map(|profile| profile.name.to_string())
+                    .collect(),
+            })
+    }
+
+    /// The values a recorded install holds, expanded the way the plan expands
+    /// them, so a URL that names `pgbouncer:6432` is recognised after `${…}`.
+    pub(crate) fn recorded_env(
+        &self,
+        record: &record::InstallRecord,
+    ) -> Result<BTreeMap<String, String>, PlanError> {
+        let mut env =
+            record::read_existing_env(Path::new(&record.dir)).map_err(PlanError::Record)?;
+        crate::install::plan::expand(&mut env);
+        Ok(env)
+    }
+
+    fn recorded_pooled(&self, profile: &Profile, env: &BTreeMap<String, String>) -> bool {
+        profile.name == "split"
+            && ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
+                .into_iter()
+                .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
+    }
+
+    /// Every service a recorded install starts, one-shots included.
+    pub(crate) fn recorded_services(
+        &self,
+        record: &record::InstallRecord,
+    ) -> Result<Vec<String>, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let env = self.recorded_env(record)?;
+        let pooled = self.recorded_pooled(profile, &env);
+        Ok(self.service_list(profile, pooled))
+    }
+
+    /// The services that have to be up for the install to be healthy.
+    pub(crate) fn recorded_long_running(
+        &self,
+        record: &record::InstallRecord,
+    ) -> Result<Vec<String>, PlanError> {
+        Ok(self
+            .recorded_services(record)?
+            .into_iter()
+            .filter(|name| !ONE_SHOTS.contains(&name.as_str()))
+            .collect())
+    }
+
+    /// What Compose reports for each service, including a one-shot that exited.
+    ///
+    /// `--all` matters: a completed `migrate` is absent from a plain `ps`, and
+    /// reading that absence as a stopped service would make every repair plan a
+    /// start it does not need.
+    pub(crate) fn recorded_states(
+        &self,
+        record: &record::InstallRecord,
+    ) -> Result<BTreeMap<String, String>, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let env = self.recorded_env(record)?;
+        let pooled = self.recorded_pooled(profile, &env);
+        let dir = Path::new(&record.dir);
+        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        args.extend([
+            "ps".to_string(),
+            "--all".to_string(),
+            "--format".to_string(),
+            "{{.Service}} {{.State}}".to_string(),
+        ]);
+        let output = Command::new("docker").args(&args).output();
+        let output = match output {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                return Err(PlanError::Record(format!(
+                    "docker compose ps exited {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )))
+            }
+            Err(error) => return Err(PlanError::Record(format!("could not run docker: {error}"))),
+        };
+        let mut states = BTreeMap::new();
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Some((name, state)) = line.trim().split_once(' ') else {
+                continue;
+            };
+            states.insert(name.to_string(), state.trim().to_ascii_lowercase());
+        }
+        Ok(states)
+    }
+
+    /// The step that starts whatever a recorded install should be running.
+    ///
+    /// It uses the record's compose file and the generated overrides the
+    /// install owns, so a repair starts the stack the record describes, not
+    /// whichever bundle the operator happens to be standing in.
+    pub(crate) fn repair_up_step(&self, record: &record::InstallRecord) -> Result<Step, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let env = self.recorded_env(record)?;
+        let pooled = self.recorded_pooled(profile, &env);
+        let dir = Path::new(&record.dir);
+        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        for name in ["marula.restart.yml", "marula.images.yml"] {
+            let path = dir.join(name);
+            if path.is_file() {
+                args.push("-f".to_string());
+                args.push(path.display().to_string());
+            }
+        }
+        args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
+        args.extend(self.service_list(profile, pooled));
+        Ok(Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "starts the services the record names and waits for their healthchecks"
+                .to_string(),
+            source: "install.json".to_string(),
+        })
+    }
+
+    /// Regenerates a generated owned file from the record.
+    ///
+    /// `None` means this build cannot reconstruct the file: a value the record
+    /// deliberately does not hold (a secret) or a file this build did not write.
+    /// The caller refuses and names `--restore-files` instead of guessing.
+    pub(crate) fn regenerate(
+        &self,
+        record: &record::InstallRecord,
+        name: &str,
+    ) -> Result<Option<String>, PlanError> {
+        match name {
+            "marula.restart.yml" => {
+                let profile = self.recorded_profile(record)?;
+                let env = self.recorded_env(record)?;
+                let pooled = self.recorded_pooled(profile, &env);
+                let mut services = long_running(profile);
+                if pooled && !services.contains(&"pgbouncer") {
+                    services.push("pgbouncer");
+                }
+                Ok(Some(restart_override(&services, record.restart)))
+            }
+            "marula.images.yml" => match record.images {
+                ImageSource::Registry => {
+                    let base = record
+                        .image_base
+                        .clone()
+                        .filter(|base| !base.trim().is_empty())
+                        .ok_or(PlanError::ImageBaseMissing)?;
+                    let profile = self.recorded_profile(record)?;
+                    Ok(Some(images_override(
+                        &base,
+                        &app_services(profile),
+                        &record.image_digests,
+                    )?))
+                }
+                ImageSource::Build => Ok(None),
+            },
+            "VERSION" => Ok(Some(format!("{}\n", record.version))),
+            "marula.pooler-auth" => {
+                let env = self.recorded_env(record)?;
+                let Some(owner) = env
+                    .get("POSTGRES_PASSWORD")
+                    .filter(|value| !value.trim().is_empty())
+                else {
+                    return Ok(None);
+                };
+                let Some(app) = env
+                    .get("MARULA_APP_PASSWORD")
+                    .filter(|value| !value.trim().is_empty())
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(format!(
+                    "{}\n",
+                    record::sha256_hex(format!("{owner}\n{app}\n").as_bytes())
+                )))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
 impl DeploymentTarget for ComposeTarget {
     fn name(&self) -> &'static str {
         "compose"
