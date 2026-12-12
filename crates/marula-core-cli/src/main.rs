@@ -240,6 +240,43 @@ enum Command {
         #[arg(long)]
         allow_unfit: bool,
     },
+    /// Converge a recorded install back to health (lifecycle issue #269).
+    /// Prints the plan by default; `--apply` restores missing generated files,
+    /// starts services that are down, and runs the doctor. It never changes a
+    /// value, rotates a secret, changes the version or deletes data.
+    #[command(
+        after_help = "Examples:\n  marula repair --dir /srv/marula\n  marula repair --dir /srv/marula --apply\n\nWhat this will not do: change a value, rotate a secret, change the version, or delete data."
+    )]
+    Repair {
+        /// Directory holding the install record.
+        #[arg(long, default_value = ".")]
+        dir: std::path::PathBuf,
+        /// Execute the plan.
+        #[arg(long)]
+        apply: bool,
+        /// Print the plan and write nothing (the default).
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the numbered plan without the surrounding prose.
+        #[arg(long)]
+        plan: bool,
+        /// Print one stable JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Restore the files the record owns from a backup directory. The only
+        /// way repair overwrites a file that drifted.
+        #[arg(long = "restore-files")]
+        restore_files: bool,
+        /// The backup directory `--restore-files` reads.
+        #[arg(long, value_name = "DIR")]
+        from: Option<std::path::PathBuf>,
+        /// Confirm a restore without the interactive prompt.
+        #[arg(long)]
+        yes: bool,
+        /// Refuse rather than prompt when a person is needed.
+        #[arg(long = "no-input")]
+        no_input: bool,
+    },
 }
 
 /// Artifact verification verbs.
@@ -503,6 +540,40 @@ async fn main() -> anyhow::Result<()> {
             .await
         }
         Command::Artifact { action } => artifact_command(action),
+        Command::Repair {
+            dir,
+            apply,
+            dry_run,
+            plan,
+            json,
+            restore_files,
+            from,
+            yes,
+            no_input,
+        } => {
+            anyhow::ensure!(
+                !(apply && dry_run),
+                "--apply executes the plan; --dry-run prints it. Pick one."
+            );
+            let request = install::repair::Request {
+                apply,
+                plan_only: plan,
+                json,
+                restore_files,
+                from,
+                yes,
+                no_input,
+            };
+            // Repair reads the record and the Compose state synchronously. Run
+            // it on a blocking worker like the install and update reads.
+            let code = tokio::task::spawn_blocking(move || install::repair::run(&dir, &request))
+                .await
+                .map_err(|error| anyhow::anyhow!("the repair task failed: {error}"))?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Doctor {
             profile,
             dir,
@@ -1625,7 +1696,9 @@ fn demo_command(action: DemoAction) -> anyhow::Result<()> {
         .collect();
     let target = install::ComposeTarget::new(descriptor, compose_file);
     let args = target.demo_seed_args(&env_path, &profile, &overrides);
-    let status = std::process::Command::new("docker")
+    let mut command = std::process::Command::new("docker");
+    install::compose::scrub_environment(&mut command);
+    let status = command
         .args(&args)
         .status()
         .context("running docker compose to reseed the demo")?;
@@ -2071,6 +2144,32 @@ mod tests {
             ]),
             Ok(Command::PluginKey {
                 action: PluginKeyAction::Revoke { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["repair", "--dir", "/srv/marula"]),
+            Ok(Command::Repair {
+                apply: false,
+                restore_files: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&[
+                "repair",
+                "--dir",
+                "/srv/marula",
+                "--apply",
+                "--restore-files",
+                "--from",
+                "/srv/marula/backups/0.9.0-20261212T000000Z",
+                "--yes"
+            ]),
+            Ok(Command::Repair {
+                apply: true,
+                restore_files: true,
+                yes: true,
+                ..
             })
         ));
     }
