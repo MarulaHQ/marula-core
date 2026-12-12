@@ -259,6 +259,11 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         .with_project(record.compose_project.clone());
     outcome.record = Some(record.clone());
 
+    // A probe passes `--env-file`, and Compose fails on a file that is not
+    // there. Check the env source first, so a deleted marula.env is refused
+    // with the backup that can restore it instead of a Compose read error.
+    ensure_probe_env(&target, &record, request)?;
+
     // A restore replaces marula.env, so it probes with the bytes the restore
     // will write: the live file may be the damaged thing the restore is for.
     // A probe that cannot answer is not a refusal here, because the restore
@@ -870,6 +875,40 @@ fn ensure_same_dir(dir: &Path, record: &InstallRecord) -> Result<(), RepairError
         )));
     }
     Ok(())
+}
+
+/// Whether a read-only Compose probe has an env file it can pass.
+///
+/// A missing live file is a refusal with the backup that can restore it, not a
+/// `--env-file` error from Compose. A restore may probe with the backup's file,
+/// because that is the env the write will put in place.
+fn ensure_probe_env(
+    target: &ComposeTarget,
+    record: &InstallRecord,
+    request: &Request,
+) -> Result<(), RepairError> {
+    let dir = PathBuf::from(&record.dir);
+    if dir.join("marula.env").is_file() {
+        return Ok(());
+    }
+    if !request.restore_files {
+        let volume = plan::postgres_volume_for(&record.compose_project);
+        return Err(RepairError::Refused(missing_env_message(
+            target, &dir, &volume, record,
+        )));
+    }
+    match request.from.as_ref() {
+        Some(from) if from.join("marula.env").is_file() => Ok(()),
+        Some(from) => Err(RepairError::Refused(format!(
+            "{} has no marula.env, so it cannot be the backup this install is restored from.",
+            from.display()
+        ))),
+        None => Err(RepairError::Refused(
+            "--restore-files needs --from <backup directory>: repair does not guess which \
+             backup holds the install's secrets."
+                .to_string(),
+        )),
+    }
 }
 
 /// The refusal for a deleted `marula.env`, naming a backup a restore will take.
@@ -1655,6 +1694,34 @@ mod tests {
             start.iter().any(|arg| arg == "pgbouncer"),
             "the restored shape starts the pooler: {start:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_env_is_refused_before_the_probe_can_fail() {
+        let dir = scratch("probe-missing");
+        let record = record(&dir);
+        backup_of(&dir, "0.9.0-20261212T000000Z");
+        std::fs::remove_file(dir.join("marula.env")).expect("delete the env");
+        let target = target(&dir);
+
+        let error = ensure_probe_env(&target, &record, &Request::default())
+            .expect_err("a deleted env is a refusal, not a Compose read");
+
+        assert!(error.to_string().contains("--restore-files"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restore_source_satisfies_the_probe_gate() {
+        let dir = scratch("probe-restore");
+        let record = record(&dir);
+        let backup = backup_of(&dir, "0.9.0-20261212T000000Z");
+        std::fs::remove_file(dir.join("marula.env")).expect("delete the env");
+        let target = target(&dir);
+
+        ensure_probe_env(&target, &record, &restore(&backup))
+            .expect("the backup's env is the one the restore writes");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
