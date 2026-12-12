@@ -1,6 +1,6 @@
 # The install lifecycle
 
-Marula can install itself, update from a signed release, and diagnose itself. It cannot repair a broken install, change one setting without walking the first-run wizard again (apart from `marula update --set NAME=value`), or remove itself. This page is the contract for the four acts that close that gap, and for the record they read.
+Marula can install itself, update from a signed release, diagnose itself and repair a broken install. It cannot yet change one setting without walking the first-run wizard again (apart from `marula update --set NAME=value`) or remove itself: reconfigure and remove are the acts this page still plans. This page is the contract for the four acts, and for the record they read.
 
 ## Why the installer stops at apply
 
