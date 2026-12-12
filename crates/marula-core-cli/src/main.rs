@@ -249,6 +249,39 @@ enum Command {
         #[arg(long)]
         allow_unfit: bool,
     },
+    /// Change values in a live install through a reviewed diff (lifecycle
+    /// issue #270). Prints added, changed and removed values with the effect of
+    /// each one; `--apply` backs `marula.env` up, writes it, starts the stack
+    /// and runs the doctor.
+    #[command(
+        after_help = "Examples:\n  marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090\n  marula reconfigure --dir /srv/marula --profile all-in-one --apply\n\nWhat this will not do: migrate data between shapes, change the version, or edit a file the record does not own."
+    )]
+    Reconfigure {
+        /// Directory holding the install record.
+        #[arg(long, default_value = ".")]
+        dir: std::path::PathBuf,
+        /// Change one value: NAME=value (repeatable).
+        #[arg(long = "set", value_name = "NAME=value")]
+        set: Vec<String>,
+        /// The shape to move to. Default: the shape the record names.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Execute the diff.
+        #[arg(long)]
+        apply: bool,
+        /// Print the plan and write nothing (the default).
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the numbered steps without the surrounding prose.
+        #[arg(long)]
+        plan: bool,
+        /// Print one stable JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Plan a shape this host's floors forbid. A developer install only.
+        #[arg(long)]
+        allow_unfit: bool,
+    },
     /// Converge a recorded install back to health (lifecycle issue #269).
     /// Prints the plan by default; `--apply` restores missing generated files,
     /// starts services that are down, and runs the doctor. It never changes a
@@ -596,6 +629,45 @@ async fn main() -> anyhow::Result<()> {
             .await
         }
         Command::Artifact { action } => artifact_command(action),
+        Command::Reconfigure {
+            dir,
+            set,
+            profile,
+            apply,
+            dry_run,
+            plan,
+            json,
+            allow_unfit,
+        } => {
+            // Conflicting execution flags are a refusal before anything is read,
+            // and it goes through the same renderer so `--json` still gets one
+            // object rather than an empty stdout.
+            if apply && dry_run {
+                std::process::exit(install::reconfigure::refusal(
+                    json,
+                    "--apply executes the diff; --dry-run prints it. Pick one.",
+                ));
+            }
+            let request = install::reconfigure::Request {
+                apply,
+                plan_only: plan,
+                json,
+                sets: set,
+                profile,
+                allow_unfit,
+            };
+            // Reconfigure reads the record, the file and the Compose state
+            // synchronously. Run it on a blocking worker like the other
+            // lifecycle verbs.
+            let code =
+                tokio::task::spawn_blocking(move || install::reconfigure::run(&dir, &request))
+                    .await
+                    .map_err(|error| anyhow::anyhow!("the reconfigure task failed: {error}"))?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Repair {
             dir,
             apply,
@@ -1621,19 +1693,14 @@ fn doctor_command(
 
     println!("marula doctor — profile {name}, values from {source}\n");
     let mut checks = install::doctor::run_default(&descriptor, chosen, &facts, &env, !running);
-    let mut waived = 0usize;
-    if allow_unfit {
+    let waived = if allow_unfit {
         // The floors are the one check a CI host is allowed to miss. It is
         // marked waived rather than removed, so the output still says the host
         // is small instead of pretending it passed.
-        for check in &mut checks {
-            if check.name == "host floors" && !check.ok {
-                check.ok = true;
-                check.detail = format!("waived by --allow-unfit: {}", check.detail);
-                waived += 1;
-            }
-        }
-    }
+        install::doctor::waive_floors(&mut checks)
+    } else {
+        0
+    };
     for check in &checks {
         println!("{}", check.render());
     }
@@ -2389,6 +2456,39 @@ mod tests {
                 yes: true,
                 ..
             })
+        ));
+        // The reconfigure verb: a plain plan, and a shape change with values.
+        assert!(matches!(
+            parse(&[
+                "reconfigure",
+                "--dir",
+                "/srv/marula",
+                "--set",
+                "MARULA_HTTP_PORT=8090",
+                "--set",
+                "MARULA_SECRET_KEY=abc"
+            ]),
+            Ok(Command::Reconfigure {
+                apply: false,
+                set,
+                profile: None,
+                ..
+            }) if set.len() == 2
+        ));
+        assert!(matches!(
+            parse(&[
+                "reconfigure",
+                "--dir",
+                "/srv/marula",
+                "--profile",
+                "all-in-one",
+                "--apply"
+            ]),
+            Ok(Command::Reconfigure {
+                apply: true,
+                profile: Some(profile),
+                ..
+            }) if profile == "all-in-one"
         ));
     }
 

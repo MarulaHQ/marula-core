@@ -793,7 +793,7 @@ fn config_rows(
             names.push(param.name);
         }
     }
-    for (name, _) in plan::infra_requirements() {
+    for (name, _, _) in plan::infra_requirements() {
         if !names.contains(name) {
             names.push(name);
         }
@@ -843,7 +843,7 @@ fn config_rows(
             } else if secret
                 || plan::infra_requirements()
                     .iter()
-                    .any(|(infra, _)| *infra == name)
+                    .any(|(infra, _, _)| *infra == name)
             {
                 "generated"
             } else if profile.is_some_and(|shipped| shipped.sets.contains_key(name)) {
@@ -865,8 +865,8 @@ fn config_rows(
                 .or_else(|| {
                     plan::infra_requirements()
                         .iter()
-                        .find(|(infra, _)| *infra == name)
-                        .map(|(_, reason)| (*reason).to_string())
+                        .find(|(infra, _, _)| *infra == name)
+                        .map(|(_, reason, _)| (*reason).to_string())
                 })
                 .or_else(|| {
                     plan::optional_image_vars()
@@ -944,7 +944,7 @@ fn plan_view(
             } else if secret
                 || plan::infra_requirements()
                     .iter()
-                    .any(|(infra, _)| infra == name)
+                    .any(|(infra, _, _)| infra == name)
             {
                 if !kept {
                     generated.push(name.clone());
@@ -978,8 +978,8 @@ fn plan_view(
                 .or_else(|| {
                     plan::infra_requirements()
                         .iter()
-                        .find(|(infra, _)| *infra == name)
-                        .map(|(_, reason)| (*reason).to_string())
+                        .find(|(infra, _, _)| *infra == name)
+                        .map(|(_, reason, _)| (*reason).to_string())
                 })
                 .or_else(|| {
                     plan::optional_image_vars()
