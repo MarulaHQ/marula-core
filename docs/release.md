@@ -401,10 +401,13 @@ runner does not have, and on Windows it asks for an MSI that needs WiX. Adding
 a target is a one-line edit in the platform file, and `scripts/release/assemble.mjs`
 already copies any bundle directory it finds.
 
-**There is no updater endpoint.** The installer ships no `plugins.updater`
-block, so nothing claims to update itself. A release channel needs an endpoint
-and a key, and inventing an endpoint that no host serves would be a promise
-nothing keeps.
+**There is no desktop updater endpoint.** The installer ships no
+`plugins.updater` block, so the desktop client does not update itself. The
+installer's own `marula update --check --channel` reads a signed release
+document from `updates.getmarula.com/installer/<channel>` (ADR 0039); it is an
+explicit check, not an updater, and it installs nothing. A release that wants to
+be visible to that check publishes the channel document last, after the
+artifact, its checksums and the signed `release.json` exist.
 
 **`deploy/dev.env` is not in the bundle.** It marks a dev-posture stack and
 holds the repository's published dev values. An install writes its own

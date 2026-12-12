@@ -124,6 +124,14 @@ impl ComposeRemoval {
 
     fn down_step(&self, record: &InstallRecord, env: Option<&Path>) -> RemovalStep {
         let mut args = self.compose_args(record, env);
+        // `down` only addresses the services of the profiles it is given. A
+        // demo install's one-shots and the pooler pair live in profiles, so a
+        // teardown without them stops the base services, leaves those
+        // containers running with the project network held open, and a purge
+        // then fails on the volume they still mount.
+        for profile in self.down_profiles(record, env) {
+            args.extend(["--profile".to_string(), profile.to_string()]);
+        }
         // `--remove-orphans` targets containers that carry this project's label
         // and no longer appear in the file, which is still this install's work.
         // `-v` is never passed: the volumes are removed one at a time, after
@@ -138,6 +146,27 @@ impl ComposeRemoval {
             resource: format!("the Compose project {}", self.project),
             reason: "removes this project's containers and network; named volumes stay".to_string(),
         }
+    }
+
+    /// The Compose profiles a teardown has to activate.
+    ///
+    /// The demo overlay puts its one-shots behind a profile, and a pooled
+    /// install dials `pgbouncer:6432`, so both are part of the stack rather
+    /// than a preference. The shape comes from the record; the pooler comes
+    /// from the env the teardown already passes, which is also the copy a
+    /// half-finished purge reads when the original is gone.
+    fn down_profiles(&self, record: &InstallRecord, env: Option<&Path>) -> Vec<&'static str> {
+        let mut profiles = Vec::new();
+        if record.profile == "demo" {
+            profiles.push("demo");
+        }
+        let pooled = env
+            .and_then(Path::parent)
+            .is_some_and(super::compose::env_file_dials_bundled_pooler);
+        if pooled {
+            profiles.push("pooler");
+        }
+        profiles
     }
 
     fn dump_step(&self, record: &InstallRecord, leaf: &Path, env: Option<&Path>) -> RemovalStep {

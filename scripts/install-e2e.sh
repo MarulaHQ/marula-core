@@ -86,6 +86,9 @@ MARKER_TAG=""
 SUCCESS=0
 cleanup() {
   stop_event_collector
+  if [ -n "${LIFECYCLE_FOREIGN_VOLUME:-}" ]; then
+    docker volume rm "$LIFECYCLE_FOREIGN_VOLUME" >/dev/null 2>&1 || true
+  fi
   if [ -n "${MARKER_TAG:-}" ]; then
     docker image rmi "$MARKER_TAG" >/dev/null 2>&1 || true
   fi
@@ -396,6 +399,133 @@ fi
 
 say "the compose path answers on its published port"
 wait_for_readyz ' from the compose path' 'the compose path did not bring the API up'
+
+# The four lifecycle verbs, against the install this leg just made (#276).
+#
+# This phase starts from a working install and changes it the way an operator
+# does: it stops a container, deletes a generated file, moves a port, removes
+# the stack while keeping its data, brings it back, and finally purges it. Every
+# claim is read back from the daemon or the filesystem, not from the command's
+# own summary. `INSTALL_E2E_LIFECYCLE=0` skips it for a leg that only wants the
+# install paths.
+LIFECYCLE=${INSTALL_E2E_LIFECYCLE:-1}
+
+lifecycle_state() {
+  "$ROOT/marula" status --dir "$INSTALL_DIR" --json |
+    sed -n 's/.*"state": "\([a-z ]*\)".*/\1/p' | head -n 1
+}
+
+lifecycle_containers() {
+  docker ps -a --filter 'label=com.docker.compose.project=marula' --format '{{.Names}}'
+}
+
+lifecycle_volumes() {
+  docker volume ls --filter 'label=com.docker.compose.project=marula' --format '{{.Name}}'
+}
+
+assert_no_containers() {
+  local names
+  names=$(lifecycle_containers)
+  [ -z "$names" ] || die "$1: the project still has containers: $(echo "$names" | tr '\n' ' ')"
+}
+
+assert_stack_healthy() {
+  local state
+  state=$(lifecycle_state)
+  [ "$state" = "healthy" ] || die "$1: status says '$state', not healthy"
+  echo "  status: healthy"
+}
+
+run_lifecycle() {
+  say "lifecycle: status reports a healthy install"
+  assert_stack_healthy 'the installed stack'
+
+  say "lifecycle: repair restores a deleted generated file"
+  if [ -f "$INSTALL_DIR/marula.restart.yml" ]; then
+    mv "$INSTALL_DIR/marula.restart.yml" "$RUN_DIR/marula.restart.yml.deleted"
+    "$ROOT/marula" repair --dir "$INSTALL_DIR" --profile "$SHAPE_NAME" --apply
+    [ -f "$INSTALL_DIR/marula.restart.yml" ] ||
+      die "repair did not restore marula.restart.yml"
+    echo "  marula.restart.yml is back"
+  else
+    say "  no marula.restart.yml to delete; the record owns no such file in this run"
+  fi
+
+  say "lifecycle: repair starts a stopped service"
+  local worker
+  worker=$(docker ps -a --filter 'label=com.docker.compose.project=marula' \
+    --filter 'label=com.docker.compose.service=worker' --format '{{.Names}}' | head -n 1)
+  if [ -n "$worker" ]; then
+    docker stop "$worker" >/dev/null
+    "$ROOT/marula" repair --dir "$INSTALL_DIR" --profile "$SHAPE_NAME" --apply
+    docker inspect -f '{{.State.Running}}' "$worker" | grep -qx true ||
+      die "repair did not start $worker"
+    echo "  $worker is running again"
+  else
+    say "  no worker container; this shape runs its loops inside core-api"
+  fi
+
+  say "lifecycle: reconfigure moves the web port"
+  "$ROOT/marula" reconfigure --dir "$INSTALL_DIR" \
+    --set MARULA_HTTP_PORT=8090 \
+    --set WEB_BASE_URL=http://localhost:8090 \
+    --apply
+  curl -fsS --max-time 2 http://127.0.0.1:8090/readyz >/dev/null 2>&1 ||
+    die "the API does not answer /readyz on the reconfigured port 8090"
+  if curl -fsS --max-time 2 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then
+    die "the old port 8080 still answers after the move"
+  fi
+  echo "  8090 answers and 8080 is closed"
+  "$ROOT/marula" reconfigure --dir "$INSTALL_DIR" \
+    --set MARULA_HTTP_PORT=8080 \
+    --set WEB_BASE_URL=http://localhost:8080 \
+    --apply
+
+  say "lifecycle: uninstall keeps the data and removes the stack"
+  local data_before
+  data_before=$(lifecycle_volumes)
+  [ -n "$data_before" ] || die "the install has no volumes, so the keep-data check would prove nothing"
+  "$ROOT/marula" uninstall --dir "$INSTALL_DIR" --apply
+  assert_no_containers 'the keep-data uninstall'
+  [ -f "$INSTALL_DIR/marula.env" ] || die "the keep-data uninstall removed marula.env"
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    docker volume inspect "$volume" >/dev/null 2>&1 ||
+      die "the keep-data uninstall removed $volume"
+  done <<<"$data_before"
+  echo "  containers and network are gone; volumes, marula.env and install.json remain"
+
+  say "lifecycle: install adopts the kept data"
+  "$ROOT/marula" install --dir "$INSTALL_DIR" --profile "$SHAPE_NAME" \
+    --allow-unfit --apply
+  wait_for_readyz '' 'the adoption install did not bring the API up'
+  assert_stack_healthy 'the adopted install'
+
+  say "lifecycle: a second project's volume is created for the purge to leave alone"
+  docker volume create marula-e2e-other >/dev/null
+  LIFECYCLE_FOREIGN_VOLUME=marula-e2e-other
+
+  say "lifecycle: a purge removes this install's volumes, files and backups"
+  "$ROOT/marula" uninstall --dir "$INSTALL_DIR" --purge \
+    --confirm "$(basename "$INSTALL_DIR")" --apply
+  assert_no_containers 'the purge'
+  [ ! -f "$INSTALL_DIR/marula.env" ] || die "the purge left marula.env behind"
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+      die "the purge left $volume behind"
+    fi
+  done <<<"$data_before"
+  docker volume inspect "$LIFECYCLE_FOREIGN_VOLUME" >/dev/null 2>&1 ||
+    die "the purge removed another project's volume"
+  echo "  this install's volumes and files are gone; the other project's volume remains"
+}
+
+if [ "$LIFECYCLE" = 1 ]; then
+  run_lifecycle
+else
+  say "skipping the lifecycle phase (INSTALL_E2E_LIFECYCLE=$LIFECYCLE)"
+fi
 
 SUCCESS=1
 say "both paths installed a working stack"

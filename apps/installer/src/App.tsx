@@ -20,6 +20,8 @@ import {
 } from "@marula-core/ui/kit";
 
 import { Brand } from "./brand";
+import { InstanceApp } from "./instance";
+import { hasInstance } from "./lib/lifecycle";
 import { Welcome } from "./welcome";
 
 import { errorMessage, transport } from "./api";
@@ -294,6 +296,10 @@ export function App() {
         <span>reading this machine…</span>
       </main>
     );
+  }
+
+  if (hasInstance(state)) {
+    return <InstanceApp state={state} onReload={load} />;
   }
 
   if (!started) {

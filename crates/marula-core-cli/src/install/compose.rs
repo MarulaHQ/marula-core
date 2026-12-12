@@ -277,10 +277,7 @@ impl ComposeTarget {
         profile: &Profile,
         env: &BTreeMap<String, String>,
     ) -> bool {
-        profile.name == "split"
-            && ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
-                .into_iter()
-                .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
+        profile.name == "split" && env_dials_bundled_pooler(env)
     }
 
     /// The services that have to be up for the install to be healthy.
@@ -1598,6 +1595,32 @@ fn is_bundled_pooler(value: &str) -> bool {
         return false;
     };
     host.eq_ignore_ascii_case("pgbouncer") && port == "6432"
+}
+
+/// Whether a set of values names this stack's own pooler.
+///
+/// The install plan, the repair path and the uninstall all have to agree on
+/// this: the pooler pair is a Compose profile, so a verb that does not pass
+/// `--profile pooler` addresses a stack with no pooler in it — and a `down`
+/// that skips it leaves the containers and the network they hold behind.
+pub(crate) fn env_dials_bundled_pooler(env: &BTreeMap<String, String>) -> bool {
+    ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
+        .into_iter()
+        .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
+}
+
+/// Whether the env file in `dir` dials the bundled pooler.
+///
+/// A file that cannot be read answers `false`: Compose will refuse the same
+/// bytes, and the teardown reports that failure rather than guessing a shape.
+pub(crate) fn env_file_dials_bundled_pooler(dir: &Path) -> bool {
+    match crate::install::record::read_existing_env(dir) {
+        Ok(mut env) => {
+            crate::install::plan::expand(&mut env);
+            env_dials_bundled_pooler(&env)
+        }
+        Err(_) => false,
+    }
 }
 
 /// The application images a shape starts, by service name.

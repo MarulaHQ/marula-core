@@ -98,9 +98,10 @@ It is off by default and independent of the reach. A build install pins none.
 
 ### 5. A purge is confirmed and backed up
 
-An interactive `--purge` asks for the install path or `delete`. `--yes` is the
-non-interactive form. Without either the verb prints the plan, removes nothing
-and exits non-zero. A piped run without `--yes` does not wait for input.
+An interactive `--purge` asks for the install directory's name or `delete`.
+`--confirm <name>` is the scriptable form, and `--yes` remains the older one.
+Without a confirmation the verb prints the plan, removes nothing and exits
+non-zero. A piped run without either does not wait for input.
 
 Before the first removal, a purge runs the documented `pg_dump` when Postgres
 is running and copies `marula.env` beside the dump. The dump streams to a

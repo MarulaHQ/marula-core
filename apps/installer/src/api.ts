@@ -16,6 +16,7 @@ import type {
   Plan,
   PlanRequest,
   State,
+  UpdateCheck,
 } from "./types";
 
 export interface Transport {
@@ -25,6 +26,8 @@ export interface Transport {
   apply(request: PlanRequest): Promise<void>;
   applyState(): Promise<ApplyState>;
   doctor(profile: string): Promise<Doctor>;
+  /** The explicit update check; never called on a timer. */
+  updateCheck(): Promise<UpdateCheck>;
   /** Opens the installed product in the operator's browser. */
   open(url: string): Promise<void>;
 }
@@ -56,6 +59,7 @@ const tauriTransport: Transport = {
   },
   applyState: () => invoke<ApplyState>("installer_apply_state"),
   doctor: (profile) => invoke<Doctor>("installer_doctor", { profile }),
+  updateCheck: () => invoke<UpdateCheck>("installer_update_check"),
   open: async (url) => {
     await invoke<null>("installer_open", { url });
   },
@@ -100,6 +104,7 @@ const httpTransport: Transport = {
   },
   applyState: () => request<ApplyState>("/api/apply"),
   doctor: (profile) => request<Doctor>(`/api/doctor?profile=${encodeURIComponent(profile)}`),
+  updateCheck: () => request<UpdateCheck>("/api/update/check"),
   open: async (url) => {
     window.open(url, "_blank", "noopener,noreferrer");
   },

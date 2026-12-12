@@ -48,6 +48,7 @@ lookup is [`site/troubleshooting.md`](site/troubleshooting.md). Vocabulary is
 | [`ci-cache.md`](ci-cache.md) | The CI sccache bucket: its retention policy, the script that applies it, and what it costs |
 | [`release-images.md`](release-images.md) | The four application images: how they are named and pinned by digest, and what the release must publish |
 | [`update.md`](update.md) | `marula update`: a signed manifest, the sentence a check prints, and what a rollback restores |
+| [`status.md`](status.md) | `marula status`: what is installed, what runs, whether it is healthy, and the JSON object |
 | [`repair.md`](repair.md) | `marula repair`: what it restores from the record, what it leaves alone, and when it refuses |
 | [`reconfigure.md`](reconfigure.md) | `marula reconfigure`: the diff, when each change takes effect, and the one value an existing volume refuses |
 | [`uninstall.md`](uninstall.md) | `marula uninstall`: the two reaches, the labels that prove ownership, the purge confirmation and backup, and the receipt |
