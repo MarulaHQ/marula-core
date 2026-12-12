@@ -270,11 +270,24 @@ assert_contains "$servers" "TLSv1.3"
 echo "   the generated config requires TLS on the server side"
 
 # The applications and the pooler share uid 65532, so the pooler's key has to
-# live in a volume the applications do not mount.
-leaked="$(compose run --rm --no-deps -T --entrypoint sh postgres -c \
-  '[ -e /etc/marula/tls/pgbouncer.key ] && echo present || echo absent')"
-assert_contains "$leaked" "absent"
-echo "   the application volume does not carry the pooler's key"
+# live in a volume the applications do not mount. Read the application
+# services' rendered mounts, not the server's: a probe from `postgres` passes
+# even when `core-api` or `worker` gains the volume.
+app_mounts="$(compose config --format json | python3 -c "
+import json, sys
+services = json.load(sys.stdin)['services']
+for name in ('core-api', 'worker'):
+    for mount in services[name].get('volumes', []) or []:
+        print(name + ':' + str(mount.get('source', '')))
+")"
+case "$app_mounts" in
+  *poolertls*)
+    fail "an application mounts the pooler's key volume:"$'\n'"$app_mounts"
+    ;;
+esac
+assert_contains "$app_mounts" "core-api:postgres-tls"
+assert_contains "$app_mounts" "worker:postgres-tls"
+echo "   the applications mount the CA, not the pooler's key"
 
 # A client that does not ask for TLS is still served, matching the database's
 # staged posture.
