@@ -166,6 +166,11 @@ pub struct ReconfigurePlan {
     /// The `install.json` bytes the plan was built from, checked for the same
     /// reason: an edit made after the plan is not this plan's to overwrite.
     pub record_hash: String,
+    /// The bytes (or confirmed absence) of every overlay the plan overwrites,
+    /// captured when the plan was built. A shape change rewrites a generated
+    /// override, and an edit made after the plan is refused for the same reason
+    /// `marula.env` is.
+    pub overlays: BTreeMap<String, Option<String>>,
     /// Credentials a database accepted during the run, so a failed apply cannot
     /// put the old file back and call that an undo.
     pub committed: Vec<String>,
@@ -360,6 +365,15 @@ impl Outcome {
                 .as_ref()
                 .map(|plan| plan.manual.clone())
                 .unwrap_or_default(),
+            // The safety sentences a human preview prints. A consumer that only
+            // reads JSON must not lose the warning that a freed port is still
+            // named by another URL, or that a first-boot password change cannot
+            // exclude a separate Compose start.
+            "notes": self
+                .plan
+                .as_ref()
+                .map(|plan| plan.notes.clone())
+                .unwrap_or_default(),
             "applied": self.applied,
             "doctor": checks,
             "error": error,
@@ -465,12 +479,17 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         record_hash,
     };
     let planned = plan(&target, &record, request, &snapshot, volume)?;
+    // The rerun suggestion echoes the operator's own `--set` values, so it needs
+    // the same credential set that masks the diff: a URL can carry a password
+    // that is not in a row named secret.
+    let credentials = credentials_of(&descriptor, &before, &after_of(&planned));
 
     if !request.json {
         if request.plan_only {
             print_plan(&planned);
         } else {
-            let suggestion = (!request.apply).then(|| rerun(&descriptor, request, &planned));
+            let suggestion =
+                (!request.apply).then(|| rerun(&descriptor, request, &planned, &credentials));
             print_human(&planned, &record, &before, suggestion.as_deref());
         }
     }
@@ -483,7 +502,7 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             } else if !request.plan_only {
                 println!(
                     "\nRun this to write them:\n  {}",
-                    rerun(&descriptor, request, &planned)
+                    rerun(&descriptor, request, &planned, &credentials)
                 );
             }
             if pending {
@@ -503,7 +522,7 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             // exiting zero here would report a result this run never observed.
             // The check takes the same lock as an apply, so it cannot clear the
             // marker for a run that is still mid-write.
-            let result = resume_verification(&target, &record, &descriptor, &planned.dir, outcome);
+            let result = resume_verification(&target, &planned, &descriptor, outcome);
             if !request.json {
                 println!("\nverifying the previous reconfigure:");
                 for check in &outcome.checks {
@@ -598,6 +617,10 @@ where
     // runs, where both could read the same bytes and the later one would write a
     // plan the first already replaced.
     let _lock = Lock::take(&plan.dir)?;
+    // A marker from an earlier run is read under the lock: that run finished
+    // before this one started, and its container state is not this attempt's to
+    // declare settled.
+    let pending_before = pending_marker(&plan.dir).is_file();
     let env_path = plan.dir.join("marula.env");
     let current = std::fs::read(&env_path).map_err(|error| {
         ReconfigureError::Refused(format!(
@@ -630,6 +653,17 @@ where
              not read. Run `marula reconfigure` again; nothing was written.",
             record_path.display()
         )));
+    }
+    for (name, expected) in &plan.overlays {
+        let path = plan.dir.join(name);
+        if file_digest(&path) != *expected {
+            return Err(ReconfigureError::Refused(format!(
+                "{} changed between the plan and the apply, so this run would replace an edit it \
+                 did not read. Run `marula reconfigure` again to see the current diff; nothing was \
+                 written.",
+                path.display()
+            )));
+        }
     }
     // The owner password is the one value a volume takes once. The plan saw no
     // volume; a stack that started since then would have initialised one with
@@ -712,15 +746,23 @@ where
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}. The previous marula.env is back in place, but a \
                  container step ran, so the stack may be running a mix of the old and new values. \
-                 `marula install --dir {0} --profile {1} --apply` rewrites the recorded values and \
-                 starts the recorded shape. The copy taken before the write is in {2}. A later \
-                 `marula reconfigure --apply` resumes the verification this run did not finish.",
+                 `marula install --dir '{0}' --compose-file '{1}' --profile {2} --apply` rewrites \
+                 the recorded values and starts the recorded shape, including a compose file the \
+                 install did not take from the default path. The copy taken before the write is in \
+                 {3}. A later `marula reconfigure --apply` resumes the verification this run did \
+                 not finish.",
                 plan.dir.display(),
+                record.compose_file,
                 plan.from_profile,
                 backup.display()
             )));
         }
-        clear_pending(&plan.dir);
+        // Only a marker this attempt wrote is cleared: an earlier apply may
+        // have reached Compose and left a stack nobody verified, and this file
+        // failure does not settle that.
+        if !pending_before {
+            clear_pending(&plan.dir);
+        }
         return Err(ReconfigureError::Failed(format!(
             "reconfigure stopped at {failed}. The previous marula.env is back in place and no \
              service was touched; the copy is also in {}.",
@@ -818,16 +860,78 @@ fn clear_pending(dir: &Path) {
 
 /// Finishes a verification an earlier apply could not: under the same lock, so
 /// a live apply is never reported on by a second run.
+///
+/// The record and the env are read again under the lock. The plan that chose
+/// this branch was built before it, and another run may have settled or changed
+/// the install while this one waited; verifying with the old record would blame
+/// the wrong shape for a service that is down.
 fn resume_verification(
     target: &ComposeTarget,
-    record: &InstallRecord,
+    plan: &ReconfigurePlan,
     descriptor: &DeployDescriptor,
-    dir: &Path,
     outcome: &mut Outcome,
 ) -> Result<(), ReconfigureError> {
-    let _lock = Lock::take(dir)?;
-    let diagnosis = diagnose(target, record, descriptor, dir);
-    settle_verification(dir, outcome, diagnosis)
+    let _lock = Lock::take(&plan.dir)?;
+    let env_path = plan.dir.join("marula.env");
+    let env = std::fs::read(&env_path).map_err(|error| {
+        ReconfigureError::NeedsPerson(format!(
+            "{} could not be read to verify the previous reconfigure ({error}). The values are \
+             written; `marula doctor` can read them once the file is readable.",
+            env_path.display()
+        ))
+    })?;
+    let env_hash = record::sha256_hex(&env);
+    if env_hash != plan.env_hash {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed while this run waited for the lock, so the install this check would \
+             verify is not the one the plan read. Run `marula reconfigure` again; nothing was \
+             written.",
+            env_path.display()
+        )));
+    }
+    let (detection, record_hash) = record::detect_with_hash(&plan.dir, descriptor.core_version);
+    let record = match detection {
+        Detection::Recorded(record) => record,
+        Detection::Refused { reason } => return Err(ReconfigureError::Refused(reason)),
+        _ => {
+            return Err(ReconfigureError::Refused(format!(
+                "{} no longer holds an install record, so the pending verification cannot read \
+                 the shape it was written for. Run `marula reconfigure` again.",
+                plan.dir.display()
+            )))
+        }
+    };
+    if record_hash.as_deref() != Some(plan.record_hash.as_str()) {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed while this run waited for the lock, so this check would verify a record \
+             the plan did not read. Run `marula reconfigure` again; nothing was written.",
+            plan.dir.join(record::FILE_NAME).display()
+        )));
+    }
+    if !pending_marker(&plan.dir).is_file() {
+        // Another run finished the earlier operation while this one waited.
+        return Ok(());
+    }
+    // The record is written last. If it still names the previous env, the
+    // previous apply stopped between the file and the record, and no doctor run
+    // can prove a stack the record does not describe.
+    if record.files.get("marula.env") != Some(&env_hash) {
+        return Err(ReconfigureError::NeedsPerson(format!(
+            "an earlier reconfigure wrote marula.env but did not finish: install.json still \
+             records {3} for that file. Run `marula install --dir '{0}' --compose-file '{1}' \
+             --profile {2} --apply` to converge the install, then reconfigure again.",
+            plan.dir.display(),
+            record.compose_file,
+            record.profile,
+            record
+                .files
+                .get("marula.env")
+                .cloned()
+                .unwrap_or_else(|| "no hash".to_string())
+        )));
+    }
+    let diagnosis = diagnose(target, &record, descriptor, &plan.dir);
+    settle_verification(&plan.dir, outcome, diagnosis)
 }
 
 /// Hands a diagnosis to the outcome and clears the pending marker only when the
@@ -1069,32 +1173,7 @@ pub fn plan(
     // `PUBLIC_BASE_URL` may hold a password that was expanded into it. The
     // renderings mask by value as well as by name, from the same helper the
     // install plan uses, so a pasted diff cannot carry one.
-    let mut material = String::new();
-    for (name, value) in before.iter().chain(after.iter()) {
-        if secrets.contains(name.as_str()) && !value.trim().is_empty() {
-            material.push_str(name);
-            material.push('=');
-            material.push_str(value);
-            material.push('\n');
-        }
-    }
-    let names: Vec<String> = secrets.iter().cloned().collect();
-    let secret_values = plan::secret_values(&names, &material);
-    // `secret_values` drops very short credentials so a one-character password
-    // does not replace every matching character in a document. That cutoff
-    // cannot protect these rows: a changed URL that embeds a short credential
-    // would print it. A row carrying one is hidden whole, because replacing a
-    // one- or two-character value inside a URL leaves something unreadable.
-    let mut short_secrets: Vec<String> = material
-        .lines()
-        .filter_map(|line| line.split_once('='))
-        .filter(|(name, value)| {
-            !value.trim().is_empty() && secrets.contains(name.trim()) && value.trim().len() < 8
-        })
-        .map(|(_, value)| value.trim().to_string())
-        .collect();
-    short_secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    short_secrets.dedup();
+    let credentials = credentials_of(descriptor, before, &after);
     let mut diff = Diff::default();
     for name in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
         let secret = secrets.contains(name.as_str());
@@ -1109,8 +1188,8 @@ pub fn plan(
             name: name.clone(),
             effect,
             consequence: consequence.clone(),
-            before: before.map(|value| display(value, secret, &secret_values, &short_secrets)),
-            after: after.map(|value| display(value, secret, &secret_values, &short_secrets)),
+            before: before.map(|value| display(value, secret, &credentials)),
+            after: after.map(|value| display(value, secret, &credentials)),
             secret,
         };
         match (old, new) {
@@ -1177,8 +1256,8 @@ pub fn plan(
         notes.push(format!(
             "POSTGRES_PASSWORD is applied when the {} volume is first initialised. The apply \
              probes that volume again under its lock, immediately before the write, but a direct \
-             `docker compose up` is outside that lock: do not start the stack from another shell \
-             while this apply runs.",
+             `docker compose up` or `marula install --apply` is outside that lock: do not start \
+             the stack from another shell while this apply runs.",
             plan::postgres_volume_for(&record.compose_project)
         ));
     }
@@ -1206,12 +1285,8 @@ pub fn plan(
             // The mapping form, not a mention of the name: a comment that
             // quotes the variable would otherwise pass for a mapping that
             // publishes it.
-            let forms = [
-                format!("${{{lever}:-{container}}}:{container}"),
-                format!("${{{lever}}}:{container}"),
-            ];
             let reads = std::fs::read_to_string(&record.compose_file)
-                .map(|text| forms.iter().any(|form| text.contains(form)))
+                .map(|text| compose_maps_port(&text, lever, container))
                 .unwrap_or(false);
             if !reads {
                 return Err(ReconfigureError::Refused(format!(
@@ -1237,7 +1312,7 @@ pub fn plan(
             .iter()
             .chain(&diff.added)
             .any(|row| row.name == name);
-        if written && !compose_reads(Path::new(&record.compose_file), name) {
+        if written && !service_reads_env(Path::new(&record.compose_file), "core-api", name) {
             return Err(ReconfigureError::Refused(format!(
                 "the compose file this install runs ({}) does not pass {name} to the API, so \
                  writing it would change the file and not the running service. Update to a release \
@@ -1305,6 +1380,18 @@ pub fn plan(
         // better than starting a worker Compose would build from source on a host
         // that was meant to run signed images.
         if record.images == ImageSource::Registry {
+            // The pin file is rewritten only when the record owns it. A registry
+            // record that does not name it is inconsistent, and writing over a
+            // hand-managed file would replace bytes the record never read.
+            if !record.files.contains_key("marula.images.yml") {
+                return Err(ReconfigureError::Refused(
+                    "install.json records a registry install but does not own marula.images.yml, \
+                     so reconfigure cannot tell whether the pin file it would write is the one \
+                     this install was created with. Reinstall this shape from its release, or \
+                     repair the record, before changing the shape."
+                        .to_string(),
+                ));
+            }
             match target.regenerate(&next, "marula.images.yml", &effective) {
                 Ok(Some(images)) => {
                     let path = Path::new(&record.dir).join("marula.images.yml");
@@ -1393,6 +1480,17 @@ pub fn plan(
         .map(str::to_string)
         .collect();
 
+    let mut overlays = BTreeMap::new();
+    for name in &saved {
+        if name == "marula.env" {
+            continue;
+        }
+        overlays.insert(
+            name.clone(),
+            file_digest(&Path::new(&record.dir).join(name)),
+        );
+    }
+
     Ok(ReconfigurePlan {
         dir: Path::new(&record.dir).to_path_buf(),
         from_profile: from_profile.name.to_string(),
@@ -1406,6 +1504,7 @@ pub fn plan(
         record: next,
         env_hash: env_hash.to_string(),
         record_hash: record_hash.to_string(),
+        overlays,
         committed,
     })
 }
@@ -1416,7 +1515,12 @@ pub fn plan(
 /// `--set` names a command that would apply none of the changes just shown. A
 /// secret's value is never echoed: the operator already has it, and a scrollback
 /// is not the place for it.
-fn rerun(descriptor: &DeployDescriptor, request: &Request, plan: &ReconfigurePlan) -> String {
+fn rerun(
+    descriptor: &DeployDescriptor,
+    request: &Request,
+    plan: &ReconfigurePlan,
+    credentials: &Credentials,
+) -> String {
     let secrets = secret_names(descriptor);
     let mut command = format!("marula reconfigure --dir {}", plan.dir.display());
     if let Some(profile) = &request.profile {
@@ -1438,7 +1542,7 @@ fn rerun(descriptor: &DeployDescriptor, request: &Request, plan: &ReconfigurePla
             command.push_str(" --set '<unparsed>'");
             continue;
         }
-        if secrets.contains(name) {
+        if secrets.contains(name) || carries_credential(value, credentials) {
             command.push_str(&format!(" --set '{name}=…'"));
         } else if shell_safe(value) {
             command.push_str(&format!(" --set '{name}={value}'"));
@@ -1492,6 +1596,17 @@ fn install_plan_of(plan: &ReconfigurePlan) -> Plan {
 struct FileState {
     name: String,
     existed: bool,
+}
+
+/// The hash of a file, or `None` when it is absent or unreadable.
+///
+/// A file that exists and cannot be read is left to [`save`], which refuses
+/// rather than calling it absent; at plan time the two cases collapse to "not
+/// the bytes the plan read", which is what an apply has to check.
+fn file_digest(path: &Path) -> Option<String> {
+    std::fs::read(path)
+        .ok()
+        .map(|bytes| record::sha256_hex(&bytes))
 }
 
 /// Copies each file this plan overwrites into a fresh backup leaf.
@@ -1604,25 +1719,100 @@ fn services(diff: &Diff, from: &Profile, to: &Profile, old: &[String], new: &[St
     }
 }
 
-/// Whether a Compose file passes this variable to a container.
+/// Whether a Compose line is code rather than a comment.
 ///
-/// Only a non-comment line whose interpolation names it counts: a comment that
-/// quotes the variable is not a mapping, and skipping full-line comments is what
-/// keeps a header example from passing for one.
-fn compose_reads(path: &Path, name: &str) -> bool {
+/// A header that quotes a mapping is not a mapping, and an inline comment after
+/// one is not part of it.
+fn compose_code(line: &str) -> Option<&str> {
+    let code = line.split(" #").next().unwrap_or(line).trim_end();
+    let trimmed = code.trim_start();
+    (!trimmed.is_empty() && !trimmed.starts_with('#')).then_some(code)
+}
+
+/// Whether a Compose file publishes this lever on this container's port.
+///
+/// Every interpolation form Compose accepts for the same mapping is read:
+/// `${LEVER}`, `${LEVER:-8080}`, `${LEVER:8080}` and `${LEVER-8080}`. Only code
+/// counts, so a comment that quotes the mapping cannot pass for one.
+fn compose_maps_port(text: &str, lever: &str, container: &str) -> bool {
+    let forms = [
+        format!("${{{lever}:-{container}}}:{container}"),
+        format!("${{{lever}:{container}}}:{container}"),
+        format!("${{{lever}-{container}}}:{container}"),
+        format!("${{{lever}}}:{container}"),
+    ];
+    text.lines().any(|line| {
+        compose_code(line).is_some_and(|code| forms.iter().any(|form| code.contains(form)))
+    })
+}
+
+/// Whether a Compose service passes this variable into its environment.
+///
+/// The check is scoped to the service, not the whole file: the API reads both
+/// public URLs from its own environment, and a mapping under `web` would not
+/// reach it. The mapping and the list pass-through form are both read, and a
+/// value literal (anything that is not an interpolation) is not a pass-through.
+///
+/// This is a guard against a recorded file from an older release, not a Compose
+/// parser: `env_file:` and YAML anchors are not followed. The shipped file uses
+/// neither for these two names.
+fn service_reads_env(path: &Path, service: &str, name: &str) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
     let braced = format!("${{{name}}}");
     let defaulted = format!("${{{name}:");
-    text.lines().any(|line| {
-        let code = line.trim_start();
-        if code.starts_with('#') {
-            return false;
+    let hyphened = format!("${{{name}-");
+    let plain = format!("${name}");
+    let mut in_service = false;
+    let mut service_indent = 0;
+    let mut in_environment = false;
+    let mut environment_indent = 0;
+    for line in text.lines() {
+        let Some(code) = compose_code(line) else {
+            continue;
+        };
+        let indent = code.len() - code.trim_start().len();
+        let code = code.trim_start();
+        if in_service && indent <= service_indent {
+            in_service = false;
+            in_environment = false;
         }
-        let code = code.split(" #").next().unwrap_or(code);
-        code.contains(&braced) || code.contains(&defaulted)
-    })
+        if !in_service {
+            if code.trim_end_matches(':') == service {
+                in_service = true;
+                service_indent = indent;
+            }
+            continue;
+        }
+        if code == "environment:" {
+            in_environment = true;
+            environment_indent = indent;
+            continue;
+        }
+        if !in_environment {
+            continue;
+        }
+        if indent <= environment_indent {
+            in_environment = false;
+            continue;
+        }
+        if code == format!("- {name}") {
+            return true;
+        }
+        let Some((key, value)) = code.split_once(':') else {
+            continue;
+        };
+        if key.trim() != name {
+            continue;
+        }
+        let value = value.trim();
+        return value.contains(&braced)
+            || value.contains(&defaulted)
+            || value.contains(&hyphened)
+            || value == plain;
+    }
+    false
 }
 
 /// The links a port change leaves behind.
@@ -1689,21 +1879,69 @@ fn port_notes(diff: &Diff, after: &BTreeMap<String, String>) -> Vec<String> {
 /// the whole row survives being pasted into a ticket. When the credential is too
 /// short to mask into something readable, the row's value is hidden instead of
 /// printed.
-fn display(
-    value: &str,
-    secret: bool,
-    secret_values: &[String],
-    short_secrets: &[String],
-) -> String {
+fn display(value: &str, secret: bool, credentials: &Credentials) -> String {
     if secret
-        || short_secrets
+        || credentials
+            .short
             .iter()
             .any(|short| value.contains(short.as_str()))
     {
         plan::MASK.to_string()
     } else {
-        plan::mask_secrets(value, secret_values)
+        // A long credential is replaced inside the value, so the URL a person
+        // is reviewing still reads as one.
+        plan::mask_secrets(value, &credentials.values)
     }
+}
+
+/// The credential values a diff and its rerun suggestion must not print.
+///
+/// `values` is the set `plan::secret_values` found, longest first; `short` holds
+/// the non-empty credentials under eight characters that it deliberately drops,
+/// so a one-character password cannot rewrite a whole document.
+struct Credentials {
+    values: Vec<String>,
+    short: Vec<String>,
+}
+
+/// Collects the credentials embedded in an install's before and after values.
+fn credentials_of(
+    descriptor: &DeployDescriptor,
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> Credentials {
+    let secrets = secret_names(descriptor);
+    let mut material = String::new();
+    for (name, value) in before.iter().chain(after.iter()) {
+        if secrets.contains(name.as_str()) && !value.trim().is_empty() {
+            material.push_str(name);
+            material.push('=');
+            material.push_str(value);
+            material.push('\n');
+        }
+    }
+    let names: Vec<String> = secrets.iter().cloned().collect();
+    let values = plan::secret_values(&names, &material);
+    let mut short: Vec<String> = material
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(name, value)| {
+            !value.trim().is_empty() && secrets.contains(name.trim()) && value.trim().len() < 8
+        })
+        .map(|(_, value)| value.trim().to_string())
+        .collect();
+    short.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    short.dedup();
+    Credentials { values, short }
+}
+
+/// Whether a value contains one of the install's credentials.
+fn carries_credential(value: &str, credentials: &Credentials) -> bool {
+    credentials
+        .values
+        .iter()
+        .chain(&credentials.short)
+        .any(|secret| value.contains(secret.as_str()))
 }
 
 /// The descriptor's sentence for a name, and a defensible one for a name it does
@@ -1748,10 +1986,23 @@ fn expanded(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     env
 }
 
+/// The values the plan's env write will produce, expanded.
+fn after_of(plan: &ReconfigurePlan) -> BTreeMap<String, String> {
+    plan.steps
+        .iter()
+        .find_map(|step| match &step.kind {
+            StepKind::WriteFile { path, contents } if path.ends_with("marula.env") => {
+                Some(expanded(&doctor::parse_env_file(contents)))
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// `--set` names that change the shape, which only `--profile` may do.
 const SHAPE_SELECTORS: &[&str] = &["MARULA_ALL_IN_ONE", "MARULA_DEMO_MODE"];
 
-/// The marker that keeps two applies off one install at the same time.
+/// The stable file whose OS lock keeps two applies off one install at once.
 const LOCK_NAME: &str = "marula.reconfigure.lock";
 
 fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
@@ -1804,6 +2055,11 @@ fn print_plan(plan: &ReconfigurePlan) {
     }
     for (index, step) in plan.steps.iter().enumerate() {
         println!("{:02}  {}", index + 1, step.headline());
+    }
+    // A numbered plan is still read by a person: leaving out the note that the
+    // new port is still named elsewhere would make the steps look complete.
+    for note in &plan.notes {
+        println!("note: {note}");
     }
 }
 
@@ -1909,6 +2165,12 @@ fn print_human(
     } else if let Some(command) = suggestion {
         println!("  this writes the values, starts the stack and runs the doctor:");
         println!("    {command}");
+        if command.contains('…') {
+            println!(
+                "  replace … with the value; reconfigure never prints a credential, and this is \
+                 the only place it is left out."
+            );
+        }
         for item in &plan.manual {
             println!("  {item}");
         }
@@ -2179,18 +2441,17 @@ mod tests {
 
     #[test]
     fn a_value_that_carries_a_credential_is_masked_too() {
+        let credentials = Credentials {
+            values: vec!["apppassword".to_string()],
+            short: Vec::new(),
+        };
         assert_eq!(
-            display(
-                "http://user:apppassword@host",
-                false,
-                &["apppassword".to_string()],
-                &[]
-            ),
+            display("http://user:apppassword@host", false, &credentials),
             "http://user:****@host",
             "a non-secret row still hides a credential inside it"
         );
         assert_eq!(
-            display("apppassword", true, &[], &[]),
+            display("apppassword", true, &credentials),
             plan::MASK,
             "a secret row never prints either value"
         );
@@ -2235,6 +2496,12 @@ mod tests {
             ("core-api".to_string(), "sha256:aa".to_string()),
             ("web".to_string(), "sha256:bb".to_string()),
         ]);
+        // A registry record owns its pin file; the refusal under test is the
+        // missing digest, not an unowned override.
+        signed.files.insert(
+            "marula.images.yml".to_string(),
+            record::sha256_hex(b"pinned\n"),
+        );
         let text = std::fs::read_to_string(dir.join("marula.env")).expect("env");
         let raw = doctor::parse_env_file(&text);
         let before = expanded(&raw);
@@ -2765,6 +3032,15 @@ mod tests {
         assert_eq!(v["services"]["recreate"][0], "core-api");
         assert!(v["plan"].as_array().is_some_and(|steps| !steps.is_empty()));
         assert_eq!(v["keeps"].as_array().map(Vec::len), Some(4));
+        assert!(
+            v["notes"]
+                .as_array()
+                .is_some_and(|notes| notes.iter().any(|note| note
+                    .as_str()
+                    .is_some_and(|note| note.contains("PUBLIC_BASE_URL")))),
+            "the JSON carries the safety note a human preview prints: {}",
+            v["notes"]
+        );
         assert!(v["error"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2911,6 +3187,10 @@ mod tests {
             "a container step ran, so the stack is not provably the old one: {error:?}"
         );
         assert!(error.to_string().contains("marula install"), "{error}");
+        assert!(
+            error.to_string().contains("--compose-file"),
+            "the recovery command keeps the recorded compose file: {error}"
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("marula.env")).expect("env"),
             before,
@@ -3183,7 +3463,11 @@ mod tests {
             ..Request::default()
         };
         let plan = built(&dir, &request, plan::VolumeState::Absent).expect("plan");
-        let command = rerun(&crate::deploy::descriptor(), &request, &plan);
+        let credentials = Credentials {
+            values: Vec::new(),
+            short: Vec::new(),
+        };
+        let command = rerun(&crate::deploy::descriptor(), &request, &plan, &credentials);
         assert!(
             command.contains("--set 'MARULA_APP_PASSWORD=…'"),
             "{command}"
@@ -3195,8 +3479,234 @@ mod tests {
             sets: vec!["junk".to_string()],
             ..Request::default()
         };
-        let command = rerun(&crate::deploy::descriptor(), &invalid, &plan);
+        let command = rerun(&crate::deploy::descriptor(), &invalid, &plan, &credentials);
         assert!(command.contains("--set '<unparsed>'"), "{command}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rerun_suggestion_hides_a_credential_embedded_in_a_url() {
+        let dir = scratch("rerun-embedded");
+        installed(&dir);
+        let request = Request {
+            sets: vec!["PUBLIC_BASE_URL=http://localhost:8080/?p=apppassword".to_string()],
+            ..Request::default()
+        };
+        let plan = built(&dir, &request, plan::VolumeState::Absent).expect("plan");
+        let text = std::fs::read_to_string(dir.join("marula.env")).expect("env");
+        let credentials = credentials_of(
+            &crate::deploy::descriptor(),
+            &expanded(&doctor::parse_env_file(&text)),
+            &after_of(&plan),
+        );
+        let command = rerun(&crate::deploy::descriptor(), &request, &plan, &credentials);
+        assert!(command.contains("--set 'PUBLIC_BASE_URL=…'"), "{command}");
+        assert!(!command.contains("apppassword"), "{command}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_overlay_edited_after_the_plan_is_refused() {
+        let dir = scratch("overlay-edit");
+        installed(&dir);
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let plan = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        assert!(
+            plan.overlays.contains_key("marula.restart.yml"),
+            "the shape change overwrites the restart override: {:?}",
+            plan.overlays
+        );
+        std::fs::write(dir.join("marula.restart.yml"), "services: {}\n").expect("edit");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: None,
+                manual: Vec::new(),
+            },
+            &mut outcome,
+        )
+        .expect_err("the overlay changed");
+        assert!(matches!(error, ReconfigureError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("marula.restart.yml"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_failure_keeps_a_marker_an_earlier_run_left() {
+        let dir = scratch("pending-prior");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        std::fs::write(pending_marker(&dir), "pending\n").expect("marker");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: Some("write marula.env: permission denied".to_string()),
+                manual: Vec::new(),
+            },
+            &mut outcome,
+        )
+        .expect_err("the write failed");
+        assert!(matches!(error, ReconfigureError::Failed(_)), "{error:?}");
+        assert!(
+            pending_marker(&dir).exists(),
+            "a clean rollback does not settle an earlier run's stack"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_resume_whose_inputs_moved_while_it_waited_is_refused() {
+        let dir = scratch("resume-moved");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        std::fs::write(pending_marker(&dir), "pending\n").expect("marker");
+        std::fs::write(dir.join("marula.env"), format!("{ENV}# edited\n")).expect("edit");
+        let mut outcome = Outcome::default();
+        let error = resume_verification(
+            &target(&dir),
+            &plan,
+            &crate::deploy::descriptor(),
+            &mut outcome,
+        )
+        .expect_err("the env is not the one the plan read");
+        assert!(matches!(error, ReconfigureError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("changed"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_resume_after_a_write_without_a_record_asks_a_person_to_converge() {
+        let dir = scratch("resume-half");
+        write_env(&dir, ENV);
+        let first = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        // The env was written, then the process stopped before the record.
+        for step in &first.steps {
+            if let StepKind::WriteFile { path, contents } = &step.kind {
+                if path.ends_with("marula.env") {
+                    std::fs::write(path, contents).expect("env write");
+                }
+            }
+        }
+        // A rerun plans against the new env but the old record.
+        let second = built(&dir, &request(&[], None), plan::VolumeState::Absent).expect("plan");
+        std::fs::write(pending_marker(&dir), "pending\n").expect("marker");
+        let mut outcome = Outcome::default();
+        let error = resume_verification(
+            &target(&dir),
+            &second,
+            &crate::deploy::descriptor(),
+            &mut outcome,
+        )
+        .expect_err("the record does not describe the env");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("marula install"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_port_comment_is_not_a_mapping_and_a_hyphen_default_is() {
+        let commented = "# ports: ['${MARULA_HTTP_PORT:-8080}:8080']\nservices:\n  core-api:\n    ports: ['8080:8080']\n";
+        assert!(
+            !compose_maps_port(commented, "MARULA_HTTP_PORT", "8080"),
+            "a quoted comment is not a mapping"
+        );
+        let hyphen = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT-8080}:8080']\n";
+        assert!(compose_maps_port(hyphen, "MARULA_HTTP_PORT", "8080"));
+    }
+
+    #[test]
+    fn a_public_url_is_read_from_the_api_service_not_anywhere_in_the_file() {
+        let dir = scratch("api-env");
+        installed(&dir);
+        let only_web = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n    environment:\n      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}\n      WEB_BASE_URL: ${WEB_BASE_URL}\n";
+        std::fs::write(dir.join("docker-compose.yml"), only_web).expect("compose");
+        let error = built(
+            &dir,
+            &request(&["PUBLIC_BASE_URL=https://marula.example"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the API would not receive it");
+        assert!(
+            error.to_string().contains("does not pass PUBLIC_BASE_URL"),
+            "{error}"
+        );
+
+        let api_env = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n    environment:\n      - PUBLIC_BASE_URL\n      WEB_BASE_URL: ${WEB_BASE_URL}\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
+        std::fs::write(dir.join("docker-compose.yml"), api_env).expect("compose");
+        built(
+            &dir,
+            &request(&["PUBLIC_BASE_URL=https://marula.example"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("the list pass-through is a mapping");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_registry_install_that_does_not_own_its_pin_file_is_refused() {
+        let dir = scratch("images-unowned");
+        installed(&dir);
+        let mut signed = record(&dir);
+        signed.profile = "all-in-one".to_string();
+        signed.images = ImageSource::Registry;
+        signed.image_base = Some("ghcr.io/marulahq/marula".to_string());
+        signed.image_digests = BTreeMap::from([
+            ("core-api".to_string(), "sha256:aa".to_string()),
+            ("web".to_string(), "sha256:bb".to_string()),
+        ]);
+        let text = std::fs::read_to_string(dir.join("marula.env")).expect("env");
+        let raw = doctor::parse_env_file(&text);
+        let before = expanded(&raw);
+        let snapshot = Snapshot {
+            raw,
+            before,
+            env_hash: record::sha256_hex(text.as_bytes()),
+            record_hash: std::fs::read(dir.join(record::FILE_NAME))
+                .map(|bytes| record::sha256_hex(&bytes))
+                .unwrap_or_default(),
+        };
+        let shape = Request {
+            profile: Some("split".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let error = plan(
+            &target(&dir),
+            &signed,
+            &shape,
+            &snapshot,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the record does not own the pin file");
+        assert!(error.to_string().contains("marula.images.yml"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

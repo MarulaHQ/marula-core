@@ -59,9 +59,10 @@ check refuses a classification that contradicts the lever.
    process exits, so a crash never blocks the next apply and no stale marker has
    to be removed by hand. The file itself stays, because two runs locking
    different files of the same name would not exclude each other. Then it refuses
-   if `marula.env` or `install.json` changed since the plan was built: the diff
-   you read described a file that no longer exists, so the apply stops before
-   writing.
+   if `marula.env`, `install.json`, or a generated override the plan would
+   rewrite (`marula.restart.yml`, `marula.images.yml`) changed since the plan was
+   built: the diff you read described a file that no longer exists, so the apply
+   stops before writing.
 
    That check covers one invocation: `--apply` builds the plan, prints it and
    writes it in one process, and an edit between the print and the write stops
@@ -72,8 +73,9 @@ check refuses a classification that contradicts the lever.
    stack that started since the plan may have initialised one. The probe runs
    under the lock, after both file checks and immediately before the backup, so
    nothing this verb controls can move between the answer and the write. A direct
-   `docker compose up` takes no such lock; the plan says so, and that window is
-   why the check refuses on anything but a confirmed absence. Then it copies
+   `docker compose up` or a parallel `marula install --apply` takes no such lock;
+   the plan says so, and that window is why the check refuses on anything but a
+   confirmed absence. Then it copies
    `marula.env` to `backups/reconfigure-<stamp>/`. A shape change also
    saves `marula.restart.yml` and, on a registry install, `marula.images.yml`,
    because the new shape names a different set of services. A file the record
@@ -104,8 +106,9 @@ file, and what the exit code says, depends on how far the run got.
 - A failure at or after a stop or a start is exit `3`. Compose may have recreated
   a container before a healthcheck said no, so the stack can be running a mix;
   the old file is restored and the message names the command that converges the
-  recorded shape (`marula install --profile <recorded> --apply`). It does not
-  claim an undo the services may not have performed.
+  recorded shape (`marula install --dir <dir> --compose-file <recorded>
+  --profile <recorded> --apply`). It does not claim an undo the services may not
+  have performed.
 - A failure after `MARULA_APP_PASSWORD` or `POSTGRES_PASSWORD` reached the
   database is also exit `3`, and the new file stays. The app-role one-shot and
   initdb commit a credential no file can take back, so putting the old file there
@@ -201,11 +204,16 @@ byte for byte.
 
 ## Output and exit codes
 
-`--plan` prints the numbered steps without the surrounding prose. `--json`
-prints exactly one object after the outcome is known, carrying `schema`,
-`installed`, `target`, `profile`, `changes`, `services`, `plan`, `keeps`,
-`manual`, `applied`, `doctor` and `error`. Progress text stays off stdout, so the
-stream is always one valid document.
+`--plan` prints the numbered steps and the plan's notes without the surrounding
+prose. `--json` prints exactly one object after the outcome is known, carrying
+`schema`, `installed`, `target`, `profile`, `changes`, `services`, `plan`,
+`keeps`, `manual`, `notes`, `applied`, `doctor` and `error`; the notes are the
+same safety sentences the human preview prints. Progress text stays off stdout,
+so the stream is always one valid document.
+
+The suggested `--apply` command repeats your `--set` flags. A value that is a
+credential, or that carries one inside it, prints as `…`: replace that with the
+value yourself, because reconfigure never puts a credential in a command line.
 
 Exit codes follow the lifecycle verbs:
 
