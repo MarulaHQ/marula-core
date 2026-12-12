@@ -901,6 +901,7 @@ fn plan_view(
             kind: match step.kind {
                 StepKind::WriteFile { .. } => "write",
                 StepKind::Run { .. } => "run",
+                StepKind::CreateDir { .. } => "create",
             },
             headline: step.headline(),
             reason: step.reason.clone(),

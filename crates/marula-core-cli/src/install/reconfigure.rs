@@ -1962,11 +1962,33 @@ pub fn plan(
     plan::expand(&mut effective);
     let pooled = target.recorded_pooled(to_profile, &effective);
 
+    // The two compose-state values resolve against the same carried set the
+    // env file will write, and the TLS steps below read the same answer, so the
+    // certificate and the line that names it cannot disagree. An install that
+    // predates the TLS levers carries neither value; the install's own default
+    // applies here too, exactly as a re-apply would.
+    let compose_state = plan::ComposeState::resolve(
+        Path::new(&record.dir),
+        &selection.overrides,
+        &selection.carried,
+    );
+    for (name, value) in &compose_state.values {
+        if !plan::env_value_is_literal(value) {
+            return Err(ReconfigureError::Refused(
+                plan::PlanError::UnrepresentableEnvValue {
+                    name: (*name).to_string(),
+                    value: value.clone(),
+                }
+                .to_string(),
+            ));
+        }
+    }
     let text = plan::render_env_for(
         descriptor,
         to_profile,
         &selection,
         &resolved,
+        &compose_state,
         "reconfigure --apply",
     );
     let after = expanded(&doctor::parse_env_file(&text));
@@ -2154,7 +2176,10 @@ pub fn plan(
     let mut next = record.clone();
     next.profile = to_profile.name.to_string();
     let mut saved = vec!["marula.env".to_string()];
-    let mut steps = Vec::new();
+    // The same steps an install plan runs in front of the env write, so a
+    // reconfigure that turns TLS on mints the CA and leaf instead of leaving
+    // Postgres pointed at a directory with no certificate in it.
+    let mut steps = super::compose::tls_steps(&compose_state);
     next.files.insert(
         "marula.env".to_string(),
         record::sha256_hex(text.as_bytes()),
@@ -3514,12 +3539,95 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_reconfigure_turns_tls_on_with_the_anchor_before_the_start() {
+        let dir = scratch("tls-plan");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mint = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.first().map(String::as_str) == Some("tls")
+                )
+            })
+            .expect("an install that predates the TLS levers mints the anchor");
+        let write = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::WriteFile { path, .. } if path.ends_with("marula.env")
+                )
+            })
+            .expect("the env write");
+        assert!(
+            mint < write,
+            "the certificate is minted before the file names it"
+        );
+        let text = env_of(&plan);
+        assert!(text.contains("MARULA_POSTGRES_SSL=on"), "{text}");
+        // The record holds the absolute directory; on macOS the temp path
+        // reaches it through the `/var` symlink, so compare the resolved one.
+        let tls_dir = dir
+            .canonicalize()
+            .unwrap_or_else(|_| dir.clone())
+            .join("tls");
+        assert!(
+            text.contains(&format!(
+                "MARULA_TLS_DIR={}",
+                tls_dir.display().to_string().replace('\\', "/")
+            )),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn built(
         dir: &Path,
         request: &Request,
         volume: plan::VolumeState,
     ) -> Result<ReconfigurePlan, ReconfigureError> {
         planned_with(&target(dir), dir, request, volume)
+    }
+
+    /// A fake runner that completes every step before the start and then
+    /// fails the start, so the failure classifier sees the progress a real run
+    /// has: the TLS steps (when the plan mints one) are done too, not skipped.
+    fn fail_at_start(install_plan: &Plan, failure: &str) -> Applied {
+        let mut done = Vec::new();
+        for step in &install_plan.steps {
+            if matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "up")
+            ) {
+                return Applied {
+                    done,
+                    failed: Some(failure.to_string()),
+                    manual: Vec::new(),
+                };
+            }
+            if let StepKind::WriteFile { path, contents } = &step.kind {
+                if path.ends_with("marula.env") {
+                    std::fs::write(path, contents).expect("write");
+                }
+            }
+            done.push(step.headline());
+        }
+        Applied {
+            done,
+            failed: Some(failure.to_string()),
+            manual: Vec::new(),
+        }
     }
 
     fn planned_with(
@@ -4078,22 +4186,7 @@ mod tests {
         let error = apply(
             &target(&dir),
             &plan,
-            |install_plan| {
-                let mut done = Vec::new();
-                if let Some(Step {
-                    kind: StepKind::WriteFile { path, contents },
-                    ..
-                }) = install_plan.steps.first()
-                {
-                    std::fs::write(path, contents).expect("write");
-                    done.push(format!("wrote {}", path.display()));
-                }
-                Applied {
-                    done,
-                    failed: Some("docker compose up exited 1: unhealthy".to_string()),
-                    manual: Vec::new(),
-                }
-            },
+            |install_plan| fail_at_start(install_plan, "docker compose up exited 1: unhealthy"),
             &mut outcome,
         )
         .expect_err("the start failed");
@@ -4170,20 +4263,10 @@ mod tests {
             &target(&dir),
             &plan,
             |install_plan| {
-                let mut done = Vec::new();
-                if let Some(Step {
-                    kind: StepKind::WriteFile { path, contents },
-                    ..
-                }) = install_plan.steps.first()
-                {
-                    std::fs::write(path, contents).expect("write");
-                    done.push(format!("wrote {}", path.display()));
-                }
-                Applied {
-                    done,
-                    failed: Some("docker compose up exited 1: core-api unhealthy".to_string()),
-                    manual: Vec::new(),
-                }
+                fail_at_start(
+                    install_plan,
+                    "docker compose up exited 1: core-api unhealthy",
+                )
             },
             &mut outcome,
         )
@@ -5994,22 +6077,7 @@ mod tests {
         let error = apply(
             &target(&dir),
             &plan,
-            |install_plan| {
-                let mut done = Vec::new();
-                if let Some(Step {
-                    kind: StepKind::WriteFile { path, contents },
-                    ..
-                }) = install_plan.steps.first()
-                {
-                    std::fs::write(path, contents).expect("write");
-                    done.push(format!("wrote {}", path.display()));
-                }
-                Applied {
-                    done,
-                    failed: Some("docker compose up exited 1: unhealthy".to_string()),
-                    manual: Vec::new(),
-                }
-            },
+            |install_plan| fail_at_start(install_plan, "docker compose up exited 1: unhealthy"),
             &mut outcome,
         )
         .expect_err("the start failed");

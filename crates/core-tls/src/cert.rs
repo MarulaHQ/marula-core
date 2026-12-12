@@ -598,6 +598,45 @@ mod tests {
     }
 
     #[test]
+    fn init_issues_the_postgres_pair_the_compose_server_mounts() {
+        let dir = tempdir();
+        let generation = init(dir.path(), false).expect("init");
+        let postgres = generation
+            .leaves
+            .iter()
+            .find(|leaf| leaf.service == "postgres")
+            .expect("the inventory includes postgres");
+
+        assert_eq!(postgres.cert, leaf_cert_path(dir.path(), "postgres"));
+        assert_eq!(postgres.key, leaf_key_path(dir.path(), "postgres"));
+        assert!(postgres.cert.is_file(), "{}", postgres.cert.display());
+        assert!(postgres.key.is_file(), "{}", postgres.key.display());
+        assert!(
+            !fs::read(&postgres.key).expect("key").is_empty(),
+            "the leaf key carries a private key"
+        );
+    }
+
+    #[test]
+    fn rotate_recreates_a_missing_leaf_pair() {
+        let dir = tempdir();
+        init(dir.path(), false).expect("init");
+        let ca_before = fs::read(ca_cert_path(dir.path())).expect("ca");
+        fs::remove_file(leaf_cert_path(dir.path(), "postgres")).expect("remove cert");
+        fs::remove_file(leaf_key_path(dir.path(), "postgres")).expect("remove key");
+
+        rotate(dir.path()).expect("rotate recreates every leaf");
+
+        assert!(leaf_cert_path(dir.path(), "postgres").is_file());
+        assert!(leaf_key_path(dir.path(), "postgres").is_file());
+        assert_eq!(
+            fs::read(ca_cert_path(dir.path())).expect("ca"),
+            ca_before,
+            "the root did not move"
+        );
+    }
+
+    #[test]
     fn init_refuses_to_replace_a_root_without_force() {
         let dir = tempdir();
         init(dir.path(), false).expect("init");

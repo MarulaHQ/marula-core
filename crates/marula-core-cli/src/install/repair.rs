@@ -1597,7 +1597,7 @@ mod tests {
             .iter()
             .filter_map(|step| match &step.kind {
                 StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::WriteFile { .. } | StepKind::CreateDir { .. } => None,
             })
             .collect()
     }
