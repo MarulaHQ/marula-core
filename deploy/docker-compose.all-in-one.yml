@@ -53,9 +53,9 @@ services:
     volumes:
       - objectdata:/data/objects
       - backupdumps:/pgdumps:ro
-    # The worker health endpoint binds 8082 inside this container alongside
-    # the API on 8080, so publish both. 8080 merges with the base entry (one
-    # published port, not two); 8082 is the addition.
+    # The worker health endpoint binds 8082 inside this container alongside the
+    # API on 8080, so publish both. 8080 is the base entry's mapping and merges
+    # to one published port; naming it again here would pin host 8080 and leave
+    # it held after `MARULA_HTTP_PORT` moves the API. 8082 is the addition.
     ports:
-      - "8080:8080"
       - "8082:8082"

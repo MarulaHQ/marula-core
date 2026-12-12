@@ -226,8 +226,10 @@ and neither is `./install.sh`:
 - These ports free on the host. The base compose file publishes every one of
   them, and the interface depends on the port: 3000, 8080, 8082 and 15432 on
   every interface, 16379 on loopback only.
-  - `3000`: the workspace and the client portal.
-  - `8080`: the API and its `/docs` reference.
+  - `3000`: the workspace and the client portal. `MARULA_WEB_PORT` moves the
+    host side.
+  - `8080`: the API and its `/docs` reference. `MARULA_HTTP_PORT` moves the
+    host side.
   - `8082`: the worker's health endpoint. `split` and `demo` serve it from the
     worker container, and `all-in-one` serves it from the API process.
   - `15432`: Postgres, published for local tooling. The application reaches
@@ -589,9 +591,10 @@ Do not add `pgbouncer` to the `up` line instead. Naming a service starts it even
 when its profile is off, so that line would run the pooler on an install that
 does not use one.
 
-To keep the link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an install
-or `marula update`. That rewrites the switch, removes the client parameters,
-and strips them back out of the direct URL the shape writes, so the apply
+To keep the link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an install,
+`marula update`, or `marula reconfigure --apply`. That rewrites the switch,
+removes the client parameters, and strips them back out of the direct URL the
+shape writes, so the apply
 recreates Postgres and the application services against a plaintext server. A
 pooled install restarts the pooler too, because its generated config carries
 the switch. Editing only the switch in `marula.env` is not the same thing: the
@@ -760,6 +763,12 @@ of the stack. The URLs keep the value they had. On `all-in-one` and `demo` the
 overlay sets the database URLs on the service itself, so the plan names the
 pooled value as not dialed instead of starting a pooler nothing reaches. A
 pooled install is a `split` install for that reason.
+
+**Rotating a database password on a pooled install.** The plan renders the
+pooler's auth file and restarts PgBouncer before it starts the stack, so a
+healthcheck that dials the pooler with the new password does not wait on a pooler
+that still holds the old one. A direct install has no pooler to reload, so its
+plan is unchanged.
 
 <!-- coderabbit-ai-generated:v1 -->
 
@@ -977,7 +986,7 @@ deploy/docker-compose.yml --images registry …` directly.
 | `sha256sum: command not found` on macOS | Use `shasum -a 256 -c SHA256SUMS-macos-arm64`. |
 | `unauthorized` while pulling `dhi.io/...` | Docker asked for credentials, which the hardened images do not normally require. `docker login dhi.io` with a free Docker account is the fix. |
 | `no shipped profile fits this host` | The host misses a floor in the shape's budget and the message names it. Free disk and cores are the usual ones. On a platform with no memory reading, pass `--memory-mb`. |
-| `port is already allocated` | Something holds 3000, 8080, 8082, 15432 or 16379. Stop it, or move the service. |
+| `port is already allocated` | Something holds 3000, 8080, 8082, 15432 or 16379. Stop it, or move the service; on an installed stack, `marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090 --apply` moves the API's host port and reports the container it recreates (run it without `--apply` first to read the diff). The web bundle's `NEXT_PUBLIC_API_URL` is compiled in at build time: rebuild the web image for the new address, or keep a proxy on the old one, or the browser keeps calling a closed port. |
 | The API refuses to start after an install | Check the error message in `marula_compose logs --tail 100 core-api`. The API may be unable to reach Postgres, or the local model you configured may need more cores or memory than the host has. With the `ai` profile off, the shipped default fits every accepted shape. For the model case, lower `MARULA_EMBEDDING_TIER` or set `MARULA_EMBEDDING_PROVIDER=openai`. |
 | `--apply` stopped partway | Read the step it named, then run `marula_compose logs --tail 100 <service>` for the service that did not come up, and `./marula doctor --dir /srv/marula`. The env file is already written, so a second `--apply` continues from the values on disk. |
 | Compose rejects `!reset` | Your Compose is older than 2.24. Upgrade Docker Compose and apply again. |

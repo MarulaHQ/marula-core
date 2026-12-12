@@ -19,7 +19,7 @@ check. Second, a default in the table is the value the process uses when nothing
 the variable; a profile can preset a different one, and the profiles are listed in
 `docs/deploy-descriptor.md`.
 
-Counts at this commit: 180 levers in 14 groups, and
+Counts at this commit: 182 levers in 14 groups, and
 28 retry budgets (7 subsystems across
 4 presets).
 
@@ -75,12 +75,14 @@ boot without a value and there is no default. **Secret** means a consumer render
 form must mask it; most secrets are conditional on the feature they configure, which is
 why only four are required.
 
-### topology (15)
+### topology (17)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
 | `MARULA_ALL_IN_ONE` | boolean | `false` | Host the worker loops inside core-api. |
 | `BIND_ADDR` | string | `0.0.0.0:8080` | core-api HTTP listen address. |
+| `MARULA_HTTP_PORT` | integer | `8080` | Host port the API is published on. The container keeps listening on 8080. |
+| `MARULA_WEB_PORT` | integer | `3000` | Host port the web client is published on. The container keeps listening on 3000. |
 | `MARULA_WORKER_BIND_ADDR` | string | `0.0.0.0:8082` | Worker health-endpoint address in all-in-one mode. |
 | `PUBLIC_BASE_URL` | url | `http://localhost:8080` | Public base URL of the API, used to build OIDC redirect URIs. |
 | `WEB_BASE_URL` | url | `http://localhost:3000` | Web app base URL the SSO callback lands the browser on. |
