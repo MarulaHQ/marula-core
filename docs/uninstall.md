@@ -57,7 +57,7 @@ removes nothing and exits `3`. A piped run without `--yes` does not wait for
 input, and `--no-input` refuses instead of prompting.
 
 Before the first removal, a purge takes the documented `pg_dump` when Postgres is
-running and copies `marula.env` beside the dump:
+running and copies `marula.env` beside the dump when the file is there:
 
 ```text
 /srv/marula/backups/uninstall-20261212T101500Z/

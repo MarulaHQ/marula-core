@@ -121,6 +121,26 @@ impl ComposeRemoval {
         })
     }
 
+    /// A backup leaf no earlier run has used.
+    ///
+    /// Two purges in the same second would otherwise share a name, and the
+    /// second would overwrite the only copy of the dump the first took.
+    fn backup_leaf(&self) -> PathBuf {
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        self.backup_leaf_for(&stamp)
+    }
+
+    fn backup_leaf_for(&self, stamp: &str) -> PathBuf {
+        let backups = self.dir.join("backups");
+        let mut leaf = backups.join(format!("uninstall-{stamp}"));
+        let mut suffix = 2;
+        while leaf.exists() {
+            leaf = backups.join(format!("uninstall-{stamp}-{suffix}"));
+            suffix += 1;
+        }
+        leaf
+    }
+
     fn image_steps(
         &self,
         record: &InstallRecord,
@@ -353,10 +373,7 @@ impl RemovalTarget for ComposeRemoval {
                         self.dir.display()
                     )));
                 }
-                let leaf = self.dir.join("backups").join(format!(
-                    "uninstall-{}",
-                    chrono::Utc::now().format("%Y%m%dT%H%M%SZ")
-                ));
+                let leaf = self.backup_leaf();
                 if let Some(step) = self.env_copy_step(&leaf) {
                     steps.push(step);
                 }
@@ -665,5 +682,32 @@ mod tests {
         assert!(looks_like_install("marula", "marula-core-api-1"));
         assert!(looks_like_install("marula", "marula_pgdata"));
         assert!(!looks_like_install("marula", "other_pgdata"));
+    }
+
+    #[test]
+    fn two_backup_leaves_in_the_same_second_do_not_share_a_name() {
+        let dir =
+            std::env::temp_dir().join(format!("marula-uninstall-leaf-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join("backups")).expect("a scratch dir");
+        let target = ComposeRemoval {
+            dir: dir.clone(),
+            project: "marula".to_string(),
+            compose_file: dir.join("docker-compose.yml"),
+            env_file: dir.join("marula.env"),
+        };
+
+        let first = target.backup_leaf_for("20261212T101500Z");
+        assert_eq!(
+            first.file_name().expect("a name").to_string_lossy(),
+            "uninstall-20261212T101500Z"
+        );
+        std::fs::create_dir_all(&first).expect("the first backup");
+        let second = target.backup_leaf_for("20261212T101500Z");
+
+        assert_eq!(
+            second.file_name().expect("a name").to_string_lossy(),
+            "uninstall-20261212T101500Z-2"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

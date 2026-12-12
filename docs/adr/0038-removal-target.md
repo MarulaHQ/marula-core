@@ -70,7 +70,7 @@ business and they are not touched.
 
 There is no `docker system prune`, no `docker volume prune` and no
 `docker compose down --volumes`. `down` passes `--remove-orphans` because an
-orphan carries this project's label; it never passes `-v`.
+orphan carries this project's label. It never passes `-v`.
 
 ### 4. Three reaches
 
@@ -93,9 +93,9 @@ non-interactive form. Without either the verb prints the plan, removes nothing
 and exits non-zero. A piped run without `--yes` does not wait for input.
 
 Before the first removal, a purge runs the documented `pg_dump` when Postgres
-is running and copies `marula.env` beside the dump. A failed dump stops the run
-unless `--no-backup` was passed. When the stack is down, the verb says no dump
-can be taken now and requires `--no-backup`. The dump is written under
+is running and copies `marula.env` beside the dump. A failed dump stops the run.
+`--no-backup` skips the dump and the copy. When the stack is down, the verb says
+no dump can be taken now and requires `--no-backup`. The dump is written under
 `<dir>/backups/uninstall-<stamp>/` and that one directory survives the purge:
 a backup the same run deletes is not a backup. The receipt names it.
 
@@ -117,7 +117,7 @@ failed, `2` refused before removing, `3` a person is needed.
 - A remove target that cannot act refuses rather than approximates.
 - A stale volume that carries another project's label blocks a purge until a
   person resolves it, which is the intended trade.
-- The pre-purge dump is the one thing a purge leaves behind; deleting it is a
+- The pre-purge dump is the one thing a purge leaves behind. Deleting it is a
   deliberate act.
 - The CLI and the app render one plan and one set of refusals.
 
@@ -126,10 +126,10 @@ failed, `2` refused before removing, `3` a person is needed.
 | Option | Why not |
 |---|---|
 | Add `remove` to `DeploymentTarget` | Every target would carry a partial implementation for a plan that is not an install. |
-| Delete by project name alone | A name is not proof; another stack can carry the same one. |
+| Delete by project name alone | A name is not proof. Another stack can carry the same one. |
 | Use `docker compose down --volumes` | It deletes every volume the file names, including one this install does not own, and it cannot prove the project. |
 | Ask for the volume names | That is the Docker knowledge the installer exists to remove. |
 | Take the pre-purge dump inside `backups/` and delete `backups/` | The purge would delete the backup it just took. |
-| Refuse any unlabelled volume and stop the whole run | A foreign volume does not block removing the services; it blocks only the purge that would touch volumes. |
+| Refuse any unlabelled volume and stop the whole run | A foreign volume does not block removing the services. It blocks only the purge that would touch volumes. |
 
 [#271]: https://github.com/MarulaHQ/marula-core/issues/271
