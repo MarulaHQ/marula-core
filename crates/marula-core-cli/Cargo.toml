@@ -9,6 +9,7 @@ name = "marula"
 path = "src/main.rs"
 
 [dependencies]
+url = { workspace = true }
 core-api = { path = "../core-api" }
 core-db = { path = "../core-db" }
 core-domain = { path = "../core-domain" }

@@ -172,10 +172,10 @@ enum Command {
         #[arg(long)]
         allow_unfit: bool,
     },
-    /// Update Marula from a signed manifest (Wave 60 lane W60-5). `--check`
+    /// Update Marula from a signed release (Wave 60 lane W60-5). `--check`
     /// prints whether a newer release exists and what it fixes; `--apply`
-    /// backs the install up, applies through the same target, verifies, and
-    /// rolls the files back if either step fails.
+    /// backs the install up, applies the release through the same target,
+    /// verifies, and rolls the files back if either step fails.
     Update {
         /// Ask what is available; change nothing.
         #[arg(long)]
@@ -183,7 +183,8 @@ enum Command {
         /// Apply the update. Refused without a signature and a trusted key.
         #[arg(long)]
         apply: bool,
-        /// The signed manifest, as published by the release.
+        /// The signed release document the release publishes (`release.json`,
+        /// and its `.sig` beside it).
         #[arg(long)]
         manifest: std::path::PathBuf,
         /// The shape this install is. Default: the shape `install.json`
@@ -204,9 +205,17 @@ enum Command {
         /// Directory holding the install.
         #[arg(long, default_value = ".")]
         dir: std::path::PathBuf,
-        /// Compose file the install runs.
-        #[arg(long, default_value = "deploy/docker-compose.yml")]
-        compose_file: std::path::PathBuf,
+        /// The unpacked release directory this update applies: its compose files
+        /// and its `release.json` image digests, which is what makes a registry
+        /// install pull the new release instead of building it. Unpack the
+        /// release archive and point this at the directory it made.
+        #[arg(long)]
+        release: Option<std::path::PathBuf>,
+        /// Compose file the install runs. Default: `deploy/docker-compose.yml`
+        /// inside `--release` when one is given, otherwise the path beside the
+        /// install.
+        #[arg(long)]
+        compose_file: Option<std::path::PathBuf>,
         /// Change one value during the update: NAME=value (repeatable). The
         /// update keeps every other value the install already holds.
         #[arg(long = "set", value_name = "NAME=value")]
@@ -309,6 +318,51 @@ enum Command {
         /// Refuse rather than prompt when a person is needed.
         #[arg(long = "no-input")]
         no_input: bool,
+    },
+    /// Remove an install in tiers (lifecycle issue #271).
+    /// The default removes the containers and network and keeps the volumes,
+    /// the env file, the overlays, `VERSION`, the record and `backups/`.
+    /// `--purge` also removes this install's volumes, owned files and backups,
+    /// after a typed confirmation and a backup. Prints the plan by default.
+    #[command(
+        after_help = "Examples:\n  marula uninstall --dir /srv/marula\n  marula uninstall --dir /srv/marula --apply\n  marula uninstall --dir /srv/marula --purge --apply\n\nWhat this will never do: prune broadly, remove a resource whose Compose labels are not this install's, or delete a volume by name alone."
+    )]
+    Uninstall {
+        /// Directory holding the install record.
+        #[arg(long, default_value = ".")]
+        dir: std::path::PathBuf,
+        /// Execute the plan.
+        #[arg(long)]
+        apply: bool,
+        /// Print the plan and remove nothing (the default).
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the numbered plan with its notes and manual items. With
+        /// --apply the receipt is printed instead, because the run says what
+        /// it did.
+        #[arg(long)]
+        plan: bool,
+        /// Print one stable JSON object.
+        #[arg(long)]
+        json: bool,
+        /// Also remove this install's volumes, owned files and earlier backups.
+        #[arg(long)]
+        purge: bool,
+        /// Also remove the images the record pins, by digest.
+        #[arg(long = "remove-images")]
+        remove_images: bool,
+        /// Confirm a purge without the interactive prompt.
+        #[arg(long)]
+        yes: bool,
+        /// Refuse rather than prompt when a person is needed.
+        #[arg(long = "no-input")]
+        no_input: bool,
+        /// Purge without a database dump and an env copy.
+        #[arg(long = "no-backup")]
+        no_backup: bool,
+        /// Write the receipt here instead of stdout.
+        #[arg(long, value_name = "PATH")]
+        receipt: Option<std::path::PathBuf>,
     },
 }
 
@@ -555,6 +609,7 @@ async fn main() -> anyhow::Result<()> {
             key,
             identity,
             dir,
+            release,
             compose_file,
             set,
         } => {
@@ -567,6 +622,7 @@ async fn main() -> anyhow::Result<()> {
                 key,
                 identity,
                 dir,
+                release,
                 compose_file,
                 set,
             )
@@ -641,6 +697,44 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Uninstall {
+            dir,
+            apply,
+            dry_run,
+            plan,
+            json,
+            purge,
+            remove_images,
+            yes,
+            no_input,
+            no_backup,
+            receipt,
+        } => {
+            anyhow::ensure!(
+                !(apply && dry_run),
+                "--apply executes the plan; --dry-run prints it. Pick one."
+            );
+            let request = install::removal::Request {
+                apply,
+                plan_only: plan,
+                json,
+                purge,
+                remove_images,
+                yes,
+                no_input,
+                no_backup,
+                receipt,
+            };
+            // Uninstall reads the record and the Docker state synchronously. Run
+            // it on a blocking worker like the install, update and repair reads.
+            let code = tokio::task::spawn_blocking(move || install::removal::run(&dir, &request))
+                .await
+                .map_err(|error| anyhow::anyhow!("the uninstall task failed: {error}"))?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Doctor {
             profile,
             dir,
@@ -660,7 +754,16 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-/// `marula update` (Wave 60 lane W60-5). Reads a signed manifest, says what is
+/// The signature the release publishes beside its document.
+///
+/// `release.json.sig` sits next to `release.json` on the release page, so a
+/// command that names the document and the key need not name the signature.
+fn signature_beside(manifest: &std::path::Path) -> Option<std::path::PathBuf> {
+    let beside = std::path::PathBuf::from(format!("{}.sig", manifest.display()));
+    beside.is_file().then_some(beside)
+}
+
+/// `marula update` (Wave 60 lane W60-5). Reads a signed release, says what is
 /// available, and — only with a verified signature — backs the install up,
 /// applies through the same target the installer used, verifies the result and
 /// rolls the files back on failure.
@@ -674,7 +777,8 @@ async fn update_command(
     keys: Vec<std::path::PathBuf>,
     identity: String,
     dir: std::path::PathBuf,
-    compose_file: std::path::PathBuf,
+    release: Option<std::path::PathBuf>,
+    compose_file: Option<std::path::PathBuf>,
     set: Vec<String>,
 ) -> anyhow::Result<()> {
     use install::DeploymentTarget as _;
@@ -684,9 +788,19 @@ async fn update_command(
         "--check asks what is available; --apply changes the install. Pick one."
     );
     anyhow::ensure!(check || apply, "pick --check or --apply.");
+    anyhow::ensure!(
+        !(release.is_some() && compose_file.is_some()),
+        "the release directory names its own compose files, so --compose-file would replace one \
+         of them with a file from another release. Pass --release, or --compose-file, not both."
+    );
 
     let text = std::fs::read_to_string(&manifest)
         .with_context(|| format!("reading the manifest at {}", manifest.display()))?;
+
+    // The release publishes `release.json.sig` beside the document, which is
+    // how a person downloads it. Reading it by default means the common command
+    // is the verified one, and an explicit --signature still wins.
+    let signature = signature.or_else(|| signature_beside(&manifest));
 
     let verified = match &signature {
         Some(path) => {
@@ -705,12 +819,22 @@ async fn update_command(
                     )
                 })?;
                 update::artifact::verify_ssh_signature(&manifest, path, anchor, &identity)?;
+                println!(
+                    "the signature over {} holds, against {}",
+                    manifest.display(),
+                    anchor.display()
+                );
             } else {
                 let trusted = keys
                     .iter()
                     .map(|path| update::read_public_key(path))
                     .collect::<Result<Vec<_>, _>>()?;
                 update::verify_signature(&trusted, text.as_bytes(), &detached)?;
+                println!(
+                    "the signature over {} holds, against {} key(s)",
+                    manifest.display(),
+                    trusted.len()
+                );
             }
             true
         }
@@ -796,6 +920,34 @@ async fn update_command(
         ),
     };
 
+    // Where the new compose files come from. A registry install applies the
+    // unpacked release's own files, so the digests, the compose file and the
+    // wizard in that directory describe one release. A build install keeps the
+    // checkout it was run from, and `--release` is refused for it below.
+    let compose_file = match compose_file {
+        Some(chosen) => chosen,
+        None => release
+            .as_ref()
+            .map(|release| release.join("deploy").join("docker-compose.yml"))
+            .unwrap_or_else(|| std::path::PathBuf::from("deploy/docker-compose.yml")),
+    };
+    if let Some(release) = &release {
+        anyhow::ensure!(
+            baseline.images == Some(install::plan::ImageSource::Registry),
+            "{} does not pull its images from a registry, so there is nothing in {} to pin. A \
+             build install updates from a checkout: run the update there with --compose-file. \
+             `--release` is for an install that runs the published images.",
+            dir.display(),
+            release.display()
+        );
+        anyhow::ensure!(
+            release.join("deploy").join("docker-compose.yml").is_file(),
+            "--release {} holds no deploy/docker-compose.yml, so it is not an unpacked release. \
+             Unpack the release archive and point --release at the directory it made.",
+            release.display()
+        );
+    }
+
     let session = install::Session::new(dir.clone(), compose_file.clone(), None);
     let target = install::ComposeTarget::new(deploy::descriptor(), compose_file.clone())
         .with_env_file(dir.join("marula.env"))
@@ -810,39 +962,60 @@ async fn update_command(
     // directory is consulted only when the working directory holds no bundle,
     // so a malformed file there cannot abort an update that already has one.
     if selection.images == install::plan::ImageSource::Registry {
-        let bundle_dir = dir.clone();
-        let found = tokio::task::spawn_blocking(move || {
-            match install::release::resolve(std::path::Path::new("."), None)? {
-                Some(bundle) => Ok(Some(bundle)),
-                None => install::release::resolve(&bundle_dir, None),
+        let bundle = match &release {
+            // The release directory the operator unpacked is both the files and
+            // the digests, and `release_dir` checks that its version is the one
+            // the signed document names. It is a filesystem read, so it runs on
+            // a blocking worker like the resolution below.
+            Some(release) => {
+                let release = release.clone();
+                let expected = release_version.clone();
+                tokio::task::spawn_blocking(move || update::release_dir(&release, &expected))
+                    .await
+                    .map_err(|error| {
+                        anyhow::anyhow!("reading the release directory failed: {error}")
+                    })??
             }
-        })
-        .await
-        .map_err(|error| anyhow::anyhow!("reading the release bundle failed: {error}"))?
-        .map_err(|reason| anyhow::anyhow!(reason))?;
-        let bundle = found.ok_or_else(|| {
-            anyhow::anyhow!(
-                "this install pulls its images from a registry, and no release.json is beside \
-                 the update or in {}. Run the update from the unpacked release directory, or \
-                 copy the release's release.json beside the install, so the new images' digests \
-                 are available.",
-                dir.display()
-            )
-        })?;
-        // The digests drive what is pulled, and the manifest is what was
-        // signed. A bundle that names a different version is not evidence for
-        // this release, so its digests are refused rather than trusted.
-        match bundle.version.as_deref() {
-            Some(named) if named == release_version => {}
-            Some(named) => anyhow::bail!(
-                "the release.json beside the update describes {named}, but the signed manifest \
-                 names {release_version}. Refusing to pull images the signed update does not name."
-            ),
-            None => anyhow::bail!(
-                "the release.json beside the update does not name its version, so its image \
-                 digests cannot be tied to the signed {release_version} release."
-            ),
-        }
+            None => {
+                let bundle_dir = dir.clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    match install::release::resolve(std::path::Path::new("."), None)? {
+                        Some(bundle) => Ok(Some(bundle)),
+                        None => install::release::resolve(&bundle_dir, None),
+                    }
+                })
+                .await
+                .map_err(|error| anyhow::anyhow!("reading the release bundle failed: {error}"))?
+                .map_err(|reason| anyhow::anyhow!(reason))?;
+                let bundle = found.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "this install pulls its images from a registry, and no release.json is \
+                         beside the update or in {}. Pass --release <unpacked release directory> \
+                         so the new images' digests and compose files come from the release, or \
+                         copy the release's release.json beside the install.",
+                        dir.display()
+                    )
+                })?;
+                // The digests drive what is pulled, and the manifest is what
+                // was signed. A bundle that names a different version is not
+                // evidence for this release, so its digests are refused rather
+                // than trusted.
+                match bundle.version.as_deref() {
+                    Some(named) if named == release_version => {}
+                    Some(named) => anyhow::bail!(
+                        "the release.json beside the update describes {named}, but the signed \
+                         manifest names {release_version}. Refusing to pull images the signed \
+                         update does not name."
+                    ),
+                    None => anyhow::bail!(
+                        "the release.json beside the update does not name its version, so its \
+                         image digests cannot be tied to the signed {release_version} release."
+                    ),
+                }
+                bundle
+            }
+        };
+        update::require_signed_digests(&bundle, &manifest.images)?;
         // Every image this shape starts has to come from this release. Mixing a
         // new core-api with the previous worker would apply a version the image
         // map does not describe, and the recorded version would claim it did.
@@ -859,8 +1032,8 @@ async fn update_command(
             .collect();
         if !missing.is_empty() {
             anyhow::bail!(
-                "the release.json beside the update does not pin {}. A registry update needs \
-                 this release's digest for every image the {} shape starts.",
+                "the release does not pin {}. A registry update needs this release's digest for \
+                 every image the {} shape starts.",
                 missing.join(", "),
                 profile
             );
@@ -2157,9 +2330,54 @@ mod tests {
     }
 
     #[test]
+    fn the_signature_beside_the_document_is_the_default() {
+        let dir = std::env::temp_dir().join(format!("marula-sig-default-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let manifest = dir.join("release.json");
+        std::fs::write(&manifest, "{}").expect("a document");
+        assert_eq!(
+            signature_beside(&manifest),
+            None,
+            "a document with no signature beside it is read, not refused"
+        );
+        let signature = dir.join("release.json.sig");
+        std::fs::write(&signature, "-----BEGIN SSH SIGNATURE-----\n").expect("a signature");
+        assert_eq!(signature_beside(&manifest), Some(signature));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn parses_each_subcommand() {
         assert!(matches!(parse(&["migrate"]), Ok(Command::Migrate)));
         assert!(matches!(parse(&["serve-worker"]), Ok(Command::ServeWorker)));
+        // An update names the signed document and, for a registry install, the
+        // unpacked release whose compose files and digests it applies.
+        assert!(matches!(
+            parse(&[
+                "update",
+                "--apply",
+                "--manifest",
+                "release.json",
+                "--release",
+                "marula-0.4.0-linux-x64",
+                "--dir",
+                "/srv/marula",
+            ]),
+            Ok(Command::Update {
+                apply: true,
+                release: Some(_),
+                compose_file: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&["update", "--check", "--manifest", "release.json"]),
+            Ok(Command::Update {
+                check: true,
+                release: None,
+                ..
+            })
+        ));
         assert!(matches!(
             parse(&["seed-demo"]),
             Ok(Command::SeedDemo { force: false })

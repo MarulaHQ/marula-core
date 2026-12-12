@@ -1,0 +1,30 @@
+name: Measurement
+
+# A `perf` pull request has to report what it changed, in numbers, with the
+# command behind them. The release-note check makes an author declare a version
+# bump; this makes a performance claim declare its before and after.
+#
+# Only a labelled PR is checked, so a docs or test PR never pays for this. The
+# body is read from the event payload, never interpolated into a shell.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  measurement:
+    # The job name IS the required-check context branch protection matches on.
+    name: Measurement
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node scripts/check-measurement.mjs --self-test
+      - name: Check for measurement rows
+        run: node scripts/check-measurement.mjs

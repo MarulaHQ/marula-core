@@ -28,11 +28,13 @@
 //! This crate is AGPL like the rest of the core (workspace license); it is
 //! a developer/test tool and is not part of the shipped API surface.
 
+pub mod bytes;
 pub mod capacity;
 pub mod journey;
 pub mod load;
 pub mod measure;
 pub mod seed;
+pub mod session;
 
 /// Fixed org id for the perf dataset. Deleting this org cascades the whole
 /// dataset, so seeding is idempotent (delete-then-insert in one tx).

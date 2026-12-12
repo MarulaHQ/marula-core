@@ -693,13 +693,23 @@ pooled install is a `split` install for that reason.
 
 4. Run `./marula doctor --dir /srv/marula` and open the workspace.
 
-A release that publishes a signed update manifest can be applied without the
-download step. `./marula update --check --manifest <file>` says whether a newer
-release exists, and `./marula update --apply --manifest <file>` verifies the
-signature, backs up the files the install owns, applies through the same target
-and rolls the files back when the doctor disagrees. Rollback restores
-configuration, not data, so the backup in step 1 is still yours to take.
-[`docs/update.md`](update.md) has the signature and key flags.
+A release that publishes a signed update document can be applied without
+re-running the installer. Download the release page's `release.json` and
+`release.json.sig` into a directory of their own, not into the unpacked archive:
+the archive carries a `release.json` that describes its own images and is not
+the update document. Copy the repository's `release-keys/allowed_signers` beside
+them as the trust anchor; it is not inside the archive. Unpack the archive as
+above, `cd` into the directory it made, then run `./marula update --check
+--manifest /srv/marula-update/release.json --key
+/srv/marula-update/allowed_signers` to see whether a newer release exists, and
+`./marula update --apply --manifest /srv/marula-update/release.json --release .
+--dir /srv/marula --key /srv/marula-update/allowed_signers` to verify the
+signature, back up the files the install owns, pin the signed image digests,
+apply through the same target and roll the files back when the doctor
+disagrees. The update does not download anything: the directory you unpacked is
+what it runs. Rollback restores configuration, not data, so the backup in step 1
+is still yours to take. [`docs/update.md`](update.md) has the signature and key
+flags.
 
 ## Backup and restore
 

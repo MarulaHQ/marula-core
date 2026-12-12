@@ -50,6 +50,7 @@ lookup is [`site/troubleshooting.md`](site/troubleshooting.md). Vocabulary is
 | [`update.md`](update.md) | `marula update`: a signed manifest, the sentence a check prints, and what a rollback restores |
 | [`repair.md`](repair.md) | `marula repair`: what it restores from the record, what it leaves alone, and when it refuses |
 | [`reconfigure.md`](reconfigure.md) | `marula reconfigure`: the diff, when each change takes effect, and the one value an existing volume refuses |
+| [`uninstall.md`](uninstall.md) | `marula uninstall`: the two reaches, the labels that prove ownership, the purge confirmation and backup, and the receipt |
 | [`desktop-release.md`](desktop-release.md) | Desktop client: packaging, connecting to an instance, the auto-update path and uninstall |
 
 Operator tasks also live in the site, because operators read the site:

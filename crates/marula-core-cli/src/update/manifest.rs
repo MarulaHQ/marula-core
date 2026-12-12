@@ -1,16 +1,30 @@
 //! The signed update manifest, and what "a security update" means
 //! (Wave 60 lane W60-5).
 //!
-//! Purpose: one file the release publishes and the installer reads. It is
-//! signed, so an update is an instruction from the project rather than from
-//! whatever answered the connection, and it carries advisories, so `--check`
-//! can say "a security update is available" and quote the reason.
+//! Purpose: one file the release publishes and both `install` and `update`
+//! read. It is signed, so an update is an instruction from the project rather
+//! than from whatever answered the connection, and it carries advisories, so
+//! `--check` can say "a security update is available" and quote the reason.
+//!
+//! Two shapes are accepted, and they are the same document at two stages:
+//!
+//! - the release-set `release.json` the pipeline writes (`schema:
+//!   "marula.release/1"`): one version, one asset per platform with its archive
+//!   URL and checksum, plus `channel`, `advisories` and `revoked_below`,
+//! - the channel form (`schema_version: 1`) a publisher can assemble from
+//!   several releases.
+//!
+//! The release document is the one the pipeline signs, so it is the one an
+//! operator passes to `--manifest`. The converter below turns it into the same
+//! [`Manifest`] the channel form parses, which is why `--check` reports its
+//! advisories instead of refusing the file.
 //!
 //! Non-purpose: it does not download anything and it does not decide whether to
 //! install. The verifier in [`crate::update::artifact`] checks the bytes, and
 //! the caller decides.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +34,12 @@ use crate::update::UpdateError;
 /// rather than half-read: a manifest that says something this binary cannot
 /// parse is not a document to guess at.
 pub const SCHEMA_VERSION: u32 = 1;
+
+/// The release document's schema, as `scripts/release/assemble.mjs` writes it.
+pub const RELEASE_SCHEMA: &str = "marula.release/1";
+
+/// The channel a release belongs to when its document does not say.
+const DEFAULT_CHANNEL: &str = "stable";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Manifest {
@@ -33,6 +53,53 @@ pub struct Manifest {
     /// at all.
     #[serde(default)]
     pub revoked_below: Option<String>,
+    /// The published images, as `<registry>/<image>@sha256:<hex>` per service.
+    ///
+    /// An update applies these digests, not the ones a local file claims: the
+    /// document is what the release signed, and an unpacked directory that
+    /// disagrees with it is refused.
+    #[serde(default)]
+    pub images: BTreeMap<String, String>,
+}
+
+/// Enough of either shape to choose the parser, and nothing else.
+#[derive(Deserialize)]
+struct Shape {
+    #[serde(default)]
+    schema: Option<String>,
+}
+
+/// The release-set document `scripts/release/assemble.mjs --manifest` writes.
+#[derive(Deserialize)]
+struct ReleaseDocument {
+    version: String,
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    advisories: Vec<Advisory>,
+    #[serde(default)]
+    revoked_below: Option<String>,
+    #[serde(default)]
+    images: BTreeMap<String, String>,
+    #[serde(default)]
+    assets: BTreeMap<String, Asset>,
+    /// A bundle's own document names one platform and no archive; it is read
+    /// here only so the refusal can say which file the operator has.
+    #[serde(default)]
+    os: Option<String>,
+    #[serde(default)]
+    arch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    archive: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    published: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,7 +150,16 @@ impl Severity {
 
 impl Manifest {
     /// Parses a manifest that has already had its signature checked.
+    ///
+    /// The shape is chosen by the document, not by the caller: a file with
+    /// `schema: "marula.release/1"` is the release the pipeline signed, and one
+    /// with `schema_version` is a channel listing several releases.
     pub fn parse(text: &str) -> Result<Self, UpdateError> {
+        let shape: Shape =
+            serde_json::from_str(text).map_err(|error| UpdateError::Manifest(error.to_string()))?;
+        if let Some(schema) = shape.schema {
+            return Self::from_release_document(text, &schema);
+        }
         let manifest: Manifest =
             serde_json::from_str(text).map_err(|error| UpdateError::Manifest(error.to_string()))?;
         if manifest.schema_version != SCHEMA_VERSION {
@@ -98,6 +174,106 @@ impl Manifest {
             ));
         }
         Ok(manifest)
+    }
+
+    /// Reads the release document `assemble.mjs` writes as the same [`Manifest`]
+    /// the channel form produces.
+    ///
+    /// The version and the per-platform assets are the two facts an update
+    /// needs; `channel`, `advisories` and `revoked_below` travel with the
+    /// release that publishes them, so `--check` can quote them. An asset
+    /// without a download URL or a checksum is refused rather than offered: a
+    /// release the operator cannot fetch or verify is not an available update.
+    fn from_release_document(text: &str, schema: &str) -> Result<Self, UpdateError> {
+        if schema != RELEASE_SCHEMA {
+            return Err(UpdateError::Manifest(format!(
+                "this file says schema {schema:?}, and this build reads {RELEASE_SCHEMA:?} or a \
+                 channel manifest with schema_version {SCHEMA_VERSION}"
+            )));
+        }
+        let document: ReleaseDocument =
+            serde_json::from_str(text).map_err(|error| UpdateError::Manifest(error.to_string()))?;
+        if document.version.trim().is_empty() {
+            return Err(UpdateError::Manifest(
+                "the release document names no version".to_string(),
+            ));
+        }
+        if document.assets.is_empty() {
+            return Err(UpdateError::Manifest(format!(
+                "this release.json describes the {} bundle in this directory and names no archive, \
+                 so it cannot say where a newer release is. Pass the release.json published beside \
+                 the release archives.",
+                match (&document.os, &document.arch) {
+                    (Some(os), Some(arch)) => format!("{os}-{arch}"),
+                    _ => "platform".to_string(),
+                }
+            )));
+        }
+
+        let mut releases = Vec::with_capacity(document.assets.len());
+        for (platform, asset) in document.assets {
+            let (os, arch) = platform.split_once('-').ok_or_else(|| {
+                UpdateError::Manifest(format!(
+                    "the release document names the asset {platform:?}, and a platform is \
+                     `<os>-<arch>`"
+                ))
+            })?;
+            let url = asset.url.ok_or_else(|| {
+                UpdateError::Manifest(format!(
+                    "the release document names no download URL for {platform}, so this update \
+                     cannot offer the {} archive. Re-publish with the release assembler.",
+                    asset.archive
+                ))
+            })?;
+            let parsed = url::Url::parse(&url).map_err(|error| {
+                UpdateError::Manifest(format!(
+                    "the release document names {url:?} for {platform}, which is not an absolute \
+                     http(s) address an operator can download from: {error}"
+                ))
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none_or(str::is_empty)
+            {
+                return Err(UpdateError::Manifest(format!(
+                    "the release document names {url:?} for {platform}, which has no host to \
+                     download from. A release asset needs an absolute http(s) address."
+                )));
+            }
+            let sha256 = asset.sha256.ok_or_else(|| {
+                UpdateError::Manifest(format!(
+                    "the release document names no checksum for {platform}, so the {} archive \
+                     cannot be verified after download. Re-publish with the release assembler.",
+                    asset.archive
+                ))
+            })?;
+            if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(UpdateError::Manifest(format!(
+                    "the release document names {sha256:?} for {platform}, which is not a sha256 \
+                     digest"
+                )));
+            }
+            releases.push(Release {
+                version: document.version.trim().to_string(),
+                os: os.to_string(),
+                arch: arch.to_string(),
+                url,
+                sha256: sha256.to_ascii_lowercase(),
+                published: asset.published,
+            });
+        }
+
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            channel: document
+                .channel
+                .map(|channel| channel.trim().to_string())
+                .filter(|channel| !channel.is_empty())
+                .unwrap_or_else(|| DEFAULT_CHANNEL.to_string()),
+            releases,
+            advisories: document.advisories,
+            revoked_below: document.revoked_below,
+            images: document.images,
+        })
     }
 
     /// The newest release for one platform, by the version comparator below.
@@ -260,5 +436,112 @@ mod tests {
     fn a_manifest_with_no_releases_is_refused() {
         let refused = Manifest::parse(r#"{"schema_version":1,"channel":"stable","releases":[]}"#);
         assert!(refused.is_err());
+    }
+
+    /// The release-set document the pipeline writes is the one the operator
+    /// passes to `--manifest`. The fixture is that document, produced by
+    /// `scripts/release/assemble.mjs` (see `tests/fixtures/README.md`).
+    const FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/release.json"
+    ));
+
+    #[test]
+    fn the_release_document_the_pipeline_writes_is_a_manifest() {
+        let manifest = Manifest::parse(FIXTURE).expect("the pipeline's document");
+        assert_eq!(manifest.schema_version, SCHEMA_VERSION);
+        assert_eq!(manifest.channel, "stable");
+        assert_eq!(manifest.revoked_below.as_deref(), Some("0.3.0"));
+        assert_eq!(manifest.advisories.len(), 1);
+        assert_eq!(manifest.advisories[0].id, "M-1");
+        assert_eq!(manifest.images.len(), 4);
+        assert_eq!(
+            manifest.images["core-api"],
+            "ghcr.io/marulahq/marula-core-api@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        );
+
+        let latest = manifest
+            .latest_for("linux", "x64")
+            .expect("the linux archive");
+        assert_eq!(latest.version, "0.4.0");
+        assert_eq!(
+            latest.url,
+            "https://github.com/MarulaHQ/marula-core/releases/download/v0.4.0/marula-0.4.0-linux-x64.tar.gz"
+        );
+        assert_eq!(latest.sha256.len(), 64);
+        assert!(manifest.latest_for("macos", "arm64").is_some());
+    }
+
+    /// The release document publishes where each archive lives and what it
+    /// hashes to. Without either, `--check` would offer an update the operator
+    /// cannot fetch or verify, so the document is refused instead.
+    #[test]
+    fn a_release_document_without_an_address_or_checksum_is_refused() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        let asset = value["assets"]["linux-x64"]
+            .as_object_mut()
+            .expect("the linux asset");
+        asset.remove("url");
+        let refused = Manifest::parse(&value.to_string()).expect_err("no address");
+        assert!(refused.to_string().contains("download URL"), "{refused}");
+
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        let asset = value["assets"]["linux-x64"]
+            .as_object_mut()
+            .expect("the linux asset");
+        asset.remove("sha256");
+        let refused = Manifest::parse(&value.to_string()).expect_err("no checksum");
+        assert!(refused.to_string().contains("checksum"), "{refused}");
+
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        value["assets"]["linux-x64"]["sha256"] = serde_json::json!("not-a-digest");
+        let refused = Manifest::parse(&value.to_string()).expect_err("not a digest");
+        assert!(refused.to_string().contains("sha256 digest"), "{refused}");
+
+        // A URL an operator cannot address is not a download, and a mirror that
+        // resolves the archive to a bare path would publish one.
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        value["assets"]["linux-x64"]["url"] = serde_json::json!("marula-0.4.0-linux-x64.tar.gz");
+        let refused = Manifest::parse(&value.to_string()).expect_err("a relative address");
+        assert!(refused.to_string().contains("absolute"), "{refused}");
+
+        // A scheme with no host is not an address either.
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        value["assets"]["linux-x64"]["url"] = serde_json::json!("https://");
+        let refused = Manifest::parse(&value.to_string()).expect_err("no host");
+        assert!(refused.to_string().contains("host"), "{refused}");
+    }
+
+    /// A bundle's own `release.json` names one platform's images and no
+    /// archive. Pointing `--manifest` at it is a common mistake, so the refusal
+    /// names the file the operator needs instead.
+    #[test]
+    fn a_bundle_release_json_says_which_document_to_pass_instead() {
+        let refused = Manifest::parse(
+            r#"{"schema":"marula.release/1","version":"0.4.0","os":"linux","arch":"x64","assets":{}}"#,
+        )
+        .expect_err("a bundle document names no archive");
+        let text = refused.to_string();
+        assert!(text.contains("linux-x64"), "{text}");
+        assert!(
+            text.contains("published beside the release archives"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_release_document_from_an_unknown_schema_is_refused() {
+        let refused =
+            Manifest::parse(r#"{"schema":"marula.release/9","version":"0.4.0","assets":{}}"#)
+                .expect_err("a newer document shape is not guessed at");
+        assert!(
+            refused.to_string().contains("marula.release/9"),
+            "{refused}"
+        );
     }
 }

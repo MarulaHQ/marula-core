@@ -4,77 +4,98 @@ Six verbs, one rule: nothing is applied that was not signed, and nothing is
 called done until the doctor agrees.
 
 ```sh
-marula update --check --manifest marula.json --signature marula.json.sig --key release.pub
-marula update --apply --manifest marula.json --signature marula.json.sig --key release.pub --dir /srv/marula
-marula artifact verify --sums SHA256SUMS --signature SHA256SUMS.sig --key release.pub --root .
+marula update --check --manifest release.json --signature release.json.sig --key release-keys/allowed_signers
+marula update --apply --manifest release.json --release ./marula-0.4.0-linux-x64 --dir /srv/marula --key release-keys/allowed_signers
+marula artifact verify --sums SHA256SUMS --signature SHA256SUMS.sig --key release-keys/allowed_signers --root .
 marula artifact checksum marula
 ```
 
 ## `--check` says what kind of update it is
 
-The manifest carries releases and advisories in the same channel, so the check
-can be honest about urgency:
+`release.json` is the document the release job signs, and the same one
+`install` reads for its image digests. It names the version, one archive per
+platform with its download address and checksum, and the advisories that
+release fixes. The check can therefore be honest about urgency:
 
 ```text
-a security update is available: 0.10.0 (from 0.9.0). M-1: token leak in the worker
+a security update is available: 0.4.0 (from 0.3.0). M-1: an attachment URL could be read by a signed-out visitor
 ```
 
 An ordinary release says "an update is available". A version below the
-manifest's `revoked_below` is told it is revoked and to update now, and a
-platform the manifest does not publish for says that instead of offering an
-artifact that does not exist.
+document's `revoked_below` is told it is revoked and to update now, and a
+platform the release does not publish for says that instead of offering an
+archive that does not exist.
 
-A manifest read without `--signature` and `--key` is printed anyway, with a
-warning, because reading costs nothing. `--apply` refuses that path: an unsigned
-manifest is a suggestion, not an instruction.
+The signature is read from `release.json.sig` beside the document when you do
+not pass `--signature`, which is the file the release page carries. A manifest
+read without a signature and a key is printed anyway, with a warning, because
+reading costs nothing. `--apply` refuses that path: an unsigned manifest is a
+suggestion, not an instruction.
 
-## The manifest
+## The release document
 
 ```json
 {
-  "schema_version": 1,
+  "schema": "marula.release/1",
+  "version": "0.4.0",
   "channel": "stable",
-  "releases": [
-    {
-      "version": "0.10.0",
-      "os": "macos",
-      "arch": "arm64",
-      "url": "https://…/marula-0.10.0-macos-arm64.tar.zst",
-      "sha256": "…",
-      "published": "2026-10-28T09:00:00Z"
-    }
-  ],
+  "images": {
+    "core-api": "ghcr.io/marulahq/marula-core-api@sha256:…",
+    "migrate": "ghcr.io/marulahq/marula-migrate@sha256:…",
+    "web": "ghcr.io/marulahq/marula-web@sha256:…",
+    "worker": "ghcr.io/marulahq/marula-worker@sha256:…"
+  },
+  "revoked_below": "0.3.0",
   "advisories": [
     {
       "id": "M-1",
       "severity": "security",
-      "summary": "token leak in the worker",
-      "affects": ["0.9.0"],
-      "fixed_in": "0.10.0"
+      "summary": "an attachment URL could be read by a signed-out visitor",
+      "affects": ["0.3.0"],
+      "fixed_in": "0.4.0"
     }
   ],
-  "revoked_below": "0.9.0"
+  "assets": {
+    "linux-x64": {
+      "archive": "marula-0.4.0-linux-x64.tar.gz",
+      "sums": "SHA256SUMS-linux-x64",
+      "signature": "SHA256SUMS-linux-x64.sig",
+      "url": "https://github.com/MarulaHQ/marula-core/releases/download/v0.4.0/marula-0.4.0-linux-x64.tar.gz",
+      "sha256": "…"
+    }
+  }
 }
 ```
 
 `severity` is `normal`, `high` or `security`, and the check prints the most
 urgent one that applies. `affects` empty means every release before `fixed_in`.
 A `schema_version` this binary does not understand is refused rather than
-half-read.
+half-read, and so is a `schema` other than `marula.release/1`. A channel
+document with `schema_version: 1` and a `releases` list is still accepted, so a
+publisher that assembles several releases into one file keeps working.
 
-The signature is detached ed25519 over the manifest's exact bytes, hex encoded,
-verified against the public keys you pass. It is the same verifier that checks
-plugin artifacts, so the project has one answer to "is this signature good?".
+The signature is detached ed25519 over the document's exact bytes, hex encoded
+or an OpenSSH signature as the release job makes it, verified against the keys
+you pass. It is the same verifier that checks plugin artifacts, so the project
+has one answer to "is this signature good?".
+
+A `release.json` inside an unpacked bundle describes that one platform and names
+no archive, so it cannot say where a newer release is. Passing it to
+`--manifest` is refused, and the refusal names the release-set document to use
+instead.
 
 ## What an update keeps
 
 The update reads `install.json` and `marula.env` before it plans. It keeps the
 shape, the image source, the restart policy and every value the new release
 still publishes: `PUBLIC_BASE_URL`, `CORS_ORIGIN`, the embedding choice, and the
-rest. It never changes shape. The new release's `release.json` supplies the new
-image digests, and a prefix recorded for a mirror stays the source. The bundle
-must name the version the signed manifest names: a bundle that describes another
-release is refused, because its digests are not evidence for this one. An
+rest. It never changes shape. It also reads `release.json` from the unpacked
+release directory (`--release`) when one is given, otherwise from the working
+directory and then from beside the install, and takes the new image digests from
+it. Those digests must be the ones the signed document publishes. A prefix
+recorded for a mirror stays the source. The bundle must name the version the
+signed document names: a bundle that describes another release is refused,
+because its digests are not evidence for this one. An
 install with no record is adopted from `marula.env`, `marula.images.yml` and
 `marula.restart.yml`, so its shape, values, image source and restart policy stay
 too. When the env file carries no shape marker, split and a legacy demo cannot
@@ -137,27 +158,45 @@ dialed rather than starting a pooler nothing reaches.
 For example:
 
 ```sh
-marula update --apply --manifest marula.json --signature marula.json.sig \
-  --key release.pub --dir /srv/marula --set CORS_ORIGIN=https://app.example
+marula update --apply --manifest release.json --signature release.json.sig \
+  --key release-keys/allowed_signers --release ./marula-0.4.0-linux-x64 \
+  --dir /srv/marula --set CORS_ORIGIN=https://app.example
 ```
 
-A registry install needs the release's `release.json` beside the update, or in
-the install directory. That file names the new images' digests for every image
-the shape starts, and it must name the signed release's version. Without it the
-update refuses before the backup, because updating the version while keeping the
-previous images is not an update, and a digest from another release is not this
-one's.
+A registry install applies the release directory you unpacked. That directory
+supplies the compose files the plan runs, and its `release.json` supplies the
+image digests, so the plan pins the new images and no service builds. The
+document is the authority on what those digests are: a directory that names the
+signed version but pins a different digest for a service is refused before the
+backup, because a version string is not an identity. Without `--release`, the
+update looks for `release.json` in the working directory and then beside the
+install, which is the older two-file flow.
+
+A build install keeps building. `--release` is refused for it and the refusal
+says to run the update from the new checkout, because a directory of prebuilt
+images is not a source tree. An air-gapped site updates the same way: unpack
+the offline bundle and point `--release` at the inner
+`marula-<version>-<os>-<arch>` directory it holds, then keep the mirror prefix
+the install already records. The CLI makes no network request of its own, so with
+the images loaded into the local registry and the daemon pointed there, the
+apply runs with the network off.
 
 ## What `--apply` does, in order
 
-1. Verifies the manifest's signature. Refuses without one.
-2. Backs up the files the install owns into `<dir>/backups/<version>-<stamp>/`:
-   `marula.env`, the compose files beside it, `marula.images.yml`,
-   `marula.restart.yml`, the install record and the `VERSION` marker.
+1. Verifies the document's signature. Refuses without one.
+2. Reads `install.json` and `marula.env`, and resolves the release directory:
+   its `release.json` must name the signed version, and every digest the signed
+   document publishes must match.
 3. Builds the plan through the same deployment target the installer used, so an
    update and a first install cannot disagree about what a working install is.
-4. Applies it.
-5. Runs the doctor against the result.
+4. Backs up the files the install owns into `<dir>/backups/<version>-<stamp>/`:
+   `marula.env`, the compose files beside it, `marula.images.yml`,
+   `marula.restart.yml`, the install record and the `VERSION` marker. The backup
+   reads the plan, because the files it has to remove on a rollback are the ones
+   the plan creates.
+5. Applies it.
+6. Runs the doctor against the result, writes the new version to `VERSION`, and
+   the install record already names it from the plan.
 
 If the apply fails, or the doctor disagrees, the files are restored from the
 backup and the command exits non-zero with the reason:

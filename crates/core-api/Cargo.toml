@@ -75,6 +75,12 @@ core-tls = { path = "../core-tls" }
 worker = { path = "../worker" }
 subtle = { workspace = true }
 futures-util = { workspace = true }
+# Response-size instrumentation (efficiency #310): the middleware wraps the
+# response body, so it needs the Body trait and a pin projection for the
+# wrapper. Both are already in the dependency graph through axum; declaring
+# them here is what lets core-api name them.
+http-body = "1"
+pin-project-lite = "0.2"
 axum = { workspace = true }
 sqlx = { workspace = true }
 # QR + Code128 SVG rendering for label previews/prints (lane 5,
