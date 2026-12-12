@@ -28,19 +28,23 @@ reconstruct it:
 
 The start step passes `marula.restart.yml` because it is on disk **or** because
 this plan writes it first, so a regenerated overlay is never left out of the
-files Compose reads. It passes `marula.images.yml` only for a registry install:
-a file left behind by an earlier registry install is ignored by a build install,
-where it would pin digests and drop the build the record names.
+files Compose reads. It passes `marula.images.yml` only for a registry install,
+and only when its bytes match the record: a file left behind by an earlier
+install, or edited to pin another digest, is reported as drift and not passed,
+so the stack never starts from a digest `install.json` does not name.
 
 Then it asks Compose what is running and starts the services that are not,
 using the compose file, the Compose project the record names, and every file
 the profile needs. Every Compose command passes that project name explicitly, so
 an inherited `COMPOSE_PROJECT_NAME` cannot point repair at another stack, and it
 ignores the shell's copies of the values `marula.env` owns. A service reads as
-ready only when it is running and its healthcheck (where it has one) passes. A
+ready only when it is running and its healthcheck (where it has one) passes; a
+one-off container `compose run` left behind does not count as the service. A
 service that is running but unhealthy is restarted, because a start leaves an
 unchanged container as it is, and the start still has to pass every healthcheck.
-The apply ends with the doctor, check by check.
+The apply ends with the doctor, and with a fresh reading that every recorded
+service is running: a worker that exits after the plan was built fails the run
+rather than being reported as repaired.
 
 `marula.pooler-auth` is not in that list. It records which credentials the
 running PgBouncer loaded, and no file can prove that: a rotation rewrites
@@ -83,6 +87,11 @@ marula repair --dir /srv/marula --restore-files \
 Two backups taken in the same second get two directories, never one shared
 leaf, so a second restore cannot replace the copy of the bytes the first one
 saved.
+
+A restore that writes its files but fails before Compose applies them leaves
+`marula.restore-pending` beside them. The next repair sees it, starts the stack
+again rather than trusting files that match the record, and removes it once the
+stack is verified.
 
 The bytes a restore writes must be the bytes `install.json` records. A backup
 that predates an update holds the previous release's files, and restoring it
@@ -137,4 +146,5 @@ Exit codes follow the lifecycle verbs:
 - `1` — the plan ran and a step failed, or the doctor could not be read.
 - `2` — refused before writing.
 - `3` — the plan ran but a person is needed, such as a doctor check that still
-  fails or a backup that could not be taken.
+  fails, a recorded service that is not running, or a backup that could not be
+  taken.

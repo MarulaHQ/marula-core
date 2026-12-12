@@ -252,6 +252,16 @@ pub(crate) fn owned_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
              install.json, with no directory part"
         ));
     }
+    // The writer leaves the record out of its own set, because the record names
+    // the files rather than being one of them. Accepting it would let a restore
+    // replace the record with a backup's copy while the plan was built against
+    // the old one.
+    if name == FILE_NAME {
+        return Err(format!(
+            "{name} is the record itself and cannot be an owned file; a restore must not replace \
+             the record it was planned from"
+        ));
+    }
     let path = dir.join(name);
     let link = std::fs::symlink_metadata(&path)
         .map(|metadata| metadata.file_type().is_symlink())

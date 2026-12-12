@@ -285,11 +285,24 @@ impl ComposeTarget {
         &self,
         record: &record::InstallRecord,
     ) -> Result<BTreeMap<String, String>, PlanError> {
-        let profile = self.recorded_profile(record)?;
         let env = self.recorded_env(record)?;
-        let pooled = self.recorded_pooled(profile, &env);
-        let dir = Path::new(&record.dir);
-        let env_path = dir.join("marula.env");
+        let path = Path::new(&record.dir).join("marula.env");
+        self.recorded_states_in(record, &env, &path)
+    }
+
+    /// The same probe with the env the caller resolved.
+    ///
+    /// A restore replaces `marula.env`, so it probes with the backup's bytes:
+    /// the live file may be the damaged thing the restore is for, and the
+    /// services it asks about are the same ones either way.
+    pub(crate) fn recorded_states_in(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+        env_path: &Path,
+    ) -> Result<BTreeMap<String, String>, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
         // Compose loads `--env-file` before it does anything, and refuses when
         // the file is gone. That is exactly the state repair is for, so a
         // missing env defers the probe instead of failing it: the plan either
@@ -297,7 +310,7 @@ impl ComposeTarget {
         if !env_path.is_file() {
             return Ok(BTreeMap::new());
         }
-        let mut args = self.compose_prefix(&env_path, profile, pooled);
+        let mut args = self.compose_prefix(env_path, profile, pooled);
         args.extend([
             "ps".to_string(),
             "--all".to_string(),
@@ -372,9 +385,19 @@ impl ComposeTarget {
             args.push("-f".to_string());
             args.push(dir.join("marula.restart.yml").display().to_string());
         }
+        // A drifted image override would pin a digest install.json does not
+        // name, so only the recorded bytes are passed: the plan writes them
+        // (checked against the record) or the file on disk matches the hash.
+        let images_match = record
+            .files
+            .get("marula.images.yml")
+            .is_some_and(|recorded| {
+                std::fs::read(dir.join("marula.images.yml"))
+                    .map(|bytes| record::sha256_hex(&bytes) == *recorded)
+                    .unwrap_or(false)
+            });
         if record.images == ImageSource::Registry
-            && (dir.join("marula.images.yml").is_file()
-                || planned.iter().any(|written| written == "marula.images.yml"))
+            && (images_match || planned.iter().any(|written| written == "marula.images.yml"))
         {
             args.push("-f".to_string());
             args.push(dir.join("marula.images.yml").display().to_string());
@@ -496,6 +519,16 @@ fn readiness_row(row: &serde_json::Value, states: &mut BTreeMap<String, String>)
     let Some(name) = row.get("Service").and_then(|value| value.as_str()) else {
         return;
     };
+    // `ps --all` also lists containers `compose run` left behind, and their
+    // name carries the service: an exited `core-api-run-…` would otherwise
+    // overwrite the real `core-api` row and read as a service that is down.
+    if row
+        .get("Name")
+        .and_then(|value| value.as_str())
+        .is_some_and(|container| container.contains("-run-"))
+    {
+        return;
+    }
     let state = row
         .get("State")
         .and_then(|value| value.as_str())
@@ -544,6 +577,12 @@ const FILE_OWNED: &[&str] = &[
 /// and the stack it starts read one set of values.
 pub fn scrub_environment(command: &mut Command) {
     for name in FILE_OWNED {
+        command.env_remove(name);
+    }
+    // The image overrides are a closed set the plan publishes, so the list is
+    // read from there rather than copied: a new image variable is scrubbed the
+    // day it is added.
+    for (name, _) in super::plan::optional_image_vars() {
         command.env_remove(name);
     }
 }
@@ -1428,11 +1467,13 @@ impl ComposeTarget {
             "-f".to_string(),
             self.compose_file.display().to_string(),
         ]);
+        // Every file the profile needs is passed, whether or not it is on disk
+        // right now: the plan refused without it, and dropping one that vanished
+        // in between would run a different configuration. Compose fails on a
+        // missing file, which is the honest answer.
         for overlay in self.overlays(profile) {
-            if overlay.exists() {
-                args.push("-f".to_string());
-                args.push(overlay.display().to_string());
-            }
+            args.push("-f".to_string());
+            args.push(overlay.display().to_string());
         }
         args
     }
@@ -2599,6 +2640,48 @@ mod tests {
             "the shipped project stays the default: {record}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_one_off_container_does_not_decide_a_service_readiness() {
+        let mut states = BTreeMap::new();
+        // Compose names a `compose run` container `<project>-<service>-run-<id>`
+        // and reports the service name in `Service`, so an exited one-off would
+        // otherwise overwrite the real service's row.
+        readiness_row(
+            &serde_json::json!({
+                "Name": "marula-core-api-run-abc123",
+                "Service": "core-api",
+                "State": "exited",
+                "Health": "",
+            }),
+            &mut states,
+        );
+        readiness_row(
+            &serde_json::json!({
+                "Name": "marula-core-api-1",
+                "Service": "core-api",
+                "State": "running",
+                "Health": "healthy",
+            }),
+            &mut states,
+        );
+        assert_eq!(states.get("core-api").map(String::as_str), Some("running"));
+
+        let mut unhealthy = BTreeMap::new();
+        readiness_row(
+            &serde_json::json!({
+                "Name": "marula-redis-1",
+                "Service": "redis",
+                "State": "running",
+                "Health": "unhealthy",
+            }),
+            &mut unhealthy,
+        );
+        assert_eq!(
+            unhealthy.get("redis").map(String::as_str),
+            Some("unhealthy")
+        );
     }
 
     #[test]
