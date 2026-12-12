@@ -110,6 +110,10 @@ file, and what the exit code says, depends on how far the run got.
   database is also exit `3`, and the new file stays. The app-role one-shot and
   initdb commit a credential no file can take back, so putting the old file there
   would leave the install holding a password the database no longer accepts.
+- A run whose writes and start succeeded but whose stack read or doctor failed is
+  exit `3` with the new file and `reconfigure.pending` in place. The values are
+  the ones the install should run; what is missing is the check that says so, and
+  the next `--apply` makes it.
 
 ## A profile change
 
