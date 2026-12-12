@@ -794,6 +794,7 @@ async fn update_command(
                 bundle
             }
         };
+        update::require_signed_digests(&bundle, &manifest.images)?;
         // Every image this shape starts has to come from this release. Mixing a
         // new core-api with the previous worker would apply a version the image
         // map does not describe, and the recorded version would claim it did.

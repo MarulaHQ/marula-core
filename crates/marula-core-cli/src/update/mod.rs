@@ -17,6 +17,7 @@
 pub mod artifact;
 pub mod manifest;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -242,6 +243,45 @@ pub fn release_dir(
             dir.display()
         ))),
     }
+}
+
+/// Checks that the images an update is about to run are the ones the signed
+/// document names.
+///
+/// The version string is not an identity: a directory that calls itself 0.4.0
+/// can carry another release's digests, and planning from it would record a
+/// version the install is not running. The document is what the project signed,
+/// so its `images` map decides. A document that names no images (a release cut
+/// without published digests) leaves the bundle to describe itself, which is
+/// the air-gapped case where the operator verified the archive by hand.
+pub fn require_signed_digests(
+    bundle: &crate::install::release::Images,
+    signed: &BTreeMap<String, String>,
+) -> Result<(), UpdateError> {
+    for (service, reference) in signed {
+        let Some((_, digest)) = reference.rsplit_once('@') else {
+            return Err(UpdateError::Refused(format!(
+                "the signed release names {service} as {reference:?}, which pins no digest, so \
+                 the unpacked release cannot be checked against it"
+            )));
+        };
+        match bundle.digests.get(service) {
+            Some(found) if found == digest => {}
+            Some(found) => {
+                return Err(UpdateError::Refused(format!(
+                    "the release directory pins {service} at {found}, and the signed release \
+                     names {digest}. Refusing to run images the signed update does not name."
+                )))
+            }
+            None => {
+                return Err(UpdateError::Refused(format!(
+                    "the release directory does not pin {service}, and the signed release names \
+                     it at {digest}. Unpack the archive the release published."
+                )))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What a backup holds: the files an install owns, and where each came from.
@@ -971,6 +1011,101 @@ mod tests {
         assert_eq!(
             images.digests["core-api"],
             "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        );
+        let signed = Manifest::parse(FIXTURE).expect("the document");
+        require_signed_digests(&images, &signed.images).expect("the document names these digests");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The version string is not an identity. A directory that carries another
+    /// release's digest under the right version is refused before the backup,
+    /// because the signed document, not the local file, says what to pull.
+    #[test]
+    fn a_same_version_directory_with_a_substituted_digest_is_refused() {
+        let dir = release_fixture_dir("0.4.0");
+        std::fs::write(
+            dir.join("release.json"),
+            FIXTURE.replace(
+                "marula-core-api@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                "marula-core-api@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+            ),
+        )
+        .expect("a tampered bundle");
+        let images = release_dir(&dir, "0.4.0").expect("the directory still names the version");
+        let signed = Manifest::parse(FIXTURE).expect("the document");
+        let refused = require_signed_digests(&images, &signed.images)
+            .expect_err("the document names a different digest");
+        assert!(refused.to_string().contains("core-api"), "{refused}");
+        assert!(refused.to_string().contains("signed release"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The published document is signed with `ssh-keygen`, not with a hex
+    /// signature. A real OpenSSH signature over its bytes verifies, and one
+    /// byte changed after signing is refused.
+    #[test]
+    fn an_openssh_signature_over_the_release_document_holds_until_the_document_changes() {
+        let dir = std::env::temp_dir().join(format!("marula-doc-sig-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let key = dir.join("release-key");
+        let generated = std::process::Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .output();
+        let Ok(generated) = generated else {
+            eprintln!("skipping: ssh-keygen is not on this machine");
+            return;
+        };
+        if !generated.status.success() {
+            eprintln!("skipping: ssh-keygen could not create a key");
+            return;
+        }
+
+        let document = dir.join("release.json");
+        std::fs::write(&document, FIXTURE).expect("the document");
+        let signed = std::process::Command::new("ssh-keygen")
+            .args(["-Y", "sign", "-f"])
+            .arg(&key)
+            .args(["-n", "file"])
+            .arg(&document)
+            .output()
+            .expect("sign");
+        assert!(signed.status.success(), "{signed:?}");
+
+        let public = std::process::Command::new("ssh-keygen")
+            .args(["-y", "-f"])
+            .arg(&key)
+            .output()
+            .expect("public key");
+        let allowed = dir.join("allowed_signers");
+        std::fs::write(
+            &allowed,
+            format!(
+                "releases@getmarula.com {}\n",
+                String::from_utf8_lossy(&public.stdout).trim()
+            ),
+        )
+        .expect("allowed signers");
+        let signature = dir.join("release.json.sig");
+
+        crate::update::artifact::verify_ssh_signature(
+            &document,
+            &signature,
+            &allowed,
+            "releases@getmarula.com",
+        )
+        .expect("the published signature format verifies");
+
+        std::fs::write(&document, FIXTURE.replace("\"0.4.0\"", "\"0.5.0\"")).expect("tamper");
+        assert!(
+            crate::update::artifact::verify_ssh_signature(
+                &document,
+                &signature,
+                &allowed,
+                "releases@getmarula.com"
+            )
+            .is_err(),
+            "a document changed after signing is refused"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

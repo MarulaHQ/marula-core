@@ -92,7 +92,7 @@ still publishes: `PUBLIC_BASE_URL`, `CORS_ORIGIN`, the embedding choice, and the
 rest. It never changes shape. It also reads `release.json` from the unpacked
 release directory (`--release`) when one is given, otherwise from the working
 directory and then from beside the install, and takes the new image digests from
-it. A prefix
+it. Those digests must be the ones the signed document publishes. A prefix
 recorded for a mirror stays the source. The bundle must name the version the
 signed document names: a bundle that describes another release is refused,
 because its digests are not evidence for this one. An
@@ -164,12 +164,13 @@ marula update --apply --manifest release.json --signature release.json.sig \
 ```
 
 A registry install applies the release directory you unpacked. That directory
-supplies the compose files the plan runs and the `images` map in its own
-`release.json`, so the plan pins the new digests and no service builds. The
-bundle must name the version the signed document names: a directory that
-describes another release is refused, because its digests are not evidence for
-this one. Without `--release`, the update looks for `release.json` beside the
-install and then in the working directory, which is the older two-file flow.
+supplies the compose files the plan runs, and its `release.json` supplies the
+image digests, so the plan pins the new images and no service builds. The
+document is the authority on what those digests are: a directory that names the
+signed version but pins a different digest for a service is refused before the
+backup, because a version string is not an identity. Without `--release`, the
+update looks for `release.json` in the working directory and then beside the
+install, which is the older two-file flow.
 
 A build install keeps building. `--release` is refused for it and the refusal
 says to run the update from the new checkout, because a directory of prebuilt
@@ -183,13 +184,15 @@ apply runs with the network off.
 
 1. Verifies the document's signature. Refuses without one.
 2. Reads `install.json` and `marula.env`, and resolves the release directory:
-   its `release.json` must name the signed version and pin every image the shape
-   starts.
-3. Backs up the files the install owns into `<dir>/backups/<version>-<stamp>/`:
-   `marula.env`, the compose files beside it, `marula.images.yml`,
-   `marula.restart.yml`, the install record and the `VERSION` marker.
-4. Builds the plan through the same deployment target the installer used, so an
+   its `release.json` must name the signed version, and every digest the signed
+   document publishes must match.
+3. Builds the plan through the same deployment target the installer used, so an
    update and a first install cannot disagree about what a working install is.
+4. Backs up the files the install owns into `<dir>/backups/<version>-<stamp>/`:
+   `marula.env`, the compose files beside it, `marula.images.yml`,
+   `marula.restart.yml`, the install record and the `VERSION` marker. The backup
+   reads the plan, because the files it has to remove on a rollback are the ones
+   the plan creates.
 5. Applies it.
 6. Runs the doctor against the result, writes the new version to `VERSION`, and
    the install record already names it from the plan.

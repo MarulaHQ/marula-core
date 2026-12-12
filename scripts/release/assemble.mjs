@@ -452,6 +452,11 @@ export function writeManifest(options) {
   const downloadRoot = (
     options.releaseUrl ?? `https://github.com/MarulaHQ/marula-core/releases/download/v${version}`
   ).replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/]+/.test(downloadRoot)) {
+    throw new Error(
+      `--release-url must be an absolute http(s) address (got ${JSON.stringify(options.releaseUrl)})`,
+    );
+  }
 
   /** @type {Record<string, {archive: string, sums: string, signature: string, offline?: string}>} */
   const assets = {};
@@ -906,6 +911,16 @@ function selfTest() {  const assert = (condition, message) => {
     assert(
       refusedAdvisory?.includes("severity"),
       "an advisory whose severity the updater cannot order is refused",
+    );
+    let refusedUrl = null;
+    try {
+      writeManifest({ version: "9.9.9", out, releaseUrl: "" });
+    } catch (error) {
+      refusedUrl = error.message;
+    }
+    assert(
+      refusedUrl?.includes("absolute"),
+      "a download address that resolves to a bare path is refused",
     );
     assert(
       parseSums(readFileSync(join(out, "SHA256SUMS"), "utf8")).some(([, path]) => path === "release.json"),

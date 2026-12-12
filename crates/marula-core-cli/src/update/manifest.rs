@@ -53,6 +53,13 @@ pub struct Manifest {
     /// at all.
     #[serde(default)]
     pub revoked_below: Option<String>,
+    /// The published images, as `<registry>/<image>@sha256:<hex>` per service.
+    ///
+    /// An update applies these digests, not the ones a local file claims: the
+    /// document is what the release signed, and an unpacked directory that
+    /// disagrees with it is refused.
+    #[serde(default)]
+    pub images: BTreeMap<String, String>,
 }
 
 /// Enough of either shape to choose the parser, and nothing else.
@@ -72,6 +79,8 @@ struct ReleaseDocument {
     advisories: Vec<Advisory>,
     #[serde(default)]
     revoked_below: Option<String>,
+    #[serde(default)]
+    images: BTreeMap<String, String>,
     #[serde(default)]
     assets: BTreeMap<String, Asset>,
     /// A bundle's own document names one platform and no archive; it is read
@@ -216,6 +225,12 @@ impl Manifest {
                     asset.archive
                 ))
             })?;
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(UpdateError::Manifest(format!(
+                    "the release document names {url:?} for {platform}, which is not an absolute \
+                     http(s) address an operator can download from"
+                )));
+            }
             let sha256 = asset.sha256.ok_or_else(|| {
                 UpdateError::Manifest(format!(
                     "the release document names no checksum for {platform}, so the {} archive \
@@ -249,6 +264,7 @@ impl Manifest {
             releases,
             advisories: document.advisories,
             revoked_below: document.revoked_below,
+            images: document.images,
         })
     }
 
@@ -430,6 +446,11 @@ mod tests {
         assert_eq!(manifest.revoked_below.as_deref(), Some("0.3.0"));
         assert_eq!(manifest.advisories.len(), 1);
         assert_eq!(manifest.advisories[0].id, "M-1");
+        assert_eq!(manifest.images.len(), 4);
+        assert_eq!(
+            manifest.images["core-api"],
+            "ghcr.io/marulahq/marula-core-api@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        );
 
         let latest = manifest
             .latest_for("linux", "x64")
@@ -471,6 +492,14 @@ mod tests {
         value["assets"]["linux-x64"]["sha256"] = serde_json::json!("not-a-digest");
         let refused = Manifest::parse(&value.to_string()).expect_err("not a digest");
         assert!(refused.to_string().contains("sha256 digest"), "{refused}");
+
+        // A URL an operator cannot address is not a download, and a mirror that
+        // resolves the archive to a bare path would publish one.
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        value["assets"]["linux-x64"]["url"] = serde_json::json!("marula-0.4.0-linux-x64.tar.gz");
+        let refused = Manifest::parse(&value.to_string()).expect_err("a relative address");
+        assert!(refused.to_string().contains("absolute"), "{refused}");
     }
 
     /// A bundle's own `release.json` names one platform's images and no
