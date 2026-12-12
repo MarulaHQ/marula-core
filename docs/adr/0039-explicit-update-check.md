@@ -76,6 +76,11 @@ A result names the version and the advisories. Nothing installs until a person
 confirms. An app older than the install refuses to write, per [#280], rather
 than guessing at a record schema it does not know.
 
+The app does not update itself. It has no updater of its own and no background
+channel, so the version guard is the safe fallback when the app and the install
+disagree. Self-update would be a second distribution path with its own key and
+rollback, and this decision does not start one.
+
 ## Consequences
 
 - An operator without a hand-copied manifest can still ask what is available.
