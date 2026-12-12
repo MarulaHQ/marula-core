@@ -691,13 +691,14 @@ pooled install is a `split` install for that reason.
 
 4. Run `./marula doctor --dir /srv/marula` and open the workspace.
 
-A release that publishes a signed update manifest can be applied without the
-download step. `./marula update --check --manifest <file>` says whether a newer
-release exists, and `./marula update --apply --manifest <file>` verifies the
-signature, backs up the files the install owns, applies through the same target
-and rolls the files back when the doctor disagrees. Rollback restores
-configuration, not data, so the backup in step 1 is still yours to take.
-[`docs/update.md`](update.md) has the signature and key flags.
+A release that publishes a signed update document can be applied without the
+download step. `./marula update --check --manifest release.json` says whether a
+newer release exists, and `./marula update --apply --manifest release.json
+--release ./marula-<version>-<os>-<arch>` verifies the signature, backs up the
+files the install owns, pins the release directory's image digests, applies
+through the same target and rolls the files back when the doctor disagrees.
+Rollback restores configuration, not data, so the backup in step 1 is still
+yours to take. [`docs/update.md`](update.md) has the signature and key flags.
 
 ## Backup and restore
 

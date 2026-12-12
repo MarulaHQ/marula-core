@@ -20,7 +20,7 @@ and the tracking issue records how to restore it.
 | `SHA256SUMS-<os>-<arch>` | One line: the sha256 of that archive. |
 | `SHA256SUMS-<os>-<arch>.sig` | An SSH signature over that one line, made with the release key. |
 | `marula-<version>-offline-<os>-<arch>.tar.zst` | The air-gapped bundle for a Linux host, built for the Linux legs only. |
-| `release.json` | The manifest: the version, and which files belong to which platform. |
+| `release.json` | The release document: the version, each platform's archive with its download address and checksum, the image digests, the channel, the advisories and the revocation floor. |
 | `SHA256SUMS` and `SHA256SUMS.sig` | One combined list over every file above, and its signature. Useful for a mirror or a release page. |
 
 Unpacked, a release directory holds:
@@ -168,6 +168,41 @@ does not exist yet is created as a **draft**, because writing the notes from the
 changelog and choosing to publish are a person's decisions; the files are
 attached either way, and a re-run replaces them with `--clobber` instead of
 duplicating them.
+
+## The release document
+
+`release.json` is one document with two readers. The installer reads its
+`images` map to pin the digests a bundle runs. `marula update` reads the same
+file: the version it compares against the install, each platform's archive and
+checksum, the channel, the advisories and `revoked_below`. One signed document
+means an update cannot carry a document the installer never saw, and there is no
+converter in the path where a field gets dropped.
+
+`scripts/release/assemble.mjs --manifest` writes it after every leg has
+assembled:
+
+```sh
+node scripts/release/assemble.mjs --manifest --version 0.4.0 --out dist/release \
+  --commit "$GITHUB_SHA" --images dist/release/images.json \
+  --channel stable --advisories advisories.json --revoked-below 0.3.0
+```
+
+Each platform entry carries the archive's download address, the same
+`releases/download/v<version>/<file>` URL the bootstrap builds, and the
+checksum from that platform's `SHA256SUMS-<os>-<arch>`, so the document and the
+line the release job signs cannot describe different bytes. `--channel` defaults
+to `stable`. `--advisories` takes a JSON array, or a document with an
+`advisories` key, whose entries carry `id`, `severity` (`normal`, `high` or
+`security`), `summary`, `affects` and `fixed_in`; a severity the updater cannot
+order is refused rather than published. `--revoked-below` names the oldest
+version that may still run. `--release-url` points the addresses at a mirror.
+
+The automated pipeline passes the version, the commit and the images. Advisories
+and a revocation floor are a per-release judgement, so a release that has
+something to say is assembled with those flags, and the result is signed by the
+same job. `SHA256SUMS` covers `release.json` and the release job signs
+`release.json.sig` over it, so an operator's `marula update --check --manifest
+release.json` verifies the same bytes the release page carries.
 
 A manual run can rehearse the pipeline:
 

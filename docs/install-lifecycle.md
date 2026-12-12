@@ -30,7 +30,15 @@ An install from an earlier release has no record. It is **adopted**: the CLI rea
 
 ### Four acts
 
-**Update** reads a signed release, backs the install up, applies the new images and version through the same target, runs the doctor, and rolls the files back when either step fails. It keeps the shape and every value. Changing one value during an update is the existing exception: `marula update --set NAME=value` changes it and keeps every other value. Changing a shape is reconfigure, not update. A rollback restores the backed-up files. It stops at the first file it cannot restore and reports that error, so a failed restore is never presented as a completed undo; the backup directory is left in place.
+**Update** reads a signed release, backs the install up, applies the new images
+and version from the unpacked release directory (its compose files and its
+`release.json` digests) through the same target, runs the doctor, and rolls the
+files back when either step fails. It keeps the shape and every value. Changing
+one value during an update is the existing exception: `marula update --set
+NAME=value` changes it and keeps every other value. Changing a shape is
+reconfigure, not update. A rollback restores the backed-up files. It stops at
+the first file it cannot restore and reports that error, so a failed restore is
+never presented as a completed undo; the backup directory is left in place.
 
 **Repair** converges to the recorded install. It restores missing generated files, starts missing services and runs the doctor. It does not change a value, rotate a secret, change the version or delete data. A file that drifted from the record is reported, not overwritten, unless the operator asks for that. A deleted `marula.env` is not repairable from the record: its secrets cannot be regenerated against an existing volume, so repair names the newest backup that can restore it and refuses without one.
 

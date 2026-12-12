@@ -32,6 +32,13 @@
  *                                         release job to sign (this script
  *                                         holds no key and signs nothing)
  *
+ * `--manifest`, run once after every leg has assembled, writes the release-set
+ * `release.json`: one asset per platform with its download address and the
+ * checksum from that platform's signed sums line, plus `channel`, `advisories`
+ * and `revoked_below`. `marula update --check` reads that document directly, so
+ * the release's advisories and its revocation floor reach the operator without a
+ * second file to fetch or a converter to run.
+ *
  * Why the tree carries its own SHA256SUMS *and* the archive gets a separate
  * one-line file: the tree-level list is what `sha256sum -c` checks after an
  * extraction, while the archive needs a checksum that a signature can cover
@@ -423,6 +430,29 @@ export function writeManifest(options) {
   const out = resolve(options.out ?? join(ROOT, "dist", "release"));
   requireDir(out, "the directory holding the release assets");
 
+  // The channel, the advisories and the revocation floor travel with the
+  // release that publishes them. `marula update --check` reads this document
+  // directly, so a field left out here is a sentence it cannot say.
+  const channel = String(options.channel ?? "stable").trim();
+  if (!channel) throw new Error("--channel must name a channel");
+  const advisories = options.advisories ? readAdvisories(options.advisories) : [];
+  const revokedBelow =
+    options.revokedBelow === undefined ? undefined : String(options.revokedBelow).trim();
+  if (
+    revokedBelow !== undefined &&
+    !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(revokedBelow)
+  ) {
+    throw new Error(
+      `--revoked-below must be a version (got ${JSON.stringify(options.revokedBelow)})`,
+    );
+  }
+  // The address a downloader fetches, the same one the bootstrap builds. A
+  // mirror passes `--release-url`, and the address it writes is the one the
+  // signature covers.
+  const downloadRoot = (
+    options.releaseUrl ?? `https://github.com/MarulaHQ/marula-core/releases/download/v${version}`
+  ).replace(/\/+$/, "");
+
   /** @type {Record<string, {archive: string, sums: string, signature: string, offline?: string}>} */
   const assets = {};
   for (const os of OS_NAMES) {
@@ -437,6 +467,15 @@ export function writeManifest(options) {
       };
       const offline = join(out, `marula-${version}-offline-${os}-${arch}.tar.zst`);
       if (existsSync(offline)) entry.offline = basename(offline);
+      // The one-line sums file the release job signs is the archive's checksum.
+      // Copying it here rather than re-hashing the archive means the document
+      // and the signed line cannot describe different bytes.
+      const { digest, name } = checksumLine(join(out, entry.sums));
+      if (name !== entry.archive) {
+        throw new Error(`${entry.sums} names ${name}, and the manifest names ${entry.archive}`);
+      }
+      entry.url = `${downloadRoot}/${entry.archive}`;
+      entry.sha256 = digest;
       assets[key] = entry;
     }
   }
@@ -455,8 +494,11 @@ export function writeManifest(options) {
   const manifest = {
     schema: "marula.release/1",
     version,
+    channel,
     ...(options.commit ? { commit: options.commit } : {}),
     ...(images ? { images } : {}),
+    ...(revokedBelow ? { revoked_below: revokedBelow } : {}),
+    advisories,
     assets,
   };
   writeFileSync(join(out, "release.json"), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -506,6 +548,56 @@ export function readImages(path) {
   }
   if (Object.keys(images).length === 0) throw new Error(`${path} names no images`);
   return images;
+}
+
+/**
+ * The digest a one-line `SHA256SUMS-<os>-<arch>` records for its archive.
+ *
+ * The release job signs that line, so it — not a second hash of the archive
+ * here — is what the manifest publishes. One checksum, one file it signs.
+ */
+export function checksumLine(path) {
+  const text = readFileSync(path, "utf8").trim();
+  const [digest, name] = text.split(/\s+/);
+  if (!/^[0-9a-f]{64}$/.test(digest ?? "")) {
+    throw new Error(`${path} does not start with a sha256 digest: ${JSON.stringify(text)}`);
+  }
+  if (!name) throw new Error(`${path} names no archive`);
+  return { digest, name };
+}
+
+/**
+ * The advisories a release publishes, from a JSON array or a document with an
+ * `advisories` key.
+ *
+ * Every field `marula update --check` quotes is required here, so a release
+ * cannot publish a security advisory that the updater renders as a blank line.
+ */
+export function readAdvisories(path) {
+  const parsed = JSON.parse(readFileSync(path, "utf8"));
+  const raw = Array.isArray(parsed) ? parsed : parsed?.advisories;
+  if (!Array.isArray(raw)) throw new Error(`${path} names no advisories array`);
+  return raw.map((advisory, index) => {
+    const where = `${path}: advisory ${index + 1}`;
+    if (!advisory || typeof advisory !== "object" || Array.isArray(advisory)) {
+      throw new Error(`${where} is not an object`);
+    }
+    const id = String(advisory.id ?? "").trim();
+    const summary = String(advisory.summary ?? "").trim();
+    const fixedIn = String(advisory.fixed_in ?? "").trim();
+    const severity = String(advisory.severity ?? "").trim();
+    if (!id) throw new Error(`${where} has no id`);
+    if (!summary) throw new Error(`${where} has no summary`);
+    if (!fixedIn) throw new Error(`${where} has no fixed_in`);
+    if (!["normal", "high", "security"].includes(severity)) {
+      throw new Error(`${where} has severity ${JSON.stringify(severity)}`);
+    }
+    const affects = advisory.affects ?? [];
+    if (!Array.isArray(affects) || affects.some((version) => typeof version !== "string")) {
+      throw new Error(`${where} has an affects list that is not an array of versions`);
+    }
+    return { id, severity, summary, affects, fixed_in: fixedIn };
+  });
 }
 
 /** The fewest assertions that prove the layout rules, without cargo. */
@@ -712,6 +804,13 @@ function selfTest() {  const assert = (condition, message) => {
     // manifest, one combined list.
     writeFileSync(join(out, "marula-9.9.9-macos-arm64.tar.gz"), "fake-macos-archive\n");
     writeFileSync(join(out, "marula-9.9.9-offline-linux-x64.tar.zst"), "fake-offline\n");
+    // Each leg writes its own one-line sums file; the publishing job signs them.
+    writeFileSync(
+      join(out, "SHA256SUMS-macos-arm64"),
+      renderSums([
+        [sha256File(join(out, "marula-9.9.9-macos-arm64.tar.gz")), "marula-9.9.9-macos-arm64.tar.gz"],
+      ]),
+    );
     const published = writeManifest({ version: "9.9.9", out, commit: "0".repeat(40) });
     assert(published.platforms.length === 2, "two platform archives are discovered");
     const manifest = JSON.parse(readFileSync(join(out, "release.json"), "utf8"));
@@ -724,8 +823,21 @@ function selfTest() {  const assert = (condition, message) => {
       "the manifest names the offline bundle when there is one",
     );
     assert(manifest.assets["macos-arm64"], "the manifest names macos-arm64");
+    // The update engine reads this document directly, so the address and the
+    // checksum an operator's `--check` quotes have to be in it.
+    assert(
+      manifest.assets["linux-x64"].url ===
+        "https://github.com/MarulaHQ/marula-core/releases/download/v9.9.9/marula-9.9.9-linux-x64.tar.gz",
+      `the manifest names where linux-x64 downloads from: ${manifest.assets["linux-x64"].url}`,
+    );
+    assert(
+      manifest.assets["linux-x64"].sha256 === sha256File(join(out, "marula-9.9.9-linux-x64.tar.gz")),
+      "the manifest publishes the archive's checksum",
+    );
+    assert(manifest.channel === "stable", "a release belongs to a channel");
+    assert(Array.isArray(manifest.advisories), "a release carries advisories, empty or not");
     fail(() => writeManifest({ version: "8.8.8", out }), "marula-8.8.8-");
-    log("the manifest covers every platform it finds and refuses when there are none");
+    log("the manifest covers every platform it finds, with its download address and checksum");
 
     const combined = parseSums(readFileSync(join(out, "SHA256SUMS"), "utf8"));
     assert(
@@ -750,11 +862,50 @@ function selfTest() {  const assert = (condition, message) => {
       `ghcr.io/marulahq/marula-${service}@sha256:${"a".repeat(64)}`;
     const imagesFile = join(out, "images.json");
     writeFileSync(imagesFile, JSON.stringify({ images: { "core-api": digest("core-api") } }));
-    writeManifest({ version: "9.9.9", out, commit: "0".repeat(40), images: imagesFile });
+    const advisoriesFile = join(out, "advisories.json");
+    writeFileSync(
+      advisoriesFile,
+      JSON.stringify([
+        {
+          id: "M-9",
+          severity: "security",
+          summary: "a token can be read in the worker's debug log",
+          affects: ["9.9.8"],
+          fixed_in: "9.9.9",
+        },
+      ]),
+    );
+    writeManifest({
+      version: "9.9.9",
+      out,
+      commit: "0".repeat(40),
+      images: imagesFile,
+      advisories: advisoriesFile,
+      revokedBelow: "9.9.0",
+    });
     const merged = JSON.parse(readFileSync(join(out, "release.json"), "utf8"));
     assert(
       merged.images["core-api"] === digest("core-api"),
       "the manifest carries the digest it was given",
+    );
+    assert(
+      merged.advisories?.[0]?.id === "M-9" && merged.advisories[0].severity === "security",
+      "the manifest carries the advisories it was given",
+    );
+    assert(merged.revoked_below === "9.9.0", "the manifest carries the revocation floor");
+    writeFileSync(
+      join(out, "bad-advisories.json"),
+      JSON.stringify([{ id: "M-10", severity: "urgent", summary: "x", fixed_in: "9.9.9" }]),
+    );
+    let refusedAdvisory = null;
+    try {
+      writeManifest({ version: "9.9.9", out, advisories: join(out, "bad-advisories.json") });
+    } catch (error) {
+      refusedAdvisory = error.message;
+    }
+    assert(
+      refusedAdvisory?.includes("severity"),
+      "an advisory whose severity the updater cannot order is refused",
     );
     assert(
       parseSums(readFileSync(join(out, "SHA256SUMS"), "utf8")).some(([, path]) => path === "release.json"),
@@ -840,6 +991,23 @@ function parseArgs(argv) {
         // pulls published images has nothing to pin.
         options.images = value();
         break;
+      case "--channel":
+        options.channel = value();
+        break;
+      case "--advisories":
+        // A JSON array (or a document with an `advisories` key) describing the
+        // advisories this release fixes. `marula update --check` quotes them,
+        // and SHA256SUMS and the release key cover the result.
+        options.advisories = value();
+        break;
+      case "--revoked-below":
+        options.revokedBelow = value();
+        break;
+      case "--release-url":
+        // Where the archives are downloaded from, for a mirror. The address is
+        // published in a signed document, so it is a release decision.
+        options.releaseUrl = value();
+        break;
       case "--self-test":
         options.selfTest = true;
         break;
@@ -861,7 +1029,9 @@ function usage() {
     "                    [--target-triple <triple>] [--binary <path>] [--commit <sha>]",
     "                    [--images <images.json>] [--no-archive]",
     "       assemble.mjs --manifest --version <semver> [--out <dir>] [--commit <sha>]",
-    "                    [--images <images.json>]",
+    "                    [--images <images.json>] [--channel <name>]",
+    "                    [--advisories <advisories.json>] [--revoked-below <version>]",
+    "                    [--release-url <url>]",
     "       assemble.mjs --self-test",
   ].join("\n");
 }
