@@ -158,6 +158,54 @@ x-cap-common: &cap-common
   security_opt: ["no-new-privileges"]
 
 services:
+  # Copies the Postgres leaf into a volume the server can read.
+  #
+  # `marula tls init` writes the host key 0600 owned by the operator, and the
+  # server process inside the container is uid 70. PostgreSQL refuses a key
+  # that group or others can read, so the host file cannot be mounted where
+  # the server reads it. This one-shot starts as root (the image's own boot
+  # does too), copies the pair out of the mounted directory, and installs the
+  # key 0600 owned by 70. It has no network and only the capabilities the copy
+  # needs, so it cannot send anywhere what it can read.
+  #
+  # With no leaf in the directory this exits 0 and Postgres boots plaintext,
+  # which is what a checkout and the test stack do. `MARULA_POSTGRES_SSL=on`
+  # with no leaf fails here, naming the command that mints one, instead of a
+  # certificate error from inside the server.
+  postgres-tls:
+    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+    logging: *default-logging
+    <<: *cap-common
+    # EXEMPTION (cap_add): CHOWN writes the leaf as uid 70; FOWNER lets
+    # `install` set the mode after that chown; DAC_OVERRIDE and DAC_READ_SEARCH
+    # read a 0600 key owned by the installing user, which `cap_drop: ALL` would
+    # otherwise deny to root. Nothing else is granted.
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "DAC_READ_SEARCH"]
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    environment:
+      MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
+    volumes:
+      # The whole directory, because the leaf may be absent and a file bind
+      # mount of a missing source becomes a directory. The copy reads only the
+      # two names below; the CA key beside them is never opened.
+      - ${MARULA_TLS_DIR:-./tls}:/src:ro
+      - postgres-tls:/tls
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        if [ -f /src/postgres.crt ] && [ -f /src/postgres.key ]; then
+          install -m 0644 -o 70 -g 70 /src/postgres.crt /tls/postgres.crt
+          install -m 0600 -o 70 -g 70 /src/postgres.key /tls/postgres.key
+        elif [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
+          echo "MARULA_POSTGRES_SSL is on but /src holds no postgres leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
+          exit 1
+        fi
+    restart: "no"
+
   postgres:
     # PG18 (2026-09 decision): async I/O (io_method), skip scans, uuidv7(),
     # RETURNING OLD/NEW, temporal constraints. Bumping an existing volume:
@@ -226,6 +274,30 @@ services:
       - auto_explain.log_format=json
       - -c
       - io_method=worker
+      # Server TLS. The server offers TLS and keeps accepting plaintext, so no
+      # client changes in the release that starts this. `MARULA_POSTGRES_SSL`
+      # is install state written by `marula install`; a checkout and the test
+      # stack leave it unset, which is `off`, and read none of the files below
+      # (verified against this image: a missing certificate path with `ssl=off`
+      # is not opened).
+      #
+      # `ssl_groups` pins the hybrid group first. OpenSSL 3.5 already prefers
+      # X25519MLKEM768, and naming it keeps a future default from reordering
+      # it behind X25519. `ssl_min_protocol_version` is TLS 1.3 on purpose:
+      # TLS 1.2 has no hybrid key exchange to negotiate.
+      - -c
+      - ssl=${MARULA_POSTGRES_SSL:-off}
+      - -c
+      - ssl_cert_file=/etc/marula/tls/postgres.crt
+      - -c
+      - ssl_key_file=/etc/marula/tls/postgres.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.3
+      - -c
+      - ssl_groups=X25519MLKEM768:X25519:prime256v1
+    depends_on:
+      postgres-tls:
+        condition: service_completed_successfully
     ports:
       - "15432:5432"
     volumes:
@@ -234,6 +306,8 @@ services:
       # pg_upgrade can move between version dirs later (see its note about
       # mount-point boundary issues).
       - pgdata:/var/lib/postgresql
+      # Written by `postgres-tls` with the mode and owner the server requires.
+      - postgres-tls:/etc/marula/tls:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U marula -d marula"]
       interval: 3s
@@ -1268,6 +1342,10 @@ services:
 
 volumes:
   pgdata:
+  # The Postgres leaf `postgres-tls` installs. A volume rather than the host
+  # directory so the server reads the mode and owner it requires; the host
+  # copy stays 0600 and operator-owned.
+  postgres-tls:
   # The local object store (OBJECT_STORE=local). Named so it survives a
   # `down`, is snapshotted by the backup runner, and is visible to the worker's
   # integrity pass — three things a directory inside the container cannot be.

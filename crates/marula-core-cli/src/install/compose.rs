@@ -202,6 +202,7 @@ impl ComposeTarget {
 /// as a stopped install, and it never expects one to stay up.
 const ONE_SHOTS: &[&str] = &[
     "migrate",
+    "postgres-tls",
     "pooler-auth",
     "dev-posture",
     "app-role-password",
@@ -811,6 +812,26 @@ impl DeploymentTarget for ComposeTarget {
         let mut selection = selection.clone();
         selection.installed_profile = baseline.profile.clone();
         selection.carried = carried.values.clone();
+        // The compose file's two transport-TLS values, resolved against the
+        // same carried set the env file will write. This is what decides
+        // whether the plan mints a CA, so the step and the file agree.
+        let compose_state = crate::install::plan::ComposeState::resolve(
+            &selection.dir,
+            &selection.overrides,
+            &selection.carried,
+        );
+        // Compose reads this file unquoted: a `$` would interpolate and ` #`
+        // would start a comment, so either would point the server at a
+        // different path from the one the plan mints into. Refuse before any
+        // write rather than add a quoting dialect every reader would need.
+        for (name, value) in &compose_state.values {
+            if !crate::install::plan::env_value_is_literal(value) {
+                return Err(PlanError::UnrepresentableEnvValue {
+                    name: (*name).to_string(),
+                    value: value.clone(),
+                });
+            }
+        }
         let mut notes = Vec::new();
         if !carried.dropped.is_empty() {
             notes.push(format!(
@@ -860,14 +881,63 @@ impl DeploymentTarget for ComposeTarget {
                 profile.name
             ));
         }
-        let mut steps = vec![Step {
+        let mut steps = Vec::new();
+        // The server reads the leaf at start. On the first install that turns
+        // TLS on, mint the CA before the env file that names it and the start
+        // that reads it. `init` refuses to replace an existing root, so the
+        // completeness check is also what makes a re-apply a no-op here; a
+        // directory with the CA but no leaf is a failed issuance, and `rotate`
+        // reissues it without replacing the anchor.
+        if compose_state.postgres_tls {
+            let tls_dir = &compose_state.tls_dir;
+            let anchor = core_tls::cert::ca_cert_path(tls_dir).exists();
+            let leaf = core_tls::cert::leaf_cert_path(tls_dir, "postgres").exists()
+                && core_tls::cert::leaf_key_path(tls_dir, "postgres").exists();
+            if !(anchor && leaf) {
+                let (verb, reason) = if anchor {
+                    (
+                        "rotate",
+                        "reissues the Postgres leaf the server command names, because the CA is here but the leaf is not, before the environment that points at it and the start that reads it",
+                    )
+                } else {
+                    (
+                        "init",
+                        "mints the internal CA and the Postgres leaf the server command names, before the environment that points at it and the start that reads it",
+                    )
+                };
+                steps.push(Step {
+                    kind: StepKind::Run {
+                        program: std::env::current_exe()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|_| "marula".to_string()),
+                        args: vec![
+                            "tls".to_string(),
+                            verb.to_string(),
+                            "--dir".to_string(),
+                            tls_dir.display().to_string(),
+                        ],
+                    },
+                    reason: reason.to_string(),
+                    source:
+                        "MARULA_POSTGRES_SSL=on with no complete Postgres leaf in MARULA_TLS_DIR"
+                            .to_string(),
+                });
+            }
+        }
+        steps.push(Step {
             kind: StepKind::WriteFile {
                 path: env_path.clone(),
-                contents: render_env(&self.descriptor, profile, &selection, &resolved),
+                contents: render_env(
+                    &self.descriptor,
+                    profile,
+                    &selection,
+                    &resolved,
+                    &compose_state,
+                ),
             },
             reason: "the environment every service reads: the profile's presets, your overrides, and the four values the process refuses to boot without".to_string(),
             source: format!("profiles.{}.sets, params.*", profile.name),
-        }];
+        });
         // Two decisions that are not environment: what Docker does with an exit,
         // and where the application images come from. Both are written as
         // generated overrides beside the env file, so the plan says what it did
@@ -1545,6 +1615,121 @@ mod tests {
         std::env::temp_dir().join(format!("marula-{name}-{}", uuid::Uuid::now_v7()))
     }
 
+    /// Whether a plan runs `marula tls init`.
+    fn mints_a_ca(plan: &Plan) -> bool {
+        plan.steps.iter().any(|step| {
+            matches!(
+                &step.kind,
+                StepKind::Run { program, args }
+                    if program != "docker"
+                        && args.first().is_some_and(|arg| arg == "tls")
+            )
+        })
+    }
+
+    #[test]
+    fn a_fresh_install_mints_the_ca_and_turns_postgres_tls_on() {
+        let dir = temp("pg-tls-fresh");
+        let target = target(&dir);
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+
+        let env = env_contents(&plan);
+        let tls_dir = crate::install::record::absolute_dir(&dir).join("tls");
+        assert!(
+            env.contains(&format!("MARULA_TLS_DIR={}\n", tls_dir.display())),
+            "the CA lives outside the unpacked release: {env}"
+        );
+        assert!(
+            env.contains("MARULA_POSTGRES_SSL=on"),
+            "a new install offers TLS by default: {env}"
+        );
+        assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_existing_ca_and_leaf_are_not_replaced_by_a_re_apply() {
+        let dir = temp("pg-tls-existing");
+        let target = target(&dir);
+        std::fs::create_dir_all(dir.join("tls")).expect("tls dir");
+        for name in ["ca.crt", "postgres.crt", "postgres.key"] {
+            std::fs::write(dir.join("tls").join(name), "an existing file\n").expect("file");
+        }
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(
+            !mints_a_ca(&plan),
+            "init refuses to replace a root, so the plan must not ask it to"
+        );
+        assert!(env_contents(&plan).contains("MARULA_POSTGRES_SSL=on"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ca_without_its_leaf_is_reissued_rather_than_replaced() {
+        let dir = temp("pg-tls-partial");
+        let target = target(&dir);
+        std::fs::create_dir_all(dir.join("tls")).expect("tls dir");
+        std::fs::write(dir.join("tls/ca.crt"), "an existing root\n").expect("ca");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let run = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::Run { program, args } if program != "docker" => Some(args.clone()),
+                _ => None,
+            })
+            .expect("a step that repairs the leaf");
+        assert_eq!(
+            run.first().map(String::as_str),
+            Some("tls"),
+            "the repair is the TLS verb: {run:?}"
+        );
+        assert_eq!(run.get(1).map(String::as_str), Some("rotate"), "{run:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tls_directory_the_env_file_cannot_carry_is_refused() {
+        // A `#` after whitespace starts a comment in the env file, so the
+        // container would mount a different path from the one `tls init` used.
+        let dir = temp("pg tls #1");
+        let target = target(&dir);
+        let err = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect_err("the path cannot be written unquoted");
+        assert!(
+            matches!(
+                err,
+                PlanError::UnrepresentableEnvValue { ref name, .. } if name == "MARULA_TLS_DIR"
+            ),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_postgres_tls_off_skips_the_ca_and_writes_the_switch() {
+        let dir = temp("pg-tls-off");
+        let target = target(&dir);
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_POSTGRES_SSL=off").expect("a boolean");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        assert!(!mints_a_ca(&plan), "nothing would read the leaf");
+        assert!(env_contents(&plan).contains("MARULA_POSTGRES_SSL=off"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_re_apply_keeps_the_values_the_operator_set() {
         let dir = temp("keep-values");
@@ -1702,8 +1887,8 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args.clone()),
+                _ => None,
             })
             .expect("a run step");
         assert!(
@@ -2108,8 +2293,8 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args.clone()),
+                _ => None,
             })
             .expect("a run step");
         assert!(
@@ -2259,8 +2444,8 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args.clone()),
+                _ => None,
             })
             .expect("a run step");
         assert!(
@@ -2276,8 +2461,8 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args.clone()),
+                _ => None,
             })
             .expect("a run step");
         assert_eq!(
@@ -2302,8 +2487,8 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args.clone()),
+                _ => None,
             })
             .expect("a run step");
         assert!(
@@ -2324,8 +2509,8 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args.clone()),
+                _ => None,
             })
             .expect("a run step");
         // The split shape dials Postgres directly: the pooler is the opt-in
@@ -2541,8 +2726,8 @@ mod tests {
             .steps
             .iter()
             .find_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args.clone()),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args.clone()),
+                _ => None,
             })
             .expect("a run step");
         assert!(
@@ -2592,8 +2777,8 @@ mod tests {
             .steps
             .iter()
             .filter_map(|step| match &step.kind {
-                StepKind::Run { args, .. } => Some(args),
-                StepKind::WriteFile { .. } => None,
+                StepKind::Run { program, args } if program == "docker" => Some(args),
+                _ => None,
             })
             .collect();
         assert!(!runs.is_empty(), "{:?}", plan.steps);

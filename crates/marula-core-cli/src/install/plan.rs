@@ -237,6 +237,14 @@ pub enum PlanError {
     VolumeHoldsAnotherPassword {
         volume: String,
     },
+    /// A generated value the compose env file cannot carry unchanged. `$`
+    /// begins an interpolation, whitespace before `#` begins a comment, and
+    /// the ends are trimmed, so a path holding one of them would reach the
+    /// container as a different path from the one the plan used.
+    UnrepresentableEnvValue {
+        name: String,
+        value: String,
+    },
     /// The install record could not be rendered, so the plan cannot say what
     /// the install owns.
     Record(String),
@@ -262,6 +270,12 @@ impl std::fmt::Display for PlanError {
                 f,
                 "{name} is pasted into a connection URL and may only contain letters, digits, \
                  '-', '.', '_' or '~'. Generate one with `openssl rand -hex 32`"
+            ),
+            Self::UnrepresentableEnvValue { name, value } => write!(
+                f,
+                "{name} is {value:?}, and the compose env file cannot carry a value containing \
+                 '$', '#', or surrounding whitespace. Choose a directory without them, or pass \
+                 --set {name}=<such a path>"
             ),
             Self::FloorsNotMet { profile, missing } => write!(
                 f,
@@ -706,6 +720,109 @@ pub fn effective_env(
     env
 }
 
+/// The values the compose file interpolates for Postgres transport TLS.
+///
+/// Install state, not application configuration: no process reads either
+/// name, and the descriptor does not describe them, so they belong beside the
+/// compose contract rather than in the parameter catalogue. The plan uses the
+/// same values to decide whether it has to mint a CA before the start that
+/// reads it, so the file and the step cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeState {
+    /// Where the internal CA and the Postgres leaf live on the host.
+    pub tls_dir: PathBuf,
+    /// Whether the server command offers TLS.
+    pub postgres_tls: bool,
+    /// The lines written into `marula.env`.
+    pub values: BTreeMap<&'static str, String>,
+}
+
+impl ComposeState {
+    /// Resolves the two values against what this plan already holds.
+    ///
+    /// Precedence is the operator's `--set`, then the previous install, then
+    /// the default: TLS on for a new install, and the CA in `<dir>/tls` rather
+    /// than inside the unpacked release, so an update that replaces the
+    /// release cannot replace the trust anchor with it.
+    #[must_use]
+    pub fn resolve(
+        dir: &Path,
+        overrides: &BTreeMap<String, String>,
+        carried: &BTreeMap<String, String>,
+    ) -> Self {
+        let pick = |name: &str| {
+            overrides
+                .get(name)
+                .or_else(|| carried.get(name))
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        // A relative `--set` is read against the install directory, not the
+        // process's working directory: the two differ for a bundle install, and
+        // Compose resolves the volume's own relative path against the compose
+        // file instead, so only an absolute value means one place to everything.
+        let tls_dir = match pick("MARULA_TLS_DIR") {
+            Some(value) if Path::new(&value).is_absolute() => PathBuf::from(value),
+            Some(value) => super::record::absolute_dir(dir).join(value),
+            None => super::record::absolute_dir(dir).join("tls"),
+        };
+        let postgres_tls = pick("MARULA_POSTGRES_SSL")
+            .map(|value| {
+                !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "off" | "0" | "false" | "no"
+                )
+            })
+            .unwrap_or(true);
+        let mut values = BTreeMap::new();
+        // Forward slashes in the file: Compose reads the value as a bind-mount
+        // source, and a Windows path with backslashes in a `host:container`
+        // spec is ambiguous with the drive colon. `display` yields the native
+        // separator, so the file gets the portable form.
+        values.insert(
+            "MARULA_TLS_DIR",
+            tls_dir.display().to_string().replace('\\', "/"),
+        );
+        values.insert(
+            "MARULA_POSTGRES_SSL",
+            if postgres_tls { "on" } else { "off" }.to_string(),
+        );
+        Self {
+            tls_dir,
+            postgres_tls,
+            values,
+        }
+    }
+}
+
+/// Whether a value survives the compose env file unchanged.
+///
+/// Compose reads an unquoted `KEY=value` as a dotenv value: `$` begins an
+/// interpolation, whitespace before `#` begins an inline comment, and both
+/// ends are trimmed. Generated secrets are hex and the other values are URLs,
+/// so this guards the one operator-supplied path the installer writes.
+#[must_use]
+pub fn env_value_is_literal(value: &str) -> bool {
+    !value.is_empty()
+        && value == value.trim()
+        && !value.contains('$')
+        && !value.contains('#')
+        && !value.contains(['\n', '\r'])
+}
+
+/// The reason written above a [`ComposeState`] line.
+fn compose_state_reason(name: &str) -> &'static str {
+    match name {
+        "MARULA_TLS_DIR" => {
+            "the internal CA and the Postgres leaf. Outside the unpacked release on purpose: an update replaces that directory, and the trust anchor must outlive it."
+        }
+        "MARULA_POSTGRES_SSL" => {
+            "makes Postgres serve TLS on 5432 while pg_hba still accepts plaintext, so the clients this release ships keep working. Set it to off to keep the link unencrypted."
+        }
+        _ => "read by the compose file.",
+    }
+}
+
 /// The env file the compose target writes, with the descriptor's own words
 /// above each line it sets.
 ///
@@ -719,6 +836,7 @@ pub fn render_env(
     profile: &Profile,
     selection: &Selection,
     resolved: &BTreeMap<String, String>,
+    state: &ComposeState,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -748,7 +866,12 @@ pub fn render_env(
         written.push(name);
     }
     for (name, value) in &selection.overrides {
-        if written.contains(&name.as_str()) {
+        // The two compose-state values are written below from `state`, which
+        // resolved a relative path against the install directory. Writing the
+        // raw override here would leave Compose to resolve it against the
+        // compose file instead, and the server would read a different path
+        // from the one `tls init` wrote.
+        if written.contains(&name.as_str()) || state.values.contains_key(name.as_str()) {
             continue;
         }
         if let Some(param) = find_param(desc, name) {
@@ -756,6 +879,17 @@ pub fn render_env(
         } else {
             out.push_str("# set by the operator\n");
         }
+        out.push_str(&format!("{name}={value}\n\n"));
+        written.push(name);
+    }
+    // The compose contract's own two values, before what the install already
+    // held: `state` resolved them against that carried copy, so the line here is
+    // the one the start will read and the carried loop has nothing left to say.
+    for (name, value) in &state.values {
+        if written.contains(name) {
+            continue;
+        }
+        out.push_str(&format!("# {}\n", compose_state_reason(name)));
         out.push_str(&format!("{name}={value}\n\n"));
         written.push(name);
     }
@@ -882,7 +1016,11 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
             .any(|(variable, _)| *variable == name)
         || matches!(
             name,
-            "MARULA_DEMO_MODE" | "MARULA_APP_DATABASE_URL" | "MARULA_WORKER_APP_DATABASE_URL"
+            "MARULA_DEMO_MODE"
+                | "MARULA_APP_DATABASE_URL"
+                | "MARULA_WORKER_APP_DATABASE_URL"
+                | "MARULA_TLS_DIR"
+                | "MARULA_POSTGRES_SSL"
         )
 }
 
@@ -1284,6 +1422,54 @@ mod tests {
             .expect("a shipped profile")
     }
 
+    fn state() -> ComposeState {
+        ComposeState::resolve(Path::new("/tmp"), &BTreeMap::new(), &BTreeMap::new())
+    }
+
+    #[test]
+    fn a_relative_tls_override_is_written_as_the_resolved_path() {
+        let desc = deploy::descriptor();
+        let mut selection = Selection::new("split", "/tmp");
+        selection
+            .set("MARULA_TLS_DIR=certs")
+            .expect("a relative path");
+        let resolved = resolve_required(&desc, &selection, &BTreeMap::new());
+        let state =
+            ComposeState::resolve(Path::new("/tmp"), &selection.overrides, &selection.carried);
+
+        let text = render_env(&desc, &profile("split"), &selection, &resolved, &state);
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("MARULA_TLS_DIR="))
+            .expect("the tls dir line");
+        let written = line.trim_start_matches("MARULA_TLS_DIR=");
+        assert!(
+            Path::new(written).is_absolute(),
+            "the file carries the path tls init used, not the raw override: {written}"
+        );
+    }
+
+    #[test]
+    fn a_relative_tls_dir_resolves_against_the_install() {
+        let dir = std::env::temp_dir().join(format!("marula-state-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let mut overrides = BTreeMap::new();
+        overrides.insert("MARULA_TLS_DIR".to_string(), "certs".to_string());
+
+        let state = ComposeState::resolve(&dir, &overrides, &BTreeMap::new());
+        assert!(state.tls_dir.is_absolute(), "{:?}", state.tls_dir);
+        assert!(state.tls_dir.ends_with("certs"), "{:?}", state.tls_dir);
+        assert!(
+            state
+                .values
+                .get("MARULA_TLS_DIR")
+                .is_some_and(|value| Path::new(value).is_absolute()),
+            "the env line is absolute too: {:?}",
+            state.values
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_env_file_carries_the_profiles_presets_and_the_required_blanks() {
         let desc = deploy::descriptor();
@@ -1293,6 +1479,7 @@ mod tests {
             &profile("all-in-one"),
             &selection,
             &resolve_required(&desc, &selection, &BTreeMap::new()),
+            &state(),
         );
 
         assert!(text.contains("MARULA_ALL_IN_ONE=1"));
@@ -1415,7 +1602,7 @@ mod tests {
         let desc = deploy::descriptor();
         let selection = Selection::new("split", "/tmp");
         let resolved = resolve_required(&desc, &selection, &BTreeMap::new());
-        let text = render_env(&desc, &profile("split"), &selection, &resolved);
+        let text = render_env(&desc, &profile("split"), &selection, &resolved, &state());
 
         assert!(
             !text.contains("${"),
@@ -1446,7 +1633,13 @@ mod tests {
             steps: vec![Step {
                 kind: StepKind::WriteFile {
                     path: "/tmp/marula.env".into(),
-                    contents: render_env(&desc, &profile("all-in-one"), &selection, &resolved),
+                    contents: render_env(
+                        &desc,
+                        &profile("all-in-one"),
+                        &selection,
+                        &resolved,
+                        &state(),
+                    ),
                 },
                 reason: "the environment".to_string(),
                 source: "profiles.all-in-one.sets".to_string(),
@@ -1850,7 +2043,7 @@ mod tests {
             .carried
             .insert("POSTGRES_PASSWORD".to_string(), String::new());
         let resolved = resolve_required(&desc, &selection, &BTreeMap::new());
-        let text = render_env(&desc, &profile("split"), &selection, &resolved);
+        let text = render_env(&desc, &profile("split"), &selection, &resolved, &state());
 
         let value = text
             .lines()
