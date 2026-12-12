@@ -26,27 +26,39 @@ reconstruct it:
 - `marula.images.yml`, from the recorded registry prefix and digests.
 - `VERSION`, from the recorded version.
 
-The start step passes `marula.restart.yml` and `marula.images.yml` because they
-are on disk **or** because this plan writes them first, so a regenerated overlay
-is never left out of the files Compose reads.
+The start step passes `marula.restart.yml` because it is on disk **or** because
+this plan writes it first, so a regenerated overlay is never left out of the
+files Compose reads. It passes `marula.images.yml` only for a registry install:
+a file left behind by an earlier registry install is ignored by a build install,
+where it would pin digests and drop the build the record names.
 
 Then it asks Compose what is running and starts the services that are not,
 using the compose file, the Compose project the record names, and every file
-the profile needs. A service reads as ready only when it is running and its
-healthcheck (where it has one) passes, so a container that is running but
-unhealthy is started again. The apply ends with the doctor, check by check.
+the profile needs. Every Compose command passes that project name explicitly, so
+an inherited `COMPOSE_PROJECT_NAME` cannot point repair at another stack, and it
+ignores the shell's copies of the values `marula.env` owns. A service reads as
+ready only when it is running and its healthcheck (where it has one) passes. A
+service that is running but unhealthy is restarted, because a start leaves an
+unchanged container as it is, and the start still has to pass every healthcheck.
+The apply ends with the doctor, check by check.
 
 `marula.pooler-auth` is not in that list. It records which credentials the
 running PgBouncer loaded, and no file can prove that: a rotation rewrites
-`marula.env` before the pooler is restarted. When the marker is missing or does
-not match `marula.env`, and the env holds both passwords, repair starts the
-stack (which re-renders the pooler's auth file), restarts PgBouncer, and only
-then writes the marker. A plan whose start or restart fails leaves the old
-marker in place, so the next run repeats the work instead of trusting it. When
-the env does not hold both passwords, repair names the marker in its notes and
-leaves it for the next install or update to write.
+`marula.env` before the pooler is restarted. When the env dials the bundled
+pooler and the marker is missing or does not match it, repair renders the
+pooler's auth file, restarts PgBouncer, starts what is down, and only then
+writes the marker. Rendering and restarting come first because a healthcheck
+that dials the new password would otherwise wait on a pooler that still holds
+the old one. A plan whose render, restart or start fails leaves the old marker
+in place, so the next run repeats the work instead of trusting it. When the env
+does not hold both passwords, repair names the marker in its notes and leaves it
+for the next install or update to write. A config that does not dial the pooler
+leaves the marker alone.
 
-A second run with nothing to fix prints `nothing to repair` and exits zero.
+A preview with nothing to fix prints `nothing to repair` and exits zero. An
+apply with nothing to fix still runs the doctor, because the previous run may
+have ended on a failing check: it exits `3` if one still fails, and prints
+`nothing to repair` when they all pass.
 
 ## What it leaves alone
 
@@ -77,8 +89,9 @@ that predates an update holds the previous release's files, and restoring it
 against the current record would leave the install claiming a version its files
 are not. Repair refuses and names the file; a full undo to the earlier release
 is the update's rollback. A file the backup does not hold is rebuilt from the
-record when the record can rebuild it, and the restore is refused when it
-cannot.
+record when the record can rebuild it, and refused when the rebuilt bytes are not
+the recorded ones, because writing them would create the drift the next run
+reports.
 
 An interactive run asks for the install directory's name before it writes. A
 script passes `--yes`; when both `--yes` and `--no-input` are given, `--yes`
@@ -89,20 +102,23 @@ otherwise ask for confirmation.
 ## When it refuses
 
 Repair stops before writing, with exit code `2`, when the record is not there,
-when the directory is not the one the record names, when the compose file (or a
-Compose file the recorded profile needs, such as `docker-compose.demo.yml`) is
-missing, or when the record names an owned file that is not a plain name beside
+when the directory is not the one the record names, when the Compose project it
+records is not a name Compose accepts, when the compose file (or a Compose file
+the recorded profile needs, such as `docker-compose.demo.yml`) is missing, or
+when the record names an owned file that is not a plain name beside
 `install.json` or that resolves outside the install directory through a symlink.
 The message names the path it needs.
 
 A deleted `marula.env` is not regenerated. The record holds hashes, not secrets,
 and the existing `marula_pgdata` volume was initialised with a password no file
-can prove. Repair names the newest backup that holds the file and refuses
-without one; the newest is decided by the backup's timestamp, whichever of the
-two naming schemes wrote it. A `marula.env` with no `POSTGRES_PASSWORD` and an
-existing volume is refused for the same reason, and the file repair checks is
-the one the plan will leave in place: the backup's bytes during a restore, the
-live file otherwise.
+can prove. Repair names the newest backup that a restore will accept, one whose
+bytes match the record, and refuses without one. The newest is decided by the
+backup's timestamp, whichever of the two naming schemes wrote it. When a backup
+holds a `marula.env` whose bytes are not the recorded ones, the message says so
+instead of recommending a command that would refuse it. A `marula.env` with no
+`POSTGRES_PASSWORD` and an existing volume is refused for the same reason, and
+the file repair checks is the one the plan will leave in place: the backup's
+bytes during a restore, the live file otherwise.
 
 ## Output and exit codes
 
