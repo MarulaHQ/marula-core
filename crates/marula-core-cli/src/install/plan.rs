@@ -1142,7 +1142,18 @@ pub const COMPOSE_PROJECT: &str = "marula";
 /// The volume Postgres keeps its data in, under the project's namespace.
 #[must_use]
 pub fn postgres_volume() -> String {
-    format!("{COMPOSE_PROJECT}_pgdata")
+    postgres_volume_for(COMPOSE_PROJECT)
+}
+
+/// The same volume under another Compose project.
+///
+/// Compose namespaces a volume by project, so a record that names a project
+/// other than the shipped one has its data under that project's prefix. Repair
+/// derives the volume from `install.json` rather than the constant, so the
+/// volume it protects is the one the install actually wrote.
+#[must_use]
+pub fn postgres_volume_for(project: &str) -> String {
+    format!("{project}_pgdata")
 }
 
 /// Whether a plan should refuse because it would generate an owner password the

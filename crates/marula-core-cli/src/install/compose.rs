@@ -45,6 +45,14 @@ pub struct ComposeTarget {
     /// same snapshot. Re-reading here would let a record written in between turn
     /// the plan into a shape change nobody asked for.
     pub baseline: Option<record::Baseline>,
+    /// The Compose project every container and volume belongs to.
+    ///
+    /// Compose reads an inherited `COMPOSE_PROJECT_NAME` before the file's own
+    /// `name:`, so a shell that exports it can point a probe, a start or a
+    /// doctor reading at another project that happens to run the same services.
+    /// The prefix names this project explicitly, so the identity comes from the
+    /// record rather than the operator's environment.
+    pub project: String,
 }
 
 impl ComposeTarget {
@@ -56,7 +64,18 @@ impl ComposeTarget {
             env_file: None,
             version: None,
             baseline: None,
+            project: super::plan::COMPOSE_PROJECT.to_string(),
         }
+    }
+
+    /// Points the target at the project the record names.
+    #[must_use]
+    pub fn with_project(mut self, project: impl Into<String>) -> Self {
+        let project = project.into();
+        if !project.trim().is_empty() {
+            self.project = project;
+        }
+        self
     }
 
     /// Points the target at the env file an install wrote.
@@ -149,6 +168,33 @@ impl ComposeTarget {
                     .collect(),
             })
     }
+
+    /// Refuses when a Compose file the selected profile needs is not there.
+    ///
+    /// A missing demo or all-in-one overlay is not an optional extra: the demo's
+    /// loopback binding and seed ordering, and the all-in-one shape itself, live
+    /// in that file. Without this check the prefix silently drops the absent
+    /// `-f` and the start runs the base configuration, which is a different
+    /// install from the one the plan just described. It runs before any write,
+    /// so a repair cannot overwrite files for a start it is about to misstate.
+    pub(crate) fn ensure_required_files(&self, profile: &Profile) -> Result<(), PlanError> {
+        let mut required = vec![self.compose_file.clone()];
+        required.extend(self.overlays(profile));
+        for path in required {
+            if !path.is_file() {
+                return Err(PlanError::TargetUnavailable {
+                    target: "compose",
+                    reason: format!(
+                        "the {} profile needs {}, and it is not here. Unpack the release beside \
+                         the compose file and run again",
+                        profile.name,
+                        path.display()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Services that run once and exit. A repair does not treat an exited one-shot
@@ -204,30 +250,32 @@ impl ComposeTarget {
                 .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
     }
 
-    /// Every service a recorded install starts, one-shots included.
-    pub(crate) fn recorded_services(
+    /// The services that have to be up for the install to be healthy.
+    ///
+    /// `env` is the map the plan will leave in place. A restore can change
+    /// which shape dials the pooler, so the caller passes the resolved map
+    /// rather than letting this read the live file.
+    pub(crate) fn recorded_long_running_in(
         &self,
         record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
     ) -> Result<Vec<String>, PlanError> {
         let profile = self.recorded_profile(record)?;
-        let env = self.recorded_env(record)?;
-        let pooled = self.recorded_pooled(profile, &env);
-        Ok(self.service_list(profile, pooled))
-    }
-
-    /// The services that have to be up for the install to be healthy.
-    pub(crate) fn recorded_long_running(
-        &self,
-        record: &record::InstallRecord,
-    ) -> Result<Vec<String>, PlanError> {
+        let pooled = self.recorded_pooled(profile, env);
         Ok(self
-            .recorded_services(record)?
+            .service_list(profile, pooled)
             .into_iter()
             .filter(|name| !ONE_SHOTS.contains(&name.as_str()))
             .collect())
     }
 
-    /// What Compose reports for each service, including a one-shot that exited.
+    /// What Compose reports for each service, as readiness rather than raw state.
+    ///
+    /// `running` means running *and* past its healthcheck: a core-api that
+    /// answers `running` while its container reports `unhealthy` is a failed
+    /// start, and treating it as settled would let a retry exit zero without
+    /// running the doctor. A service with no healthcheck reads `running` when
+    /// its state is running.
     ///
     /// `--all` matters: a completed `migrate` is absent from a plain `ps`, and
     /// reading that absence as a stopped service would make every repair plan a
@@ -240,12 +288,20 @@ impl ComposeTarget {
         let env = self.recorded_env(record)?;
         let pooled = self.recorded_pooled(profile, &env);
         let dir = Path::new(&record.dir);
-        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        let env_path = dir.join("marula.env");
+        // Compose loads `--env-file` before it does anything, and refuses when
+        // the file is gone. That is exactly the state repair is for, so a
+        // missing env defers the probe instead of failing it: the plan either
+        // restores the file first or refuses and names a backup.
+        if !env_path.is_file() {
+            return Ok(BTreeMap::new());
+        }
+        let mut args = self.compose_prefix(&env_path, profile, pooled);
         args.extend([
             "ps".to_string(),
             "--all".to_string(),
             "--format".to_string(),
-            "{{.Service}} {{.State}}".to_string(),
+            "json".to_string(),
         ]);
         let output = Command::new("docker").args(&args).output();
         let output = match output {
@@ -261,10 +317,34 @@ impl ComposeTarget {
         };
         let mut states = BTreeMap::new();
         for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let Some((name, state)) = line.trim().split_once(' ') else {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
-            states.insert(name.to_string(), state.trim().to_ascii_lowercase());
+            let Some(name) = row.get("Service").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let state = row
+                .get("State")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let health = row
+                .get("Health")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let readiness = if state != "running" {
+                state
+            } else if health.is_empty() || health == "healthy" {
+                "running".to_string()
+            } else {
+                health
+            };
+            states.insert(name.to_string(), readiness);
         }
         Ok(states)
     }
@@ -273,16 +353,24 @@ impl ComposeTarget {
     ///
     /// It uses the record's compose file and the generated overrides the
     /// install owns, so a repair starts the stack the record describes, not
-    /// whichever bundle the operator happens to be standing in.
-    pub(crate) fn repair_up_step(&self, record: &record::InstallRecord) -> Result<Step, PlanError> {
+    /// whichever bundle the operator happens to be standing in. `env` is the
+    /// map the plan will leave in place (the live file, or the backup a restore
+    /// writes), and `planned` names the overlays the plan writes before this
+    /// step, so a regenerated `marula.images.yml` is passed here rather than
+    /// tested for a file that does not exist yet.
+    pub(crate) fn repair_up_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+        planned: &[String],
+    ) -> Result<Step, PlanError> {
         let profile = self.recorded_profile(record)?;
-        let env = self.recorded_env(record)?;
-        let pooled = self.recorded_pooled(profile, &env);
+        let pooled = self.recorded_pooled(profile, env);
         let dir = Path::new(&record.dir);
         let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
         for name in ["marula.restart.yml", "marula.images.yml"] {
             let path = dir.join(name);
-            if path.is_file() {
+            if path.is_file() || planned.iter().any(|written| written == name) {
                 args.push("-f".to_string());
                 args.push(path.display().to_string());
             }
@@ -297,6 +385,33 @@ impl ComposeTarget {
             reason: "starts the services the record names and waits for their healthchecks"
                 .to_string(),
             source: "install.json".to_string(),
+        })
+    }
+
+    /// The step that makes PgBouncer load the auth file a start re-rendered.
+    ///
+    /// The repository's rotation procedure is render, then an explicit restart:
+    /// a running pooler keeps the credentials it loaded at start, so the marker
+    /// that records them is written only behind this step.
+    pub(crate) fn repair_pooler_restart_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Step, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
+        let dir = Path::new(&record.dir);
+        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        args.extend(["restart".to_string(), "pgbouncer".to_string()]);
+        Ok(Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "makes PgBouncer read the auth file the start re-rendered, so the credentials \
+                     in marula.env are the ones it holds"
+                .to_string(),
+            source: "deploy/README.md#rotating-a-database-password".to_string(),
         })
     }
 
@@ -338,28 +453,35 @@ impl ComposeTarget {
                 ImageSource::Build => Ok(None),
             },
             "VERSION" => Ok(Some(format!("{}\n", record.version))),
-            "marula.pooler-auth" => {
-                let env = self.recorded_env(record)?;
-                let Some(owner) = env
-                    .get("POSTGRES_PASSWORD")
-                    .filter(|value| !value.trim().is_empty())
-                else {
-                    return Ok(None);
-                };
-                let Some(app) = env
-                    .get("MARULA_APP_PASSWORD")
-                    .filter(|value| !value.trim().is_empty())
-                else {
-                    return Ok(None);
-                };
-                Ok(Some(format!(
-                    "{}\n",
-                    record::sha256_hex(format!("{owner}\n{app}\n").as_bytes())
-                )))
-            }
+            // The marker states what the running PgBouncer loaded, and no env
+            // file can prove that: a rotation rewrites `marula.env` before the
+            // pooler is restarted, so a hash computed here would let the next
+            // install skip the restart that loads the new credentials. Repair
+            // writes it after its own restart ([`pooler_fingerprint`]); nothing
+            // regenerates it from values alone.
+            "marula.pooler-auth" => Ok(None),
             _ => Ok(None),
         }
     }
+}
+
+/// The marker's contents for the credentials in `env`, when both are present.
+///
+/// The file is a statement about the running pooler, so a plan writes it only
+/// after the restart that makes the statement true. `None` means the env does
+/// not carry both passwords, and the caller leaves the marker alone.
+#[must_use]
+pub(crate) fn pooler_fingerprint(env: &BTreeMap<String, String>) -> Option<String> {
+    let owner = env
+        .get("POSTGRES_PASSWORD")
+        .filter(|value| !value.trim().is_empty())?;
+    let app = env
+        .get("MARULA_APP_PASSWORD")
+        .filter(|value| !value.trim().is_empty())?;
+    Some(format!(
+        "{}\n",
+        record::sha256_hex(format!("{owner}\n{app}\n").as_bytes())
+    ))
 }
 
 impl DeploymentTarget for ComposeTarget {
@@ -417,6 +539,10 @@ impl DeploymentTarget for ComposeTarget {
                 return Err(PlanError::UnknownLever { name: name.clone() });
             }
         }
+        // A profile whose overlay is absent is refused before a single write:
+        // dropping the missing `-f` would start the base configuration and
+        // report a shape the plan did not reach.
+        self.ensure_required_files(profile)?;
 
         let env_path = selection.dir.join("marula.env");
         // What this directory already is. A record this build cannot read is a
@@ -854,6 +980,9 @@ impl DeploymentTarget for ComposeTarget {
 
     fn status(&self) -> Status {
         let mut args: Vec<String> = vec!["compose".to_string()];
+        // The same project every other Compose call names, so a doctor reading
+        // describes this install rather than an inherited project's containers.
+        args.extend(["--project-name".to_string(), self.project.clone()]);
         if let Some(env_file) = &self.env_file {
             args.push("--env-file".to_string());
             args.push(env_file.display().to_string());
@@ -1116,6 +1245,11 @@ impl ComposeTarget {
         pooled: bool,
     ) -> Vec<String> {
         let mut args = vec!["compose".to_string()];
+        // An inherited COMPOSE_PROJECT_NAME outranks the file's `name:`, so the
+        // project is passed explicitly: a probe or a start must address this
+        // install's containers and volumes, not whichever project the shell
+        // exports.
+        args.extend(["--project-name".to_string(), self.project.clone()]);
         // The demo overlay puts `demo-seed` and its other one-shots behind a
         // compose profile, so the flag is part of running it, not a preference.
         if profile.name == crate::install::plan::DEMO_PROFILE {
@@ -1189,6 +1323,12 @@ mod tests {
         std::fs::create_dir_all(dir).expect("temp dir");
         let compose = dir.join("docker-compose.yml");
         std::fs::write(&compose, "services: {}\n").expect("compose file");
+        // The release ships the overlays beside the base file, and a plan for
+        // those shapes is refused without them; a test target is an unpacked
+        // release, not a lone file.
+        for overlay in ["docker-compose.all-in-one.yml", "docker-compose.demo.yml"] {
+            std::fs::write(dir.join(overlay), "services: {}\n").expect("overlay");
+        }
         ComposeTarget::new(deploy::descriptor(), compose)
     }
 
@@ -2236,6 +2376,53 @@ mod tests {
             .plan(&facts(8, 16384, 100, true), &no_base)
             .expect_err("a registry install needs a base");
         assert!(refused.to_string().contains("image-base"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_compose_command_names_the_project_it_plans_for() {
+        let dir = temp("project-name");
+        let target = target(&dir).with_project("staged");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+
+        let runs: Vec<&Vec<String>> = plan
+            .steps
+            .iter()
+            .filter_map(|step| match &step.kind {
+                StepKind::Run { args, .. } => Some(args),
+                StepKind::WriteFile { .. } => None,
+            })
+            .collect();
+        assert!(!runs.is_empty(), "{:?}", plan.steps);
+        for args in runs {
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--project-name", "staged"]),
+                "an inherited COMPOSE_PROJECT_NAME must not decide the project: {args:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_demo_install_without_its_overlay_is_refused_before_a_write() {
+        let dir = temp("demo-overlay");
+        let target = target(&dir);
+        std::fs::remove_file(dir.join("docker-compose.demo.yml")).expect("delete the overlay");
+
+        let refused = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new(crate::install::plan::DEMO_PROFILE, &dir),
+            )
+            .expect_err("the base file alone is not the demo shape");
+
+        assert!(
+            refused.to_string().contains("docker-compose.demo.yml"),
+            "{refused}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
