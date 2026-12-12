@@ -388,7 +388,11 @@ fn execute(dir: &Path, request: &Request) -> Outcome {
 
 fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), ReconfigureError> {
     let descriptor = crate::deploy::descriptor();
-    let record = match record::detect(dir, descriptor.core_version) {
+    // One read: the record this plan acts on is parsed from the same bytes it
+    // hashes, so another apply replacing it cannot bind this plan to a file it
+    // never read.
+    let (detection, record_hash) = record::detect_with_hash(dir, descriptor.core_version);
+    let record = match detection {
         Detection::Recorded(record) => record,
         Detection::Adopted { profile, .. } => {
             return Err(ReconfigureError::Refused(adopted_message(
@@ -399,6 +403,13 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         Detection::None => return Err(ReconfigureError::Refused(no_install_message(dir))),
         Detection::Refused { reason } => return Err(ReconfigureError::Refused(reason)),
     };
+    let Some(record_hash) = record_hash else {
+        return Err(ReconfigureError::Refused(format!(
+            "{} could not be read and hashed in one pass, so reconfigure cannot tell whether the \
+             record it parsed is the file this run would replace. Nothing was written.",
+            Path::new(&record.dir).join(record::FILE_NAME).display()
+        )));
+    };
     ensure_same_dir(dir, &record)?;
     if !super::compose::valid_project(&record.compose_project) {
         return Err(ReconfigureError::Refused(format!(
@@ -408,10 +419,8 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         )));
     }
     let record_dir = PathBuf::from(&record.dir);
+    let pending = pending_marker(&record_dir).is_file();
     let compose_file = PathBuf::from(&record.compose_file);
-    let record_hash = std::fs::read(record_dir.join(record::FILE_NAME))
-        .map(|bytes| record::sha256_hex(&bytes))
-        .unwrap_or_default();
     if !compose_file.is_file() {
         return Err(ReconfigureError::Refused(format!(
             "the record names the compose file {}, and it is not there. Reconfigure will not \
@@ -477,11 +486,35 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
                     rerun(&descriptor, request, &planned)
                 );
             }
+            if pending {
+                println!(
+                    "\na previous reconfigure wrote its values but did not finish verifying the \
+                     stack; the next --apply resumes that check."
+                );
+            }
         }
         return Ok(());
     }
 
     if !planned.has_work() {
+        if pending {
+            // A previous run wrote the values but never confirmed the stack. An
+            // apply with nothing new to write still has to finish that check:
+            // exiting zero here would report a result this run never observed.
+            // The check takes the same lock as an apply, so it cannot clear the
+            // marker for a run that is still mid-write.
+            let result = resume_verification(&target, &record, &descriptor, &planned.dir, outcome);
+            if !request.json {
+                println!("\nverifying the previous reconfigure:");
+                for check in &outcome.checks {
+                    println!("{}", check.render());
+                }
+                if result.is_ok() {
+                    println!("\nverified {} (no values changed).", planned.dir.display());
+                }
+            }
+            return result;
+        }
         // An apply with nothing to change writes nothing: no backup, no restart,
         // no doctor run that would report on an install this verb did not touch.
         // A profile that moves with an unchanged env is not this case: the shape
@@ -492,24 +525,11 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         return Ok(());
     }
 
-    // The owner password is the one value a volume takes once, so the apply
-    // asks again whether that volume exists. The probe runs only for that
-    // change; every other plan leaves it unused.
-    let volume_now = if planned
-        .committed
-        .iter()
-        .any(|name| name == "POSTGRES_PASSWORD")
-    {
-        plan::volume_state(&plan::postgres_volume_for(&record.compose_project))
-    } else {
-        plan::VolumeState::Absent
-    };
     apply(
         &target,
         &planned,
         |install_plan| target.apply(install_plan),
         outcome,
-        volume_now,
     )?;
     if !request.json {
         for line in &outcome.applied {
@@ -541,12 +561,37 @@ pub(crate) fn apply<R>(
     plan: &ReconfigurePlan,
     run: R,
     outcome: &mut Outcome,
-    volume_now: plan::VolumeState,
 ) -> Result<(), ReconfigureError>
 where
     R: FnOnce(&Plan) -> Applied,
 {
-    let descriptor = &target.descriptor;
+    apply_with(
+        plan,
+        run,
+        |plan| plan::volume_state(&plan::postgres_volume_for(&plan.record.compose_project)),
+        || diagnose(target, &plan.record, &target.descriptor, &plan.dir),
+        outcome,
+    )
+}
+
+/// [`apply`] with both probes injected.
+///
+/// The volume probe and the verification run inside the lock, and taking them
+/// as parameters is what makes the ordering a test without a Docker daemon: the
+/// probe is asked only after both file hashes match, and a failed verification
+/// keeps the pending marker for the next apply.
+fn apply_with<R, V, D>(
+    plan: &ReconfigurePlan,
+    run: R,
+    probe: V,
+    verify: D,
+    outcome: &mut Outcome,
+) -> Result<(), ReconfigureError>
+where
+    R: FnOnce(&Plan) -> Applied,
+    V: FnOnce(&ReconfigurePlan) -> plan::VolumeState,
+    D: FnOnce() -> Result<Diagnosis, ReconfigureError>,
+{
     let record = &plan.record;
     // One apply at a time per install. The hash check below closes the window
     // between the plan and this run; the lock closes the window between two
@@ -572,7 +617,13 @@ where
     let record_path = plan.dir.join(record::FILE_NAME);
     let current_record = std::fs::read(&record_path)
         .map(|bytes| record::sha256_hex(&bytes))
-        .unwrap_or_default();
+        .map_err(|error| {
+            ReconfigureError::Refused(format!(
+                "{} could not be read before the write ({error}), so reconfigure cannot tell \
+                 whether the record still describes this plan.",
+                record_path.display()
+            ))
+        })?;
     if current_record != plan.record_hash {
         return Err(ReconfigureError::Refused(format!(
             "{} changed between the plan and the apply, so this run would replace a record it did \
@@ -582,15 +633,18 @@ where
     }
     // The owner password is the one value a volume takes once. The plan saw no
     // volume; a stack that started since then would have initialised one with
-    // the value the file holds now, so the question is asked again under the
-    // lock, and only a confirmed absence allows the write.
+    // the value the file holds now. The probe is taken here, under the lock and
+    // after both file checks, so nothing this verb controls can move between the
+    // answer and the write. It still cannot exclude a direct `docker compose
+    // up`, which takes no lock: that residual window is named in the plan's
+    // note, and only a confirmed absence allows the write.
     if plan
         .committed
         .iter()
         .any(|name| name == "POSTGRES_PASSWORD")
     {
         let name = plan::postgres_volume_for(&record.compose_project);
-        match volume_now {
+        match probe(plan) {
             plan::VolumeState::Absent => {}
             plan::VolumeState::Present | plan::VolumeState::Unknown => {
                 return Err(ReconfigureError::Refused(format!(
@@ -604,6 +658,10 @@ where
     }
     let (backup, files) = save(&plan.dir, &plan.saved)?;
     let install_plan = install_plan_of(plan);
+    // The record is written before the doctor reads the stack back. Mark the run
+    // incomplete until that check passes, so a later apply resumes it instead of
+    // reporting "nothing to change" over a stack nobody verified.
+    mark_pending(&plan.dir)?;
     let applied: Applied = run(&install_plan);
     outcome.applied = applied.done.clone();
 
@@ -613,16 +671,25 @@ where
     let ran_a_service_step = install_plan.steps.iter().enumerate().any(|(index, step)| {
         matches!(step.kind, StepKind::Run { .. }) && index <= applied.done.len()
     });
+    // A credential reaches the database only when the start runs: initdb on
+    // first boot, the app-role one-shot on every start. A stop that failed
+    // before the start has not touched either, whatever else was written.
+    let credential_step_reached = install_plan
+        .steps
+        .iter()
+        .position(is_up_step)
+        .is_some_and(|index| index <= applied.done.len());
     if let Some(failed) = applied.failed {
         // A credential the database already accepted cannot be rolled back by
         // restoring the file, so in that case the file stays and a person is
         // told which value is now the database's.
-        if ran_a_service_step && !plan.committed.is_empty() {
+        if credential_step_reached && !plan.committed.is_empty() {
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}. {} may already be committed to the database by \
-                 the step that ran, and no file can undo that, so marula.env was left as this run \
+                 the start that ran, and no file can undo that, so marula.env was left as this run \
                  wrote it. Check that the database takes the value it holds; the copy from before \
-                 the write is in {}.",
+                 the write is in {}. A later `marula reconfigure --apply` resumes the verification \
+                 this run did not finish.",
                 plan.committed.join(" and "),
                 backup.display()
             )));
@@ -631,7 +698,8 @@ where
         if let Err(error) = restored {
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}, and restoring the previous file failed too: \
-                 {error}. The copy taken before the write is in {}.",
+                 {error}. The copy taken before the write is in {}. A later `marula reconfigure \
+                 --apply` resumes the verification this run did not finish.",
                 backup.display()
             )));
         }
@@ -639,17 +707,20 @@ where
             // A stop or a start reached Compose, and a failed `up` may already
             // have recreated containers. The values are back on disk but the
             // running stack is not necessarily the old one, so this is not a
-            // clean failure.
+            // clean failure. The pending marker stays, so the next apply checks
+            // the stack rather than trusting the restored file.
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}. The previous marula.env is back in place, but a \
                  container step ran, so the stack may be running a mix of the old and new values. \
                  `marula install --dir {0} --profile {1} --apply` rewrites the recorded values and \
-                 starts the recorded shape. The copy taken before the write is in {2}.",
+                 starts the recorded shape. The copy taken before the write is in {2}. A later \
+                 `marula reconfigure --apply` resumes the verification this run did not finish.",
                 plan.dir.display(),
                 plan.from_profile,
                 backup.display()
             )));
         }
+        clear_pending(&plan.dir);
         return Err(ReconfigureError::Failed(format!(
             "reconfigure stopped at {failed}. The previous marula.env is back in place and no \
              service was touched; the copy is also in {}.",
@@ -657,108 +728,122 @@ where
         )));
     }
 
-    let diagnosis = diagnose(target, record, descriptor, &plan.dir)?;
-    outcome.checks = diagnosis.checks;
-    if let Some(message) = diagnosis.verdict {
-        return Err(ReconfigureError::NeedsPerson(message));
-    }
-    Ok(())
+    settle_verification(&plan.dir, outcome, verify())
 }
 
-/// An exclusive marker beside the install, held for the length of an apply.
+/// Whether a step is the Compose start.
+fn is_up_step(step: &Step) -> bool {
+    matches!(&step.kind, StepKind::Run { args, .. } if args.iter().any(|arg| arg == "up"))
+}
+
+/// An exclusive OS lock beside the install, held for the length of an apply.
 ///
-/// `create_new` is the lock: two runs cannot both create the file. A run that
-/// finds one checks whether its owner is still alive (the content is a pid) and
-/// removes a marker a dead process left behind, so a crash does not block every
-/// later apply. A probe that cannot answer is treated as a live owner, because
-/// the cost of a wrong "no" here is two applies racing.
+/// The file is stable and the lock is the kernel's, taken with `try_lock` on an
+/// open descriptor. The kernel releases it when this process exits, however it
+/// exits, so a crashed run never blocks the next one and no owner probe has to
+/// decide whether a pid is still alive. The path is not unlinked on release: two
+/// runs locking different inodes of the same name would not exclude each other.
+/// A live contender's `try_lock` fails instead of waiting.
 #[derive(Debug)]
 struct Lock {
-    path: PathBuf,
+    file: std::fs::File,
 }
 
 impl Lock {
     fn take(dir: &Path) -> Result<Self, ReconfigureError> {
         let path = dir.join(LOCK_NAME);
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    use std::io::Write as _;
-                    let _ = writeln!(file, "{}", std::process::id());
-                    return Ok(Self { path });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let Some(owner) = owner_state(&path) else {
-                        return Err(ReconfigureError::Refused(format!(
-                            "another reconfigure is running for {} ({} exists). One apply at a \
-                             time: wait for it to finish, or remove the file if the process that \
-                             wrote it is gone.",
-                            dir.display(),
-                            path.display()
-                        )));
-                    };
-                    // Only the marker this run judged can be removed, and only
-                    // if it still names the same owner: unlinking a replacement
-                    // a second run created would let both proceed.
-                    if std::fs::read_to_string(&path)
-                        .ok()
-                        .as_deref()
-                        .map(str::trim)
-                        != Some(owner.as_str())
-                    {
-                        continue;
-                    }
-                    let _ = std::fs::remove_file(&path);
-                }
-                Err(error) => {
-                    return Err(ReconfigureError::Refused(format!(
-                        "could not take the reconfigure lock at {}: {error}. Nothing was written.",
-                        path.display()
-                    )))
-                }
-            }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|error| {
+                ReconfigureError::Refused(format!(
+                    "could not open the reconfigure lock at {}: {error}. Nothing was written.",
+                    path.display()
+                ))
+            })?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(ReconfigureError::Refused(format!(
+                "another reconfigure is running for {} ({} is locked). One apply at a time: wait \
+                 for it to finish.",
+                dir.display(),
+                path.display()
+            ))),
+            Err(std::fs::TryLockError::Error(error)) => Err(ReconfigureError::Refused(format!(
+                "could not take the reconfigure lock at {}: {error}. Nothing was written.",
+                path.display()
+            ))),
         }
-        Err(ReconfigureError::Refused(format!(
-            "could not take the reconfigure lock at {}. Nothing was written.",
-            path.display()
-        )))
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = self.file.unlock();
     }
 }
 
-/// The pid a lock file names, when the probe says the owner is gone.
+/// The marker that says a run wrote its files but never verified the stack.
 ///
-/// `kill -0` asks the kernel without signalling. A failed probe is not proof of
-/// anything: permission denied for another user's live process and "no such
-/// process" both exit non-zero, so only the second, named by the kernel's own
-/// message, clears a lock. Everything else reads as a live owner.
-fn owner_state(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let pid = text.trim().parse::<u32>().ok()?;
-    let output = std::process::Command::new("kill")
-        .args(["-0", text.trim()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .ok()?;
-    if output.status.success() {
-        return None;
+/// `install.json` is written before the doctor reads the stack back, so a
+/// failure between them leaves a record that describes the new files while
+/// nothing confirmed the new stack. The marker is what makes the next apply
+/// resume the check instead of reporting "nothing to change".
+const PENDING_NAME: &str = "reconfigure.pending";
+
+fn pending_marker(dir: &Path) -> PathBuf {
+    dir.join(PENDING_NAME)
+}
+
+fn mark_pending(dir: &Path) -> Result<(), ReconfigureError> {
+    let path = pending_marker(dir);
+    let text = "A reconfigure run wrote its values but did not finish verifying the stack. Run \
+                `marula reconfigure --dir <this directory> --apply` to check it; that apply resumes \
+                here.\n";
+    super::compose::write_bytes(&path, text.as_bytes()).map_err(|error| {
+        ReconfigureError::Refused(format!(
+            "{} could not be written ({error}), so a later run could not tell that this apply needs \
+             verification. Nothing was written.",
+            path.display()
+        ))
+    })
+}
+
+fn clear_pending(dir: &Path) {
+    let _ = std::fs::remove_file(pending_marker(dir));
+}
+
+/// Finishes a verification an earlier apply could not: under the same lock, so
+/// a live apply is never reported on by a second run.
+fn resume_verification(
+    target: &ComposeTarget,
+    record: &InstallRecord,
+    descriptor: &DeployDescriptor,
+    dir: &Path,
+    outcome: &mut Outcome,
+) -> Result<(), ReconfigureError> {
+    let _lock = Lock::take(dir)?;
+    let diagnosis = diagnose(target, record, descriptor, dir);
+    settle_verification(dir, outcome, diagnosis)
+}
+
+/// Hands a diagnosis to the outcome and clears the pending marker only when the
+/// stack checked out.
+fn settle_verification(
+    dir: &Path,
+    outcome: &mut Outcome,
+    diagnosis: Result<Diagnosis, ReconfigureError>,
+) -> Result<(), ReconfigureError> {
+    let diagnosis = diagnosis?;
+    outcome.checks = diagnosis.checks;
+    if let Some(message) = diagnosis.verdict {
+        return Err(ReconfigureError::NeedsPerson(message));
     }
-    let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
-    if message.contains("no such process") {
-        Some(pid.to_string())
-    } else {
-        None
-    }
+    clear_pending(dir);
+    Ok(())
 }
 
 /// Reads the stack back and runs the doctor.
@@ -905,7 +990,7 @@ pub fn plan(
     for assignment in &request.sets {
         selection.set(assignment)?;
     }
-    for name in selection.overrides.keys() {
+    for (name, value) in &selection.overrides {
         if SHAPE_SELECTORS.contains(&name.as_str()) {
             return Err(ReconfigureError::Refused(format!(
                 "{name} is the shape selector, and a value cannot change the shape on its own: \
@@ -918,6 +1003,11 @@ pub fn plan(
                 plan::PlanError::UnknownLever { name: name.clone() }.to_string(),
             ));
         }
+        // A published name is not yet a value the process accepts. The levers
+        // with a closed vocabulary are checked against it here, before the plan
+        // is built; a value outside the set is one the process ignores or falls
+        // back from, so writing it would report a change that never happens.
+        plan::check_closed_value(descriptor, name, value)?;
     }
     // The demo overlay replaces the published ports with its own levers, so
     // writing the general one there would be a value nothing reads.
@@ -990,6 +1080,21 @@ pub fn plan(
     }
     let names: Vec<String> = secrets.iter().cloned().collect();
     let secret_values = plan::secret_values(&names, &material);
+    // `secret_values` drops very short credentials so a one-character password
+    // does not replace every matching character in a document. That cutoff
+    // cannot protect these rows: a changed URL that embeds a short credential
+    // would print it. A row carrying one is hidden whole, because replacing a
+    // one- or two-character value inside a URL leaves something unreadable.
+    let mut short_secrets: Vec<String> = material
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(name, value)| {
+            !value.trim().is_empty() && secrets.contains(name.trim()) && value.trim().len() < 8
+        })
+        .map(|(_, value)| value.trim().to_string())
+        .collect();
+    short_secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    short_secrets.dedup();
     let mut diff = Diff::default();
     for name in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
         let secret = secrets.contains(name.as_str());
@@ -1004,8 +1109,8 @@ pub fn plan(
             name: name.clone(),
             effect,
             consequence: consequence.clone(),
-            before: before.map(|value| display(value, secret, &secret_values)),
-            after: after.map(|value| display(value, secret, &secret_values)),
+            before: before.map(|value| display(value, secret, &secret_values, &short_secrets)),
+            after: after.map(|value| display(value, secret, &secret_values, &short_secrets)),
             secret,
         };
         match (old, new) {
@@ -1068,6 +1173,15 @@ pub fn plan(
     );
 
     let mut notes = Vec::new();
+    if postgres_changes && volume == plan::VolumeState::Absent {
+        notes.push(format!(
+            "POSTGRES_PASSWORD is applied when the {} volume is first initialised. The apply \
+             probes that volume again under its lock, immediately before the write, but a direct \
+             `docker compose up` is outside that lock: do not start the stack from another shell \
+             while this apply runs.",
+            plan::postgres_volume_for(&record.compose_project)
+        ));
+    }
     if !carried.dropped.is_empty() {
         notes.push(format!(
             "the shape changes from {} to {}; these shape-tuned values are rebuilt from the new \
@@ -1108,6 +1222,22 @@ pub fn plan(
                     record.compose_file
                 )));
             }
+        }
+    }
+    // `PUBLIC_BASE_URL` and `WEB_BASE_URL` are read by the API's own config. A
+    // recorded compose file from a release that did not pass them would make
+    // the write a value the container never sees, so the edit is refused rather
+    // than reported as effective.
+    for name in ["PUBLIC_BASE_URL", "WEB_BASE_URL"] {
+        if diff.rows().any(|row| row.name == name)
+            && !compose_reads(Path::new(&record.compose_file), name)
+        {
+            return Err(ReconfigureError::Refused(format!(
+                "the compose file this install runs ({}) does not pass {name} to the API, so \
+                 writing it would change the file and not the running service. Update to a release \
+                 whose compose file passes {name}, or edit that environment mapping deliberately.",
+                record.compose_file
+            )));
         }
     }
     notes.extend(port_notes(&diff, &after));
@@ -1290,17 +1420,33 @@ fn rerun(descriptor: &DeployDescriptor, request: &Request, plan: &ReconfigurePla
         command.push_str(" --allow-unfit");
     }
     for assignment in &request.sets {
-        let (name, value) = assignment
-            .split_once('=')
-            .map_or((assignment.as_str(), ""), |(name, value)| (name, value));
+        // The same parse the plan used, so a name written `PASSWORD =x` is the
+        // secret `PASSWORD` here too. A field that cannot sit inside the single
+        // quotes safely is replaced rather than echoed, and an assignment the
+        // plan would refuse is not echoed either.
+        let Some((name, value)) = plan::split_assignment(assignment) else {
+            command.push_str(" --set '<unparsed>'");
+            continue;
+        };
+        if name.is_empty() || !shell_safe(name) {
+            command.push_str(" --set '<unparsed>'");
+            continue;
+        }
         if secrets.contains(name) {
             command.push_str(&format!(" --set '{name}=…'"));
-        } else {
+        } else if shell_safe(value) {
             command.push_str(&format!(" --set '{name}={value}'"));
+        } else {
+            command.push_str(&format!(" --set '{name}=…'"));
         }
     }
     command.push_str(" --apply");
     command
+}
+
+/// Whether a field survives the single quotes this suggestion wraps it in.
+fn shell_safe(value: &str) -> bool {
+    !value.chars().any(|c| c == '\'' || c.is_control())
 }
 
 /// The message for a value the file never had.
@@ -1452,6 +1598,27 @@ fn services(diff: &Diff, from: &Profile, to: &Profile, old: &[String], new: &[St
     }
 }
 
+/// Whether a Compose file passes this variable to a container.
+///
+/// Only a non-comment line whose interpolation names it counts: a comment that
+/// quotes the variable is not a mapping, and skipping full-line comments is what
+/// keeps a header example from passing for one.
+fn compose_reads(path: &Path, name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let braced = format!("${{{name}}}");
+    let defaulted = format!("${{{name}:");
+    text.lines().any(|line| {
+        let code = line.trim_start();
+        if code.starts_with('#') {
+            return false;
+        }
+        let code = code.split(" #").next().unwrap_or(code);
+        code.contains(&braced) || code.contains(&defaulted)
+    })
+}
+
 /// The links a port change leaves behind.
 fn port_notes(diff: &Diff, after: &BTreeMap<String, String>) -> Vec<String> {
     // A lever the file does not carry yet reads as the compose default it is
@@ -1513,9 +1680,20 @@ fn port_notes(diff: &Diff, after: &BTreeMap<String, String>) -> Vec<String> {
 ///
 /// A credential prints the mask on both sides, at every width. A value that is
 /// not itself a credential still has any known credential inside it replaced, so
-/// the whole row survives being pasted into a ticket.
-fn display(value: &str, secret: bool, secret_values: &[String]) -> String {
-    if secret {
+/// the whole row survives being pasted into a ticket. When the credential is too
+/// short to mask into something readable, the row's value is hidden instead of
+/// printed.
+fn display(
+    value: &str,
+    secret: bool,
+    secret_values: &[String],
+    short_secrets: &[String],
+) -> String {
+    if secret
+        || short_secrets
+            .iter()
+            .any(|short| value.contains(short.as_str()))
+    {
         plan::MASK.to_string()
     } else {
         plan::mask_secrets(value, secret_values)
@@ -1809,9 +1987,10 @@ mod tests {
     }
 
     fn target(dir: &Path) -> ComposeTarget {
-        // The base file reads the two published-port levers, which is what the
-        // real one does and what a plan checks before writing them.
-        let base = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
+        // The base file reads the two published-port levers and passes both
+        // public URLs, which is what the real one does and what a plan checks
+        // before writing them.
+        let base = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n    environment:\n      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}\n      WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
         for (name, text) in [
             ("docker-compose.yml", base),
             ("docker-compose.all-in-one.yml", "services: {}\n"),
@@ -1998,13 +2177,14 @@ mod tests {
             display(
                 "http://user:apppassword@host",
                 false,
-                &["apppassword".to_string()]
+                &["apppassword".to_string()],
+                &[]
             ),
             "http://user:****@host",
             "a non-secret row still hides a credential inside it"
         );
         assert_eq!(
-            display("apppassword", true, &[]),
+            display("apppassword", true, &[], &[]),
             plan::MASK,
             "a secret row never prints either value"
         );
@@ -2335,7 +2515,6 @@ mod tests {
                 manual: Vec::new(),
             },
             &mut outcome,
-            plan::VolumeState::Absent,
         )
         .expect_err("a changed file is refused");
         assert!(matches!(error, ReconfigureError::Refused(_)), "{error:?}");
@@ -2369,7 +2548,6 @@ mod tests {
                 manual: Vec::new(),
             },
             &mut outcome,
-            plan::VolumeState::Absent,
         )
         .expect_err("the write failed");
         assert!(matches!(error, ReconfigureError::Failed(_)), "{error:?}");
@@ -2417,7 +2595,6 @@ mod tests {
                 }
             },
             &mut outcome,
-            plan::VolumeState::Absent,
         )
         .expect_err("the start failed");
         assert!(
@@ -2468,7 +2645,6 @@ mod tests {
                 }
             },
             &mut outcome,
-            plan::VolumeState::Absent,
         )
         .expect_err("the start failed");
         assert!(
@@ -2722,7 +2898,6 @@ mod tests {
                 }
             },
             &mut outcome,
-            plan::VolumeState::Absent,
         )
         .expect_err("the start failed after a stop");
         assert!(
@@ -2750,7 +2925,376 @@ mod tests {
         let error = Lock::take(&dir).expect_err("a live owner refuses the second");
         assert!(error.to_string().contains("another reconfigure"), "{error}");
         drop(first);
-        Lock::take(&dir).expect("the marker goes with the run");
+        Lock::take(&dir).expect("the lock goes with the run");
+        assert!(
+            dir.join(LOCK_NAME).exists(),
+            "the stable path stays; only the kernel lock is released"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marker_left_by_a_dead_process_does_not_block_the_next_apply() {
+        let dir = scratch("stale-lock");
+        installed(&dir);
+        std::fs::write(dir.join(LOCK_NAME), "99999\n").expect("a marker no process holds");
+        let lock = Lock::take(&dir).expect("a file without a live lock is not a lock");
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_owner_password_probe_runs_after_the_file_checks() {
+        let dir = scratch("probe-order");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["POSTGRES_PASSWORD=anotherpassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        // The operator edits the file after reading the plan.
+        std::fs::write(dir.join("marula.env"), format!("{ENV}# edited\n")).expect("edit");
+        let probed = std::cell::Cell::new(false);
+        let mut outcome = Outcome::default();
+        let error = apply_with(
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: None,
+                manual: Vec::new(),
+            },
+            |_| {
+                probed.set(true);
+                plan::VolumeState::Present
+            },
+            || panic!("a refused run never verifies"),
+            &mut outcome,
+        )
+        .expect_err("the file changed");
+        assert!(matches!(error, ReconfigureError::Refused(_)), "{error:?}");
+        assert!(
+            !probed.get(),
+            "the probe is not asked before both hashes match"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_volume_that_appeared_before_the_apply_refuses_the_owner_password() {
+        let dir = scratch("probe-now");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["POSTGRES_PASSWORD=anotherpassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply_with(
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: None,
+                manual: Vec::new(),
+            },
+            |_| plan::VolumeState::Present,
+            || panic!("a refused run never verifies"),
+            &mut outcome,
+        )
+        .expect_err("the volume exists at apply time");
+        assert!(matches!(error, ReconfigureError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("may now"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            ENV,
+            "nothing was written"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_stop_restores_the_file_and_does_not_claim_a_commit() {
+        let dir = scratch("stop-fail");
+        let before = installed(&dir);
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            sets: vec!["MARULA_APP_PASSWORD=newapppassword".to_string()],
+            ..Request::default()
+        };
+        let plan = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |install_plan| {
+                let mut done = Vec::new();
+                for step in &install_plan.steps {
+                    if step.headline().contains("stop worker") {
+                        return Applied {
+                            done,
+                            failed: Some(
+                                "docker compose stop worker exited 1: no such container"
+                                    .to_string(),
+                            ),
+                            manual: Vec::new(),
+                        };
+                    }
+                    if let StepKind::WriteFile { path, contents } = &step.kind {
+                        std::fs::write(path, contents).expect("write");
+                        done.push(format!("wrote {}", path.display()));
+                    }
+                }
+                panic!("the shape change stops the worker");
+            },
+            &mut outcome,
+        )
+        .expect_err("the stop failed");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "a container step was attempted: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            !message.contains("committed"),
+            "the start never ran, so no credential reached the database: {message}"
+        );
+        assert!(message.contains("mix"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            before,
+            "the rotated value is rolled back because no credential step ran"
+        );
+        assert!(
+            dir.join(PENDING_NAME).exists(),
+            "the next apply checks the possibly mixed stack"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_explicit_value_outside_the_closed_vocabulary_is_refused_and_a_carried_one_is_kept() {
+        let dir = scratch("closed-choice");
+        installed(&dir);
+        let error = built(
+            &dir,
+            &request(&["OBJECT_STORE=bogus"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the store takes local or s3");
+        assert!(
+            matches!(
+                error,
+                ReconfigureError::Plan(plan::PlanError::ValueNotAllowed { .. })
+            ),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("OBJECT_STORE"), "{message}");
+        assert!(
+            message.contains("local") && message.contains("s3"),
+            "{message}"
+        );
+
+        // A value the install already holds is carried rather than re-validated:
+        // an upgrade must not reject an install it did not write.
+        let carried = scratch("closed-carried");
+        write_env(
+            &carried,
+            &ENV.replace("OBJECT_STORE=local", "OBJECT_STORE=bogus"),
+        );
+        built(&carried, &request(&[], None), plan::VolumeState::Absent)
+            .expect("a carried value is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&carried);
+    }
+
+    #[test]
+    fn a_public_url_the_compose_file_does_not_pass_is_refused() {
+        let dir = scratch("url-wiring");
+        installed(&dir);
+        // The base file from an older release: the ports are read, the URLs are
+        // named only in a comment, which is not a mapping into the container.
+        std::fs::write(
+            dir.join("docker-compose.yml"),
+            "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n    environment:\n      # PUBLIC_BASE_URL: ${PUBLIC_BASE_URL}\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n",
+        )
+        .expect("old compose");
+        let error = built(
+            &dir,
+            &request(&["PUBLIC_BASE_URL=https://marula.example"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the container would never see it");
+        let message = error.to_string();
+        assert!(
+            message.contains("does not pass PUBLIC_BASE_URL"),
+            "{message}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_credential_inside_a_changed_url_is_hidden() {
+        let dir = scratch("short-secret");
+        installed(&dir);
+        // The all-in-one shape writes no database URL, so the three-character
+        // app password has no URL of its own for the masker to read it from.
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            sets: vec![
+                "MARULA_APP_PASSWORD=abc".to_string(),
+                "PUBLIC_BASE_URL=http://localhost:8080/?p=abc".to_string(),
+            ],
+            ..Request::default()
+        };
+        let plan = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        let row = plan
+            .diff
+            .changed
+            .iter()
+            .find(|row| row.name == "PUBLIC_BASE_URL")
+            .expect("the URL row");
+        assert_eq!(
+            row.after.as_deref(),
+            Some(plan::MASK),
+            "a row carrying a short credential is hidden, not printed"
+        );
+        let rendered = format!("{:?}", plan.diff);
+        assert!(!rendered.contains("p=abc"), "{rendered}");
+        assert!(!plan_json(&plan).contains("p=abc"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rerun_suggestion_masks_a_secret_name_written_with_a_space() {
+        let dir = scratch("rerun-space");
+        installed(&dir);
+        let request = Request {
+            sets: vec!["MARULA_APP_PASSWORD =rotatedpassword".to_string()],
+            ..Request::default()
+        };
+        let plan = built(&dir, &request, plan::VolumeState::Absent).expect("plan");
+        let command = rerun(&crate::deploy::descriptor(), &request, &plan);
+        assert!(
+            command.contains("--set 'MARULA_APP_PASSWORD=…'"),
+            "{command}"
+        );
+        assert!(!command.contains("rotatedpassword"), "{command}");
+
+        // An assignment the plan would refuse is not echoed either.
+        let invalid = Request {
+            sets: vec!["junk".to_string()],
+            ..Request::default()
+        };
+        let command = rerun(&crate::deploy::descriptor(), &invalid, &plan);
+        assert!(command.contains("--set '<unparsed>'"), "{command}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_verification_keeps_the_marker_until_a_later_run_checks_the_stack() {
+        let dir = scratch("pending-keep");
+        std::fs::write(pending_marker(&dir), "pending\n").expect("marker");
+        let mut outcome = Outcome::default();
+        let result = settle_verification(
+            &dir,
+            &mut outcome,
+            Ok(Diagnosis {
+                checks: Vec::new(),
+                verdict: Some("the new shape is not running".to_string()),
+            }),
+        );
+        assert!(matches!(result, Err(ReconfigureError::NeedsPerson(_))));
+        assert!(
+            pending_marker(&dir).exists(),
+            "verification did not succeed, so the run stays incomplete"
+        );
+
+        let result = settle_verification(
+            &dir,
+            &mut outcome,
+            Ok(Diagnosis {
+                checks: Vec::new(),
+                verdict: None,
+            }),
+        );
+        result.expect("a clean stack settles the run");
+        assert!(
+            !pending_marker(&dir).exists(),
+            "a verified stack clears the marker"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_verification_that_could_not_run_is_resumed_by_the_next_apply() {
+        let dir = scratch("pending-apply");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply_with(
+            &plan,
+            |install_plan| {
+                for step in &install_plan.steps {
+                    if let StepKind::WriteFile { path, contents } = &step.kind {
+                        std::fs::write(path, contents).expect("write");
+                    }
+                }
+                Applied {
+                    done: Vec::new(),
+                    failed: None,
+                    manual: Vec::new(),
+                }
+            },
+            |_| plan::VolumeState::Absent,
+            || {
+                Err(ReconfigureError::NeedsPerson(
+                    "reading the stack back failed".to_string(),
+                ))
+            },
+            &mut outcome,
+        )
+        .expect_err("a probe that cannot answer is not a pass");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "{error:?}"
+        );
+        assert!(
+            dir.join(record::FILE_NAME).exists(),
+            "the record describes the files on disk"
+        );
+        assert!(
+            pending_marker(&dir).exists(),
+            "the next apply must resume verification"
+        );
+
+        // The next apply has nothing to write, so it must check the stack rather
+        // than exit zero: that is the marker's whole purpose.
+        let settled = built(&dir, &request(&[], None), plan::VolumeState::Absent).expect("plan");
+        assert!(
+            !settled.has_work(),
+            "the values are already written: {:?}",
+            settled.diff
+        );
+        let mut outcome = Outcome::default();
+        settle_verification(
+            &dir,
+            &mut outcome,
+            Ok(Diagnosis {
+                checks: Vec::new(),
+                verdict: None,
+            }),
+        )
+        .expect("the resumed check passes");
+        assert!(!pending_marker(&dir).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

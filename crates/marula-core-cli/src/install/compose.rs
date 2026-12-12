@@ -641,6 +641,11 @@ const FILE_OWNED: &[&str] = &[
     // the running stack is not using.
     "MARULA_HTTP_PORT",
     "MARULA_WEB_PORT",
+    // The API's origin allowlist is recorded in the env file too. Compose
+    // interpolates a shell `CORS_ORIGIN` before `--env-file`, so an exported
+    // origin would silently win over the value this plan wrote and the stack
+    // would keep allowing the origin the operator moved away from.
+    "CORS_ORIGIN",
 ];
 
 /// Removes the shell's copies of the values the env file owns.
@@ -803,6 +808,12 @@ impl DeploymentTarget for ComposeTarget {
             if !crate::install::plan::is_published(&self.descriptor, name) {
                 return Err(PlanError::UnknownLever { name: name.clone() });
             }
+        }
+        // A published name is not yet a value the process accepts: the levers
+        // with a closed vocabulary are checked against it, because a value
+        // outside the set is one the process ignores or falls back from.
+        for (name, value) in &selection.overrides {
+            crate::install::plan::check_closed_value(&self.descriptor, name, value)?;
         }
         // A profile whose overlay is absent is refused before a single write:
         // dropping the missing `-f` would start the base configuration and
@@ -2789,9 +2800,29 @@ mod tests {
             "MARULA_WORKER_APP_DATABASE_URL",
             "POSTGRES_PASSWORD",
             "COMPOSE_PROJECT_NAME",
+            "CORS_ORIGIN",
         ] {
             assert!(removed.iter().any(|removed| removed == name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_value_outside_a_closed_vocabulary_is_refused_before_anything_is_written() {
+        let dir = std::env::temp_dir().join(format!("marula-plan-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir);
+        let mut selection = Selection::new("all-in-one", &dir);
+        selection
+            .set("OBJECT_STORE=bogus")
+            .expect("the assignment parses");
+        let error = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect_err("the store accepts only local and s3");
+        assert!(
+            matches!(error, PlanError::ValueNotAllowed { .. }),
+            "{error:?}"
+        );
+        assert!(!dir.exists() || !dir.join("marula.env").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

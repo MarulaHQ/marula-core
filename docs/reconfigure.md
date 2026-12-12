@@ -53,12 +53,15 @@ check refuses a classification that contradicts the lever.
 
 ## What `--apply` does
 
-1. Takes `marula.reconfigure.lock` beside the install, so two applies cannot
-   race one file. A second run refuses while the first holds it; a marker a dead
-   process left behind is cleared on the next run, and only when the probe
-   confirms the owner is gone. Then it refuses if `marula.env` or `install.json`
-   changed since the plan was built: the diff you read described a file that no
-   longer exists, so the apply stops before writing.
+1. Takes an exclusive lock on `marula.reconfigure.lock` beside the install, so
+   two applies cannot race one file. The lock is the operating system's: a second
+   run is refused while the first holds it, and the kernel releases it when the
+   process exits, so a crash never blocks the next apply and no stale marker has
+   to be removed by hand. The file itself stays, because two runs locking
+   different files of the same name would not exclude each other. Then it refuses
+   if `marula.env` or `install.json` changed since the plan was built: the diff
+   you read described a file that no longer exists, so the apply stops before
+   writing.
 
    That check covers one invocation: `--apply` builds the plan, prints it and
    writes it in one process, and an edit between the print and the write stops
@@ -66,7 +69,11 @@ check refuses a classification that contradicts the lever.
    diff, so read that diff before the second command. Binding an apply to an
    earlier preview would need a stored plan file and is not what this verb does.
 2. Rechecks the data volume when the change moves `POSTGRES_PASSWORD`, because a
-   stack that started since the plan may have initialised one. Then it copies
+   stack that started since the plan may have initialised one. The probe runs
+   under the lock, after both file checks and immediately before the backup, so
+   nothing this verb controls can move between the answer and the write. A direct
+   `docker compose up` takes no such lock; the plan says so, and that window is
+   why the check refuses on anything but a confirmed absence. Then it copies
    `marula.env` to `backups/reconfigure-<stamp>/`. A shape change also
    saves `marula.restart.yml` and, on a registry install, `marula.images.yml`,
    because the new shape names a different set of services. A file the record
@@ -82,7 +89,12 @@ check refuses a classification that contradicts the lever.
 5. Writes `install.json` with the new shape and the hashes of the bytes it
    wrote, as the last step of the apply, then runs the doctor. The record names
    the install that exists, so the next `marula repair` reads that rather than
-   the one it replaced.
+   the one it replaced. The run is not complete until that check passes: a
+   `reconfigure.pending` marker is written before the first file and removed only
+   when the doctor passes, so a run that stops before verification leaves an
+   install the next `--apply` finishes checking. That later run verifies the
+   stack under the lock even when it has no value to write; it does not print
+   `nothing to change` and exit zero over a check nobody made.
 
 A failed step names itself and the copy in `backups/` stays. What happens to the
 file, and what the exit code says, depends on how far the run got.
@@ -139,6 +151,9 @@ follow the value on their own, and the diff says so:
 A port lever is only written when the compose file the record names reads it.
 An install from an earlier release pins `8080:8080` as a literal, so the plan
 refuses and says to update rather than reporting a move the file does not make.
+The shipped file also passes `PUBLIC_BASE_URL` and `WEB_BASE_URL` to the API, so
+a URL change reaches the container that builds links and SSO callbacks from
+them; a recorded file that does not pass them is refused for the same reason.
 
 ## When it refuses
 
@@ -150,6 +165,11 @@ It stops before writing, with exit code `2`, in these cases.
 - The compose file or a file the shape needs is not there.
 - `--set` names a lever this build does not publish. It is not `NAME=value`, or
   it pastes a value with a URL delimiter into a database password.
+- `--set` gives a lever with a closed vocabulary a value outside it. `OBJECT_STORE`
+  takes `local` or `s3`, `EMAIL_TRANSPORT` takes `none`, `smtp`, `postmark` or
+  `ses`, and the embedding and retrieval levers publish their own sets. A value a
+  carried install already holds is kept as it is: this check is for what the
+  operator types.
 - A required secret is set to an empty value. An empty signing key or an empty
   database password is not a value this verb writes.
 - The change is `POSTGRES_PASSWORD` and `marula_pgdata` already exists. Postgres
@@ -164,6 +184,10 @@ It stops before writing, with exit code `2`, in these cases.
 - `marula.env` changed between the plan and the apply, or another reconfigure
   holds the install.
 - A port lever is set and the compose file the record names does not read it.
+- `PUBLIC_BASE_URL` or `WEB_BASE_URL` changes and the compose file the record
+  names does not pass that variable to the API. The shipped file passes both;
+  an install from an older release carries a file that does not, so the edit is
+  refused rather than reported as one the container applies.
 
 ## What it will not do
 
@@ -181,7 +205,9 @@ stream is always one valid document.
 
 Exit codes follow the lifecycle verbs:
 
-- `0` — nothing to change, or the values were applied and the doctor passed.
+- `0` — nothing to change and no verification is pending, or the values were
+  applied and the doctor passed (including a resumed check over an install that
+  needed no new value).
 - `1` — a file step failed before any container step ran, and the old file is
   back in place.
 - `2` — refused before writing.

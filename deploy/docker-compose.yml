@@ -600,6 +600,12 @@ services:
       MARULA_JWT_EDDSA_PUBLIC_KEY: ${MARULA_JWT_EDDSA_PUBLIC_KEY:-}
       MARULA_JWT_KID: ${MARULA_JWT_KID:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      # The addresses the API builds links from: invitation and reset mail, and
+      # the SSO callback. Passed explicitly because a container does not inherit
+      # the env file, and an API that never sees them falls back to localhost
+      # while the install's URLs say otherwise.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
       # Email v1 defaults (see crates/core-mail/README.md none modes):
       # webhook DISABLED until EMAIL_INBOUND_HMAC_SECRET is set; transport
       # `smtp` requires the stage2-profile mailpit slot (--profile stage2).
