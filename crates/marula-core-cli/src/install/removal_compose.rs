@@ -354,14 +354,26 @@ impl RemovalTarget for ComposeRemoval {
                 "--format".to_string(),
                 CONTAINER_FORMAT.to_string(),
             ];
-            args.extend(ids);
+            args.extend(ids.iter().cloned());
             let bytes = seam.run("docker", &args).map_err(|error| {
                 RemovalError::Refused(format!(
                     "docker could not read the labels of its containers: {error}. Uninstall does \
                      not remove what it cannot read."
                 ))
             })?;
-            parse_containers(&bytes)
+            let containers = parse_containers(&bytes);
+            // One object came back per id. A row this code could not read would
+            // otherwise drop a container from the plan, and `down` selects by
+            // label rather than from this list.
+            if containers.len() != ids.len() {
+                return Err(RemovalError::Refused(format!(
+                    "docker named {} containers and described {}. Uninstall does not remove what \
+                     it cannot read; run this again once the daemon answers for every one.",
+                    ids.len(),
+                    containers.len()
+                )));
+            }
+            containers
         };
         let names = seam
             .run(
@@ -389,14 +401,23 @@ impl RemovalTarget for ComposeRemoval {
                 "--format".to_string(),
                 VOLUME_FORMAT.to_string(),
             ];
-            args.extend(names);
+            args.extend(names.iter().cloned());
             let bytes = seam.run("docker", &args).map_err(|error| {
                 RemovalError::Refused(format!(
                     "docker could not read the labels of its volumes: {error}. Uninstall does not \
                      remove what it cannot read."
                 ))
             })?;
-            parse_volumes(&bytes)
+            let volumes = parse_volumes(&bytes);
+            if volumes.len() != names.len() {
+                return Err(RemovalError::Refused(format!(
+                    "docker named {} volumes and described {}. Uninstall does not remove what it \
+                     cannot read; run this again once the daemon answers for every one.",
+                    names.len(),
+                    volumes.len()
+                )));
+            }
+            volumes
         };
         Ok(Observed {
             containers,

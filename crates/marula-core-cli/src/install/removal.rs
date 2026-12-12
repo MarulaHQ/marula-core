@@ -741,10 +741,15 @@ fn remove_if_empty(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Writes a file owner-only.
+/// Writes a file owner-only, and flushes it to disk.
 ///
 /// The dump and the env copy carry the install's data and secrets. A stock
 /// umask would leave them at 0644, which is how a backup becomes a leak.
+///
+/// The bytes are synced before the call returns for a second reason: the
+/// checkpoint that names a backup is written after the backup's files, and a
+/// checkpoint on disk is only worth anything if the files it names are on disk
+/// too. The directory entry is synced for the same reason.
 fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
@@ -757,7 +762,11 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .open(path)
             .map_err(|error| format!("could not create {}: {error}", path.display()))?;
         file.write_all(bytes)
-            .map_err(|error| format!("could not write {}: {error}", path.display()))
+            .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("could not flush {} to disk: {error}", path.display()))?;
+        drop(file);
+        sync_dir(path.parent())
     }
     #[cfg(not(unix))]
     {
@@ -1553,6 +1562,10 @@ mod tests {
         volume_project: Option<String>,
         /// The networks `docker network ls` names.
         networks: Vec<String>,
+        /// The container IDs `docker ps -a` names.
+        ids: Vec<String>,
+        /// The container objects `docker inspect` describes, one per line.
+        described: String,
     }
 
     impl Recording {
@@ -1618,6 +1631,16 @@ mod tests {
                     bytes.push(b'\n');
                 }
                 return Ok(bytes);
+            }
+            if args.first().map(String::as_str) == Some("ps") {
+                let mut bytes = self.ids.join("\n").into_bytes();
+                if !self.ids.is_empty() {
+                    bytes.push(b'\n');
+                }
+                return Ok(bytes);
+            }
+            if args.first().map(String::as_str) == Some("inspect") {
+                return Ok(self.described.clone().into_bytes());
             }
             if args.first().map(String::as_str) == Some("volume")
                 && args.get(1).map(String::as_str) == Some("inspect")
@@ -3540,6 +3563,65 @@ mod tests {
             "the confirmed plan ran: {:#?}",
             seam.taken()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn observation_reads_a_name_and_its_labels_from_inspect() {
+        let dir = scratch("observe");
+        let target = target(&dir);
+        let described = format!(
+            "{{\"name\":\"/marula-postgres-1\",\"running\":true,\"labels\":{{\
+             \"com.docker.compose.project\":\"marula\",\
+             \"com.docker.compose.project.working_dir\":\"{}\",\
+             \"com.docker.compose.service\":\"postgres\"}}}}",
+            dir.display()
+        );
+        let mut seam = Recording {
+            ids: vec!["4f2a1c9b0d3e".to_string()],
+            described,
+            ..Recording::default()
+        };
+
+        let observed = target.observe(&mut seam).expect("an observation");
+
+        assert_eq!(observed.containers.len(), 1);
+        assert_eq!(observed.containers[0].name, "marula-postgres-1");
+        assert_eq!(
+            observed.containers[0].project.as_deref(),
+            Some("marula"),
+            "the project label came from the inspected map"
+        );
+        assert!(observed.containers[0].running);
+        assert!(observed.volumes.is_empty());
+        assert!(
+            seam.taken()
+                .iter()
+                .any(|(program, args)| program == "docker"
+                    && args.first().is_some_and(|arg| arg == "inspect")),
+            "the labels came from inspect: {:#?}",
+            seam.taken()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_container_the_daemon_cannot_describe_refuses_the_run() {
+        let dir = scratch("observe-partial");
+        let target = target(&dir);
+        let mut seam = Recording {
+            ids: vec!["4f2a1c9b0d3e".to_string()],
+            // No object came back for the id that was named.
+            described: String::new(),
+            ..Recording::default()
+        };
+
+        let error = target
+            .observe(&mut seam)
+            .expect_err("a container was named and not described");
+
+        assert!(matches!(error, RemovalError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("described 0"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
