@@ -160,6 +160,16 @@ pub fn detect(dir: &Path, _fallback_version: &str) -> Detection {
                     ),
                 };
             }
+            // Repair reads, backs up and (with --restore-files) overwrites every
+            // name in `files`, so a key the writer would never record is refused
+            // here rather than followed out of the install directory.
+            for name in record.files.keys() {
+                if let Err(reason) = owned_path(dir, name) {
+                    return Detection::Refused {
+                        reason: format!("{}: {reason}", path.display()),
+                    };
+                }
+            }
             return Detection::Recorded(record);
         }
         Err(reason) => return Detection::Refused { reason },
@@ -223,6 +233,43 @@ fn regular_file(path: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!("{} cannot be inspected: {error}", path.display())),
     }
+}
+
+/// The path an owned file's name resolves to, or why it cannot be used.
+///
+/// The record writer (`owned_files`) stores one bare file name per owned file,
+/// written directly in the install directory. A key that is absolute, carries a
+/// separator, or escapes the directory through a symlink was not written by a
+/// plan this build ran, and repair must not read, back up or overwrite it: a
+/// confirmed `--restore-files` would otherwise write outside the install.
+pub(crate) fn owned_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let mut parts = Path::new(name).components();
+    let one_name =
+        matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none();
+    if !one_name {
+        return Err(format!(
+            "{name} is not a file name a plan records: every owned file is one name beside \
+             install.json, with no directory part"
+        ));
+    }
+    let path = dir.join(name);
+    let link = std::fs::symlink_metadata(&path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false);
+    if link {
+        let resolved = std::fs::canonicalize(&path)
+            .map_err(|error| format!("{name} is a symlink that cannot be resolved: {error}"))?;
+        let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !resolved.starts_with(&root) {
+            return Err(format!(
+                "{name} resolves to {}, outside {}. Repair only acts on files this install \
+                 directory holds",
+                resolved.display(),
+                root.display()
+            ));
+        }
+    }
+    Ok(path)
 }
 
 /// What an existing install chose, so a later plan can keep it.
@@ -1117,6 +1164,49 @@ mod tests {
         record.dir = "/somewhere/else".to_string();
         std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("write");
         assert!(matches!(detect(&dir, "9.9.9"), Detection::Refused { .. }));
+    }
+
+    #[test]
+    fn an_owned_file_name_outside_the_install_is_refused() {
+        let dir = dir("escape");
+        let mut record = record(&dir);
+        std::fs::write(dir.join("marula.env"), "A=1\n").expect("env");
+        for name in [
+            "../marula.env",
+            "/etc/passwd",
+            "deploy/docker-compose.yml",
+            ".",
+        ] {
+            record.files.insert(name.to_string(), "0".repeat(64));
+            std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json"))
+                .expect("write the record");
+            assert!(
+                matches!(detect(&dir, "9.9.9"), Detection::Refused { .. }),
+                "{name} is not a name the writer records"
+            );
+            record.files.remove(name);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owned_file_that_resolves_outside_the_install_is_refused() {
+        let dir = dir("symlink");
+        let outside = self::dir("symlink-target");
+        std::fs::write(outside.join("marula.env"), "A=1\n").expect("the target");
+        let mut record = record(&dir);
+        record
+            .files
+            .insert("marula.env".to_string(), "0".repeat(64));
+        std::os::unix::fs::symlink(outside.join("marula.env"), dir.join("marula.env"))
+            .expect("the symlink");
+        std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("write");
+
+        assert!(
+            matches!(detect(&dir, "9.9.9"), Detection::Refused { .. }),
+            "a restore must not follow an owned name out of the install"
+        );
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]
