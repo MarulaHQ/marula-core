@@ -47,10 +47,22 @@ pub struct Selection {
     /// this machine cannot carry; the plan says what it is short of rather than
     /// pretending the floors were met.
     pub allow_unfit: bool,
+    /// Values the install already holds, carried into this plan.
+    ///
+    /// Applied after the profile's presets and before the operator's overrides.
+    /// A carried name is not validated against the catalogue: a lever this
+    /// build's catalogue no longer describes is kept and named in
+    /// [`Plan::notes`], because dropping it silently rewrites an install the
+    /// operator did not ask to change.
+    pub carried: BTreeMap<String, String>,
+    /// The profile the install already runs, when the directory holds one. A
+    /// selection naming a different profile is a deliberate shape change; the
+    /// old shape's tuned values are rebuilt rather than carried.
+    pub installed_profile: Option<String>,
 }
 
 /// Where the application images come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageSource {
     /// Build from this checkout. The shape a developer install uses, and the
@@ -75,7 +87,7 @@ impl ImageSource {
 }
 
 /// What Docker does with a service that exits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RestartPolicy {
     /// Restarts after a crash and after a daemon restart, but a deliberate
@@ -141,6 +153,8 @@ impl Selection {
             probe_volumes: false,
             allow_unfit: false,
             dir: dir.into(),
+            carried: BTreeMap::new(),
+            installed_profile: None,
         }
     }
 
@@ -223,6 +237,12 @@ pub enum PlanError {
     VolumeHoldsAnotherPassword {
         volume: String,
     },
+    /// The install record could not be rendered, so the plan cannot say what
+    /// the install owns.
+    Record(String),
+    /// A target that cannot remove has to say so, and a directory whose install
+    /// record cannot be read is not a directory to guess over.
+    InstallRefused(String),
     /// The descriptor itself is unusable, which should be impossible in a
     /// released binary but is checked rather than assumed.
     Descriptor(String),
@@ -280,6 +300,13 @@ impl std::fmt::Display for PlanError {
                  (`docker volume rm {volume}`), or pass the password it holds with \
                  `--set POSTGRES_PASSWORD=<that value>`"
             ),
+            Self::Record(reason) => write!(f, "the install record could not be written: {reason}"),
+            Self::InstallRefused(reason) => {
+                write!(
+                    f,
+                    "this directory holds an install this build cannot read: {reason}"
+                )
+            }
             Self::Descriptor(reason) => write!(f, "the deploy descriptor is unusable: {reason}"),
         }
     }
@@ -488,6 +515,37 @@ pub fn secret_values(secret_names: &[String], contents: &str) -> Vec<String> {
         .map(|(_, value)| value.trim().to_string())
         .filter(|value| value.len() >= 8)
         .collect();
+    // A database URL carries its own password in the userinfo. It may not equal
+    // the separate password line (a hand-set URL can use another role), and a
+    // short password would fail the length filter above, so it is read from the
+    // URL itself and masked at any length.
+    for line in contents.lines() {
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !matches!(
+            name.trim(),
+            "MARULA_APP_DATABASE_URL"
+                | "MARULA_WORKER_APP_DATABASE_URL"
+                | "MARULA_LISTEN_DATABASE_URL"
+                | "DATABASE_URL"
+        ) {
+            continue;
+        }
+        let value = value.trim();
+        let Some((start, end)) = url_password_bounds(value) else {
+            continue;
+        };
+        let encoded = &value[start..end];
+        if !encoded.is_empty() {
+            values.push(encoded.to_string());
+        }
+        if let Some(decoded) = percent_decode(encoded) {
+            if !decoded.is_empty() {
+                values.push(decoded);
+            }
+        }
+    }
     values.sort_by_key(|value| std::cmp::Reverse(value.len()));
     values.dedup();
     values
@@ -513,9 +571,19 @@ pub struct Plan {
     /// What stays manual, named rather than implied: an install that silently
     /// leaves the backup target unset is the install nobody finishes.
     pub manual: Vec<String>,
+    /// What this plan noticed and did not decide for the operator: a lever the
+    /// build dropped, a shape change rebuilding tuned values, a pooled URL with
+    /// no pooler. A note is not a failure; it is the sentence the operator
+    /// needs before saying yes.
+    pub notes: Vec<String>,
     /// Values the plan writes but must not print: a generated key in a
     /// scrollback or a CI log is a leaked key.
     pub secret_names: Vec<String>,
+    /// Shape-tuned names this plan rebuilt from the new profile. A review screen
+    /// that judged "kept" by byte equality would call a rebuilt value kept when
+    /// the new profile happens to set the same number; this is the planner's own
+    /// answer.
+    pub dropped: Vec<String>,
 }
 
 impl Plan {
@@ -555,6 +623,12 @@ impl Plan {
             out.push_str("\nstays manual (the installer will not invent these):\n");
             for item in &self.manual {
                 out.push_str(&format!("  - {item}\n"));
+            }
+        }
+        if !self.notes.is_empty() {
+            out.push_str("\nnotes:\n");
+            for note in &self.notes {
+                out.push_str(&format!("  - {note}\n"));
             }
         }
         out
@@ -612,6 +686,13 @@ pub fn effective_env(
     for (name, value) in &profile.sets {
         env.insert((*name).to_string(), (*value).to_string());
     }
+    // Values the install already holds sit between the shape's presets and the
+    // operator's word. A same-shape re-apply carries values identical to the
+    // presets; an upgrade keeps a value the operator changed by hand. An
+    // explicit `--set` still wins.
+    for (name, value) in &selection.carried {
+        env.insert(name.clone(), value.clone());
+    }
     for (name, value) in &selection.overrides {
         env.insert(name.clone(), value.clone());
     }
@@ -667,6 +748,30 @@ pub fn render_env(
             out.push_str(&format!("# {}\n", param.consequence));
         } else {
             out.push_str("# set by the operator\n");
+        }
+        out.push_str(&format!("{name}={value}\n\n"));
+        written.push(name);
+    }
+    // What the install already held. Written after the profile's presets so a
+    // carried value the operator changed by hand is the value that survives,
+    // and named when this build's catalogue no longer describes the lever
+    // instead of dropping it.
+    for (name, value) in &selection.carried {
+        // A name the plan resolves itself keeps its resolved value and its
+        // infrastructure comment. Writing the carried copy here would replace a
+        // freshly generated password with a blank one and drop the reason the
+        // four infrastructure values carry.
+        if written.contains(&name.as_str())
+            || selection.overrides.contains_key(name)
+            || resolved.contains_key(name)
+        {
+            continue;
+        }
+        match find_param(desc, name) {
+            Some(param) => out.push_str(&format!("# {}\n", param.consequence)),
+            None => out.push_str(
+                "# kept from the previous install; this build's catalogue does not describe this lever\n",
+            ),
         }
         out.push_str(&format!("{name}={value}\n\n"));
         written.push(name);
@@ -750,6 +855,273 @@ pub fn optional_image_vars() -> &'static [(&'static str, &'static str)] {
         ("MARULA_IMAGE_OLLAMA", "The local embedding runtime, shared by the model pull and the server."),
         ("MARULA_IMAGE_CLAMAV", "The attachment scanner image."),
     ]
+}
+
+/// Whether the descriptor or the compose contract publishes this name.
+///
+/// A carried value is never refused for being unknown — an upgrade must not
+/// drop it — but a name outside this set is named in the plan's notes, because
+/// a lever the catalogue stopped describing is the kind of change an operator
+/// has to hear about. The mirror variables are an exact list from
+/// [`optional_image_vars`], not a `MARULA_IMAGE_` prefix: a name like
+/// `MARULA_IMAGE_TOKEN` is a token, and treating it as published would leave it
+/// out of the unknown-value masking that protects it.
+#[must_use]
+pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
+    desc.params.iter().any(|param| param.name == name)
+        || infra_requirements().iter().any(|(infra, _)| *infra == name)
+        || optional_image_vars()
+            .iter()
+            .any(|(variable, _)| *variable == name)
+        || matches!(
+            name,
+            "MARULA_DEMO_MODE" | "MARULA_APP_DATABASE_URL" | "MARULA_WORKER_APP_DATABASE_URL"
+        )
+}
+
+/// Whether a name is tuned by a shape rather than by the operator.
+///
+/// A deliberate shape change rebuilds these from the new profile. Carrying
+/// `MARULA_ALL_IN_ONE=1` into a split plan starts the merged services and the
+/// single-box cadence together, which is neither shape.
+#[must_use]
+pub fn is_shape_preset(desc: &DeployDescriptor, name: &str) -> bool {
+    name == "MARULA_DEMO_MODE"
+        || desc
+            .profiles
+            .iter()
+            .any(|profile| profile.sets.contains_key(name))
+}
+
+/// Values an existing env file keeps, and what the plan has to say about them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Carried {
+    pub values: BTreeMap<String, String>,
+    /// Shape-tuned names rebuilt from the new profile because the shape changed.
+    pub dropped: Vec<String>,
+    /// Names kept that this build's catalogue does not describe.
+    pub unknown: Vec<String>,
+}
+
+/// Chooses what an existing install keeps.
+#[must_use]
+pub fn carry_existing(
+    desc: &DeployDescriptor,
+    selected: &Profile,
+    installed: Option<&str>,
+    overrides: &BTreeMap<String, String>,
+    existing: &BTreeMap<String, String>,
+) -> Carried {
+    let shape_changes = installed.is_some_and(|name| name != selected.name);
+    let mut carried = Carried::default();
+    for (name, value) in existing {
+        if overrides.contains_key(name) {
+            continue;
+        }
+        // A preset that splices a value this run changes has to be rebuilt from
+        // the new value, but only when the value on disk is that preset's own
+        // expansion. A hand-set URL that happens to share the name is the
+        // operator's, and dropping it would rewrite a host they chose.
+        if let Some(template) = selected.sets.get(name.as_str()) {
+            if references_any(template, overrides)
+                && existing.get(name) == Some(&expand_with(template, existing))
+            {
+                continue;
+            }
+        }
+        if shape_changes && is_shape_preset(desc, name) {
+            carried.dropped.push(name.clone());
+            continue;
+        }
+        if !is_published(desc, name) {
+            carried.unknown.push(name.clone());
+        }
+        // A hand-set URL is not a preset, so the preset rule above cannot
+        // rebuild it. Replace the old password inside it, or a rotation leaves
+        // the connection string pointing at the previous password.
+        carried
+            .values
+            .insert(name.clone(), rebased(existing, overrides, value));
+    }
+    carried
+}
+
+/// A carried URL with the password of the role it connects as substituted.
+///
+/// Only that role's password. A URL whose password happens to equal another
+/// secret (`JWT_SECRET`, say) must not take that secret's new value: the
+/// database would reject the connection. A value that is not a URL, or whose
+/// user is not one of the two shipped roles, is left unchanged.
+fn rebased(
+    existing: &BTreeMap<String, String>,
+    overrides: &BTreeMap<String, String>,
+    value: &str,
+) -> String {
+    let Some(role_password) = url_user(value)
+        .and_then(percent_decode)
+        .and_then(|user| match user.as_str() {
+            "marula_app" => Some("MARULA_APP_PASSWORD"),
+            "marula" => Some("POSTGRES_PASSWORD"),
+            _ => None,
+        })
+    else {
+        return value.to_string();
+    };
+    let (Some(old), Some(new)) = (existing.get(role_password), overrides.get(role_password)) else {
+        return value.to_string();
+    };
+    if old.is_empty() || old == new {
+        return value.to_string();
+    }
+    rebase_url_password(value, old, new).unwrap_or_else(|| value.to_string())
+}
+
+/// Replaces a URL's password component, and nothing else.
+///
+/// A hand-set `MARULA_APP_DATABASE_URL` carries the expanded password as a
+/// literal. Replacing the string everywhere would rewrite a host, a username or
+/// a path that happens to equal the old password. Only the bytes between the
+/// userinfo's `:` and its `@` are the password, and they are percent-decoded for
+/// the comparison so `p%40ss` matches `p@ss`, then the new password is encoded.
+///
+/// `None` means the value is not a URL with that password, so it is left alone.
+fn rebase_url_password(value: &str, old: &str, new: &str) -> Option<String> {
+    let (start, end) = url_password_bounds(value)?;
+    if percent_decode(&value[start..end]).as_deref() != Some(old) {
+        return None;
+    }
+    Some(format!(
+        "{}{}{}",
+        &value[..start],
+        percent_encode_password(new),
+        &value[end..]
+    ))
+}
+
+/// The byte range of a URL's password component, when it has one.
+fn url_password_bounds(value: &str) -> Option<(usize, usize)> {
+    let scheme_end = value.find("://")? + 3;
+    let authority_end = value[scheme_end..]
+        .find(['/', '?', '#'])
+        .map_or(value.len(), |offset| scheme_end + offset);
+    let authority = &value[scheme_end..authority_end];
+    let at = authority.rfind('@')?;
+    let userinfo = &authority[..at];
+    let colon = userinfo.rfind(':')?;
+    let start = scheme_end + colon + 1;
+    Some((start, scheme_end + userinfo.len()))
+}
+
+/// The user a URL connects as, when it names one.
+fn url_user(value: &str) -> Option<&str> {
+    let scheme_end = value.find("://")? + 3;
+    let authority_end = value[scheme_end..]
+        .find(['/', '?', '#'])
+        .map_or(value.len(), |offset| scheme_end + offset);
+    let authority = &value[scheme_end..authority_end];
+    let at = authority.rfind('@')?;
+    let userinfo = &authority[..at];
+    Some(userinfo.rsplit_once(':').map_or(userinfo, |(user, _)| user))
+}
+
+/// Decodes `%XX` escapes in a URL component, byte by byte.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Encodes a password for the userinfo of a URL.
+///
+/// Keeps the unreserved characters and the sub-delimiters a password may carry,
+/// and escapes everything that would end the userinfo or the authority.
+fn percent_encode_password(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let character = byte as char;
+        if character.is_ascii_alphanumeric()
+            || matches!(
+                character,
+                '-' | '.'
+                    | '_'
+                    | '~'
+                    | '!'
+                    | '$'
+                    | '&'
+                    | '\''
+                    | '('
+                    | ')'
+                    | '*'
+                    | '+'
+                    | ','
+                    | ';'
+                    | '='
+            )
+        {
+            out.push(character);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether an update's overrides change the owner password a data volume
+/// already holds.
+///
+/// Postgres applies `POSTGRES_PASSWORD` once, when it initialises the volume,
+/// and never again. A changed value reaches the owner clients but not the
+/// database, so the migrate step fails authentication after the stack starts.
+#[must_use]
+pub fn owner_password_change(
+    overrides: &BTreeMap<String, String>,
+    existing: &BTreeMap<String, String>,
+) -> bool {
+    secret_changed("POSTGRES_PASSWORD", overrides, existing)
+}
+
+/// Whether an override changes a named secret the install already holds.
+///
+/// A blank existing value is not a rotation: an install whose env never carried
+/// the value has nothing to contradict. A blank new value is a change, and the
+/// callers refuse it.
+#[must_use]
+pub fn secret_changed(
+    name: &str,
+    overrides: &BTreeMap<String, String>,
+    existing: &BTreeMap<String, String>,
+) -> bool {
+    overrides
+        .get(name)
+        .zip(existing.get(name))
+        .is_some_and(|(new, old)| !old.trim().is_empty() && new.trim() != old.trim())
+}
+
+/// Whether a template contains a `${NAME}` reference to one of `names`.
+fn references_any(template: &str, names: &BTreeMap<String, String>) -> bool {
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            return false;
+        };
+        if names.contains_key(&after[..end]) {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
 }
 
 /// The compose project the shipped file declares.
@@ -839,28 +1211,32 @@ pub fn generate_secret() -> String {
 pub fn expand(env: &mut BTreeMap<String, String>) {
     let snapshot = env.clone();
     for value in env.values_mut() {
-        let mut out = String::with_capacity(value.len());
-        let mut rest = value.as_str();
-        while let Some(start) = rest.find("${") {
-            let (before, after) = rest.split_at(start);
-            out.push_str(before);
-            let Some(end) = after.find('}') else {
-                out.push_str(after);
-                rest = "";
-                break;
-            };
-            let name = &after[2..end];
-            match snapshot.get(name) {
-                Some(replacement) => out.push_str(replacement),
-                // An unknown reference stays as written: better a visible
-                // template than a silently empty value in a URL.
-                None => out.push_str(&after[..=end]),
-            }
-            rest = &after[end + 1..];
-        }
-        out.push_str(rest);
-        *value = out;
+        *value = expand_with(value, &snapshot);
     }
+}
+
+fn expand_with(template: &str, values: &BTreeMap<String, String>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        let (before, after) = rest.split_at(start);
+        out.push_str(before);
+        let Some(end) = after.find('}') else {
+            out.push_str(after);
+            rest = "";
+            break;
+        };
+        let name = &after[2..end];
+        match values.get(name) {
+            Some(replacement) => out.push_str(replacement),
+            // An unknown reference stays as written: better a visible
+            // template than a silently empty value in a URL.
+            None => out.push_str(&after[..=end]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn find_param<'a>(desc: &'a DeployDescriptor, name: &str) -> Option<&'a Param> {
@@ -1058,7 +1434,9 @@ mod tests {
                 source: "profiles.all-in-one.sets".to_string(),
             }],
             manual: Vec::new(),
+            notes: Vec::new(),
             secret_names: resolved.keys().cloned().collect(),
+            dropped: Vec::new(),
         };
         let rendered = plan.render();
         for value in resolved.values() {
@@ -1109,6 +1487,377 @@ mod tests {
         assert!(!volume_conflicts(true, false));
         assert!(!volume_conflicts(false, true));
         assert!(!volume_conflicts(false, false));
+    }
+
+    #[test]
+    fn a_same_shape_plan_carries_every_value_the_env_holds() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("PUBLIC_BASE_URL", "https://marula.example"),
+            ("MARULA_EMBEDDING_PROVIDER", "openai"),
+            ("FUTURE_LEVER", "on"),
+        ]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &BTreeMap::new(),
+            &existing
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect(),
+        );
+
+        assert_eq!(carried.values.len(), 3);
+        assert_eq!(
+            carried.values.get("PUBLIC_BASE_URL").map(String::as_str),
+            Some("https://marula.example")
+        );
+        assert!(carried.dropped.is_empty());
+        assert_eq!(carried.unknown, vec!["FUTURE_LEVER".to_string()]);
+    }
+
+    #[test]
+    fn an_explicit_override_wins_over_the_existing_value() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([(
+            "PUBLIC_BASE_URL".to_string(),
+            "https://old.example".to_string(),
+        )]);
+        let overrides = BTreeMap::from([(
+            "PUBLIC_BASE_URL".to_string(),
+            "https://new.example".to_string(),
+        )]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+        assert!(carried.values.is_empty());
+    }
+
+    #[test]
+    fn a_shape_change_rebuilds_the_old_shapes_tuned_values() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_ALL_IN_ONE".to_string(), "1".to_string()),
+            ("QUEUE_IDLE_MS".to_string(), "60000".to_string()),
+            (
+                "PUBLIC_BASE_URL".to_string(),
+                "https://marula.example".to_string(),
+            ),
+        ]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("all-in-one"),
+            &BTreeMap::new(),
+            &existing,
+        );
+
+        // A shape change drops the old shape's presets and keeps the operator's
+        // own value. Dropping `QUEUE_IDLE_MS` is the point: 60 s is tuned for one
+        // box, and carrying it into split hides the worker's retry window.
+        assert!(!carried.values.contains_key("MARULA_ALL_IN_ONE"));
+        assert!(!carried.values.contains_key("QUEUE_IDLE_MS"));
+        assert_eq!(
+            carried.values.get("PUBLIC_BASE_URL").map(String::as_str),
+            Some("https://marula.example")
+        );
+        assert_eq!(
+            carried.dropped,
+            vec!["MARULA_ALL_IN_ONE".to_string(), "QUEUE_IDLE_MS".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_rotation_rebuilds_a_preset_that_references_the_changed_value() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "old".to_string()),
+            (
+                "DATABASE_URL".to_string(),
+                "postgres://marula_app:old@postgres:5432/marula".to_string(),
+            ),
+        ]);
+        let overrides = BTreeMap::from([("MARULA_APP_PASSWORD".to_string(), "new".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // The preset is rebuilt with the new password; carrying the expanded URL
+        // would leave the old one in the connection string.
+        assert!(!carried.values.contains_key("DATABASE_URL"));
+        assert!(!carried.values.contains_key("MARULA_APP_PASSWORD"));
+    }
+
+    #[test]
+    fn a_hand_set_url_is_rebased_when_the_password_rotates() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "oldpassword".to_string()),
+            (
+                "MARULA_APP_DATABASE_URL".to_string(),
+                "postgres://marula_app:oldpassword@pgbouncer:6432/marula".to_string(),
+            ),
+        ]);
+        let overrides =
+            BTreeMap::from([("MARULA_APP_PASSWORD".to_string(), "newpassword".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // The URL is not a preset, so it is carried — with the new password, or
+        // the services keep dialing the pooler with the old one.
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_APP_DATABASE_URL")
+                .map(String::as_str),
+            Some("postgres://marula_app:newpassword@pgbouncer:6432/marula")
+        );
+    }
+
+    #[test]
+    fn a_rebase_rewrites_only_the_password_component() {
+        // A host or user equal to the old password must survive: replacing the
+        // string everywhere would rewrite the host and break the pooled-URL
+        // check.
+        let rewritten = rebase_url_password(
+            "postgres://marula_app:oldpw@oldpw:6432/marula?sslmode=disable",
+            "oldpw",
+            "newpw",
+        )
+        .expect("the URL carries the old password");
+        assert_eq!(
+            rewritten,
+            "postgres://marula_app:newpw@oldpw:6432/marula?sslmode=disable"
+        );
+
+        // A short password is still a password; the URL component is unambiguous
+        // where a whole-string replace was not.
+        assert_eq!(
+            rebase_url_password("postgres://u:ab@h/db", "ab", "cd").as_deref(),
+            Some("postgres://u:cd@h/db")
+        );
+        // A value that is not a URL is left alone rather than rewritten.
+        assert!(rebase_url_password("TOKEN=oldpw", "oldpw", "newpw").is_none());
+    }
+
+    #[test]
+    fn an_image_name_is_published_only_from_the_mirror_list() {
+        let desc = deploy::descriptor();
+        assert!(
+            is_published(&desc, "MARULA_IMAGE_PGVECTOR"),
+            "the mirror list publishes this image variable"
+        );
+        assert!(
+            !is_published(&desc, "MARULA_IMAGE_TOKEN"),
+            "an unknown MARULA_IMAGE_* name is not an image reference and must stay maskable"
+        );
+        assert!(
+            is_published(&desc, "MARULA_APP_DATABASE_URL"),
+            "the application URL is a lever the plan understands"
+        );
+    }
+
+    #[test]
+    fn a_hand_set_url_survives_a_rotation_and_is_rebased() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "oldpassword".to_string()),
+            (
+                "MARULA_LISTEN_DATABASE_URL".to_string(),
+                "postgres://marula_app:oldpassword@db.internal:6432/marula".to_string(),
+            ),
+        ]);
+        let overrides =
+            BTreeMap::from([("MARULA_APP_PASSWORD".to_string(), "newpassword".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // The preset expands to the shipped host; this value names another one,
+        // so it is the operator's and must not be replaced with the preset.
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_LISTEN_DATABASE_URL")
+                .map(String::as_str),
+            Some("postgres://marula_app:newpassword@db.internal:6432/marula")
+        );
+    }
+
+    #[test]
+    fn a_percent_encoded_role_name_still_selects_the_password() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "oldpassword".to_string()),
+            (
+                "MARULA_LISTEN_DATABASE_URL".to_string(),
+                "postgres://marula%5Fapp:oldpassword@db.internal:5432/marula".to_string(),
+            ),
+        ]);
+        let overrides =
+            BTreeMap::from([("MARULA_APP_PASSWORD".to_string(), "newpassword".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // SQLx decodes the username, so `marula%5Fapp` is the app role. The
+        // password must be rebased or the listener keeps retrying with the old
+        // one.
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_LISTEN_DATABASE_URL")
+                .map(String::as_str),
+            Some("postgres://marula%5Fapp:newpassword@db.internal:5432/marula")
+        );
+    }
+
+    #[test]
+    fn another_secrets_new_value_is_not_a_database_password() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            ("MARULA_APP_PASSWORD".to_string(), "oldpassword".to_string()),
+            ("JWT_SECRET".to_string(), "oldjwt".to_string()),
+            (
+                "MARULA_LISTEN_DATABASE_URL".to_string(),
+                "postgres://marula_app:oldjwt@db.internal:5432/marula".to_string(),
+            ),
+        ]);
+        let overrides = BTreeMap::from([("JWT_SECRET".to_string(), "newjwt".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &overrides,
+            &existing,
+        );
+
+        // The URL's password happens to equal the old JWT, but the role it
+        // connects as is `marula_app`. Rewriting it with the JWT's new value
+        // would break the LISTEN connection.
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_LISTEN_DATABASE_URL")
+                .map(String::as_str),
+            Some("postgres://marula_app:oldjwt@db.internal:5432/marula")
+        );
+    }
+
+    #[test]
+    fn a_listen_url_password_absent_from_every_secret_line_is_masked() {
+        let contents = "MARULA_LISTEN_DATABASE_URL=postgres://marula_app:listensecret@db.internal:5432/marula\n";
+        let values = secret_values(&[], contents);
+        assert!(
+            values.iter().any(|value| value == "listensecret"),
+            "the LISTEN URL's own password is a secret: {values:?}"
+        );
+
+        let plan = Plan {
+            target: "compose",
+            profile: "split".to_string(),
+            facts: facts(8, Some(16384), Some(100)),
+            steps: vec![Step {
+                kind: StepKind::WriteFile {
+                    path: "/tmp/marula.env".into(),
+                    contents: contents.to_string(),
+                },
+                reason: "the environment".to_string(),
+                source: "profiles.split.sets".to_string(),
+            }],
+            manual: Vec::new(),
+            notes: Vec::new(),
+            secret_names: Vec::new(),
+            dropped: Vec::new(),
+        };
+        let redacted = plan.redact(contents);
+        assert!(
+            !redacted.contains("listensecret"),
+            "the dry run hides a LISTEN URL password even when no secret line carries it: {redacted}"
+        );
+    }
+
+    #[test]
+    fn a_percent_encoded_password_is_compared_decoded_and_encoded_on_write() {
+        // `p@ss` in a URL is `p%40ss`. Comparing the encoded text with the raw
+        // password would leave the old password in place after a rotation.
+        let rewritten = rebase_url_password("postgres://u:p%40ss@h/db", "p@ss", "n@w")
+            .expect("the encoded password matches the old one");
+        assert_eq!(rewritten, "postgres://u:n%40w@h/db");
+    }
+
+    #[test]
+    fn a_url_password_shorter_than_the_mask_floor_is_still_a_secret() {
+        let values = secret_values(&[], "MARULA_APP_DATABASE_URL=postgres://u:ab@h/db\n");
+        assert!(values.iter().any(|value| value == "ab"), "{values:?}");
+    }
+
+    #[test]
+    fn a_changed_owner_password_is_recognised() {
+        let existing = BTreeMap::from([("POSTGRES_PASSWORD".to_string(), "old".to_string())]);
+        let changed = BTreeMap::from([("POSTGRES_PASSWORD".to_string(), "new".to_string())]);
+        let same = BTreeMap::from([("POSTGRES_PASSWORD".to_string(), "old".to_string())]);
+        assert!(owner_password_change(&changed, &existing));
+        assert!(!owner_password_change(&same, &existing));
+        assert!(!owner_password_change(&BTreeMap::new(), &existing));
+    }
+
+    #[test]
+    fn a_carried_blank_secret_keeps_the_resolved_value_and_its_reason() {
+        let desc = deploy::descriptor();
+        let mut selection = Selection::new("split", "/tmp");
+        selection
+            .carried
+            .insert("POSTGRES_PASSWORD".to_string(), String::new());
+        let resolved = resolve_required(&desc, &selection, &BTreeMap::new());
+        let text = render_env(&desc, &profile("split"), &selection, &resolved);
+
+        let value = text
+            .lines()
+            .find_map(|line| line.strip_prefix("POSTGRES_PASSWORD="))
+            .expect("the owner password line");
+        assert_eq!(value.len(), 64, "the generated value survives: {text}");
+        assert!(
+            text.contains("the owner role's password"),
+            "the infrastructure reason survives: {text}"
+        );
+    }
+
+    #[test]
+    fn a_demo_marker_is_never_carried_into_another_shape() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([("MARULA_DEMO_MODE".to_string(), "1".to_string())]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("demo"),
+            &BTreeMap::new(),
+            &existing,
+        );
+        assert!(carried.values.is_empty());
+        assert_eq!(carried.dropped, vec!["MARULA_DEMO_MODE".to_string()]);
     }
 
     /// A mirror variable that the compose file names but the plan does not

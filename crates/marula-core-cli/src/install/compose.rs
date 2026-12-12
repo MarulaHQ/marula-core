@@ -1,10 +1,12 @@
 //! The compose target (Wave 60 lane W60-2).
 //!
-//! The shipped topology. `--apply` writes one env file and runs
+//! The shipped topology. `--apply` writes the env file, the generated restart
+//! and image overrides, and the install record, then runs
 //! `docker compose up -d --wait`, which returns only when the healthchecks the
-//! profile names are passing. Nothing else is written: the compose file, the
-//! pooler config and the images come from the release, and this target's job is
-//! the environment that binds them together.
+//! profile names are passing. Nothing else in the tree is written: the compose
+//! file, the pooler config and the images come from the release, and this
+//! target's job is the environment that binds them together and the record of
+//! what it wrote.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +18,7 @@ use crate::install::plan::{ImageSource, RestartPolicy};
 
 use super::host::HostFacts;
 use super::plan::{missing_for, render_env, Plan, PlanError, Selection, Step, StepKind};
+use super::record;
 use super::target::{Applied, DeploymentTarget, Status};
 
 /// The compose target.
@@ -29,6 +32,19 @@ pub struct ComposeTarget {
     /// interpolate without it, so `status` needs it for the same reason
     /// `apply` does.
     pub env_file: Option<PathBuf>,
+    /// The version the record names, when it is not this binary's.
+    ///
+    /// An update is applied by the installed binary but installs the release the
+    /// signed manifest names, and `VERSION` records that release. The record has
+    /// to name the same one, or the installer state reports the older binary
+    /// while the install runs the newer release.
+    pub version: Option<String>,
+    /// The install this plan was selected from, when the caller already read it.
+    ///
+    /// A command that resolves a profile from `install.json` must plan from that
+    /// same snapshot. Re-reading here would let a record written in between turn
+    /// the plan into a shape change nobody asked for.
+    pub baseline: Option<record::Baseline>,
 }
 
 impl ComposeTarget {
@@ -38,6 +54,8 @@ impl ComposeTarget {
             descriptor,
             compose_file: compose_file.into(),
             env_file: None,
+            version: None,
+            baseline: None,
         }
     }
 
@@ -45,6 +63,22 @@ impl ComposeTarget {
     #[must_use]
     pub fn with_env_file(mut self, env_file: impl Into<PathBuf>) -> Self {
         self.env_file = Some(env_file.into());
+        self
+    }
+
+    /// Records the release an update applies rather than this binary's version.
+    #[must_use]
+    pub fn with_version(mut self, version: impl Into<String>) -> Self {
+        let version = version.into();
+        self.version = (!version.trim().is_empty()).then_some(version);
+        self
+    }
+
+    /// Plans from the baseline the caller already read, instead of reading the
+    /// directory again.
+    #[must_use]
+    pub fn with_baseline(mut self, baseline: record::Baseline) -> Self {
+        self.baseline = Some(baseline);
         self
     }
 
@@ -74,7 +108,7 @@ impl ComposeTarget {
     /// core-api, so starting the merged file's `worker` as well gives two
     /// processes fighting for port 8082. The override's own header says to
     /// start only its listed services, and this is that list.
-    fn service_list(&self, profile: &Profile) -> Vec<String> {
+    fn service_list(&self, profile: &Profile, pooled: bool) -> Vec<String> {
         let mut services: Vec<String> = Vec::new();
         let mut push = |name: &str| {
             if !services.iter().any(|kept| kept == name) {
@@ -86,6 +120,13 @@ impl ComposeTarget {
             for need in &service.needs {
                 push(need);
             }
+        }
+        // The pooler is two services: a one-shot that renders the auth file and
+        // the pooler that reads it. A pooled install keeps both, because the
+        // application URLs name `pgbouncer:6432` and nothing would answer.
+        if pooled {
+            push("pooler-auth");
+            push("pgbouncer");
         }
         push("migrate");
         push("web");
@@ -156,35 +197,34 @@ impl DeploymentTarget for ComposeTarget {
                 missing,
             });
         }
-        // A lever is either published in the catalogue or named as an
-        // infrastructure requirement. The second set is real surface — the
-        // compose file demands those eight values and the plan generates them —
-        // so an operator who wants to pin the database password must be able to,
-        // and a name that is neither is still refused.
+        // A lever is either published in the catalogue, named as an
+        // infrastructure requirement, or one of the exact mirror variables. One
+        // check for all three: the carry policy uses the same function, so a
+        // value the plan keeps is a value `--set` can replace.
         for name in selection.overrides.keys() {
-            let published = self
-                .descriptor
-                .params
-                .iter()
-                .any(|param| param.name == name);
-            let infrastructure = crate::install::plan::infra_requirements()
-                .iter()
-                .any(|(infra, _)| infra == name);
-            let mirror_image = crate::install::plan::optional_image_vars()
-                .iter()
-                .any(|(variable, _)| variable == name);
-            if !published && !infrastructure && !mirror_image {
+            if !crate::install::plan::is_published(&self.descriptor, name) {
                 return Err(PlanError::UnknownLever { name: name.clone() });
             }
         }
 
         let env_path = selection.dir.join("marula.env");
+        // What this directory already is. A record this build cannot read is a
+        // refusal: planning over it would write a second shape's files into an
+        // install nobody can name. A caller that already read the install passes
+        // that snapshot in, so the profile it selected and the profile this plan
+        // carries cannot come from two different records.
+        let baseline = self
+            .baseline
+            .clone()
+            .unwrap_or_else(|| record::baseline(&selection.dir, self.descriptor.core_version));
+        if let Some(reason) = &baseline.refusal {
+            return Err(PlanError::InstallRefused(reason.clone()));
+        }
         // Reuse what an earlier apply wrote. Rotating a signing key or the
         // database password on a re-run would be a different, worse operation
-        // than the one the operator asked for.
-        let existing = std::fs::read_to_string(&env_path)
-            .map(|text| crate::install::doctor::parse_env_file(&text))
-            .unwrap_or_default();
+        // than the one the operator asked for. The baseline read validated the
+        // file, so this is the same snapshot the refusal decision used.
+        let existing = baseline.env.clone();
         // A mirror is a deliberate operator choice. Carry it across a re-apply
         // from the env file, so a second plan does not drop the operator back to
         // the public registry. An explicit --set wins.
@@ -228,6 +268,68 @@ impl DeploymentTarget for ComposeTarget {
         }
         let resolved =
             crate::install::plan::resolve_required(&self.descriptor, &selection, &existing);
+        // What the install already holds, minus what this run overrides. A
+        // deliberate shape change rebuilds the old shape's tuned values from the
+        // new profile instead of carrying a topology's settings into another.
+        let carried = crate::install::plan::carry_existing(
+            &self.descriptor,
+            profile,
+            baseline.profile.as_deref(),
+            &selection.overrides,
+            &existing,
+        );
+        let mut selection = selection.clone();
+        selection.installed_profile = baseline.profile.clone();
+        selection.carried = carried.values.clone();
+        let mut notes = Vec::new();
+        if !carried.dropped.is_empty() {
+            notes.push(format!(
+                "the shape changes from {} to {}; these shape-tuned values are rebuilt from the new profile: {}",
+                baseline.profile.as_deref().unwrap_or("the installed shape"),
+                profile.name,
+                carried.dropped.join(", ")
+            ));
+        }
+        if !carried.unknown.is_empty() {
+            notes.push(format!(
+                "kept from the previous install; this build's catalogue does not describe these \
+                 names: {}",
+                carried.unknown.join(", ")
+            ));
+        }
+        // A URL that names `pgbouncer:6432` names the compose service, so a
+        // pooled install includes the pooler in this plan. Without it the
+        // services are recreated against a host that is not running, and the
+        // failure arrives as a health-check timeout several steps later.
+        let mut effective =
+            crate::install::plan::effective_env(&self.descriptor, profile, &selection);
+        for (name, value) in &resolved {
+            effective.insert(name.clone(), value.clone());
+        }
+        crate::install::plan::expand(&mut effective);
+        let pooled_urls: Vec<&str> = ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
+            .into_iter()
+            .filter(|name| {
+                effective
+                    .get(*name)
+                    .is_some_and(|url| is_bundled_pooler(url))
+            })
+            .collect();
+        let pooled = profile.name == "split" && !pooled_urls.is_empty();
+        if !pooled && !pooled_urls.is_empty() {
+            // The all-in-one and demo overlays set the database URLs on the
+            // service itself, and a service value beats the env file. Starting
+            // the pooler there would be a container nothing dials. Say what the
+            // operator can do about it, not only what is happening.
+            notes.push(format!(
+                "{} points at pgbouncer:6432, but the {} overlay sets its own database URLs, \
+                 so the bundled pooler is not started and this value is not dialed. Use the \
+                 split shape if you need the pooler, or set the URL to the direct Postgres \
+                 address this shape dials.",
+                pooled_urls.join(" and "),
+                profile.name
+            ));
+        }
         let mut steps = vec![Step {
             kind: StepKind::WriteFile {
                 path: env_path.clone(),
@@ -241,10 +343,16 @@ impl DeploymentTarget for ComposeTarget {
         // generated overrides beside the env file, so the plan says what it did
         // and a person can read the file it added.
         let restart_path = selection.dir.join("marula.restart.yml");
+        // The pooler is part of a pooled stack, so the operator's restart policy
+        // applies to it too. `pooler-auth` is a one-shot and never gets one.
+        let mut restarted = long_running(profile);
+        if pooled && !restarted.contains(&"pgbouncer") {
+            restarted.push("pgbouncer");
+        }
         steps.push(Step {
             kind: StepKind::WriteFile {
                 path: restart_path.clone(),
-                contents: restart_override(&long_running(profile), selection.restart),
+                contents: restart_override(&restarted, selection.restart),
             },
             reason: "sets what the long-running services do after an exit; a one-shot is never given a policy"
                 .to_string(),
@@ -277,13 +385,58 @@ impl DeploymentTarget for ComposeTarget {
             overrides.push(images_path);
         }
 
-        let mut args = self.compose_prefix(&env_path, profile);
+        // A split install still runs `worker` under the same Compose project.
+        // The all-in-one overlay replaces it with loops inside core-api, and
+        // `up` does not stop a service the new file set no longer names, so the
+        // old worker would keep port 8082 and the plan would report a shape it
+        // did not reach. Stopping it first is the difference between a shape
+        // change and two processes fighting for one port.
+        let leaves_split_worker = profile.name == "all-in-one"
+            && baseline.source.is_some()
+            && selection.installed_profile.as_deref() != Some("all-in-one");
+        if leaves_split_worker {
+            let mut args = self.compose_prefix(&env_path, profile, pooled);
+            args.extend(["stop".to_string(), "worker".to_string()]);
+            steps.push(Step {
+                kind: StepKind::Run {
+                    program: "docker".to_string(),
+                    args,
+                },
+                reason: "stops the split worker the all-in-one shape replaces, so it cannot keep port 8082"
+                    .to_string(),
+                source: "profiles.all-in-one.services".to_string(),
+            });
+        }
+
+        // The reverse shape change has the same port problem. The all-in-one
+        // API publishes 8082 for the embedded worker loops, and the split worker
+        // binds it too. `up` does not stop the container the new file set no
+        // longer starts, and Compose does not order `worker` after it, so the
+        // old API must be stopped before the new services start.
+        let leaves_all_in_one = baseline.source.is_some()
+            && selection.installed_profile.as_deref() == Some("all-in-one")
+            && profile.name != "all-in-one";
+        if leaves_all_in_one {
+            let mut args = self.compose_prefix(&env_path, profile, pooled);
+            args.extend(["stop".to_string(), "core-api".to_string()]);
+            steps.push(Step {
+                kind: StepKind::Run {
+                    program: "docker".to_string(),
+                    args,
+                },
+                reason: "stops the all-in-one API, which still publishes port 8082, before the split worker starts"
+                    .to_string(),
+                source: "deploy/docker-compose.all-in-one.yml".to_string(),
+            });
+        }
+
+        let mut args = self.compose_prefix(&env_path, profile, pooled);
         for overlay in &overrides {
             args.push("-f".to_string());
             args.push(overlay.display().to_string());
         }
         args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
-        args.extend(self.service_list(profile));
+        args.extend(self.service_list(profile, pooled));
         steps.push(Step {
             kind: StepKind::Run {
                 program: "docker".to_string(),
@@ -293,6 +446,64 @@ impl DeploymentTarget for ComposeTarget {
                 .to_string(),
             source: format!("profiles.{}.services", profile.name),
         });
+
+        // `pooler-auth` re-renders the auth file, but a running PgBouncer keeps
+        // the credentials it loaded at start. The repository's rotation
+        // procedure (`deploy/README.md`) is render, then an explicit restart.
+        //
+        // The fingerprint file is what makes a failed restart retryable: it is
+        // written only after the restart step succeeds, so an apply that dies at
+        // the restart leaves the old fingerprint behind and the next plan still
+        // sees work to do. An ordinary re-apply matches the fingerprint and adds
+        // no step.
+        let credential_fingerprint = crate::install::record::sha256_hex(
+            format!(
+                "{}\n{}\n",
+                effective
+                    .get("POSTGRES_PASSWORD")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+                effective
+                    .get("MARULA_APP_PASSWORD")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            )
+            .as_bytes(),
+        );
+        let marker_path = selection.dir.join(super::POOLER_MARKER);
+        let recorded_fingerprint = std::fs::read_to_string(&marker_path)
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+        let existing_install =
+            baseline.source.is_some() || existing.values().any(|value| !value.trim().is_empty());
+        let reload_pooler = pooled
+            && existing_install
+            && recorded_fingerprint.as_deref() != Some(credential_fingerprint.as_str());
+        if reload_pooler {
+            let mut args = self.compose_prefix(&env_path, profile, pooled);
+            args.extend(["restart".to_string(), "pgbouncer".to_string()]);
+            steps.push(Step {
+                kind: StepKind::Run {
+                    program: "docker".to_string(),
+                    args,
+                },
+                reason: "makes PgBouncer read the auth file this apply re-rendered after a password changed"
+                    .to_string(),
+                source: "deploy/README.md#rotating-a-database-password".to_string(),
+            });
+        }
+        if pooled {
+            steps.push(Step {
+                kind: StepKind::WriteFile {
+                    path: marker_path,
+                    contents: format!("{credential_fingerprint}\n"),
+                },
+                reason: "records the credentials PgBouncer has loaded, so a failed restart is retried and an ordinary re-apply is not"
+                    .to_string(),
+                source: "the pooler's rendered auth file".to_string(),
+            });
+        }
 
         // A demo is not a demo until it has something to show, and the seed
         // needs the owner connection the migrate one-shot already holds. It runs
@@ -308,13 +519,67 @@ impl DeploymentTarget for ComposeTarget {
         // get the order wrong. A second seed path here would be a second answer
         // to "what is in this demo".
 
+        // The record is the last write, after `up` has returned healthy. A
+        // failed apply therefore never leaves a record claiming an install that
+        // does not exist. It hashes the files this plan wrote; the record itself
+        // is not in the set, because it is being written now.
+        let mut record = record::InstallRecord::new(
+            &selection.dir,
+            profile.name,
+            self.name(),
+            self.version
+                .as_deref()
+                .unwrap_or(self.descriptor.core_version),
+            selection.images,
+            selection.restart,
+            &self.compose_file,
+            record::owned_files(&selection.dir, &steps),
+        );
+        if selection.images == ImageSource::Registry {
+            record.image_base = selection.image_base.clone();
+            record.image_digests = selection.image_digests.clone();
+        }
+        let contents = record
+            .to_json()
+            .map_err(|error| PlanError::Record(error.to_string()))?;
+        steps.push(Step {
+            kind: StepKind::WriteFile {
+                path: selection.dir.join(record::FILE_NAME),
+                contents,
+            },
+            reason: "records the profile, version and files this install owns, so repair and removal do not have to guess"
+                .to_string(),
+            source: "the plan that ran".to_string(),
+        });
+
+        // A value this build's catalogue does not describe cannot be classified
+        // as secret or not, and it was written to `marula.env` by an operator
+        // who may have put a token there. Mask it by name in every rendering
+        // rather than print it because the descriptor never heard of it.
+        let mut hidden = secret_names(&self.descriptor);
+        hidden.extend(carried.unknown.iter().cloned());
+        // A database URL carries its own password in the userinfo, and a
+        // hand-set URL may use a different one from the password line. Mask the
+        // whole value in both renderers rather than rely on the value set
+        // matching it.
+        hidden.extend([
+            "MARULA_APP_DATABASE_URL".to_string(),
+            "MARULA_WORKER_APP_DATABASE_URL".to_string(),
+            "MARULA_LISTEN_DATABASE_URL".to_string(),
+            "DATABASE_URL".to_string(),
+        ]);
+        hidden.sort();
+        hidden.dedup();
+
         Ok(Plan {
             target: self.name(),
             profile: profile.name.to_string(),
             facts: host.clone(),
             steps,
             manual: manual_items(profile),
-            secret_names: secret_names(&self.descriptor),
+            notes,
+            secret_names: hidden,
+            dropped: carried.dropped.clone(),
         })
     }
 
@@ -441,7 +706,33 @@ fn long_running(profile: &Profile) -> Vec<&'static str> {
 }
 
 /// The services built from this repository: the ones a registry install pins.
-fn app_services(profile: &Profile) -> Vec<&'static str> {
+/// Whether a database URL names the bundled PgBouncer, not a host that happens
+/// to contain the same text.
+///
+/// `external-pgbouncer:6432` is a different server; starting this stack's
+/// pooler for it would be a container nothing dials. The host must be exactly
+/// `pgbouncer` and the port exactly `6432`, which is the service and port the
+/// shipped compose file declares.
+fn is_bundled_pooler(value: &str) -> bool {
+    let Some(scheme_end) = value.find("://").map(|index| index + 3) else {
+        return false;
+    };
+    let rest = &value[scheme_end..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    // The password may contain an `@`, so the last one separates the userinfo.
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let Some((host, port)) = host_port.rsplit_once(':') else {
+        return false;
+    };
+    host.eq_ignore_ascii_case("pgbouncer") && port == "6432"
+}
+
+/// The application images a shape starts, by service name.
+///
+/// Public because the update path checks that a release bundle pins every one of
+/// them before it plans, the same list the registry override writes.
+#[must_use]
+pub fn app_services(profile: &Profile) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = vec!["core-api"];
     if profile
         .services
@@ -522,38 +813,50 @@ fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
 }
 
 fn write_file(path: &Path, contents: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
     // `marula.env` holds the eight secrets, and a stock umask would leave a new
-    // one at 0644. Narrow an existing file before it is truncated, and create a
-    // new one at 0600, so there is no interval in which the values are readable
-    // by another user of this host.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if path.exists() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
-    }
+    // one at 0644. The bytes are written to an owner-only temporary file in the
+    // same directory and renamed over the target only after the whole write
+    // succeeds. A crash mid-write therefore leaves the previous file intact
+    // instead of a truncated one, and a new file is never briefly readable by
+    // another user of this host.
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("marula");
+    let temporary = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+
     #[cfg(unix)]
     let mut file = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
-            .open(path)?
+            .open(&temporary)?
     };
     #[cfg(not(unix))]
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
-    use std::io::Write as _;
-    file.write_all(contents.as_bytes())?;
+        .create_new(true)
+        .open(&temporary)?;
+
+    let written = (|| {
+        use std::io::Write as _;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -574,7 +877,7 @@ impl ComposeTarget {
         profile: &Profile,
         overrides: &[std::path::PathBuf],
     ) -> Vec<String> {
-        let mut seed = self.compose_prefix(env_path, profile);
+        let mut seed = self.compose_prefix(env_path, profile, false);
         for overlay in overrides {
             seed.push("-f".to_string());
             seed.push(overlay.display().to_string());
@@ -595,12 +898,24 @@ impl ComposeTarget {
     /// `docker compose` with the env file, the base file and the profile's own
     /// overlays. Shared by the `up` step and the demo seed so the two cannot
     /// disagree about which files define this install.
-    fn compose_prefix(&self, env_path: &std::path::Path, profile: &Profile) -> Vec<String> {
+    fn compose_prefix(
+        &self,
+        env_path: &std::path::Path,
+        profile: &Profile,
+        pooled: bool,
+    ) -> Vec<String> {
         let mut args = vec!["compose".to_string()];
         // The demo overlay puts `demo-seed` and its other one-shots behind a
         // compose profile, so the flag is part of running it, not a preference.
         if profile.name == crate::install::plan::DEMO_PROFILE {
             args.extend(["--profile".to_string(), "demo".to_string()]);
+        }
+        // A pooled install names `pgbouncer:6432` in its application URLs, so
+        // the pooler is part of the stack, not an optional extra. Starting it
+        // here is what keeps an upgrade from recreating the services against a
+        // host that is not running.
+        if pooled {
+            args.extend(["--profile".to_string(), "pooler".to_string()]);
         }
         args.extend([
             "--env-file".to_string(),
@@ -666,6 +981,527 @@ mod tests {
         ComposeTarget::new(deploy::descriptor(), compose)
     }
 
+    fn env_contents(plan: &Plan) -> String {
+        plan.writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("marula.env"))
+            .map(|(_, contents)| contents.to_string())
+            .expect("the env file")
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("marula-{name}-{}", uuid::Uuid::now_v7()))
+    }
+
+    #[test]
+    fn a_re_apply_keeps_the_values_the_operator_set() {
+        let dir = temp("keep-values");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "PUBLIC_BASE_URL=https://marula.example\n\
+             CORS_ORIGIN=https://app.example\n\
+             MARULA_EMBEDDING_PROVIDER=openai\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        for line in [
+            "PUBLIC_BASE_URL=https://marula.example",
+            "CORS_ORIGIN=https://app.example",
+            "MARULA_EMBEDDING_PROVIDER=openai",
+        ] {
+            assert!(env.contains(line), "{line} did not survive: {env}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_override_is_the_only_value_that_changes() {
+        let dir = temp("override-wins");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "PUBLIC_BASE_URL=https://old.example\nCORS_ORIGIN=https://app.example\n",
+        )
+        .expect("an existing env");
+
+        let mut selection = Selection::new("split", &dir);
+        selection
+            .set("PUBLIC_BASE_URL=https://new.example")
+            .expect("a published lever");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("PUBLIC_BASE_URL=https://new.example"), "{env}");
+        assert!(
+            !env.contains("PUBLIC_BASE_URL=https://old.example"),
+            "{env}"
+        );
+        assert!(env.contains("CORS_ORIGIN=https://app.example"), "{env}");
+    }
+
+    #[test]
+    fn a_shape_change_rebuilds_the_old_shapes_values_and_names_them() {
+        let dir = temp("shape-change");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_ALL_IN_ONE=1\nQUEUE_IDLE_MS=60000\nPUBLIC_BASE_URL=https://marula.example\n",
+        )
+        .expect("an all-in-one env");
+
+        // No --profile in this plan: the env file says all-in-one, and this
+        // selection deliberately asks for split.
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(!env.contains("MARULA_ALL_IN_ONE=1"), "{env}");
+        assert!(!env.contains("QUEUE_IDLE_MS=60000"), "{env}");
+        assert!(
+            env.contains("PUBLIC_BASE_URL=https://marula.example"),
+            "{env}"
+        );
+        let note = plan
+            .notes
+            .iter()
+            .find(|note| note.contains("shape changes from all-in-one to split"))
+            .expect("the shape change is named");
+        assert!(note.contains("QUEUE_IDLE_MS"), "{note}");
+    }
+
+    #[test]
+    fn a_lever_this_build_no_longer_publishes_is_kept_and_named() {
+        let dir = temp("unknown-lever");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "FUTURE_LEVER=on\nFUTURE_API_KEY=abcdefghij\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(env_contents(&plan).contains("FUTURE_LEVER=on"));
+        assert!(
+            plan.notes.iter().any(|note| note.contains("FUTURE_LEVER")),
+            "{:?}",
+            plan.notes
+        );
+        // The build cannot classify an unknown name, so it masks it rather than
+        // print what may be a token.
+        let rendered = plan.render();
+        assert!(rendered.contains("FUTURE_API_KEY=****"), "{rendered}");
+        assert!(!rendered.contains("abcdefghij"), "{rendered}");
+    }
+
+    #[test]
+    fn a_password_rotation_rebuilds_the_urls_that_carry_it() {
+        let dir = temp("rotate-password");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=oldpassword\n\
+             DATABASE_URL=postgres://marula_app:oldpassword@postgres:5432/marula\n\
+             MARULA_LISTEN_DATABASE_URL=postgres://marula_app:oldpassword@postgres:5432/marula\n",
+        )
+        .expect("an existing env");
+
+        let mut selection = Selection::new("split", &dir);
+        selection
+            .set("MARULA_APP_PASSWORD=newpassword")
+            .expect("a URL-safe password");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("DATABASE_URL=postgres://marula_app:newpassword@postgres:5432/marula"),
+            "{env}"
+        );
+        assert!(
+            env.contains(
+                "MARULA_LISTEN_DATABASE_URL=postgres://marula_app:newpassword@postgres:5432/marula"
+            ),
+            "{env}"
+        );
+        assert!(!env.contains("oldpassword"), "{env}");
+    }
+
+    #[test]
+    fn a_pooled_install_keeps_the_pooler() {
+        let dir = temp("pooled-url");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_DATABASE_URL=postgres://marula_app:secret@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let args = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::Run { args, .. } => Some(args.clone()),
+                StepKind::WriteFile { .. } => None,
+            })
+            .expect("a run step");
+        assert!(
+            args.windows(2).any(|pair| pair == ["--profile", "pooler"]),
+            "the plan starts the pooler: {args:?}"
+        );
+        for service in ["pgbouncer", "pooler-auth"] {
+            assert!(
+                args.iter().any(|arg| arg == service),
+                "{service} is started: {args:?}"
+            );
+        }
+        assert!(
+            plan.notes.is_empty(),
+            "a pooled plan needs no warning: {:?}",
+            plan.notes
+        );
+        // The operator's restart policy applies to the pooler too; the one-shot
+        // that renders its auth file never gets one.
+        let restart = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("marula.restart.yml"))
+            .map(|(_, contents)| contents)
+            .expect("the restart override");
+        assert!(restart.contains("pgbouncer:"), "{restart}");
+        assert!(!restart.contains("pooler-auth:"), "{restart}");
+    }
+
+    #[test]
+    fn a_pooled_rotation_restarts_the_pooler_after_the_auth_file_changes() {
+        let dir = temp("pooled-rotation");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=oldpassword\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:oldpassword@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+
+        let mut selection = Selection::new("split", &dir);
+        selection
+            .set("MARULA_APP_PASSWORD=newpassword")
+            .expect("a URL-safe password");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+
+        let restart = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "restart"
+                            && args[args.len() - 1] == "pgbouncer"
+                )
+            })
+            .expect("the pooler is restarted after the auth file changes");
+        let started = plan
+            .steps
+            .iter()
+            .position(|step| match &step.kind {
+                StepKind::Run { args, .. } => args.contains(&"up".to_string()),
+                StepKind::WriteFile { .. } => false,
+            })
+            .expect("an up step");
+        assert!(
+            restart > started,
+            "the restart follows the up that re-renders the auth file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ordinary_pooled_reapply_does_not_restart_the_pooler() {
+        let dir = temp("pooled-no-rotation");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "POSTGRES_PASSWORD=ownerpassword\n\
+             MARULA_APP_PASSWORD=oldpassword\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:oldpassword@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+        // The marker records what PgBouncer loaded. A matching marker means the
+        // previous apply finished, so an ordinary re-apply has nothing to do.
+        std::fs::write(
+            dir.join("marula.pooler-auth"),
+            format!(
+                "{}\n",
+                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
+            ),
+        )
+        .expect("the fingerprint");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "restart")
+            )),
+            "an unchanged password adds no restart: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rollback_leaves_no_fingerprint_so_the_next_plan_restarts_the_pooler() {
+        let dir = temp("pooled-rollback");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "POSTGRES_PASSWORD=ownerpassword\n\
+             MARULA_APP_PASSWORD=oldpassword\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:oldpassword@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+        std::fs::write(
+            dir.join("marula.pooler-auth"),
+            format!(
+                "{}\n",
+                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
+            ),
+        )
+        .expect("the fingerprint");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let backup = crate::update::backup(&dir, "0.9.0", &plan).expect("a backup");
+
+        // The failed update restarted PgBouncer with the new password before
+        // something else failed; the rollback restores the env but cannot
+        // unload the credentials the running pooler holds.
+        std::fs::write(dir.join("marula.pooler-auth"), "new credentials\n").expect("rotate");
+        crate::update::restore(&backup).expect("restore");
+        assert!(
+            !dir.join("marula.pooler-auth").exists(),
+            "the rollback leaves no fingerprint to trust"
+        );
+
+        let retry = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a retry plan");
+        assert!(
+            retry.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "restart")
+            )),
+            "with no fingerprint, the next plan restarts PgBouncer: {:?}",
+            retry.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_split_install_changing_to_all_in_one_stops_the_old_worker() {
+        let dir = temp("stop-worker");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "PUBLIC_BASE_URL=https://marula.example\n",
+        )
+        .expect("an existing env");
+        let record = crate::install::record::InstallRecord::new(
+            &dir,
+            "split",
+            "compose",
+            deploy::descriptor().core_version,
+            ImageSource::Build,
+            RestartPolicy::UnlessStopped,
+            &dir.join("docker-compose.yml"),
+            BTreeMap::new(),
+        );
+        std::fs::write(dir.join(record::FILE_NAME), record.to_json().expect("json"))
+            .expect("the record");
+
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        let stop = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "stop"
+                            && args[args.len() - 1] == "worker"
+                )
+            })
+            .expect("the old worker is stopped");
+        let started = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. } if args.contains(&"up".to_string())
+                )
+            })
+            .expect("an up step");
+        assert!(
+            stop < started,
+            "the port is freed before the new shape starts"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_all_in_one_install_does_not_stop_a_worker() {
+        let dir = temp("fresh-all-in-one");
+        let target = target(&dir);
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "worker")
+            )),
+            "a fresh install has no worker to stop: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_url_to_another_pooler_host_does_not_start_this_one() {
+        let dir = temp("external-pooler");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_DATABASE_URL=postgres://marula_app:secret@external-pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. } if args.iter().any(|arg| arg == "pgbouncer")
+            )),
+            "a different host is not this stack's pooler: {:?}",
+            plan.steps
+        );
+    }
+
+    #[test]
+    fn leaving_all_in_one_stops_the_api_before_the_split_worker_starts() {
+        let dir = temp("leave-all-in-one");
+        let target = target(&dir);
+        std::fs::write(dir.join("marula.env"), "MARULA_ALL_IN_ONE=1\n").expect("an all-in-one env");
+        let record = crate::install::record::InstallRecord::new(
+            &dir,
+            "all-in-one",
+            "compose",
+            deploy::descriptor().core_version,
+            ImageSource::Build,
+            RestartPolicy::UnlessStopped,
+            &dir.join("docker-compose.yml"),
+            BTreeMap::new(),
+        );
+        std::fs::write(dir.join(record::FILE_NAME), record.to_json().expect("json"))
+            .expect("the record");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let stop = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "stop"
+                            && args[args.len() - 1] == "core-api"
+                )
+            })
+            .expect("the old API is stopped");
+        let started = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. } if args.contains(&"up".to_string())
+                )
+            })
+            .expect("an up step");
+        assert!(stop < started, "port 8082 is freed before the split stack");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pooled_url_on_a_shape_that_does_not_dial_it_is_named() {
+        let dir = temp("pooled-unused");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_ALL_IN_ONE=1\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:secret@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        let note = plan
+            .notes
+            .iter()
+            .find(|note| note.contains("MARULA_APP_DATABASE_URL"))
+            .expect("the unused pooled URL is named");
+        assert!(note.contains("all-in-one overlay"), "{note}");
+        assert!(note.contains("not started"), "{note}");
+        assert!(note.contains("split shape"), "the remedy is named: {note}");
+    }
+
+    #[test]
+    fn a_record_this_build_cannot_read_is_refused() {
+        let dir = temp("bad-record");
+        let target = target(&dir);
+        std::fs::write(dir.join("marula.env"), "A=1\n").expect("an env");
+        std::fs::write(dir.join("install.json"), "{ not json").expect("a broken record");
+
+        let error = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect_err("a broken record is not guessed over");
+        assert!(error.to_string().contains("cannot read"), "{error}");
+    }
+
     #[test]
     fn a_small_host_is_refused_by_the_floors_it_misses() {
         let dir = std::env::temp_dir().join(format!("marula-plan-{}", uuid::Uuid::now_v7()));
@@ -693,14 +1529,19 @@ mod tests {
         let writes = plan.writes();
         assert_eq!(
             writes.len(),
-            2,
-            "the env file and the restart override, and nothing else"
+            3,
+            "the env file, the restart override and the install record"
         );
         assert!(writes[0].0.ends_with("marula.env"));
         assert!(
             writes[1].0.ends_with("marula.restart.yml"),
             "the restart decision is a generated file beside the env: {:?}",
             writes[1].0
+        );
+        assert!(
+            writes[2].0.ends_with(crate::install::record::FILE_NAME),
+            "the record is written last: {:?}",
+            writes[2].0
         );
         assert!(
             writes[0].1.contains("MARULA_ALL_IN_ONE=1"),
@@ -724,6 +1565,126 @@ mod tests {
             "apply waits for health"
         );
         assert!(run.contains(&"--env-file".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_the_plan_writes_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("marula-mode-{}", uuid::Uuid::now_v7()));
+        let path = dir.join("install.json");
+        write_file(&path, "{}\n").expect("write");
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the record is owner-only");
+        // The write goes through a temporary file and is renamed into place, so
+        // nothing with the temporary name is left behind.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read the directory")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary files remain: {leftovers:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewriting_a_file_replaces_it_whole() {
+        let dir = std::env::temp_dir().join(format!("marula-rewrite-{}", uuid::Uuid::now_v7()));
+        let path = dir.join("marula.env");
+        write_file(&path, "A=1\nB=2\n").expect("first write");
+        write_file(&path, "C=3\n").expect("second write");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "C=3\n",
+            "the new bytes are the whole file, not appended to the old"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_records_the_version_the_release_names() {
+        let dir = std::env::temp_dir().join(format!("marula-version-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir).with_version("0.11.0");
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        let contents = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with(crate::install::record::FILE_NAME))
+            .map(|(_, contents)| contents)
+            .expect("a record step");
+        let record: crate::install::record::InstallRecord =
+            serde_json::from_str(contents).expect("the record parses");
+        assert_eq!(
+            record.version, "0.11.0",
+            "the record names the release the update applies, not the older binary"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_install_record_is_written_after_the_stack_starts() {
+        let dir = std::env::temp_dir().join(format!("marula-plan-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir);
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+
+        let record_index = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::WriteFile { path, .. }
+                        if path.ends_with(crate::install::record::FILE_NAME)
+                )
+            })
+            .expect("a record step");
+        let run_index = plan
+            .steps
+            .iter()
+            .rposition(|step| matches!(&step.kind, StepKind::Run { .. }))
+            .expect("a run step");
+        assert!(
+            record_index > run_index,
+            "the record must follow the stack start, not precede it"
+        );
+
+        let contents = match &plan.steps[record_index].kind {
+            StepKind::WriteFile { contents, .. } => contents,
+            StepKind::Run { .. } => unreachable!("the record is a write"),
+        };
+        let record: crate::install::record::InstallRecord =
+            serde_json::from_str(contents).expect("the record parses");
+        assert_eq!(record.profile, "all-in-one");
+        assert_eq!(record.version.as_str(), deploy::descriptor().core_version);
+        assert!(
+            record.files.contains_key("marula.env"),
+            "the env file is owned: {:?}",
+            record.files
+        );
+        assert!(
+            !record.files.contains_key(crate::install::record::FILE_NAME),
+            "the record does not hash itself"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1007,6 +1968,22 @@ mod tests {
             images.1
         );
         assert!(images.1.contains("pull_policy: always"), "{}", images.1);
+
+        // The record is what the next run reads, so the image decisions travel
+        // with it. Without them, an update of a registry install would plan a
+        // build and pull nothing.
+        let record = plan
+            .writes()
+            .into_iter()
+            .find(|(path, _)| path.ends_with("install.json"))
+            .expect("the install record")
+            .1;
+        assert!(
+            record.contains("\"image_base\": \"ghcr.io/marulahq/marula\""),
+            "{record}"
+        );
+        assert!(record.contains("\"core-api\": \"sha256:1111"), "{record}");
+        assert!(record.contains("\"images\": \"registry\""), "{record}");
 
         let args = plan
             .steps
