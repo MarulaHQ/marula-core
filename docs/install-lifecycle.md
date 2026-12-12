@@ -1,6 +1,6 @@
 # The install lifecycle
 
-Marula can install itself, update from a signed release, diagnose itself and repair a broken install. It cannot yet change one setting without walking the first-run wizard again (apart from `marula update --set NAME=value`) or remove itself: reconfigure and remove are the acts this page still plans. This page is the contract for the four acts, and for the record they read.
+Marula can install itself, update from a signed release, change a value through a reviewed diff, diagnose itself and repair a broken install. It cannot yet remove itself: remove is the act this page still plans. This page is the contract for the four acts, and for the record they read.
 
 ## Why the installer stops at apply
 
@@ -34,7 +34,7 @@ An install from an earlier release has no record. It is **adopted**: the CLI rea
 
 **Repair** converges to the recorded install. It restores missing generated files, starts missing services and runs the doctor. [`repair.md`](repair.md) has the commands, the refusals and the exit codes. It does not change a value, rotate a secret, change the version or delete data. A file that drifted from the record is reported, not overwritten, unless the operator asks for that. A deleted `marula.env` is not repairable from the record: its secrets cannot be regenerated against an existing volume, so repair names the newest backup that can restore it and refuses without one.
 
-**Reconfigure** changes recorded values through a reviewed diff. It validates against the descriptor, states what each change does and when it takes effect, backs up `marula.env`, applies, and runs the doctor. Values that only work on a new volume, and values whose rotation signs everyone out, are named before the write.
+**Reconfigure** changes recorded values through a reviewed diff. It validates against the descriptor, states what each change does and when it takes effect, backs up `marula.env`, applies, and runs the doctor. Values that only work on a new volume, and values whose rotation signs everyone out, are named before the write. [`reconfigure.md`](reconfigure.md) has the diff, the four effect classes, the refusals and the exit codes.
 
 **Remove** has two reach levels. The default removes the services and network, and keeps the volumes, `marula.env`, overlays and backups. `--purge` also removes this install's volumes, owned files and backups. Images are a separate opt-in. Every resource is proved to belong to this install from its Compose labels. A broad prune is never used.
 

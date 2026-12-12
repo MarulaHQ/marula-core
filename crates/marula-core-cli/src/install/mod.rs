@@ -24,10 +24,12 @@
 //! ([`view`] plus the two hosts at the crate root) is W60-3 and renders this
 //! module's answers without adding decisions of its own.
 
+pub mod backup;
 pub mod compose;
 pub mod doctor;
 pub mod host;
 pub mod plan;
+pub mod reconfigure;
 pub mod record;
 pub mod release;
 pub mod repair;

@@ -37,6 +37,10 @@
 #        · 3002 uptime-kuma · 18899 metrics exposition
 #        · (ai profile) ollama — local model runtime, unpublished
 #
+#        8080 and 3000 are the HOST side; the containers keep listening on 8080
+#        and 3000. Move them with MARULA_HTTP_PORT / MARULA_WEB_PORT, which
+#        `marula reconfigure` changes and reports as a recreated container.
+#
 # Mirrors: every third-party image can be replaced without editing this file.
 # Set MARULA_IMAGE_<SERVICE> to the mirror's repository and tag; the digest
 # after @sha256 stays this release's, so the mirror must carry the same bytes.
@@ -595,7 +599,7 @@ services:
       MARULA_JWT_EDDSA_PRIVATE_KEY: ${MARULA_JWT_EDDSA_PRIVATE_KEY:-}
       MARULA_JWT_EDDSA_PUBLIC_KEY: ${MARULA_JWT_EDDSA_PUBLIC_KEY:-}
       MARULA_JWT_KID: ${MARULA_JWT_KID:-}
-      CORS_ORIGIN: http://localhost:3000
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
       # Email v1 defaults (see crates/core-mail/README.md none modes):
       # webhook DISABLED until EMAIL_INBOUND_HMAC_SECRET is set; transport
       # `smtp` requires the stage2-profile mailpit slot (--profile stage2).
@@ -662,7 +666,10 @@ services:
       EMAIL_SCAN: ${EMAIL_SCAN:-}
       CLAMD_ADDR: ${CLAMD_ADDR:-clamav:3310}
     ports:
-      - "8080:8080"
+      # The host side only; the container listens on 8080. `marula reconfigure
+      # --set MARULA_HTTP_PORT=…` moves it, and the diff says the container is
+      # recreated.
+      - "${MARULA_HTTP_PORT:-8080}:8080"
     # The local object store is a VOLUME, not a directory in the container.
     # The rootfs is read-only (see the header); before this volume existed the
     # documented `OBJECT_STORE=local` mode could not persist a single upload, and
@@ -797,10 +804,13 @@ services:
       dockerfile: deploy/Dockerfile.web
       # Baked into the client bundle at build time — must be reachable from
       # the user's browser, hence a localhost URL, not the service name.
+      # Recreating this container does NOT rebuild the bundle, so moving
+      # MARULA_HTTP_PORT needs this value changed and the image rebuilt.
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
     ports:
-      - "3000:3000"
+      # Host side only, like the API: the container serves 3000.
+      - "${MARULA_WEB_PORT:-3000}:3000"
     depends_on:
       core-api:
         condition: service_started

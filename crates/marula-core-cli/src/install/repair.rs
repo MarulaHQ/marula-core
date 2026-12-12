@@ -1044,7 +1044,7 @@ fn looks_like_stamp(value: &str) -> bool {
 }
 
 fn backup_current(dir: &Path, files: &BTreeMap<String, String>) -> Result<PathBuf, RepairError> {
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let stamp = super::backup::stamp_now();
     // The leaf is created exclusively: two restores in the same second would
     // otherwise share a name, and the second copy would replace the only saved
     // copy of the bytes the first restore overwrote.
@@ -1076,33 +1076,8 @@ fn backup_current(dir: &Path, files: &BTreeMap<String, String>) -> Result<PathBu
 
 /// Creates a backup leaf that no run has used, or reports why it cannot.
 fn create_backup_leaf(backups: &Path, name: &str) -> Result<PathBuf, RepairError> {
-    std::fs::create_dir_all(backups).map_err(|error| {
-        RepairError::NeedsPerson(format!(
-            "could not create {}: {error}. Nothing was overwritten.",
-            backups.display()
-        ))
-    })?;
-    for attempt in 1..=1000_u16 {
-        let candidate = if attempt == 1 {
-            backups.join(name)
-        } else {
-            backups.join(format!("{name}-{attempt}"))
-        };
-        match std::fs::create_dir(&candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(RepairError::NeedsPerson(format!(
-                    "could not create the repair backup at {}: {error}. Nothing was overwritten.",
-                    candidate.display()
-                )))
-            }
-        }
-    }
-    Err(RepairError::NeedsPerson(format!(
-        "no free name for a repair backup under {}: 1000 names are taken. Nothing was overwritten.",
-        backups.display()
-    )))
+    super::backup::create_leaf(backups, name)
+        .map_err(|reason| RepairError::NeedsPerson(format!("{reason}. Nothing was overwritten.")))
 }
 
 fn confirm_restore(dir: &Path, request: &Request) -> Result<(), RepairError> {

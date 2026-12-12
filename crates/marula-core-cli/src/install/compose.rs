@@ -128,7 +128,7 @@ impl ComposeTarget {
     /// core-api, so starting the merged file's `worker` as well gives two
     /// processes fighting for port 8082. The override's own header says to
     /// start only its listed services, and this is that list.
-    fn service_list(&self, profile: &Profile, pooled: bool) -> Vec<String> {
+    pub(crate) fn service_list(&self, profile: &Profile, pooled: bool) -> Vec<String> {
         let mut services: Vec<String> = Vec::new();
         let mut push = |name: &str| {
             if !services.iter().any(|kept| kept == name) {
@@ -244,7 +244,11 @@ impl ComposeTarget {
         Ok(env)
     }
 
-    fn recorded_pooled(&self, profile: &Profile, env: &BTreeMap<String, String>) -> bool {
+    pub(crate) fn recorded_pooled(
+        &self,
+        profile: &Profile,
+        env: &BTreeMap<String, String>,
+    ) -> bool {
         profile.name == "split"
             && ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
                 .into_iter()
@@ -263,11 +267,20 @@ impl ComposeTarget {
     ) -> Result<Vec<String>, PlanError> {
         let profile = self.recorded_profile(record)?;
         let pooled = self.recorded_pooled(profile, env);
-        Ok(self
-            .service_list(profile, pooled)
+        Ok(self.long_running_in(profile, pooled))
+    }
+
+    /// The services that stay up for a shape, without needing a record.
+    ///
+    /// A reconfigure plans a shape the record does not name yet, so it reads the
+    /// list from the descriptor rather than from `install.json`. One rule, one
+    /// place: [`Self::recorded_long_running_in`] is this function for a shape the
+    /// record does name.
+    pub(crate) fn long_running_in(&self, profile: &Profile, pooled: bool) -> Vec<String> {
+        self.service_list(profile, pooled)
             .into_iter()
             .filter(|name| !ONE_SHOTS.contains(&name.as_str()))
-            .collect())
+            .collect()
     }
 
     /// What Compose reports for each service, as readiness rather than raw state.
@@ -369,6 +382,23 @@ impl ComposeTarget {
         env: &BTreeMap<String, String>,
         planned: &[String],
     ) -> Result<Step, PlanError> {
+        self.up_step_for(record, env, planned, false)
+    }
+
+    /// The start step, with the orphan question left to the caller.
+    ///
+    /// Repair converges and never removes: a container the record does not name
+    /// but the operator started is not repair's to delete. A reconfigure changes
+    /// the shape, so the service list can shrink, and `--remove-orphans` is what
+    /// removes a service the file set no longer defines. One implementation, so
+    /// the two verbs cannot start different stacks.
+    pub(crate) fn up_step_for(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+        planned: &[String],
+        remove_orphans: bool,
+    ) -> Result<Step, PlanError> {
         let profile = self.recorded_profile(record)?;
         let pooled = self.recorded_pooled(profile, env);
         let dir = Path::new(&record.dir);
@@ -403,14 +433,50 @@ impl ComposeTarget {
             args.push(dir.join("marula.images.yml").display().to_string());
         }
         args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
+        if remove_orphans {
+            args.push("--remove-orphans".to_string());
+        }
         args.extend(self.service_list(profile, pooled));
         Ok(Step {
             kind: StepKind::Run {
                 program: "docker".to_string(),
                 args,
             },
-            reason: "starts the services the record names and waits for their healthchecks"
-                .to_string(),
+            reason: if remove_orphans {
+                "starts the shape's services, removes any container its file set no longer \
+                 defines, and waits for every healthcheck"
+                    .to_string()
+            } else {
+                "starts the services the record names and waits for their healthchecks".to_string()
+            },
+            source: "install.json".to_string(),
+        })
+    }
+
+    /// The step that stops one service of the shape the record names.
+    ///
+    /// A shape change moves a port from one service to another, and `up` does
+    /// not stop a container it no longer starts. The install plan stops the
+    /// service by name for the same reason; this is the same step for a shape
+    /// the record names rather than one a selection asks for.
+    pub(crate) fn stop_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+        service: &str,
+        reason: &str,
+    ) -> Result<Step, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
+        let dir = Path::new(&record.dir);
+        let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
+        args.extend(["stop".to_string(), service.to_string()]);
+        Ok(Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: reason.to_string(),
             source: "install.json".to_string(),
         })
     }
@@ -569,6 +635,12 @@ const FILE_OWNED: &[&str] = &[
     "MARULA_LISTEN_DATABASE_URL",
     "POSTGRES_PASSWORD",
     "MARULA_APP_PASSWORD",
+    // The published ports the env file may set. Compose gives a shell variable
+    // precedence over `--env-file`, so an exported one would publish a port the
+    // plan did not name, and a reconfigure that moved it would report a mapping
+    // the running stack is not using.
+    "MARULA_HTTP_PORT",
+    "MARULA_WEB_PORT",
 ];
 
 /// Removes the shell's copies of the values the env file owns.
@@ -1336,7 +1408,7 @@ fn images_override(
     Ok(out)
 }
 
-fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
+pub(crate) fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
     let mut names: Vec<String> = descriptor
         .params
         .iter()
@@ -1346,12 +1418,20 @@ fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
     names.extend(
         crate::install::plan::infra_requirements()
             .iter()
-            .map(|(name, _)| (*name).to_string()),
+            .map(|(name, _, _)| (*name).to_string()),
     );
     names
 }
 
-fn write_file(path: &Path, contents: &str) -> std::io::Result<()> {
+pub(crate) fn write_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_bytes(path, contents.as_bytes())
+}
+
+/// The same atomic, owner-only write, for bytes that are already bytes.
+///
+/// A backup copy holds the file's secrets, so it needs the mode and the
+/// all-or-nothing rename just as much as the live file does.
+pub(crate) fn write_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     // `marula.env` holds the eight secrets, and a stock umask would leave a new
@@ -1384,7 +1464,7 @@ fn write_file(path: &Path, contents: &str) -> std::io::Result<()> {
 
     let written = (|| {
         use std::io::Write as _;
-        file.write_all(contents.as_bytes())?;
+        file.write_all(contents)?;
         file.sync_all()
     })();
     drop(file);

@@ -1,0 +1,2765 @@
+//! `marula reconfigure` (lifecycle issue #270).
+//!
+//! Purpose: change values in a live install through a reviewed diff. It reads
+//! `marula.env`, works out the values the same plan an install would write, and
+//! prints added, changed and removed rows. Every changed row carries the
+//! descriptor's own `consequence` and the `effect` class that says when it takes
+//! effect. `--apply` backs the file up, writes it, starts the stack through the
+//! same target with `--remove-orphans`, runs the doctor and updates the record.
+//!
+//! Three rules decide the refusals, and each one exists because the alternative
+//! is a lie:
+//!
+//! - A value only an initialised volume accepts (`POSTGRES_PASSWORD`) is refused
+//!   on an install whose volume already exists. Writing it would report a change
+//!   the database never applies.
+//! - A file that changed between the plan and the apply is refused, because the
+//!   plan the operator reviewed is no longer the file the apply would write.
+//! - A missing secret is refused rather than generated. Reconfigure changes
+//!   values; it never invents one and signs everybody out doing it.
+//!
+//! Non-purpose: it does not migrate data between shapes, change the version
+//! (that is [`super::update`]) or touch a file the record does not own.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+use super::compose::ComposeTarget;
+use super::doctor;
+use super::plan::{self, ImageSource, Plan, Selection, Step, StepKind};
+use super::record::{self, Detection, InstallRecord};
+use super::target::{Applied, DeploymentTarget as _};
+use super::HostFacts;
+use crate::deploy::{DeployDescriptor, Effect, Profile};
+
+/// What the operator asked reconfigure to do.
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    /// Execute the plan. Without it, reconfigure prints and writes nothing.
+    pub apply: bool,
+    /// Print the numbered steps without the surrounding prose.
+    pub plan_only: bool,
+    /// Print one stable JSON object instead of the human sections.
+    pub json: bool,
+    /// `NAME=value` changes, in the order the operator gave them.
+    pub sets: Vec<String>,
+    /// The shape to move to. `None` keeps the recorded one.
+    pub profile: Option<String>,
+    /// Plan a shape this host's floors forbid. A developer install only.
+    pub allow_unfit: bool,
+}
+
+/// A refusal, a failure, or a result that needs a person.
+#[derive(Debug, Error)]
+pub enum ReconfigureError {
+    /// Nothing was written. Exit 2.
+    #[error("{0}")]
+    Refused(String),
+    /// The act ran and failed. Exit 1.
+    #[error("{0}")]
+    Failed(String),
+    /// The act ran but a person is needed. Exit 3.
+    #[error("{0}")]
+    NeedsPerson(String),
+    #[error(transparent)]
+    Plan(#[from] plan::PlanError),
+}
+
+/// One changed value, ready for either renderer.
+///
+/// The values are held as display strings, already masked when the name is a
+/// credential: no rendering has to know the masking rule, and no raw secret ever
+/// reaches one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub name: String,
+    pub effect: Effect,
+    pub consequence: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub secret: bool,
+}
+
+/// Added, changed and removed values, in name order within each list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Diff {
+    pub added: Vec<Row>,
+    pub changed: Vec<Row>,
+    pub removed: Vec<Row>,
+}
+
+impl Diff {
+    /// Whether this diff asks for anything at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.added.iter().chain(&self.changed).chain(&self.removed)
+    }
+
+    /// Every change, in the order an operator reads them: changed first, then
+    /// added, then removed.
+    #[must_use]
+    pub fn ordered(&self) -> Vec<&Row> {
+        self.changed
+            .iter()
+            .chain(&self.added)
+            .chain(&self.removed)
+            .collect()
+    }
+}
+
+/// What the stack does with the change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Services {
+    /// Running before and after: they come back with the new value.
+    pub restart: Vec<String>,
+    /// Running before and after, and recreated because the container's shape
+    /// changed (a published port, the profile's service list).
+    pub recreate: Vec<String>,
+    /// New to the shape.
+    pub added: Vec<String>,
+    /// Part of the old shape and not the new one.
+    pub removed: Vec<String>,
+}
+
+/// The install's files, read once.
+///
+/// A plan is built from these bytes and an apply checks them again under its
+/// lock, so the diff an operator read and the file a write replaces are the same
+/// snapshot. `raw` keeps the `${…}` templates the planner resolves; `before` is
+/// what a service actually reads, which is what a diff compares.
+pub struct Snapshot {
+    pub raw: BTreeMap<String, String>,
+    pub before: BTreeMap<String, String>,
+    pub env_hash: String,
+    pub record_hash: String,
+}
+
+/// A complete reconfigure plan: the diff, the shape it moves to, and the steps
+/// that would write it.
+#[derive(Debug, Clone)]
+pub struct ReconfigurePlan {
+    pub dir: PathBuf,
+    pub from_profile: String,
+    pub to_profile: String,
+    pub diff: Diff,
+    pub services: Services,
+    pub steps: Vec<Step>,
+    /// What the operator has to hear before saying yes.
+    pub notes: Vec<String>,
+    /// What still needs a person after the apply.
+    pub manual: Vec<String>,
+    /// The files the apply overwrites, by name. The bytes are read once, at
+    /// apply time, after the file is proved unchanged: a copy taken while the
+    /// plan was being built could describe a file the apply no longer has.
+    pub saved: Vec<String>,
+    /// The record as it will be, written as the plan's last step.
+    pub record: InstallRecord,
+    /// The `marula.env` bytes the plan was built from, so an apply can refuse a
+    /// file that changed underneath it.
+    pub env_hash: String,
+    /// The `install.json` bytes the plan was built from, checked for the same
+    /// reason: an edit made after the plan is not this plan's to overwrite.
+    pub record_hash: String,
+    /// Credentials a database accepted during the run, so a failed apply cannot
+    /// put the old file back and call that an undo.
+    pub committed: Vec<String>,
+}
+
+impl ReconfigurePlan {
+    /// Whether this plan asks for anything at all.
+    ///
+    /// A value diff is not the whole answer: a shape that moves with an
+    /// unchanged env still stops a service, recreates a container and rewrites
+    /// the record.
+    #[must_use]
+    pub fn has_work(&self) -> bool {
+        !self.diff.is_empty() || self.from_profile != self.to_profile
+    }
+
+    /// The values that do not change, for the "what stays" section.
+    #[must_use]
+    pub fn unchanged(&self, before: &BTreeMap<String, String>) -> usize {
+        let changed: BTreeSet<&str> = self.diff.rows().map(|row| row.name.as_str()).collect();
+        before
+            .keys()
+            .filter(|name| !changed.contains(name.as_str()))
+            .count()
+    }
+}
+
+/// Runs the verb and returns the process exit code.
+///
+/// In `--json` mode exactly one object is printed, after the outcome is known: a
+/// refusal and a failure produce one too, and progress text never reaches
+/// stdout.
+pub fn run(dir: &Path, request: &Request) -> i32 {
+    let outcome = execute(dir, request);
+    if request.json {
+        println!("{}", outcome.json());
+    }
+    if let Some(message) = &outcome.message {
+        eprintln!("{message}");
+    }
+    outcome.code()
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Verdict {
+    #[default]
+    Ok,
+    Refused,
+    Failed,
+    NeedsPerson,
+}
+
+impl Verdict {
+    fn code(self) -> i32 {
+        match self {
+            Self::Ok => 0,
+            Self::Failed => 1,
+            Self::Refused => 2,
+            Self::NeedsPerson => 3,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Refused => "refused",
+            Self::Failed => "failed",
+            Self::NeedsPerson => "needs-person",
+        }
+    }
+}
+
+/// What a run reached, so both renderers read one result.
+#[derive(Default)]
+pub(crate) struct Outcome {
+    record: Option<InstallRecord>,
+    plan: Option<ReconfigurePlan>,
+    /// The steps that ran, in the order they ran.
+    applied: Vec<String>,
+    /// The doctor's checks, once an apply reached them.
+    checks: Vec<doctor::Check>,
+    verdict: Verdict,
+    /// The sentence a person reads, on a refusal, a failure or a hand-off.
+    message: Option<String>,
+}
+
+impl Outcome {
+    fn code(&self) -> i32 {
+        self.verdict.code()
+    }
+
+    fn json(&self) -> String {
+        let steps: Vec<serde_json::Value> = self
+            .plan
+            .as_ref()
+            .map(|plan| {
+                plan.steps
+                    .iter()
+                    .enumerate()
+                    .map(|(index, step)| {
+                        serde_json::json!({
+                            "number": index + 1,
+                            "step": step.headline(),
+                            "reason": step.reason,
+                            "source": step.source,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let installed = self.record.as_ref().map(|record| {
+            serde_json::json!({
+                "dir": record.dir.clone(),
+                "profile": record.profile.clone(),
+                "version": record.version.clone(),
+            })
+        });
+        let rows = |rows: &[Row]| -> Vec<serde_json::Value> {
+            rows.iter()
+                .map(|row| {
+                    serde_json::json!({
+                        "name": row.name,
+                        "effect": row.effect,
+                        "consequence": row.consequence,
+                        "before": row.before,
+                        "after": row.after,
+                        "secret": row.secret,
+                    })
+                })
+                .collect()
+        };
+        let changes = match &self.plan {
+            Some(plan) => serde_json::json!({
+                "added": rows(&plan.diff.added),
+                "changed": rows(&plan.diff.changed),
+                "removed": rows(&plan.diff.removed),
+            }),
+            None => serde_json::json!({"added": [], "changed": [], "removed": []}),
+        };
+        let services = self.plan.as_ref().map_or_else(
+            || serde_json::json!({"restart": [], "recreate": [], "added": [], "removed": []}),
+            |plan| {
+                serde_json::json!({
+                    "restart": plan.services.restart,
+                    "recreate": plan.services.recreate,
+                    "added": plan.services.added,
+                    "removed": plan.services.removed,
+                })
+            },
+        );
+        let profile = self.plan.as_ref().map(|plan| {
+            serde_json::json!({
+                "from": plan.from_profile,
+                "to": plan.to_profile,
+            })
+        });
+        let checks: Vec<serde_json::Value> = self
+            .checks
+            .iter()
+            .map(|check| {
+                serde_json::json!({
+                    "name": check.name,
+                    "ok": check.ok,
+                    "detail": check.detail,
+                })
+            })
+            .collect();
+        let error = match self.verdict {
+            Verdict::Ok => serde_json::Value::Null,
+            other => serde_json::json!({
+                "kind": other.name(),
+                "message": self.message.clone().unwrap_or_default(),
+            }),
+        };
+        let object = serde_json::json!({
+            "schema": "marula.reconfigure/1",
+            "installed": installed,
+            "target": "compose",
+            "profile": profile,
+            "changes": changes,
+            "services": services,
+            "plan": steps,
+            "keeps": [
+                "the values this plan does not name",
+                "the version",
+                "the volumes and their data",
+                "the image source and restart policy",
+            ],
+            "manual": self
+                .plan
+                .as_ref()
+                .map(|plan| plan.manual.clone())
+                .unwrap_or_default(),
+            "applied": self.applied,
+            "doctor": checks,
+            "error": error,
+        });
+        serde_json::to_string_pretty(&object).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+fn execute(dir: &Path, request: &Request) -> Outcome {
+    let mut outcome = Outcome::default();
+    match converge(dir, request, &mut outcome) {
+        Ok(()) => {}
+        Err(error) => {
+            let (verdict, message) = match error {
+                ReconfigureError::Refused(message) => (Verdict::Refused, message),
+                ReconfigureError::Failed(message) => (Verdict::Failed, message),
+                ReconfigureError::NeedsPerson(message) => (Verdict::NeedsPerson, message),
+                ReconfigureError::Plan(error) => (Verdict::Refused, error.to_string()),
+            };
+            outcome.verdict = verdict;
+            outcome.message = Some(message);
+        }
+    }
+    outcome
+}
+
+fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), ReconfigureError> {
+    let descriptor = crate::deploy::descriptor();
+    let record = match record::detect(dir, descriptor.core_version) {
+        Detection::Recorded(record) => record,
+        Detection::Adopted { profile, .. } => {
+            return Err(ReconfigureError::Refused(adopted_message(
+                dir,
+                profile.as_deref(),
+            )))
+        }
+        Detection::None => return Err(ReconfigureError::Refused(no_install_message(dir))),
+        Detection::Refused { reason } => return Err(ReconfigureError::Refused(reason)),
+    };
+    ensure_same_dir(dir, &record)?;
+    if !super::compose::valid_project(&record.compose_project) {
+        return Err(ReconfigureError::Refused(format!(
+            "install.json records the Compose project {:?}, which Compose does not accept. \
+             Reconfigure will not start a project it cannot name; correct the record or reinstall.",
+            record.compose_project
+        )));
+    }
+    let record_dir = PathBuf::from(&record.dir);
+    let compose_file = PathBuf::from(&record.compose_file);
+    let record_hash = std::fs::read(record_dir.join(record::FILE_NAME))
+        .map(|bytes| record::sha256_hex(&bytes))
+        .unwrap_or_default();
+    if !compose_file.is_file() {
+        return Err(ReconfigureError::Refused(format!(
+            "the record names the compose file {}, and it is not there. Reconfigure will not \
+             start a stack it cannot describe; unpack the release beside it and run again.",
+            compose_file.display()
+        )));
+    }
+    let target = ComposeTarget::new(descriptor.clone(), compose_file)
+        .with_env_file(record_dir.join("marula.env"))
+        .with_project(record.compose_project.clone());
+    outcome.record = Some(record.clone());
+
+    // The values the install runs with, read once. Both forms are needed: the
+    // raw file carries `${…}` templates the planner resolves, and the expanded
+    // form is what a service actually reads and what a diff has to compare. The
+    // bytes are hashed so an apply can refuse a file that changed underneath it.
+    let env_path = record_dir.join("marula.env");
+    let bytes = std::fs::read(&env_path).map_err(|error| {
+        ReconfigureError::Refused(format!(
+            "{} could not be read ({error}), and reconfigure changes values in a file that \
+             exists. A missing marula.env is restored, not recreated: `marula repair` names the \
+             newest backup that holds the secrets this install was initialised with.",
+            env_path.display()
+        ))
+    })?;
+    let text = String::from_utf8(bytes).map_err(|error| {
+        ReconfigureError::Refused(format!(
+            "{} is not text this build can parse: {error}",
+            env_path.display()
+        ))
+    })?;
+    let raw = doctor::parse_env_file(&text);
+    let before = expanded(&raw);
+    let env_hash = record::sha256_hex(text.as_bytes());
+
+    let volume = plan::postgres_volume_for(&record.compose_project);
+    let volume = plan::volume_state(&volume);
+    let snapshot = Snapshot {
+        raw,
+        before: before.clone(),
+        env_hash,
+        record_hash,
+    };
+    let planned = plan(&target, &record, request, &snapshot, volume)?;
+
+    if !request.json {
+        if request.plan_only {
+            print_plan(&planned);
+        } else {
+            let suggestion = (!request.apply).then(|| rerun(&descriptor, request, &planned));
+            print_human(&planned, &record, &before, suggestion.as_deref());
+        }
+    }
+    outcome.plan = Some(planned.clone());
+
+    if !request.apply {
+        if !request.json {
+            if !planned.has_work() {
+                println!("\nnothing to change.");
+            } else if !request.plan_only {
+                println!(
+                    "\nRun this to write them:\n  {}",
+                    rerun(&descriptor, request, &planned)
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if !planned.has_work() {
+        // An apply with nothing to change writes nothing: no backup, no restart,
+        // no doctor run that would report on an install this verb did not touch.
+        // A profile that moves with an unchanged env is not this case: the shape
+        // is part of what reconfigure changes.
+        if !request.json {
+            println!("\nnothing to change.");
+        }
+        return Ok(());
+    }
+
+    // The owner password is the one value a volume takes once, so the apply
+    // asks again whether that volume exists. The probe runs only for that
+    // change; every other plan leaves it unused.
+    let volume_now = if planned
+        .committed
+        .iter()
+        .any(|name| name == "POSTGRES_PASSWORD")
+    {
+        plan::volume_state(&plan::postgres_volume_for(&record.compose_project))
+    } else {
+        plan::VolumeState::Absent
+    };
+    apply(
+        &target,
+        &planned,
+        |install_plan| target.apply(install_plan),
+        outcome,
+        volume_now,
+    )?;
+    if !request.json {
+        for line in &outcome.applied {
+            println!("  + {line}");
+        }
+        println!("\ndoctor:");
+        for check in &outcome.checks {
+            println!("{}", check.render());
+        }
+        println!(
+            "\nreconfigured {} ({} step{}).",
+            planned.dir.display(),
+            outcome.applied.len(),
+            if outcome.applied.len() == 1 { "" } else { "s" }
+        );
+    }
+    Ok(())
+}
+
+/// Writes the plan, restores the old file when a step fails, and runs the doctor
+/// once the stack is up.
+///
+/// The runner is injected so the failure path is a unit test: the restore is the
+/// part that has to be true when Docker is not there to fail for us. Progress
+/// lands in `outcome` as it happens, so a failure still reports the steps that
+/// ran and the doctor's checks it reached.
+pub(crate) fn apply<R>(
+    target: &ComposeTarget,
+    plan: &ReconfigurePlan,
+    run: R,
+    outcome: &mut Outcome,
+    volume_now: plan::VolumeState,
+) -> Result<(), ReconfigureError>
+where
+    R: FnOnce(&Plan) -> Applied,
+{
+    let descriptor = &target.descriptor;
+    let record = &plan.record;
+    // One apply at a time per install. The hash check below closes the window
+    // between the plan and this run; the lock closes the window between two
+    // runs, where both could read the same bytes and the later one would write a
+    // plan the first already replaced.
+    let _lock = Lock::take(&plan.dir)?;
+    let env_path = plan.dir.join("marula.env");
+    let current = std::fs::read(&env_path).map_err(|error| {
+        ReconfigureError::Refused(format!(
+            "{} could not be read before the write ({error}), so reconfigure cannot tell whether \
+             the file still holds the values this plan was built from.",
+            env_path.display()
+        ))
+    })?;
+    if record::sha256_hex(&current) != plan.env_hash {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed between the plan and the apply, so the file the diff describes is not the \
+             file this run would write. Run `marula reconfigure` again to see the current diff; \
+             nothing was written.",
+            env_path.display()
+        )));
+    }
+    let record_path = plan.dir.join(record::FILE_NAME);
+    let current_record = std::fs::read(&record_path)
+        .map(|bytes| record::sha256_hex(&bytes))
+        .unwrap_or_default();
+    if current_record != plan.record_hash {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed between the plan and the apply, so this run would replace a record it did \
+             not read. Run `marula reconfigure` again; nothing was written.",
+            record_path.display()
+        )));
+    }
+    // The owner password is the one value a volume takes once. The plan saw no
+    // volume; a stack that started since then would have initialised one with
+    // the value the file holds now, so the question is asked again under the
+    // lock, and only a confirmed absence allows the write.
+    if plan
+        .committed
+        .iter()
+        .any(|name| name == "POSTGRES_PASSWORD")
+    {
+        let name = plan::postgres_volume_for(&record.compose_project);
+        match volume_now {
+            plan::VolumeState::Absent => {}
+            plan::VolumeState::Present | plan::VolumeState::Unknown => {
+                return Err(ReconfigureError::Refused(format!(
+                    "the {name} volume did not exist when this plan was built, and it may now. \
+                     Postgres applies POSTGRES_PASSWORD once, when it initialises that volume, so \
+                     writing a new owner password now may be a password it will never accept. \
+                     Nothing was written; run `marula reconfigure` again to plan against what exists."
+                )))
+            }
+        }
+    }
+    let (backup, files) = save(&plan.dir, &plan.saved)?;
+    let install_plan = install_plan_of(plan);
+    let applied: Applied = run(&install_plan);
+    outcome.applied = applied.done.clone();
+
+    // A step at the boundary either completed or is the one that failed, so a
+    // failed `up` counts: Compose may have recreated a container before its
+    // healthcheck said no.
+    let ran_a_service_step = install_plan.steps.iter().enumerate().any(|(index, step)| {
+        matches!(step.kind, StepKind::Run { .. }) && index <= applied.done.len()
+    });
+    if let Some(failed) = applied.failed {
+        // A credential the database already accepted cannot be rolled back by
+        // restoring the file, so in that case the file stays and a person is
+        // told which value is now the database's.
+        if ran_a_service_step && !plan.committed.is_empty() {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "reconfigure stopped at {failed}. {} may already be committed to the database by \
+                 the step that ran, and no file can undo that, so marula.env was left as this run \
+                 wrote it. Check that the database takes the value it holds; the copy from before \
+                 the write is in {}.",
+                plan.committed.join(" and "),
+                backup.display()
+            )));
+        }
+        let restored = restore(&plan.dir, &files, &backup);
+        if let Err(error) = restored {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "reconfigure stopped at {failed}, and restoring the previous file failed too: \
+                 {error}. The copy taken before the write is in {}.",
+                backup.display()
+            )));
+        }
+        if ran_a_service_step {
+            // A stop or a start reached Compose, and a failed `up` may already
+            // have recreated containers. The values are back on disk but the
+            // running stack is not necessarily the old one, so this is not a
+            // clean failure.
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "reconfigure stopped at {failed}. The previous marula.env is back in place, but a \
+                 container step ran, so the stack may be running a mix of the old and new values. \
+                 `marula install --dir {0} --profile {1} --apply` rewrites the recorded values and \
+                 starts the recorded shape. The copy taken before the write is in {2}.",
+                plan.dir.display(),
+                plan.from_profile,
+                backup.display()
+            )));
+        }
+        return Err(ReconfigureError::Failed(format!(
+            "reconfigure stopped at {failed}. The previous marula.env is back in place and no \
+             service was touched; the copy is also in {}.",
+            backup.display()
+        )));
+    }
+
+    let diagnosis = diagnose(target, record, descriptor, &plan.dir)?;
+    outcome.checks = diagnosis.checks;
+    if let Some(message) = diagnosis.verdict {
+        return Err(ReconfigureError::NeedsPerson(message));
+    }
+    Ok(())
+}
+
+/// An exclusive marker beside the install, held for the length of an apply.
+///
+/// `create_new` is the lock: two runs cannot both create the file. A run that
+/// finds one checks whether its owner is still alive (the content is a pid) and
+/// removes a marker a dead process left behind, so a crash does not block every
+/// later apply. A probe that cannot answer is treated as a live owner, because
+/// the cost of a wrong "no" here is two applies racing.
+#[derive(Debug)]
+struct Lock {
+    path: PathBuf,
+}
+
+impl Lock {
+    fn take(dir: &Path) -> Result<Self, ReconfigureError> {
+        let path = dir.join(LOCK_NAME);
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    use std::io::Write as _;
+                    let _ = writeln!(file, "{}", std::process::id());
+                    return Ok(Self { path });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let Some(owner) = owner_state(&path) else {
+                        return Err(ReconfigureError::Refused(format!(
+                            "another reconfigure is running for {} ({} exists). One apply at a \
+                             time: wait for it to finish, or remove the file if the process that \
+                             wrote it is gone.",
+                            dir.display(),
+                            path.display()
+                        )));
+                    };
+                    // Only the marker this run judged can be removed, and only
+                    // if it still names the same owner: unlinking a replacement
+                    // a second run created would let both proceed.
+                    if std::fs::read_to_string(&path)
+                        .ok()
+                        .as_deref()
+                        .map(str::trim)
+                        != Some(owner.as_str())
+                    {
+                        continue;
+                    }
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(error) => {
+                    return Err(ReconfigureError::Refused(format!(
+                        "could not take the reconfigure lock at {}: {error}. Nothing was written.",
+                        path.display()
+                    )))
+                }
+            }
+        }
+        Err(ReconfigureError::Refused(format!(
+            "could not take the reconfigure lock at {}. Nothing was written.",
+            path.display()
+        )))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The pid a lock file names, when the probe says the owner is gone.
+///
+/// `kill -0` asks the kernel without signalling. A failed probe is not proof of
+/// anything: permission denied for another user's live process and "no such
+/// process" both exit non-zero, so only the second, named by the kernel's own
+/// message, clears a lock. Everything else reads as a live owner.
+fn owner_state(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let pid = text.trim().parse::<u32>().ok()?;
+    let output = std::process::Command::new("kill")
+        .args(["-0", text.trim()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .ok()?;
+    if output.status.success() {
+        return None;
+    }
+    let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    if message.contains("no such process") {
+        Some(pid.to_string())
+    } else {
+        None
+    }
+}
+
+/// Reads the stack back and runs the doctor.
+///
+/// A status command that could not answer is a failure, not an empty stack, and
+/// a recorded service that is not running is a person's problem: the doctor's
+/// checks ask whether the host can run the shape, never whether it is running.
+fn diagnose(
+    target: &ComposeTarget,
+    record: &InstallRecord,
+    descriptor: &DeployDescriptor,
+    dir: &Path,
+) -> Result<Diagnosis, ReconfigureError> {
+    let profile = target.recorded_profile(record)?;
+    let env_path = dir.join("marula.env");
+    let env_text = std::fs::read_to_string(&env_path).map_err(|error| {
+        ReconfigureError::NeedsPerson(format!(
+            "the values are written, but marula.env could not be read back ({error}), so this run \
+             cannot verify them."
+        ))
+    })?;
+    let env = expanded(&doctor::parse_env_file(&env_text));
+    let facts = HostFacts::detect(dir);
+    let states = target
+        .recorded_states_in(record, &env, &env_path)
+        .map_err(|error| {
+            ReconfigureError::NeedsPerson(format!(
+                "the values are written and the stack was started, but reading it back failed: \
+                 {error}. This run will not report a result it could not confirm; run \
+                 `marula doctor` once Compose answers."
+            ))
+        })?;
+    let expected = target.recorded_long_running_in(record, &env)?;
+    let unready: Vec<&str> = expected
+        .iter()
+        .filter(|name| states.get(*name).is_none_or(|state| state != "running"))
+        .map(String::as_str)
+        .collect();
+    if !unready.is_empty() {
+        return Ok(Diagnosis {
+            checks: Vec::new(),
+            verdict: Some(format!(
+                "the new shape is not running: {}. `docker compose logs` says why, and \
+                 `marula repair --apply` starts what is down.",
+                unready.join(", ")
+            )),
+        });
+    }
+    let checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    let failed: Vec<&doctor::Check> = checks.iter().filter(|check| !check.ok).collect();
+    let verdict = (!failed.is_empty()).then(|| {
+        format!(
+            "the values are written and the stack is running, but the doctor fails {} of {} \
+             checks: {}.",
+            failed.len(),
+            checks.len(),
+            failed
+                .iter()
+                .map(|check| check.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    });
+    Ok(Diagnosis { checks, verdict })
+}
+
+/// The doctor's reading, and the sentence that says a person is needed.
+///
+/// The checks travel even when the verdict is a hand-off: a caller reading the
+/// JSON needs to see which check failed, not just that one did.
+struct Diagnosis {
+    checks: Vec<doctor::Check>,
+    verdict: Option<String>,
+}
+
+/// Builds the diff and the steps, without writing anything.
+pub fn plan(
+    target: &ComposeTarget,
+    record: &InstallRecord,
+    request: &Request,
+    snapshot: &Snapshot,
+    volume: plan::VolumeState,
+) -> Result<ReconfigurePlan, ReconfigureError> {
+    let Snapshot {
+        raw,
+        before,
+        env_hash,
+        record_hash,
+    } = snapshot;
+    let descriptor = &target.descriptor;
+    let violations = crate::deploy_check::check(descriptor);
+    if !violations.is_empty() {
+        return Err(ReconfigureError::Refused(format!(
+            "the deploy descriptor is unusable: {}",
+            violations
+                .iter()
+                .map(|violation| violation.sentence())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )));
+    }
+
+    let from_profile = target.recorded_profile(record)?;
+    let to_name = request
+        .profile
+        .clone()
+        .unwrap_or_else(|| record.profile.clone());
+    let to_profile = descriptor
+        .profiles
+        .iter()
+        .find(|profile| profile.name == to_name)
+        .ok_or_else(|| plan::PlanError::UnknownProfile {
+            asked: to_name.clone(),
+            known: descriptor
+                .profiles
+                .iter()
+                .map(|profile| profile.name.to_string())
+                .collect(),
+        })?;
+    let shape_changes = to_profile.name != from_profile.name;
+    // A shape whose overlay is absent is refused before a single write: dropping
+    // the missing `-f` would start the base configuration and report a shape the
+    // plan did not reach.
+    target.ensure_required_files(to_profile)?;
+
+    // A shape the host cannot carry is refused unless the operator says the
+    // floors are wrong for this box. A developer install may plan past them; the
+    // sentence it prints names what is short rather than pretending they were
+    // met.
+    if shape_changes {
+        let facts = HostFacts::detect(&PathBuf::from(&record.dir));
+        let missing = plan::missing_for(to_profile, &facts);
+        if !missing.is_empty() && !request.allow_unfit {
+            return Err(ReconfigureError::Refused(format!(
+                "profile {} needs more machine than this host has: {}. Pass --allow-unfit to plan \
+                 it anyway, and the plan will name what is short.",
+                to_profile.name,
+                missing.join("; ")
+            )));
+        }
+    }
+
+    let mut selection = Selection::new(to_profile.name, Path::new(&record.dir));
+    for assignment in &request.sets {
+        selection.set(assignment)?;
+    }
+    for name in selection.overrides.keys() {
+        if SHAPE_SELECTORS.contains(&name.as_str()) {
+            return Err(ReconfigureError::Refused(format!(
+                "{name} is the shape selector, and a value cannot change the shape on its own: \
+                 the compose files, the services and the volumes move with it. Change the shape \
+                 with --profile <name>."
+            )));
+        }
+        if !plan::is_published(descriptor, name) {
+            return Err(ReconfigureError::Refused(
+                plan::PlanError::UnknownLever { name: name.clone() }.to_string(),
+            ));
+        }
+    }
+    // The demo overlay replaces the published ports with its own levers, so
+    // writing the general one there would be a value nothing reads.
+    if to_profile.name == plan::DEMO_PROFILE {
+        for name in ["MARULA_HTTP_PORT", "MARULA_WEB_PORT"] {
+            if selection.overrides.contains_key(name) {
+                return Err(ReconfigureError::Refused(format!(
+                    "{name} is not read by the demo shape: its overlay pins the API and web ports \
+                     to DEMO_API_PORT and DEMO_WEB_PORT. Edit those in the compose environment, or \
+                     move to the split shape with --profile split."
+                )));
+            }
+        }
+    }
+
+    selection.installed_profile = Some(record.profile.clone());
+    let carried = plan::carry_existing(
+        descriptor,
+        to_profile,
+        Some(&record.profile),
+        &selection.overrides,
+        raw,
+    );
+    selection.carried = carried.values.clone();
+    let resolved = plan::resolve_required(descriptor, &selection, raw);
+
+    // A missing secret is a damaged install, not a value to rotate. Reconfigure
+    // refuses rather than generating one: a new signing key signs everybody out,
+    // and a new database password is a password the volume does not hold.
+    // The check is on the resolved value, not on the key: `--set NAME=` supplies
+    // an empty override, and an empty signing key or database password is not a
+    // value this verb may write.
+    for (name, value) in &resolved {
+        let known = selection.overrides.contains_key(name)
+            || raw.get(name).is_some_and(|value| !value.trim().is_empty());
+        if !known || value.trim().is_empty() {
+            return Err(ReconfigureError::Refused(missing_secret_message(name)));
+        }
+    }
+
+    let mut effective = plan::effective_env(descriptor, to_profile, &selection);
+    for (name, value) in &resolved {
+        effective.insert(name.clone(), value.clone());
+    }
+    plan::expand(&mut effective);
+    let pooled = target.recorded_pooled(to_profile, &effective);
+
+    let text = plan::render_env_for(
+        descriptor,
+        to_profile,
+        &selection,
+        &resolved,
+        "reconfigure --apply",
+    );
+    let after = expanded(&doctor::parse_env_file(&text));
+
+    let secrets = secret_names(descriptor);
+    // A credential can sit inside a value that is not itself named secret:
+    // `PUBLIC_BASE_URL` may hold a password that was expanded into it. The
+    // renderings mask by value as well as by name, from the same helper the
+    // install plan uses, so a pasted diff cannot carry one.
+    let mut material = String::new();
+    for (name, value) in before.iter().chain(after.iter()) {
+        if secrets.contains(name.as_str()) && !value.trim().is_empty() {
+            material.push_str(name);
+            material.push('=');
+            material.push_str(value);
+            material.push('\n');
+        }
+    }
+    let names: Vec<String> = secrets.iter().cloned().collect();
+    let secret_values = plan::secret_values(&names, &material);
+    let mut diff = Diff::default();
+    for name in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        let secret = secrets.contains(name.as_str());
+        let old = before.get(name);
+        let new = after.get(name);
+        if old == new {
+            continue;
+        }
+        let effect = descriptor.effect_of(name).unwrap_or(Effect::Restart);
+        let consequence = consequence(descriptor, name);
+        let row = |before: Option<&String>, after: Option<&String>| Row {
+            name: name.clone(),
+            effect,
+            consequence: consequence.clone(),
+            before: before.map(|value| display(value, secret, &secret_values)),
+            after: after.map(|value| display(value, secret, &secret_values)),
+            secret,
+        };
+        match (old, new) {
+            (Some(old), Some(new)) => diff.changed.push(row(Some(old), Some(new))),
+            (None, Some(new)) => diff.added.push(row(None, Some(new))),
+            (Some(old), None) => diff.removed.push(Row {
+                consequence: format!(
+                    "{consequence} The new shape does not set it, so this build's default applies."
+                ),
+                ..row(Some(old), None)
+            }),
+            (None, None) => {}
+        }
+    }
+
+    // The one value an existing volume never applies. Refusing says so instead
+    // of writing a password the database will reject on the next start.
+    let postgres_changes = diff
+        .changed
+        .iter()
+        .chain(&diff.added)
+        .any(|row| row.name == "POSTGRES_PASSWORD");
+    // A probe that could not answer is not an absence: the whole point of this
+    // refusal is that the database never applies a second owner password, and a
+    // docker daemon that is briefly down is exactly how that claim would be made
+    // wrongly.
+    if postgres_changes {
+        let name = plan::postgres_volume_for(&record.compose_project);
+        match volume {
+            plan::VolumeState::Present => {
+                return Err(ReconfigureError::Refused(format!(
+                    "POSTGRES_PASSWORD is applied by initdb on the first boot of the {name} volume, \
+                     and that volume already exists. Writing a new value changes nothing the \
+                     database accepts, so reconfigure refuses rather than reporting a rotation that \
+                     did not happen. The owner password changes only with a new volume, or by the \
+                     rotation procedure in deploy/README.md."
+                )))
+            }
+            plan::VolumeState::Unknown => {
+                return Err(ReconfigureError::Refused(format!(
+                    "POSTGRES_PASSWORD is applied once, when the {name} volume is initialised, and \
+                     Docker did not answer whether that volume exists. Reconfigure will not write an \
+                     owner password it cannot prove takes effect; start the Docker daemon and run \
+                     this again."
+                )))
+            }
+            plan::VolumeState::Absent => {}
+        }
+    }
+
+    let old_pooled = target.recorded_pooled(from_profile, before);
+    let old_services = target.long_running_in(from_profile, old_pooled);
+    let new_services = target.long_running_in(to_profile, pooled);
+    let services = services(
+        &diff,
+        from_profile,
+        to_profile,
+        &old_services,
+        &new_services,
+    );
+
+    let mut notes = Vec::new();
+    if !carried.dropped.is_empty() {
+        notes.push(format!(
+            "the shape changes from {} to {}; these shape-tuned values are rebuilt from the new \
+             profile: {}",
+            from_profile.name,
+            to_profile.name,
+            carried.dropped.join(", ")
+        ));
+    }
+    if !carried.unknown.is_empty() {
+        notes.push(format!(
+            "kept from the previous install; this build's catalogue does not describe these \
+             names: {}",
+            carried.unknown.join(", ")
+        ));
+    }
+    // A port lever is only real if the compose file the record names reads it. An
+    // install from an earlier release carries a literal `8080:8080`, so the value
+    // would be written and nothing would move.
+    for (lever, container) in [("MARULA_HTTP_PORT", "8080"), ("MARULA_WEB_PORT", "3000")] {
+        if diff.rows().any(|row| row.name == lever) {
+            // The mapping form, not a mention of the name: a comment that
+            // quotes the variable would otherwise pass for a mapping that
+            // publishes it.
+            let forms = [
+                format!("${{{lever}:-{container}}}:{container}"),
+                format!("${{{lever}}}:{container}"),
+            ];
+            let reads = std::fs::read_to_string(&record.compose_file)
+                .map(|text| forms.iter().any(|form| text.contains(form)))
+                .unwrap_or(false);
+            if !reads {
+                return Err(ReconfigureError::Refused(format!(
+                    "the compose file this install runs ({}) does not read {lever}, so writing it \
+                     would move nothing. An install from an earlier release pins the port as a \
+                     literal; update to a release whose compose file reads the lever, or edit that \
+                     mapping deliberately.",
+                    record.compose_file
+                )));
+            }
+        }
+    }
+    notes.extend(port_notes(&diff, &after));
+
+    // The record is written last, after the stack came up. It names the new
+    // shape and hashes the bytes this plan writes, so the next repair reads the
+    // install that exists rather than the one it replaced.
+    let mut next = record.clone();
+    next.profile = to_profile.name.to_string();
+    let mut saved = vec!["marula.env".to_string()];
+    let mut steps = Vec::new();
+    next.files.insert(
+        "marula.env".to_string(),
+        record::sha256_hex(text.as_bytes()),
+    );
+    steps.push(Step {
+        kind: StepKind::WriteFile {
+            path: Path::new(&record.dir).join("marula.env"),
+            contents: text.clone(),
+        },
+        reason: "writes the values this diff names and keeps every other one".to_string(),
+        source: "marula.env, the descriptor and the operator's --set".to_string(),
+    });
+
+    // A shape change moves the long-running services, and the generated overrides
+    // name them. Each is rewritten only when the record owns it and its bytes
+    // change, so a value-only reconfigure touches one file and a file the record
+    // does not own is never edited.
+    if shape_changes {
+        let restart = if record.files.contains_key("marula.restart.yml") {
+            target.regenerate(&next, "marula.restart.yml", &effective)?
+        } else {
+            None
+        };
+        if let Some(restart) = restart {
+            let path = Path::new(&record.dir).join("marula.restart.yml");
+            let current = std::fs::read_to_string(&path).ok();
+            if current.as_deref() != Some(restart.as_str()) {
+                saved.push("marula.restart.yml".to_string());
+                next.files.insert(
+                    "marula.restart.yml".to_string(),
+                    record::sha256_hex(restart.as_bytes()),
+                );
+                steps.push(Step {
+                    kind: StepKind::WriteFile {
+                        path,
+                        contents: restart,
+                    },
+                    reason: "names the services the new shape keeps up, so the restart policy \
+                             follows the shape"
+                        .to_string(),
+                    source: format!("profiles.{}.services", to_profile.name),
+                });
+            }
+        }
+        // A registry install pins one digest per service it starts, and the pin
+        // file names the shape's services. A shape that adds one needs its digest,
+        // which an install of the other shape never recorded: refusing here is
+        // better than starting a worker Compose would build from source on a host
+        // that was meant to run signed images.
+        if record.images == ImageSource::Registry {
+            match target.regenerate(&next, "marula.images.yml", &effective) {
+                Ok(Some(images)) => {
+                    let path = Path::new(&record.dir).join("marula.images.yml");
+                    if std::fs::read_to_string(&path).ok().as_deref() != Some(images.as_str()) {
+                        saved.push("marula.images.yml".to_string());
+                        next.files.insert(
+                            "marula.images.yml".to_string(),
+                            record::sha256_hex(images.as_bytes()),
+                        );
+                        steps.push(Step {
+                            kind: StepKind::WriteFile {
+                                path,
+                                contents: images,
+                            },
+                            reason: "pins the images of the services the new shape starts to the \
+                                     digests the release signed"
+                                .to_string(),
+                            source: "install.json".to_string(),
+                        });
+                    }
+                }
+                Ok(None) => {}
+                Err(plan::PlanError::ImageDigestMissing { service }) => {
+                    return Err(ReconfigureError::Refused(format!(
+                        "the {} shape starts {service}, and this registry install has no digest for \
+                         it: install.json records one digest per service the install starts, and the \
+                         other shape never started {service}. Reconfigure will not start a worker \
+                         from an unpinned image. Update to a release that publishes the digest for \
+                         both shapes, or reinstall this shape from its release.",
+                        to_profile.name
+                    )))
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        // The shape the record names is the one running now, so its stop step
+        // addresses the containers that hold the port the new shape needs.
+        if to_profile.name == "all-in-one" && record.profile != "all-in-one" {
+            steps.push(target.stop_step(
+                record,
+                before,
+                "worker",
+                "stops the split worker the all-in-one shape replaces, so it cannot keep port 8082",
+            )?);
+        }
+        if record.profile == "all-in-one" && to_profile.name != "all-in-one" {
+            steps.push(target.stop_step(
+                record,
+                before,
+                "core-api",
+                "stops the all-in-one API, which still publishes port 8082, before the split \
+                 worker starts",
+            )?);
+        }
+    }
+
+    let mut planned = Vec::new();
+    for name in ["marula.restart.yml", "marula.images.yml"] {
+        if saved.iter().any(|saved| saved == name) {
+            planned.push(name.to_string());
+        }
+    }
+    steps.push(target.up_step_for(&next, &effective, &planned, true)?);
+
+    let record_text = next.to_json().map_err(|error| {
+        ReconfigureError::Refused(format!("the record could not be written: {error}"))
+    })?;
+    steps.push(Step {
+        kind: StepKind::WriteFile {
+            path: Path::new(&record.dir).join(record::FILE_NAME),
+            contents: record_text,
+        },
+        reason: "records the shape and the hashes this run left, so the next repair reads the \
+                 install that exists"
+            .to_string(),
+        source: "the plan that ran".to_string(),
+    });
+
+    // The two values a database accepts and cannot un-accept: initdb takes the
+    // owner password once, and the app-role one-shot applies its password on the
+    // next start. Putting the file back after either ran would leave the install
+    // holding a credential the database no longer takes.
+    let committed: Vec<String> = ["POSTGRES_PASSWORD", "MARULA_APP_PASSWORD"]
+        .into_iter()
+        .filter(|name| diff.rows().any(|row| row.name == *name))
+        .map(str::to_string)
+        .collect();
+
+    Ok(ReconfigurePlan {
+        dir: Path::new(&record.dir).to_path_buf(),
+        from_profile: from_profile.name.to_string(),
+        to_profile: to_profile.name.to_string(),
+        diff,
+        services,
+        steps,
+        notes,
+        manual: Vec::new(),
+        saved,
+        record: next,
+        env_hash: env_hash.to_string(),
+        record_hash: record_hash.to_string(),
+        committed,
+    })
+}
+
+/// The command an operator reruns with `--apply`.
+///
+/// It carries the flags the preview used, because a suggestion that drops
+/// `--set` names a command that would apply none of the changes just shown. A
+/// secret's value is never echoed: the operator already has it, and a scrollback
+/// is not the place for it.
+fn rerun(descriptor: &DeployDescriptor, request: &Request, plan: &ReconfigurePlan) -> String {
+    let secrets = secret_names(descriptor);
+    let mut command = format!("marula reconfigure --dir {}", plan.dir.display());
+    if let Some(profile) = &request.profile {
+        command.push_str(&format!(" --profile '{profile}'"));
+    }
+    if request.allow_unfit {
+        command.push_str(" --allow-unfit");
+    }
+    for assignment in &request.sets {
+        let (name, value) = assignment
+            .split_once('=')
+            .map_or((assignment.as_str(), ""), |(name, value)| (name, value));
+        if secrets.contains(name) {
+            command.push_str(&format!(" --set '{name}=…'"));
+        } else {
+            command.push_str(&format!(" --set '{name}={value}'"));
+        }
+    }
+    command.push_str(" --apply");
+    command
+}
+
+/// The message for a value the file never had.
+///
+/// It names both ways forward, because a missing owner password is a different
+/// problem from a missing signing key and the operator should not have to guess
+/// which one they have.
+fn missing_secret_message(name: &str) -> String {
+    format!(
+        "marula.env has no {name}, and reconfigure does not invent a secret: a generated one would \
+         replace the value this install already uses, signing sessions out or leaving the database \
+         on a password the volume does not hold. Put the value back with `--set {name}=<value>`, or \
+         restore the file from a backup taken while this install matched its record with `marula \
+         repair`."
+    )
+}
+
+/// The plan shape the target applies, built from the reconfigure steps.
+fn install_plan_of(plan: &ReconfigurePlan) -> Plan {
+    Plan {
+        target: "compose",
+        profile: plan.to_profile.clone(),
+        facts: HostFacts::detect(&plan.dir),
+        steps: plan.steps.clone(),
+        manual: plan.manual.clone(),
+        notes: plan.notes.clone(),
+        secret_names: Vec::new(),
+        dropped: Vec::new(),
+    }
+}
+
+/// A file the apply overwrites, and whether it was there before.
+///
+/// The distinction is the whole restore rule: a file that existed is put back
+/// from the backup, and a file the plan created is removed. Collapsing "absent"
+/// and "unreadable" would delete a live file whose backup could not be read.
+struct FileState {
+    name: String,
+    existed: bool,
+}
+
+/// Copies each file this plan overwrites into a fresh backup leaf.
+///
+/// The copy is the restore source, so it is written with the owner-only atomic
+/// writer rather than a plain copy: a backup of `marula.env` holds the install's
+/// secrets for as long as the directory exists. A file that exists but cannot be
+/// read is a refusal, not an absence: applying without a copy of it would leave
+/// nothing to restore.
+fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), ReconfigureError> {
+    let stamp = super::backup::stamp_now();
+    let leaf = super::backup::create_leaf(&dir.join("backups"), &format!("reconfigure-{stamp}"))
+        .map_err(|reason| {
+            ReconfigureError::NeedsPerson(format!("{reason}. Nothing was written."))
+        })?;
+    let mut files = Vec::new();
+    for name in saved {
+        let source = dir.join(name);
+        if !source.exists() {
+            files.push(FileState {
+                name: name.clone(),
+                existed: false,
+            });
+            continue;
+        }
+        let bytes = std::fs::read(&source).map_err(|error| {
+            ReconfigureError::NeedsPerson(format!(
+                "could not read {} before backing it up: {error}. Nothing was written.",
+                source.display()
+            ))
+        })?;
+        let copy = leaf.join(name);
+        super::compose::write_bytes(&copy, &bytes).map_err(|error| {
+            ReconfigureError::NeedsPerson(format!(
+                "could not back up {} to {}: {error}. Nothing was written.",
+                source.display(),
+                copy.display()
+            ))
+        })?;
+        files.push(FileState {
+            name: name.clone(),
+            existed: true,
+        });
+    }
+    Ok((leaf, files))
+}
+
+/// Puts the backed-up files back, and removes one the plan created.
+///
+/// The bytes come from the backup directory rather than from memory: a restore
+/// that reads the copy it just wrote also proves the copy is readable. A backup
+/// that cannot be read is a restore failure, never a reason to delete the live
+/// file.
+fn restore(dir: &Path, files: &[FileState], leaf: &Path) -> Result<(), String> {
+    for file in files {
+        let path = dir.join(&file.name);
+        if !file.existed {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+            continue;
+        }
+        let copy = leaf.join(&file.name);
+        let bytes = std::fs::read(&copy).map_err(|error| {
+            format!(
+                "the copy at {} could not be read back ({error}); {} was left as it is",
+                copy.display(),
+                path.display()
+            )
+        })?;
+        super::compose::write_bytes(&path, &bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The services a diff moves, in the words the plan prints them.
+///
+/// Restarted and recreated name the shape's own application services, because
+/// those are the processes the descriptor says it runs; `up` recreates whichever
+/// containers' configuration changed. Added and removed are exact: a shape's
+/// service list is a fact the two profiles settle between them.
+fn services(diff: &Diff, from: &Profile, to: &Profile, old: &[String], new: &[String]) -> Services {
+    let old_app: Vec<&str> = from.services.iter().map(|service| service.name).collect();
+    let new_app: Vec<&str> = to.services.iter().map(|service| service.name).collect();
+    let kept: Vec<String> = new_app
+        .iter()
+        .filter(|name| old_app.contains(name))
+        .map(|name| (*name).to_string())
+        .collect();
+    let added: Vec<String> = new
+        .iter()
+        .filter(|name| !old.contains(name))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = old
+        .iter()
+        .filter(|name| !new.contains(name))
+        .cloned()
+        .collect();
+    let recreate = from.name != to.name || diff.rows().any(|row| row.effect == Effect::Recreate);
+    let restart = !recreate && !diff.is_empty();
+    Services {
+        restart: if restart { kept.clone() } else { Vec::new() },
+        recreate: if recreate { kept } else { Vec::new() },
+        added,
+        removed,
+    }
+}
+
+/// The links a port change leaves behind.
+fn port_notes(diff: &Diff, after: &BTreeMap<String, String>) -> Vec<String> {
+    // A lever the file does not carry yet reads as the compose default it is
+    // moving away from, which is the value the other settings still name.
+    let old = |name: &str, default: &str| -> Option<String> {
+        diff.rows()
+            .find(|row| row.name == name)
+            .map(|row| row.before.clone().unwrap_or_else(|| default.to_string()))
+    };
+    let mut notes = Vec::new();
+    for (port, url, default) in [
+        ("MARULA_HTTP_PORT", "PUBLIC_BASE_URL", "8080"),
+        ("MARULA_WEB_PORT", "WEB_BASE_URL", "3000"),
+    ] {
+        let Some(old) = old(port, default) else {
+            continue;
+        };
+        if let Some(value) = after.get(url) {
+            if value.contains(&format!(":{old}")) {
+                notes.push(format!(
+                    "{url} still names port {old}, which this plan frees. Move it to the new port \
+                     as well, or every link Marula builds points at a closed port."
+                ));
+            }
+        }
+    }
+
+    // The browser is two more clients whose address is fixed somewhere the value
+    // does not reach: the API's origin allowlist, and the API URL a Next.js build
+    // bakes into its bundle.
+    if let Some(old) = old("MARULA_WEB_PORT", "3000") {
+        let origin = after.get("CORS_ORIGIN").map(String::as_str).unwrap_or("");
+        if origin.is_empty() || origin.contains(&format!(":{old}")) {
+            notes.push(format!(
+                "CORS_ORIGIN still allows the web origin on port {old}. The browser client on the \
+                 new port is a different origin, so set CORS_ORIGIN to the new one or the API \
+                 refuses its requests."
+            ));
+        }
+    }
+    if let Some(old) = old("MARULA_HTTP_PORT", "8080") {
+        let baked = after
+            .get("NEXT_PUBLIC_API_URL")
+            .map(String::as_str)
+            .unwrap_or("");
+        if baked.is_empty() || baked.contains(&format!(":{old}")) {
+            notes.push(format!(
+                "the web client's API address is compiled into its bundle at build time, and this \
+                 install does not set NEXT_PUBLIC_API_URL, so it was built for port {old}. The API \
+                 serves on the new port; rebuild the web image with NEXT_PUBLIC_API_URL pointing \
+                 at it, or put a proxy on the old address."
+            ));
+        }
+    }
+    notes
+}
+
+/// The value a row prints.
+///
+/// A credential prints the mask on both sides, at every width. A value that is
+/// not itself a credential still has any known credential inside it replaced, so
+/// the whole row survives being pasted into a ticket.
+fn display(value: &str, secret: bool, secret_values: &[String]) -> String {
+    if secret {
+        plan::MASK.to_string()
+    } else {
+        plan::mask_secrets(value, secret_values)
+    }
+}
+
+/// The descriptor's sentence for a name, and a defensible one for a name it does
+/// not publish.
+fn consequence(descriptor: &DeployDescriptor, name: &str) -> String {
+    if let Some(param) = descriptor.params.iter().find(|param| param.name == name) {
+        return param.consequence.to_string();
+    }
+    if let Some(lever) = descriptor
+        .infrastructure
+        .iter()
+        .find(|lever| lever.name == name)
+    {
+        return lever.reason.to_string();
+    }
+    "This build's catalogue does not describe this lever, so what it does is unknown: it is read \
+     when the service starts."
+        .to_string()
+}
+
+/// The names that must never be printed, including the URLs that carry a
+/// password in their userinfo.
+fn secret_names(descriptor: &DeployDescriptor) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = super::compose::secret_names(descriptor)
+        .into_iter()
+        .collect();
+    for url in [
+        "MARULA_APP_DATABASE_URL",
+        "MARULA_WORKER_APP_DATABASE_URL",
+        "MARULA_LISTEN_DATABASE_URL",
+        "DATABASE_URL",
+    ] {
+        names.insert(url.to_string());
+    }
+    names
+}
+
+/// The values a plan will run with once its file is written.
+fn expanded(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut env = raw.clone();
+    plan::expand(&mut env);
+    env
+}
+
+/// `--set` names that change the shape, which only `--profile` may do.
+const SHAPE_SELECTORS: &[&str] = &["MARULA_ALL_IN_ONE", "MARULA_DEMO_MODE"];
+
+/// The marker that keeps two applies off one install at the same time.
+const LOCK_NAME: &str = "marula.reconfigure.lock";
+
+fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
+    match detected {
+        Some(profile) => format!(
+            "{} holds an install with no install.json. Reconfigure reads the record, and adoption \
+             writes it: run `marula install --dir {} --profile {profile} --apply` first.",
+            dir.display(),
+            dir.display()
+        ),
+        None => format!(
+            "{} holds an install with no install.json and no shape marker in marula.env, so split \
+             and demo cannot be told apart. Decide which shape the install is and run `marula \
+             install --dir {} --profile <shape> --apply` to write the record.",
+            dir.display(),
+            dir.display()
+        ),
+    }
+}
+
+fn no_install_message(dir: &Path) -> String {
+    format!(
+        "no install at {} — reconfigure needs a recorded install. Pass --dir with the directory \
+         that holds install.json, or create one here with `marula install --dir {}`.",
+        dir.display(),
+        dir.display()
+    )
+}
+
+fn ensure_same_dir(dir: &Path, record: &InstallRecord) -> Result<(), ReconfigureError> {
+    let given = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let recorded = PathBuf::from(&record.dir);
+    if given != recorded {
+        return Err(ReconfigureError::Refused(format!(
+            "the record at {} names {}, not {}. Reconfigure will not act on a directory the record \
+             does not describe; pass --dir {}.",
+            recorded.join(record::FILE_NAME).display(),
+            recorded.display(),
+            given.display(),
+            recorded.display()
+        )));
+    }
+    Ok(())
+}
+
+fn print_plan(plan: &ReconfigurePlan) {
+    if !plan.has_work() {
+        println!("nothing to change.");
+        return;
+    }
+    for (index, step) in plan.steps.iter().enumerate() {
+        println!("{:02}  {}", index + 1, step.headline());
+    }
+}
+
+fn print_human(
+    plan: &ReconfigurePlan,
+    record: &InstallRecord,
+    before: &BTreeMap<String, String>,
+    suggestion: Option<&str>,
+) {
+    println!(
+        "Marula {} at {} ({})",
+        record.version,
+        plan.dir.display(),
+        plan.from_profile
+    );
+    println!();
+
+    println!("What changes");
+    if plan.diff.is_empty() {
+        if plan.from_profile == plan.to_profile {
+            println!("  nothing: every value in marula.env already matches this plan.");
+        } else {
+            println!(
+                "  the profile, {0} -> {1}, and no value.",
+                plan.from_profile, plan.to_profile
+            );
+        }
+    } else {
+        for row in plan.diff.ordered() {
+            let marker = match (&row.before, &row.after) {
+                (Some(_), Some(_)) => "~",
+                (None, Some(_)) => "+",
+                (Some(_), None) => "-",
+                (None, None) => " ",
+            };
+            // A credential prints the word, never either value; its effect class
+            // is still the fact the operator has to read before saying yes.
+            let shown = if row.secret {
+                let state = match (&row.before, &row.after) {
+                    (Some(_), Some(_)) => "changed",
+                    (None, Some(_)) => "added",
+                    (Some(_), None) => "removed",
+                    (None, None) => "unchanged",
+                };
+                format!("{state} (value hidden)")
+            } else {
+                format!(
+                    "{} -> {}",
+                    row.before.as_deref().unwrap_or("(unset)"),
+                    row.after.as_deref().unwrap_or("(unset)")
+                )
+            };
+            println!(
+                "  {marker} {:<32} {shown}  [{}]",
+                row.name,
+                row.effect.label()
+            );
+            println!("      {}", row.consequence);
+        }
+        if !plan.services.restart.is_empty() {
+            println!("  services restarted: {}", plan.services.restart.join(", "));
+        }
+        if !plan.services.recreate.is_empty() {
+            println!(
+                "  services recreated: {}",
+                plan.services.recreate.join(", ")
+            );
+        }
+        if !plan.services.added.is_empty() {
+            println!("  services added: {}", plan.services.added.join(", "));
+        }
+        if !plan.services.removed.is_empty() {
+            println!("  services removed: {}", plan.services.removed.join(", "));
+        }
+    }
+    for note in &plan.notes {
+        println!("  note: {note}");
+    }
+
+    println!();
+    println!("What stays");
+    if plan.from_profile == plan.to_profile {
+        println!(
+            "  the profile ({}), the version {}, the volumes and their data, and {} values in \
+             marula.env that do not change.",
+            plan.from_profile,
+            record.version,
+            plan.unchanged(before)
+        );
+    } else {
+        println!(
+            "  the version {}, the volumes and their data, and {} values in marula.env that do not \
+             change.",
+            record.version,
+            plan.unchanged(before)
+        );
+    }
+
+    println!();
+    println!("After this");
+    if !plan.has_work() {
+        println!("  nothing: there is no file to write.");
+    } else if let Some(command) = suggestion {
+        println!("  this writes the values, starts the stack and runs the doctor:");
+        println!("    {command}");
+        for item in &plan.manual {
+            println!("  {item}");
+        }
+    } else {
+        println!("  this run writes the values, starts the stack and runs the doctor.");
+        for item in &plan.manual {
+            println!("  {item}");
+        }
+    }
+
+    println!();
+    println!("Backup");
+    if !plan.has_work() {
+        println!("  no file is written, so nothing is backed up.");
+    } else {
+        println!("  marula.env is copied to backups/reconfigure-<stamp>/ before it is written.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::install::plan::{ImageSource, RestartPolicy};
+
+    const ENV: &str = "MARULA_ALL_IN_ONE=false\n\
+                       MARULA_APP_PASSWORD=apppassword\n\
+                       MARULA_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\
+                       MARULA_INTERNAL_TOKEN=internaltokeninternaltokeninternaltokeninternaltoken1\n\
+                       EMAIL_INTERNAL_TOKEN=emailtokenemailtokenemailtokenemailtokenemailtoken1\n\
+                       JWT_SECRET=jwtsecretjwtsecretjwtsecretjwtsecretjwtsecretjwtsecretjwtse1\n\
+                       POSTGRES_PASSWORD=ownerpassword\n\
+                       GARAGE_RPC_SECRET=garagersecretgaragersecretgaragersecretgaragersecret1\n\
+                       GLITCHTIP_SECRET_KEY=glitchtipglitchtipglitchtipglitchtipglitchtipglitch1\n\
+                       MARULA_HTTP_PORT=8080\n\
+                       PUBLIC_BASE_URL=http://localhost:8080\n\
+                       WEB_BASE_URL=http://localhost:3000\n\
+                       OBJECT_STORE=local\n\
+                       DATABASE_URL=postgres://marula_app:apppassword@postgres:5432/marula\n";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "marula-reconfigure-{}-{name}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    fn record(dir: &Path) -> InstallRecord {
+        let text = std::fs::read_to_string(dir.join("marula.env")).unwrap_or_default();
+        let restart = std::fs::read(dir.join("marula.restart.yml")).unwrap_or_default();
+        InstallRecord {
+            schema_version: record::SCHEMA_VERSION,
+            dir: dir.display().to_string(),
+            profile: "split".to_string(),
+            target: "compose".to_string(),
+            version: "0.7.3".to_string(),
+            images: ImageSource::Build,
+            image_base: None,
+            image_digests: BTreeMap::new(),
+            restart: RestartPolicy::UnlessStopped,
+            compose_project: "marula".to_string(),
+            compose_file: dir.join("docker-compose.yml").display().to_string(),
+            files: BTreeMap::from([
+                (
+                    "marula.env".to_string(),
+                    record::sha256_hex(text.as_bytes()),
+                ),
+                (
+                    "marula.restart.yml".to_string(),
+                    record::sha256_hex(&restart),
+                ),
+            ]),
+        }
+    }
+
+    fn compose_target(dir: &Path) -> ComposeTarget {
+        ComposeTarget::new(crate::deploy::descriptor(), dir.join("docker-compose.yml"))
+            .with_project("marula")
+    }
+
+    fn target(dir: &Path) -> ComposeTarget {
+        // The base file reads the two published-port levers, which is what the
+        // real one does and what a plan checks before writing them.
+        let base = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
+        for (name, text) in [
+            ("docker-compose.yml", base),
+            ("docker-compose.all-in-one.yml", "services: {}\n"),
+            ("docker-compose.demo.yml", "services: {}\n"),
+        ] {
+            let path = dir.join(name);
+            if !path.exists() {
+                std::fs::write(&path, text).expect("compose file");
+            }
+        }
+        compose_target(dir)
+    }
+
+    fn write_env(dir: &Path, text: &str) {
+        std::fs::write(dir.join("marula.env"), text).expect("env");
+        let record = record(dir);
+        std::fs::write(dir.join("install.json"), record.to_json().unwrap()).expect("record");
+    }
+
+    /// The env a plan would write, taken from its steps.
+    fn env_of(plan: &ReconfigurePlan) -> String {
+        plan.steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::WriteFile { path, contents } if path.ends_with("marula.env") => {
+                    Some(contents.clone())
+                }
+                _ => None,
+            })
+            .expect("the env write")
+    }
+
+    /// A file an install wrote.
+    ///
+    /// The fixture is a hand-written subset, so a plan over it would report the
+    /// profile's own presets as additions. Running it through the renderer once
+    /// is what an installed file looks like, and a plan over that is a real
+    /// diff.
+    fn installed(dir: &Path) -> String {
+        write_env(dir, ENV);
+        let first =
+            built(dir, &Request::default(), plan::VolumeState::Absent).expect("the install plan");
+        let text = env_of(&first);
+        write_env(dir, &text);
+        text
+    }
+
+    fn request(sets: &[&str], profile: Option<&str>) -> Request {
+        Request {
+            sets: sets.iter().map(|value| (*value).to_string()).collect(),
+            profile: profile.map(str::to_string),
+            ..Request::default()
+        }
+    }
+
+    fn built(
+        dir: &Path,
+        request: &Request,
+        volume: plan::VolumeState,
+    ) -> Result<ReconfigurePlan, ReconfigureError> {
+        planned_with(&target(dir), dir, request, volume)
+    }
+
+    fn planned_with(
+        compose: &ComposeTarget,
+        dir: &Path,
+        request: &Request,
+        volume: plan::VolumeState,
+    ) -> Result<ReconfigurePlan, ReconfigureError> {
+        let record = record(dir);
+        let text = std::fs::read_to_string(dir.join("marula.env")).expect("env");
+        let raw = doctor::parse_env_file(&text);
+        let before = expanded(&raw);
+        let record_hash = std::fs::read(dir.join(record::FILE_NAME))
+            .map(|bytes| record::sha256_hex(&bytes))
+            .unwrap_or_default();
+        let snapshot = Snapshot {
+            raw,
+            before,
+            env_hash: record::sha256_hex(text.as_bytes()),
+            record_hash,
+        };
+        plan(compose, &record, request, &snapshot, volume)
+    }
+
+    #[test]
+    fn a_port_change_names_only_that_row() {
+        let dir = scratch("port");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert_eq!(plan.diff.changed.len(), 1, "{:?}", plan.diff);
+        let row = &plan.diff.changed[0];
+        assert_eq!(row.name, "MARULA_HTTP_PORT");
+        assert_eq!(row.before.as_deref(), Some("8080"));
+        assert_eq!(row.after.as_deref(), Some("8090"));
+        assert_eq!(row.effect, Effect::Recreate, "a published port recreates");
+        assert!(!row.secret);
+        assert!(
+            plan.diff.added.is_empty() && plan.diff.removed.is_empty(),
+            "the diff names that row only: {:?}",
+            plan.diff
+        );
+        assert_eq!(
+            plan.services.recreate,
+            vec!["core-api".to_string(), "worker".to_string()],
+            "{:?}",
+            plan.services
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("PUBLIC_BASE_URL")),
+            "a freed port the public URL still names is called out: {:?}",
+            plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_nonsecret_row_hides_a_password_it_carries() {
+        let dir = scratch("carrier");
+        installed(&dir);
+        // The URL is not a credential, and it carries the old password as a
+        // literal. A rotation and this edit in one plan must not print it.
+        let plan = built(
+            &dir,
+            &request(
+                &[
+                    "MARULA_APP_PASSWORD=newapppassword",
+                    "PUBLIC_BASE_URL=http://localhost:8080/?p=apppassword",
+                ],
+                None,
+            ),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let row = plan
+            .diff
+            .changed
+            .iter()
+            .find(|row| row.name == "PUBLIC_BASE_URL")
+            .expect("the URL row");
+        assert!(!row.secret, "the row is not a credential itself");
+        assert!(
+            !row.after
+                .as_deref()
+                .unwrap_or_default()
+                .contains("apppassword"),
+            "the password inside it is masked: {:?}",
+            row.after
+        );
+        let rendered = format!("{:?}", plan.diff);
+        assert!(!rendered.contains("apppassword"), "{rendered}");
+        assert!(!plan_json(&plan).contains("apppassword"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_web_port_change_calls_out_the_origin_allowlist() {
+        let dir = scratch("web-port");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_WEB_PORT=3001"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert!(
+            plan.notes.iter().any(|note| note.contains("CORS_ORIGIN")),
+            "a new browser origin needs the allowlist moved with it: {:?}",
+            plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_value_that_carries_a_credential_is_masked_too() {
+        assert_eq!(
+            display(
+                "http://user:apppassword@host",
+                false,
+                &["apppassword".to_string()]
+            ),
+            "http://user:****@host",
+            "a non-secret row still hides a credential inside it"
+        );
+        assert_eq!(
+            display("apppassword", true, &[]),
+            plan::MASK,
+            "a secret row never prints either value"
+        );
+    }
+
+    #[test]
+    fn a_shape_change_with_an_unchanged_env_still_moves_the_record() {
+        let dir = scratch("shape-only");
+        installed(&dir);
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let first = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        // The operator has already put the destination shape's values in the
+        // file; the record still says split.
+        write_env(&dir, &env_of(&first));
+        let second = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        assert!(second.diff.is_empty(), "{:?}", second.diff);
+        assert_ne!(second.from_profile, second.to_profile);
+        assert!(
+            second
+                .steps
+                .iter()
+                .any(|step| step.headline().contains("stop worker")),
+            "the shape still moves"
+        );
+        assert_eq!(second.record.profile, "all-in-one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_registry_shape_that_adds_an_unpinned_service_is_refused() {
+        let dir = scratch("registry");
+        installed(&dir);
+        let mut signed = record(&dir);
+        signed.profile = "all-in-one".to_string();
+        signed.images = ImageSource::Registry;
+        signed.image_base = Some("ghcr.io/marulahq/marula".to_string());
+        signed.image_digests = BTreeMap::from([
+            ("core-api".to_string(), "sha256:aa".to_string()),
+            ("web".to_string(), "sha256:bb".to_string()),
+        ]);
+        let text = std::fs::read_to_string(dir.join("marula.env")).expect("env");
+        let raw = doctor::parse_env_file(&text);
+        let before = expanded(&raw);
+        let shape = Request {
+            profile: Some("split".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let record_hash = std::fs::read(dir.join(record::FILE_NAME))
+            .map(|bytes| record::sha256_hex(&bytes))
+            .unwrap_or_default();
+        let snapshot = Snapshot {
+            raw,
+            before,
+            env_hash: record::sha256_hex(text.as_bytes()),
+            record_hash,
+        };
+        let error = plan(
+            &target(&dir),
+            &signed,
+            &shape,
+            &snapshot,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the worker has no digest");
+        assert!(error.to_string().contains("worker"), "{error}");
+        assert!(error.to_string().contains("digest"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_secret_row_never_carries_either_value() {
+        let dir = scratch("secret");
+        installed(&dir);
+        let secret = "f".repeat(64);
+        let plan = built(
+            &dir,
+            &request(&[&format!("MARULA_SECRET_KEY={secret}")], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let row = plan
+            .diff
+            .changed
+            .iter()
+            .find(|row| row.name == "MARULA_SECRET_KEY")
+            .expect("the secret row");
+        assert!(row.secret);
+        assert_eq!(row.before.as_deref(), Some(plan::MASK));
+        assert_eq!(row.after.as_deref(), Some(plan::MASK));
+        assert_eq!(row.effect, Effect::SignsOut);
+        let rendered = format!("{:?}", plan.diff);
+        assert!(
+            !rendered.contains(&secret) && !rendered.contains("0123456789abcdef"),
+            "neither the new nor the old secret may appear anywhere: {rendered}"
+        );
+        let json = plan_json(&plan);
+        assert!(!json.contains(&secret));
+        assert!(!json.contains("0123456789abcdef"), "{json}");
+        assert!(json.contains("\"secret\": true"), "{json}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn plan_json(plan: &ReconfigurePlan) -> String {
+        let outcome = Outcome {
+            plan: Some(plan.clone()),
+            ..Outcome::default()
+        };
+        outcome.json()
+    }
+
+    #[test]
+    fn the_four_effect_classes_are_published_by_the_descriptor() {
+        let descriptor = crate::deploy::descriptor();
+        assert_eq!(
+            descriptor.effect_of("MARULA_HTTP_PORT"),
+            Some(Effect::Recreate)
+        );
+        assert_eq!(
+            descriptor.effect_of("MARULA_SECRET_KEY"),
+            Some(Effect::SignsOut)
+        );
+        assert_eq!(
+            descriptor.effect_of("POSTGRES_PASSWORD"),
+            Some(Effect::FirstBoot)
+        );
+        assert_eq!(
+            descriptor.effect_of("MARULA_APP_PASSWORD"),
+            Some(Effect::Restart)
+        );
+        assert_eq!(descriptor.effect_of("NOT_A_LEVER"), None);
+        assert_eq!(
+            crate::deploy_check::check(&descriptor),
+            Vec::new(),
+            "the shipped descriptor classifies every lever it pins"
+        );
+    }
+
+    #[test]
+    fn a_postgres_password_change_on_an_existing_volume_is_refused() {
+        let dir = scratch("pg");
+        write_env(&dir, ENV);
+        let error = built(
+            &dir,
+            &request(&["POSTGRES_PASSWORD=anotherpassword"], None),
+            plan::VolumeState::Present,
+        )
+        .expect_err("a no-op rotation is refused");
+        let message = error.to_string();
+        assert!(message.contains("POSTGRES_PASSWORD"), "{message}");
+        assert!(message.contains("first boot"), "{message}");
+        assert!(
+            !message.contains("anotherpassword"),
+            "no value in the message"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_same_password_change_on_a_new_volume_is_first_boot() {
+        let dir = scratch("pg-new");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["POSTGRES_PASSWORD=anotherpassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("a new volume accepts it");
+        let row = plan
+            .diff
+            .changed
+            .iter()
+            .find(|row| row.name == "POSTGRES_PASSWORD")
+            .expect("the row");
+        assert_eq!(row.effect, Effect::FirstBoot);
+        assert_eq!(row.after.as_deref(), Some(plan::MASK), "never printed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_app_password_is_a_restart_and_the_secret_key_signs_out() {
+        let dir = scratch("effects");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(
+                &[
+                    "MARULA_APP_PASSWORD=newapppassword",
+                    "MARULA_SECRET_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                ],
+                None,
+            ),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let app = plan
+            .diff
+            .changed
+            .iter()
+            .find(|row| row.name == "MARULA_APP_PASSWORD")
+            .expect("the app password");
+        assert_eq!(app.effect, Effect::Restart);
+        let key = plan
+            .diff
+            .changed
+            .iter()
+            .find(|row| row.name == "MARULA_SECRET_KEY")
+            .expect("the secret key");
+        assert_eq!(key.effect, Effect::SignsOut);
+        assert_eq!(
+            key.effect.label(),
+            "signs out",
+            "the row warns that everybody is signed out"
+        );
+        assert!(
+            key.consequence.contains("Rotating it"),
+            "the descriptor's consequence is the second half of the warning: {}",
+            key.consequence
+        );
+        assert_eq!(
+            plan.services.restart,
+            vec!["core-api".to_string(), "worker".to_string()]
+        );
+        assert!(plan.services.recreate.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shape_change_stops_the_worker_and_removes_it() {
+        let dir = scratch("shape");
+        installed(&dir);
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let plan = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        assert_eq!(plan.from_profile, "split");
+        assert_eq!(plan.to_profile, "all-in-one");
+        assert!(
+            plan.services.removed.contains(&"worker".to_string()),
+            "{:?}",
+            plan.services
+        );
+        let stop = plan
+            .steps
+            .iter()
+            .find(|step| step.headline().contains("stop worker"))
+            .expect("the worker stop");
+        assert!(stop.reason.contains("8082"));
+        let up = plan
+            .steps
+            .iter()
+            .find(|step| step.headline().contains(" up "))
+            .expect("the start");
+        assert!(
+            up.headline().contains("--remove-orphans"),
+            "{}",
+            up.headline()
+        );
+        assert!(!up.headline().contains("worker"), "{}", up.headline());
+        assert_eq!(plan.record.profile, "all-in-one");
+        assert!(
+            plan.steps
+                .iter()
+                .any(|step| step.headline().contains("marula.restart.yml")),
+            "the restart override follows the shape"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_record_is_written_last_and_hashes_the_new_file() {
+        let dir = scratch("record");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert!(
+            plan.steps
+                .last()
+                .is_some_and(|step| step.headline().contains("install.json")),
+            "the record is the last write"
+        );
+        let updated = plan.record.files.get("marula.env").expect("the env hash");
+        let env = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::WriteFile { path, contents } if path.ends_with("marula.env") => {
+                    Some(contents.clone())
+                }
+                _ => None,
+            })
+            .expect("the env write");
+        assert_eq!(*updated, record::sha256_hex(env.as_bytes()));
+        assert!(env.contains("MARULA_HTTP_PORT=8090"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_concurrent_edit_is_refused_before_any_write() {
+        let dir = scratch("concurrent");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        // The operator edits the file after reading the plan.
+        let edited = format!("{ENV}OBJECT_STORE=s3\n");
+        std::fs::write(dir.join("marula.env"), &edited).expect("edit");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: None,
+                manual: Vec::new(),
+            },
+            &mut outcome,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("a changed file is refused");
+        assert!(matches!(error, ReconfigureError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("changed"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            edited,
+            "the operator's edit is the file, and nothing was written"
+        );
+        assert!(!dir.join("backups").exists(), "no backup before a refusal");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_file_step_restores_the_old_env_and_names_it() {
+        let dir = scratch("failed-file");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: Some("write marula.env: permission denied".to_string()),
+                manual: Vec::new(),
+            },
+            &mut outcome,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the write failed");
+        assert!(matches!(error, ReconfigureError::Failed(_)), "{error:?}");
+        assert!(error.to_string().contains("permission denied"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            ENV,
+            "the old values are back"
+        );
+        let backups = std::fs::read_dir(dir.join("backups"))
+            .expect("a backup")
+            .count();
+        assert_eq!(backups, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_start_needs_a_person_and_restores_the_file() {
+        let dir = scratch("failed-up");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |install_plan| {
+                let mut done = Vec::new();
+                if let Some(Step {
+                    kind: StepKind::WriteFile { path, contents },
+                    ..
+                }) = install_plan.steps.first()
+                {
+                    std::fs::write(path, contents).expect("write");
+                    done.push(format!("wrote {}", path.display()));
+                }
+                Applied {
+                    done,
+                    failed: Some("docker compose up exited 1: unhealthy".to_string()),
+                    manual: Vec::new(),
+                }
+            },
+            &mut outcome,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the start failed");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "a failed up may already have recreated a container: {error:?}"
+        );
+        assert!(error.to_string().contains("marula install"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            ENV,
+            "the old values are back"
+        );
+        assert!(
+            !outcome.applied.is_empty(),
+            "the steps that ran are reported"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_credential_the_database_took_is_not_rolled_back() {
+        let dir = scratch("committed");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_APP_PASSWORD=newapppassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |install_plan| {
+                let mut done = Vec::new();
+                if let Some(Step {
+                    kind: StepKind::WriteFile { path, contents },
+                    ..
+                }) = install_plan.steps.first()
+                {
+                    std::fs::write(path, contents).expect("write");
+                    done.push(format!("wrote {}", path.display()));
+                }
+                Applied {
+                    done,
+                    failed: Some("docker compose up exited 1: core-api unhealthy".to_string()),
+                    manual: Vec::new(),
+                }
+            },
+            &mut outcome,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the start failed");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("MARULA_APP_PASSWORD"), "{error}");
+        let kept = std::fs::read_to_string(dir.join("marula.env")).expect("env");
+        assert!(
+            kept.contains("MARULA_APP_PASSWORD=newapppassword"),
+            "the value the role one-shot applied stays: the old file is not an undo"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_to_change_is_an_empty_diff() {
+        let dir = scratch("empty");
+        write_env(&dir, ENV);
+        // The file this install uses was written by an install, so a reconfigure
+        // with no flags over the values it holds finds nothing. The fixture is a
+        // hand-written subset, so the profile's presets are added once and the
+        // second plan over the result is empty.
+        let first = built(&dir, &request(&[], None), plan::VolumeState::Absent).expect("plan");
+        let env = first
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::WriteFile { path, contents } if path.ends_with("marula.env") => {
+                    Some(contents.clone())
+                }
+                _ => None,
+            })
+            .expect("the env write");
+        std::fs::write(dir.join("marula.env"), env).expect("write");
+        let second = built(&dir, &request(&[], None), plan::VolumeState::Absent).expect("plan");
+        assert!(second.diff.is_empty(), "{:?}", second.diff);
+        assert_ne!(first.env_hash, second.env_hash);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shape_selector_cannot_be_set_by_hand() {
+        let dir = scratch("selector");
+        write_env(&dir, ENV);
+        let error = built(
+            &dir,
+            &request(&["MARULA_ALL_IN_ONE=1"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the shape moves with --profile");
+        assert!(error.to_string().contains("--profile"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_secret_is_refused_rather_than_generated() {
+        let dir = scratch("missing");
+        let short = "POSTGRES_PASSWORD=ownerpassword\nMARULA_APP_PASSWORD=apppassword\n";
+        write_env(&dir, short);
+        let error = built(&dir, &request(&[], None), plan::VolumeState::Absent)
+            .expect_err("no invented secrets");
+        assert!(
+            error.to_string().contains("does not invent a secret"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_demo_install_refuses_the_general_port_lever() {
+        let dir = scratch("demo-port");
+        installed(&dir);
+        let shape = Request {
+            profile: Some("demo".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        // Moving to the demo shape on its own plans: the overlay supplies the
+        // ports, so there is nothing for the general lever to do.
+        built(&dir, &shape, plan::VolumeState::Absent).expect("the demo shape plans");
+        let moving = Request {
+            profile: Some("demo".to_string()),
+            allow_unfit: true,
+            sets: vec!["MARULA_HTTP_PORT=8090".to_string()],
+            ..Request::default()
+        };
+        let error = built(&dir, &moving, plan::VolumeState::Absent)
+            .expect_err("the demo overlay ignores it");
+        assert!(error.to_string().contains("DEMO_API_PORT"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_json_object_carries_the_contract_fields() {
+        let dir = scratch("json");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let json = plan_json(&plan);
+        let v: serde_json::Value = serde_json::from_str(&json).expect("one json object");
+        assert_eq!(v["schema"], "marula.reconfigure/1");
+        assert_eq!(v["target"], "compose");
+        assert_eq!(v["profile"]["from"], "split");
+        assert_eq!(v["profile"]["to"], "split");
+        assert_eq!(v["changes"]["changed"][0]["name"], "MARULA_HTTP_PORT");
+        assert_eq!(v["changes"]["changed"][0]["effect"], "recreate");
+        assert_eq!(v["services"]["recreate"][0], "core-api");
+        assert!(v["plan"].as_array().is_some_and(|steps| !steps.is_empty()));
+        assert_eq!(v["keeps"].as_array().map(Vec::len), Some(4));
+        assert!(v["error"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_shape_overlay_is_refused_before_a_write() {
+        let dir = scratch("overlay");
+        installed(&dir);
+        std::fs::remove_file(dir.join("docker-compose.all-in-one.yml")).expect("remove");
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let error = planned_with(
+            &compose_target(&dir),
+            &dir,
+            &shape,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("no overlay, no plan");
+        assert!(
+            error.to_string().contains("docker-compose.all-in-one.yml"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_value_is_not_a_secret() {
+        let dir = scratch("empty-secret");
+        installed(&dir);
+        let error = built(
+            &dir,
+            &request(&["MARULA_APP_PASSWORD="], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("an empty password is refused");
+        assert!(
+            error.to_string().contains("does not invent a secret"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rotated_app_password_reaches_the_urls_that_carry_it() {
+        let dir = scratch("rotate-url");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_APP_PASSWORD=newapppassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let rendered = format!("{:?}", plan.diff);
+        assert!(
+            !rendered.contains("apppassword"),
+            "no row may still carry the old password: {rendered}"
+        );
+        for name in ["DATABASE_URL", "MARULA_LISTEN_DATABASE_URL"] {
+            let row = plan
+                .diff
+                .changed
+                .iter()
+                .find(|row| row.name == name)
+                .unwrap_or_else(|| panic!("{name} follows the password: {:?}", plan.diff));
+            assert_eq!(row.after.as_deref(), Some(plan::MASK), "masked as a URL");
+        }
+        // The file the plan writes carries the new password in every URL.
+        let env = env_of(&plan);
+        assert!(env.contains("postgres://marula_app:newapppassword@"));
+        assert!(!env.contains(":apppassword@"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_port_change_is_refused_when_the_compose_file_does_not_read_it() {
+        let dir = scratch("literal-port");
+        installed(&dir);
+        // An install from before the lever existed: a literal mapping.
+        std::fs::write(
+            dir.join("docker-compose.yml"),
+            "services:\n  core-api:\n    ports: ['8080:8080']\n",
+        )
+        .expect("literal compose");
+        let error = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("a lever the file does not read moves nothing");
+        assert!(error.to_string().contains("does not read"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unanswered_volume_probe_refuses_the_owner_password() {
+        let dir = scratch("unknown-volume");
+        installed(&dir);
+        let error = built(
+            &dir,
+            &request(&["POSTGRES_PASSWORD=anotherpassword"], None),
+            plan::VolumeState::Unknown,
+        )
+        .expect_err("silence is not an absence");
+        assert!(error.to_string().contains("did not answer"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_start_after_a_stop_needs_a_person() {
+        let dir = scratch("partial");
+        let before = installed(&dir);
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let plan = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |install_plan| {
+                // The stop reaches Compose and then the start fails.
+                let done = install_plan
+                    .steps
+                    .iter()
+                    .take_while(|step| !step.headline().contains(" up "))
+                    .map(|step| step.headline())
+                    .collect();
+                Applied {
+                    done,
+                    failed: Some("docker compose up exited 1: unhealthy".to_string()),
+                    manual: Vec::new(),
+                }
+            },
+            &mut outcome,
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the start failed after a stop");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "a container step ran, so the stack is not provably the old one: {error:?}"
+        );
+        assert!(error.to_string().contains("marula install"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            before,
+            "the old file is back"
+        );
+        assert!(
+            !outcome.applied.is_empty(),
+            "the steps that ran are reported"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_apply_is_refused_while_one_holds_the_lock() {
+        let dir = scratch("lock");
+        installed(&dir);
+        let first = Lock::take(&dir).expect("the first lock");
+        let error = Lock::take(&dir).expect_err("a live owner refuses the second");
+        assert!(error.to_string().contains("another reconfigure"), "{error}");
+        drop(first);
+        Lock::take(&dir).expect("the marker goes with the run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_install_exits_two_without_writing() {
+        let dir = scratch("none");
+        let code = run(&dir, &Request::default());
+        assert_eq!(code, 2);
+        assert!(!dir.join("install.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

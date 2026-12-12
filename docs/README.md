@@ -49,6 +49,7 @@ lookup is [`site/troubleshooting.md`](site/troubleshooting.md). Vocabulary is
 | [`release-images.md`](release-images.md) | The four application images: how they are named and pinned by digest, and what the release must publish |
 | [`update.md`](update.md) | `marula update`: a signed manifest, the sentence a check prints, and what a rollback restores |
 | [`repair.md`](repair.md) | `marula repair`: what it restores from the record, what it leaves alone, and when it refuses |
+| [`reconfigure.md`](reconfigure.md) | `marula reconfigure`: the diff, when each change takes effect, and the one value an existing volume refuses |
 | [`desktop-release.md`](desktop-release.md) | Desktop client: packaging, connecting to an instance, the auto-update path and uninstall |
 
 Operator tasks also live in the site, because operators read the site:

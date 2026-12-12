@@ -1,0 +1,190 @@
+# Changing values in a live install
+
+`marula reconfigure` changes recorded values through a reviewed diff. It reads
+`marula.env`, works out the file an install would write for the shape and values
+you ask for, and prints every row that differs: added, gone, or something else.
+Every changed row
+carries the descriptor's consequence and one new fact: when the change takes
+effect. It writes nothing until `--apply`.
+
+```sh
+marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090
+marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090 --apply
+marula reconfigure --dir /srv/marula --profile all-in-one --apply
+```
+
+## The diff
+
+One row per value that moves. `~` is a changed value, `+` an added one and `-`
+a removed one:
+
+```text
+What changes
+  ~ MARULA_HTTP_PORT   8080 -> 8090  [recreate]
+      The host port the API answers on. Changing it recreates core-api, frees
+      the old port, and leaves every link and proxy that still names the old
+      one pointing at nothing until they are moved too.
+  services recreated: core-api, worker
+  note: PUBLIC_BASE_URL still names port 8080, which this plan frees. Move it
+        to the new port as well, or every link Marula builds points at a
+        closed port.
+```
+
+A secret row says `changed (value hidden)` and prints the mask on both sides of
+the JSON. Neither the old nor the new value appears in the diff, the JSON, the
+log or an error message.
+
+Below the rows the plan names the services the change moves: restarted,
+recreated, added or removed. A shape change renames the set, so the row that
+matters is often `services removed: worker`.
+
+## When a change takes effect
+
+The class is data in the descriptor (`params.*.effect`), not a sentence a
+handler writes, and `marula deploy describe --json` publishes it. The descriptor
+check refuses a classification that contradicts the lever.
+
+| Class | What it means |
+|---|---|
+| `restart` | The long-running services read the value when they start again. |
+| `recreate` | A container's shape changes, or the profile does: Compose recreates what it has to. A published port and `MARULA_ALL_IN_ONE` are here. |
+| `first boot` | Only a new volume sees it. `POSTGRES_PASSWORD` is the one value, because initdb consumes it once and never again. |
+| `signs out` | Live state is invalidated. The key that signs tokens and the key that seals integration secrets are here, and so is the object store's cluster secret, which every node has to agree on. |
+
+## What `--apply` does
+
+1. Takes `marula.reconfigure.lock` beside the install, so two applies cannot
+   race one file. A second run refuses while the first holds it; a marker a dead
+   process left behind is cleared on the next run, and only when the probe
+   confirms the owner is gone. Then it refuses if `marula.env` or `install.json`
+   changed since the plan was built: the diff you read described a file that no
+   longer exists, so the apply stops before writing.
+
+   That check covers one invocation: `--apply` builds the plan, prints it and
+   writes it in one process, and an edit between the print and the write stops
+   the run. A separate preview followed by a separate `--apply` builds a fresh
+   diff, so read that diff before the second command. Binding an apply to an
+   earlier preview would need a stored plan file and is not what this verb does.
+2. Rechecks the data volume when the change moves `POSTGRES_PASSWORD`, because a
+   stack that started since the plan may have initialised one. Then it copies
+   `marula.env` to `backups/reconfigure-<stamp>/`. A shape change also
+   saves `marula.restart.yml` and, on a registry install, `marula.images.yml`,
+   because the new shape names a different set of services. A file the record
+   does not own is not edited.
+3. Writes the file. It is owner-only (`0600`) and replaced atomically, like
+   every file this installer writes.
+4. Stops the service a shape change would leave holding a port: the split
+   `worker` before all-in-one takes 8082, the all-in-one API before the split
+   worker takes it. Then it runs `docker compose up -d --wait --remove-orphans`
+   for the new service list. `--remove-orphans` clears any container the file
+   set no longer defines, and the command returns only when every healthcheck
+   passes.
+5. Writes `install.json` with the new shape and the hashes of the bytes it
+   wrote, as the last step of the apply, then runs the doctor. The record names
+   the install that exists, so the next `marula repair` reads that rather than
+   the one it replaced.
+
+A failed step names itself and the copy in `backups/` stays. What happens to the
+file, and what the exit code says, depends on how far the run got.
+
+- A failure before any container step is exit `1`. The old file is back and no
+  service was touched, so the install still runs the values it had.
+- A failure at or after a stop or a start is exit `3`. Compose may have recreated
+  a container before a healthcheck said no, so the stack can be running a mix;
+  the old file is restored and the message names the command that converges the
+  recorded shape (`marula install --profile <recorded> --apply`). It does not
+  claim an undo the services may not have performed.
+- A failure after `MARULA_APP_PASSWORD` or `POSTGRES_PASSWORD` reached the
+  database is also exit `3`, and the new file stays. The app-role one-shot and
+  initdb commit a credential no file can take back, so putting the old file there
+  would leave the install holding a password the database no longer accepts.
+
+## A profile change
+
+`--profile <shape>` moves the install between `split`, `all-in-one` and `demo`.
+The shape's presets are rebuilt from the new profile rather than carried, and the
+plan names them. Split to all-in-one stops the worker. All-in-one to split stops
+the API before the worker starts. No volume is touched either way: `marula_pgdata`
+keeps its data and the password it was initialised with.
+
+A shape the host cannot carry is refused with the floors it misses. `--allow-unfit`
+plans it anyway, for a developer install, and the plan says what is short.
+
+`MARULA_ALL_IN_ONE` and `MARULA_DEMO_MODE` are the shape selectors, and `--set`
+cannot change them: the compose files, the services and the volumes move with the
+shape, so `--profile` is the only way in.
+
+A registry install pins one digest per service it starts. A shape that adds a
+service the install has no digest for is refused before anything is written,
+because starting it would build an image on a host meant to run signed ones.
+
+The demo shape is the exception to the published ports. Its overlay pins the API
+and web ports with `DEMO_API_PORT` and `DEMO_WEB_PORT`, so a `--set` of
+`MARULA_HTTP_PORT` or `MARULA_WEB_PORT` on a demo is refused rather than written
+as a value nothing reads.
+
+## The published ports
+
+`MARULA_HTTP_PORT` and `MARULA_WEB_PORT` move the host side of the API and web
+containers; both keep listening on 8080 and 3000 inside. Two clients do not
+follow the value on their own, and the diff says so:
+
+- `CORS_ORIGIN` is the browser origin the API accepts. A web port on a new
+  origin is a different origin, so `--set CORS_ORIGIN=http://localhost:<port>`
+  belongs in the same change.
+- The web client's API address is compiled into its bundle at build time
+  (`NEXT_PUBLIC_API_URL`). Moving the API port needs that image rebuilt for the
+  new address, or a proxy on the old one.
+
+A port lever is only written when the compose file the record names reads it.
+An install from an earlier release pins `8080:8080` as a literal, so the plan
+refuses and says to update rather than reporting a move the file does not make.
+
+## When it refuses
+
+It stops before writing, with exit code `2`, in these cases.
+
+- There is no `install.json`, or the directory is not the one the record names.
+- `marula.env` is missing. A deleted file is restored, not recreated, because
+  its secrets cannot be invented against a volume that already holds one.
+- The compose file or a file the shape needs is not there.
+- `--set` names a lever this build does not publish. It is not `NAME=value`, or
+  it pastes a value with a URL delimiter into a database password.
+- A required secret is set to an empty value. An empty signing key or an empty
+  database password is not a value this verb writes.
+- The change is `POSTGRES_PASSWORD` and `marula_pgdata` already exists. Postgres
+  applied the password when it initialised the volume and never applies another
+  one, so writing it would report a rotation the database rejects. The owner
+  password changes with a new volume, or by the rotation in `deploy/README.md`.
+  Docker not answering whether the volume exists is refused for the same reason:
+  silence is not an absence.
+- A required secret is missing from `marula.env`. Reconfigure never generates a
+  value here. A new signing key signs everyone out, and a new owner password is
+  one the volume does not hold.
+- `marula.env` changed between the plan and the apply, or another reconfigure
+  holds the install.
+- A port lever is set and the compose file the record names does not read it.
+
+## What it will not do
+
+Migrate data between shapes, change the version (`marula update`), delete data,
+or edit a file the record does not own. Values the plan does not name are kept
+byte for byte.
+
+## Output and exit codes
+
+`--plan` prints the numbered steps without the surrounding prose. `--json`
+prints exactly one object after the outcome is known, carrying `schema`,
+`installed`, `target`, `profile`, `changes`, `services`, `plan`, `keeps`,
+`manual`, `applied`, `doctor` and `error`. Progress text stays off stdout, so the
+stream is always one valid document.
+
+Exit codes follow the lifecycle verbs:
+
+- `0` — nothing to change, or the values were applied and the doctor passed.
+- `1` — a file step failed before any container step ran, and the old file is
+  back in place.
+- `2` — refused before writing.
+- `3` — a person is needed: a doctor check still fails, a service is not running,
+  a container step had run (or failed) when the run stopped, a credential reached
+  the database, or another reconfigure holds the lock.

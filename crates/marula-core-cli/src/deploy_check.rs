@@ -18,16 +18,46 @@
 //! with no stated reason, a lever that names itself, a conflict one side only
 //! declares, and a lever that is both required and forbidden.
 //!
+//! The effect of a changed value is checked here too, because it is the one new
+//! fact a reconfigure diff shows and a handler must not write it: every lever
+//! declares when a change takes effect, the facts this repository documents are
+//! pinned by name, and a class that contradicts the lever is refused rather
+//! than rendered.
+//!
 //! Non-purpose: this decides nothing about whether a default is a good choice.
 //! It proves the descriptor does not argue with itself, which is what a consumer
 //! pinning the JSON needs and what a wizard cannot check on its own.
 
-use crate::deploy::{DeployDescriptor, Param, Profile};
+use crate::deploy::{DeployDescriptor, Effect, Param, Profile};
 
 /// The shortest consequence that can still carry information. Eight words is a
 /// sentence with a subject and an effect; anything shorter is a label, and the
 /// descriptor already has a label in `description`.
 const MIN_CONSEQUENCE_WORDS: usize = 8;
+
+/// The effect facts this repository has decided, pinned by name.
+///
+/// This is not a second copy of the classes: it is the handful of levers whose
+/// effect an operator would get wrong if the classification drifted. A key that
+/// signs everyone out cannot be filed under `restart`, and `POSTGRES_PASSWORD`
+/// cannot be filed under anything but `first boot`, because an existing volume
+/// never applies it. A name the descriptor stops publishing is a violation, so
+/// the rule cannot quietly stop covering anything.
+const KNOWN_EFFECTS: &[(&str, Effect)] = &[
+    // Key material: live state ends when it changes.
+    ("JWT_SECRET", Effect::SignsOut),
+    ("MARULA_SECRET_KEY", Effect::SignsOut),
+    ("GARAGE_RPC_SECRET", Effect::SignsOut),
+    ("GLITCHTIP_SECRET_KEY", Effect::SignsOut),
+    // The shape and the published ports: Compose rebuilds the containers.
+    ("MARULA_ALL_IN_ONE", Effect::Recreate),
+    ("MARULA_HTTP_PORT", Effect::Recreate),
+    ("MARULA_WEB_PORT", Effect::Recreate),
+    // initdb, once, on a volume that did not exist yet.
+    ("POSTGRES_PASSWORD", Effect::FirstBoot),
+    // Applied to the role by a one-shot on every start.
+    ("MARULA_APP_PASSWORD", Effect::Restart),
+];
 
 /// One way the descriptor contradicts itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +102,26 @@ pub enum Violation {
         has_cores: u16,
         has_ram_mb: u32,
     },
+    /// A lever whose declared effect contradicts what the lever does, or the
+    /// fact this file pins for it.
+    EffectContradictsLever {
+        name: String,
+        expected: Effect,
+        found: Effect,
+    },
+    /// An effect pinned here for a name the descriptor no longer publishes, so
+    /// the rule stopped covering anything.
+    EffectPinsMissingLever { name: String },
+    /// A lever that invalidates live state but is not key material.
+    SignsOutNotSecret { name: String },
+    /// A first-boot value outside the infrastructure table, where the compose
+    /// contract's own `initdb` values live.
+    FirstBootNotInfra { name: String },
+    /// A profile presets a value only a new volume would accept.
+    FirstBootPreset { profile: String, name: String },
+    /// One name published twice, as a parameter and as an infrastructure
+    /// requirement, with no answer to which one wins.
+    DuplicateLever { name: String },
 }
 
 impl Violation {
@@ -132,6 +182,36 @@ impl Violation {
                 "profile {profile} presets the local model {model}, which needs {needs_cores} \
                  cores and {needs_ram_mb} MB, but the profile declares {has_cores} cores and \
                  {has_ram_mb} MB"
+            ),
+            Self::EffectContradictsLever {
+                name,
+                expected,
+                found,
+            } => format!(
+                "{name} is classified `{}`, and what it does is `{}`: a diff would tell the \
+                 operator to expect the wrong thing",
+                found.label(),
+                expected.label()
+            ),
+            Self::EffectPinsMissingLever { name } => format!(
+                "this check pins an effect for {name}, and the descriptor does not publish that \
+                 name, so the rule covers nothing"
+            ),
+            Self::SignsOutNotSecret { name } => format!(
+                "{name} invalidates live state but is not key material, so the class says every \
+                 session ends when a preference changes"
+            ),
+            Self::FirstBootNotInfra { name } => format!(
+                "{name} is classified first boot but is not one of the infrastructure values an \
+                 initdb run consumes, so an existing volume would not ignore it"
+            ),
+            Self::FirstBootPreset { profile, name } => format!(
+                "profile {profile} presets {name}, which only a new volume accepts: a shape cannot \
+                 decide a value an existing install never sees"
+            ),
+            Self::DuplicateLever { name } => format!(
+                "{name} is published as a parameter and as an infrastructure requirement, so a \
+                 reader cannot tell which class and reason apply"
             ),
         }
     }
@@ -254,7 +334,71 @@ pub fn check(d: &DeployDescriptor) -> Vec<Violation> {
         }
     }
 
+    check_effects(d, &mut out);
+
     out
+}
+
+/// Every rule about *when* a change takes effect.
+fn check_effects(d: &DeployDescriptor, out: &mut Vec<Violation>) {
+    let declared = |name: &str| -> Option<Effect> {
+        d.params
+            .iter()
+            .find(|param| param.name == name)
+            .map(|param| param.effect)
+            .or_else(|| {
+                d.infrastructure
+                    .iter()
+                    .find(|lever| lever.name == name)
+                    .map(|lever| lever.effect)
+            })
+    };
+
+    for (name, expected) in KNOWN_EFFECTS {
+        match declared(name) {
+            Some(found) if found != *expected => out.push(Violation::EffectContradictsLever {
+                name: (*name).to_string(),
+                expected: *expected,
+                found,
+            }),
+            Some(_) => {}
+            None => out.push(Violation::EffectPinsMissingLever {
+                name: (*name).to_string(),
+            }),
+        }
+    }
+
+    for param in &d.params {
+        if param.effect == Effect::SignsOut && !(param.secret || param.required) {
+            out.push(Violation::SignsOutNotSecret {
+                name: param.name.to_string(),
+            });
+        }
+        if param.effect == Effect::FirstBoot {
+            out.push(Violation::FirstBootNotInfra {
+                name: param.name.to_string(),
+            });
+        }
+        if d.infrastructure
+            .iter()
+            .any(|lever| lever.name == param.name)
+        {
+            out.push(Violation::DuplicateLever {
+                name: param.name.to_string(),
+            });
+        }
+    }
+
+    for profile in &d.profiles {
+        for name in profile.sets.keys() {
+            if declared(name) == Some(Effect::FirstBoot) {
+                out.push(Violation::FirstBootPreset {
+                    profile: profile.name.to_string(),
+                    name: (*name).to_string(),
+                });
+            }
+        }
+    }
 }
 
 fn check_consequence(param: &Param, out: &mut Vec<Violation>) {
@@ -336,6 +480,71 @@ mod tests {
                 .map(|v| format!("  - {v}"))
                 .collect::<Vec<_>>()
                 .join("\n")
+        );
+    }
+
+    #[test]
+    fn a_key_that_signs_sessions_out_cannot_be_filed_as_a_restart() {
+        let mut d = deploy::descriptor();
+        let jwt = d
+            .params
+            .iter_mut()
+            .find(|param| param.name == "JWT_SECRET")
+            .expect("the session signer");
+        jwt.effect = Effect::Restart;
+        assert!(
+            check(&d).contains(&Violation::EffectContradictsLever {
+                name: "JWT_SECRET".to_string(),
+                expected: Effect::SignsOut,
+                found: Effect::Restart,
+            }),
+            "a key that signs everyone out is not a routine restart"
+        );
+    }
+
+    #[test]
+    fn a_first_boot_class_outside_the_infrastructure_table_fails() {
+        let mut d = deploy::descriptor();
+        let port = d
+            .params
+            .iter_mut()
+            .find(|param| param.name == "MARULA_HTTP_PORT")
+            .expect("the API port");
+        port.effect = Effect::FirstBoot;
+        assert!(
+            check(&d).contains(&Violation::FirstBootNotInfra {
+                name: "MARULA_HTTP_PORT".to_string(),
+            }),
+            "only a value initdb consumes is first boot"
+        );
+    }
+
+    #[test]
+    fn a_signs_out_lever_that_is_not_key_material_fails() {
+        let mut d = deploy::descriptor();
+        let bind = d
+            .params
+            .iter_mut()
+            .find(|param| param.name == "BIND_ADDR")
+            .expect("a non-secret lever");
+        bind.effect = Effect::SignsOut;
+        assert!(
+            check(&d).contains(&Violation::SignsOutNotSecret {
+                name: "BIND_ADDR".to_string(),
+            }),
+            "a preference cannot invalidate every session"
+        );
+    }
+
+    #[test]
+    fn a_pinned_effect_for_a_lever_that_is_gone_fails() {
+        let mut d = deploy::descriptor();
+        d.params.retain(|param| param.name != "MARULA_WEB_PORT");
+        assert!(
+            check(&d).contains(&Violation::EffectPinsMissingLever {
+                name: "MARULA_WEB_PORT".to_string(),
+            }),
+            "the rule must not quietly stop covering anything"
         );
     }
 

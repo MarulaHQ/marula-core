@@ -19,7 +19,7 @@ check. Second, a default in the table is the value the process uses when nothing
 the variable; a profile can preset a different one, and the profiles are listed in
 `docs/deploy-descriptor.md`.
 
-Counts at this commit: 180 levers in 14 groups, and
+Counts at this commit: 182 levers in 14 groups, and
 28 retry budgets (7 subsystems across
 4 presets).
 
@@ -75,20 +75,22 @@ boot without a value and there is no default. **Secret** means a consumer render
 form must mask it; most secrets are conditional on the feature they configure, which is
 why only four are required.
 
-### topology (15)
+### topology (17)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
 | `MARULA_ALL_IN_ONE` | boolean | `false` | Host the worker loops inside core-api. |
 | `BIND_ADDR` | string | `0.0.0.0:8080` | core-api HTTP listen address. |
+| `MARULA_HTTP_PORT` | integer | `8080` | Host port the API is published on. The container keeps listening on 8080. |
+| `MARULA_WEB_PORT` | integer | `3000` | Host port the web client is published on. The container keeps listening on 3000. |
 | `MARULA_WORKER_BIND_ADDR` | string | `0.0.0.0:8082` | Worker health-endpoint address in all-in-one mode. |
 | `PUBLIC_BASE_URL` | url | `http://localhost:8080` | Public base URL of the API, used to build OIDC redirect URIs. |
-| `WEB_BASE_URL` | url | `http://localhost:3000` | Web app base URL; the SSO callback lands the browser here. |
+| `WEB_BASE_URL` | url | `http://localhost:3000` | Web app base URL the SSO callback lands the browser on. |
 | `CORS_ORIGIN` | string | none | Allowed browser origin for the API. Unset disables CORS. |
 | `RUN_MIGRATIONS` | boolean | `false` | Run startup migrations as this process. Dev only: the compose migrate one-shot owns them. |
 | `MARULA_DEV_TOOLS` | boolean | `false` | Enable the dev-only fallbacks for JWT_SECRET and MARULA_SECRET_KEY. Never set in production. |
 | `TRUSTED_PROXIES` | string | none | Comma-separated proxy CIDRs. Replaces the loopback plus RFC1918 default set. |
-| `CF_CONNECTING_IP` | string | `auto` | Which CF-Connecting-IP port the client-IP resolver believes: auto, true or false. |
+| `CF_CONNECTING_IP` | string | `auto` | Whether the client-IP resolver believes the CF-Connecting-IP header: auto, true or false. |
 | `CF_IP_RANGES` | string | none | Extra Cloudflare CIDRs. Extends the versioned baseline, never replaces it. |
 | `WORKER_ROLES` | string | `all` | Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated. |
 | `CORE_API_URL` | url | `http://localhost:8080` | core-api base URL for the email and missing-time loops. |
@@ -102,11 +104,11 @@ why only four are required.
 | `DATABASE_URL` | url | `postgres://marula_app:marula_app@localhost:15432/marula` | RLS-scoped app-role Postgres URL. Set it in production. |
 | `MARULA_WORKER_DATABASE_URL` | url | none | Owner-role Postgres URL for the worker loops. Required when MARULA_ALL_IN_ONE=1. |
 | `MARULA_DB_POOL_MAX` | integer | `20` | App-pool ceiling. Sizes both the API app pool and, in all-in-one, the worker pool. |
-| `MARULA_REPORTING_POOL_MAX` | integer | `8` | Reporting-pool ceiling (app role under RLS). Resized 25 to 8 in Wave 52 lane P9: the hot path saturates at concurrency 8 and the reports surface is cold. |
+| `MARULA_REPORTING_POOL_MAX` | integer | `8` | Reporting-pool ceiling (app role under RLS). |
 | `DELIVERY_POOL_MAX` | integer | `5` | Worker delivery reporting-pool ceiling. |
-| `MARULA_DB_STATEMENT_CACHE` | integer | `0` | sqlx prepared-statement cache capacity per connection. 0 (the default) disables it, which a transaction pooler requires; raise it no higher than the pooler's max_prepared_statements, and only with the pooler's reset query off. See docs/reference/connection-pooling.md. |
-| `MARULA_LISTEN_DATABASE_URL` | url | none | Direct Postgres URL for the process's ONE LISTEN connection. Required when DATABASE_URL names a transaction pooler: a subscription cannot survive a pooled connection. Unset reuses DATABASE_URL. |
-| `MARULA_REF_CACHE_TTL_SECS` | integer | `30` | Backstop TTL for the reference cache; an invalidation event normally drops the entry first. |
+| `MARULA_DB_STATEMENT_CACHE` | integer | `0` | sqlx prepared-statement cache capacity per connection. 0 (the default) disables it. |
+| `MARULA_LISTEN_DATABASE_URL` | url | none | Direct Postgres URL for the process's ONE LISTEN connection. Required when DATABASE_URL names a transaction pooler. |
+| `MARULA_REF_CACHE_TTL_SECS` | integer | `30` | Backstop TTL for the reference cache. An invalidation event normally drops the entry first. |
 | `MARULA_REF_CACHE_MAX_ENTRIES` | integer | `4096` | Entry ceiling per cache namespace, least-recently-used eviction. |
 | `MARULA_MAX_UPLOAD_MB` | integer | `25` | Largest accepted attachment, in mebibytes. |
 
@@ -197,7 +199,7 @@ why only four are required.
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
-| `EMAIL_POLL_SECS` | integer | `2` | Outbound email idle poll interval. See docs/worker-cadence.md. |
+| `EMAIL_POLL_SECS` | integer | `2` | Outbound email idle poll interval. |
 | `QUEUE_IDLE_MS` | integer | `500` | General job-queue idle sleep. |
 | `EVAL_INTERVAL_SECS` | integer | `60` | Shared interval for the SLA, project billing, rotation, dedupe sweeps. |
 | `TIME_AUDIT_POLL_SECS` | integer | `60` | Missing-time nudge sweep interval. |
@@ -271,17 +273,17 @@ why only four are required.
 | `OPENAI_BASE_URL` | url | none | OpenAI-compatible base URL. Unset keeps the built-in default. |
 | `OLLAMA_BASE_URL` | url | none | Ollama base URL for the local model option. |
 | `MARULA_EMBEDDING_TIER` | string | `standard` | Embedding tier this instance ships: minimal, standard or advanced. Sets the default model and its capacity floor. |
-| `MARULA_EMBEDDING_MODEL` | string | `embeddinggemma-2:270m-q8_0-text` | Embedding model this instance runs. Set per instance, not per org; the tier picks the default. |
+| `MARULA_EMBEDDING_MODEL` | string | `embeddinggemma-2:270m-q8_0-text` | Embedding model this instance runs, set per instance rather than per org. The tier picks the default. |
 | `MARULA_EMBEDDING_PROVIDER` | string | `ollama` | Where embeddings are computed: ollama for a local model, or openai for an OpenAI-compatible endpoint. |
 | `MARULA_EMBEDDING_API_KEY` | secret | none | Instance-wide key for a cloud embedding provider. Checked before an org's own credential. |
 | `MARULA_EMBEDDING_CUSTOM_MODELS` | string | none | Extra catalogue entries as `id\|display\|dimensions\|modality\|license\|provider\|version\|tier\|cores\|ram_mb`, semicolon separated. A shipped id is replaced, not duplicated. |
 | `MARULA_HOST_MEMORY_MB` | integer | none | Host memory the capacity floor is checked against. Unset reads the host, and a host that publishes no reading is not refused. |
 | `MARULA_EMBEDDING_KEEP_ALIVE` | string | `5m` | How long the local embedding model stays resident after its last request (Ollama duration syntax). |
 | `MARULA_EMBEDDING_REINDEX_BATCH` | integer | `128` | Rows embedded per pass while re-indexing into a new space. |
-| `MARULA_EMBEDDING_REINDEX_ROWS_PER_MIN` | integer | `600` | Ceiling on rows embedded per minute during a re-index; the sweep pauses between batches to hold it. |
+| `MARULA_EMBEDDING_REINDEX_ROWS_PER_MIN` | integer | `600` | Ceiling on rows embedded per minute during a re-index. The sweep pauses between batches to hold it. |
 | `MARULA_EMBEDDING_REINDEX_SECS` | integer | `60` | How often an idle re-index sweep looks for work, in seconds. A tick with work is paced by the ceiling instead. |
 | `MARULA_EMBEDDING_REINDEX_WINDOW` | string | none | UTC hours a re-index may run, as `HH-HH` such as 22-06 (end exclusive, a start after the end wraps midnight). Unset runs any hour. |
-| `MARULA_RETRIEVAL_MODE` | string | `exact` | How the search vector leg answers: exact (sequential scan, true nearest neighbours, the default), iterative (pgvector HNSW with hnsw.iterative_scan, needs pgvector 0.8 and the HNSW index) or index (VectorChord with vchordrq.prefilter, needs the vchord extension preloaded and its index). A mode this database cannot run refuses at boot; it never falls back to exact. |
+| `MARULA_RETRIEVAL_MODE` | string | `exact` | How the search vector leg answers: exact, iterative or index. |
 | `MARULA_RETRIEVAL_WATCH_SECS` | integer | `300` | How often the worker reports each tenant's embedding count as `marula.embedding.count`, in seconds. The report marks tenants past the 20,000 threshold where an index starts to pay. |
 
 ### retries (36)
