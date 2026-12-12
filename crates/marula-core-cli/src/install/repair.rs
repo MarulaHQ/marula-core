@@ -407,8 +407,7 @@ fn confirm_checks(checks: &[doctor::Check]) -> Result<(), RepairError> {
         return Ok(());
     }
     Err(RepairError::NeedsPerson(format!(
-        "{} of {} doctor checks still fail.",
-        failed,
+        "the doctor still fails {failed} of {} checks.",
         checks.len()
     )))
 }
