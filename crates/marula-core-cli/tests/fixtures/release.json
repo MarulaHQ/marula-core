@@ -1,0 +1,41 @@
+{
+  "schema": "marula.release/1",
+  "version": "0.4.0",
+  "channel": "stable",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "images": {
+    "core-api": "ghcr.io/marulahq/marula-core-api@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "migrate": "ghcr.io/marulahq/marula-migrate@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "web": "ghcr.io/marulahq/marula-web@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "worker": "ghcr.io/marulahq/marula-worker@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "revoked_below": "0.3.0",
+  "advisories": [
+    {
+      "id": "M-1",
+      "severity": "security",
+      "summary": "an attachment URL could be read by a signed-out visitor",
+      "affects": [
+        "0.3.0"
+      ],
+      "fixed_in": "0.4.0"
+    }
+  ],
+  "assets": {
+    "linux-x64": {
+      "archive": "marula-0.4.0-linux-x64.tar.gz",
+      "sums": "SHA256SUMS-linux-x64",
+      "signature": "SHA256SUMS-linux-x64.sig",
+      "offline": "marula-0.4.0-offline-linux-x64.tar.zst",
+      "url": "https://github.com/MarulaHQ/marula-core/releases/download/v0.4.0/marula-0.4.0-linux-x64.tar.gz",
+      "sha256": "f6703cda48453032e77eb28f8364664fe3bb08e65e9a7692fa0bc8ae58e12cf9"
+    },
+    "macos-arm64": {
+      "archive": "marula-0.4.0-macos-arm64.tar.gz",
+      "sums": "SHA256SUMS-macos-arm64",
+      "signature": "SHA256SUMS-macos-arm64.sig",
+      "url": "https://github.com/MarulaHQ/marula-core/releases/download/v0.4.0/marula-0.4.0-macos-arm64.tar.gz",
+      "sha256": "5efd1d181d5ef03694f3df3bb8d5de2d2d269deb2dd259a7bd8f5fb53bb0ef53"
+    }
+  }
+}
