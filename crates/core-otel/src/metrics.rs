@@ -12,6 +12,8 @@
 //! |--------------------------------|-------------|---------------------|-------------|
 //! | `marula.http.requests`       | counter     | route, method, status | request rate by route/status (`rate()`); error ratio = status ≥ 400 share |
 //! | `marula.http.request.duration` | histogram (ms) | route, method   | p50/p95/p99 latency per route template |
+//! | `marula.http.response_bytes` | histogram (By) | route, method, status, direction | response size distribution per route; direction=representation\|wire |
+//! | `marula.http.response_bytes.total` | counter (By) | route, method, status, direction | cumulative response bytes, the same series summed |
 //! | `marula.live.sessions`       | up-down     | –                   | current connected SSE live-stream sessions (gauge) |
 //! | `marula.outbox.lag_ms`       | gauge       | –                   | event-pipeline lag: age of oldest unpublished outbox row at last relay pass |
 //! | `marula.relay.batch_size`    | histogram   | –                   | relay throughput distribution per tick |
@@ -63,6 +65,8 @@ use std::sync::OnceLock;
 struct Instruments {
     http_requests: Counter<u64>,
     http_duration: Histogram<f64>,
+    http_response_bytes: Histogram<f64>,
+    http_response_bytes_total: Counter<u64>,
     org_requests: Counter<u64>,
     org_ingest_requests: Counter<u64>,
     live_sessions: UpDownCounter<i64>,
@@ -110,6 +114,16 @@ fn instruments() -> &'static Instruments {
                 .f64_histogram("marula.http.request.duration")
                 .with_unit("ms")
                 .with_description("End-to-end HTTP request duration")
+                .build(),
+            http_response_bytes: meter
+                .f64_histogram("marula.http.response_bytes")
+                .with_unit("By")
+                .with_description("Response body bytes by route and direction")
+                .build(),
+            http_response_bytes_total: meter
+                .u64_counter("marula.http.response_bytes.total")
+                .with_unit("By")
+                .with_description("Cumulative response body bytes by route and direction")
                 .build(),
             org_requests: meter
                 .u64_counter("marula.org.requests")
@@ -285,6 +299,31 @@ pub fn http_request(route: &str, method: &str, status: u16, duration_ms: f64) {
             KeyValue::new("method", method.to_string()),
         ],
     );
+}
+
+/// Response body bytes for one request.
+///
+/// `direction` is `representation` for the bytes the handler produced and
+/// `wire` for the bytes that left the process after content encoding. The
+/// representation figure is what payload shaping moves; the wire figure is
+/// what compression moves. A response with an exact size hint is recorded
+/// without wrapping the body.
+pub fn http_response_bytes(
+    route: &str,
+    method: &str,
+    status: u16,
+    direction: &'static str,
+    bytes: u64,
+) {
+    let i = instruments();
+    let attrs = [
+        KeyValue::new("route", route.to_string()),
+        KeyValue::new("method", method.to_string()),
+        KeyValue::new("status", i64::from(status)),
+        KeyValue::new("direction", direction),
+    ];
+    i.http_response_bytes.record(bytes as f64, &attrs);
+    i.http_response_bytes_total.add(bytes, &attrs);
 }
 
 /// One authenticated request attributed to an org.
@@ -650,6 +689,8 @@ mod tests {
         const EMITTED: &[&str] = &[
             "marula.http.requests",
             "marula.http.request.duration",
+            "marula.http.response_bytes",
+            "marula.http.response_bytes.total",
             "marula.org.requests",
             "marula.org.ingest_requests",
             "marula.live.sessions",

@@ -310,6 +310,11 @@ pub fn build_router(state: AppState) -> Router {
         .merge(dev)
         .layer(middleware::from_fn(crate::otel_http::correlate))
         .layer(middleware::from_fn(crate::error::typed_rejections))
+        // Response size (efficiency #310): inside `track` and outside the
+        // handlers, so the bytes recorded are the representation the handler
+        // produced. Compression, when it lands, wraps this layer and adds the
+        // `wire` figure from outside it.
+        .layer(middleware::from_fn(crate::otel_http::response_bytes))
         .layer(middleware::from_fn(crate::otel_http::track))
         .layer(middleware::from_fn_with_state(
             state.config.trusted_proxies.clone(),

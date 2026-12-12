@@ -19,6 +19,11 @@
 use axum::extract::{MatchedPath, Request};
 use axum::middleware::Next;
 use axum::response::Response;
+use http_body::Body as HttpBody;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Instant;
 use tracing::Instrument as _;
 
@@ -99,6 +104,163 @@ pub async fn track(request: Request, next: Next) -> Response {
     span.record("latency_ms", latency_ms as u64);
     core_otel::metrics::http_request(&route, &method, status, latency_ms);
     response
+}
+
+pin_project_lite::pin_project! {
+    /// A response body that reports how many bytes it carried once it ends.
+    ///
+    /// The wrapper exists because a streaming body (SSE, a file download, a
+    /// compressed response) has no length at the time the middleware sees it.
+    /// It preserves `size_hint` and `is_end_stream` so a body that does know
+    /// its length is not penalised, and `ByteCount`'s `Drop` records what was
+    /// sent when the client disconnects before the stream ends.
+    struct CountedBody {
+        #[pin]
+        inner: axum::body::Body,
+        state: Arc<ByteCount>,
+    }
+}
+
+struct ByteCount {
+    bytes: AtomicU64,
+    recorded: AtomicBool,
+    route: String,
+    method: String,
+    status: u16,
+}
+
+impl ByteCount {
+    fn record(&self) {
+        if self.recorded.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        core_otel::metrics::http_response_bytes(
+            &self.route,
+            &self.method,
+            self.status,
+            "representation",
+            self.bytes.load(Ordering::Relaxed),
+        );
+    }
+}
+
+impl Drop for ByteCount {
+    fn drop(&mut self) {
+        self.record();
+    }
+}
+
+impl HttpBody for CountedBody {
+    type Data = <axum::body::Body as HttpBody>::Data;
+    type Error = <axum::body::Body as HttpBody>::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let this = self.project();
+        let polled = this.inner.poll_frame(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    this.state
+                        .bytes
+                        .fetch_add(data.len() as u64, Ordering::Relaxed);
+                }
+            }
+            Poll::Ready(None) => this.state.record(),
+            Poll::Ready(Some(Err(_))) | Poll::Pending => {}
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// Response-size middleware: records `marula.http.response_bytes` for the
+/// route template, method and status.
+///
+/// It sits inside [`track`] so the bytes it sees are the representation the
+/// handler produced, before any content encoding. When compression lands, the
+/// compressed figure is recorded as `direction="wire"` from a layer outside
+/// it, and the two series together answer "did the payload shrink?" and "did
+/// the encoding help?" separately.
+///
+/// A body with an exact size hint (the JSON path) is recorded without being
+/// wrapped, so the common response pays one metric record and no allocation.
+pub async fn response_bytes(request: Request, next: Next) -> Response {
+    let method = request.method().as_str().to_string();
+    let route = core_otel::redact::route_template(
+        request
+            .extensions()
+            .get::<MatchedPath>()
+            .map(|p| p.as_str()),
+    )
+    .to_string();
+
+    let response = next.run(request).await;
+    let status = response.status().as_u16();
+    let (parts, body) = response.into_parts();
+
+    if let Some(exact) = HttpBody::size_hint(&body).exact() {
+        core_otel::metrics::http_response_bytes(&route, &method, status, "representation", exact);
+        return Response::from_parts(parts, body);
+    }
+
+    let state = Arc::new(ByteCount {
+        bytes: AtomicU64::new(0),
+        recorded: AtomicBool::new(false),
+        route,
+        method,
+        status,
+    });
+    let counted = CountedBody { inner: body, state };
+    Response::from_parts(parts, axum::body::Body::new(counted))
+}
+
+#[cfg(test)]
+mod response_bytes_tests {
+    use super::*;
+    use bytes::Bytes;
+    use http_body_util::BodyExt;
+
+    /// A body with no exact size hint (a stream) is counted frame by frame,
+    /// and the total is what the metric records. A body that does know its
+    /// size skips the wrapper entirely, which is why the JSON path is cheap.
+    #[tokio::test]
+    async fn counts_every_frame_of_a_streaming_body() {
+        let stream = futures_util::stream::iter(vec![
+            Ok::<_, std::io::Error>(Bytes::from_static(b"abc")),
+            Ok(Bytes::from_static(b"de")),
+        ]);
+        let body = axum::body::Body::from_stream(stream);
+        let state = Arc::new(ByteCount {
+            bytes: AtomicU64::new(0),
+            recorded: AtomicBool::new(false),
+            route: "/test".to_string(),
+            method: "GET".to_string(),
+            status: 200,
+        });
+        let counted = CountedBody {
+            inner: body,
+            state: Arc::clone(&state),
+        };
+        let collected = axum::body::Body::new(counted)
+            .collect()
+            .await
+            .expect("collect the counted body");
+        assert_eq!(collected.to_bytes().len(), 5);
+        assert_eq!(state.bytes.load(Ordering::Relaxed), 5);
+        // The completion path recorded; the later `Drop` must not record a
+        // second time, which the flag makes true by construction.
+        assert!(state.recorded.load(Ordering::Relaxed));
+    }
 }
 
 /// Post-auth middleware: stamps `org_id` onto the CURRENT request span, and

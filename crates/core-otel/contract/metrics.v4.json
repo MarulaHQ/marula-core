@@ -69,6 +69,34 @@
     },
     {
       "attributes": [
+        "route",
+        "method",
+        "status",
+        "direction"
+      ],
+      "kind": "histogram",
+      "name": "marula.http.response_bytes",
+      "producer": "core-api otel_http::response_bytes",
+      "stability": "experimental",
+      "summary": "Response body bytes by route template and direction (representation or wire)",
+      "unit": "By"
+    },
+    {
+      "attributes": [
+        "route",
+        "method",
+        "status",
+        "direction"
+      ],
+      "kind": "counter",
+      "name": "marula.http.response_bytes.total",
+      "producer": "core-api otel_http::response_bytes",
+      "stability": "experimental",
+      "summary": "Cumulative response body bytes by route template and direction",
+      "unit": "By"
+    },
+    {
+      "attributes": [
         "org_id",
         "status_class"
       ],
