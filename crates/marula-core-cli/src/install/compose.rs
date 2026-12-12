@@ -659,7 +659,8 @@ impl ComposeTarget {
     }
 }
 
-/// The marker's contents for the credentials in `env`, when both are present.
+/// The marker's contents for the credentials and transport-TLS settings in
+/// `env`, when both passwords are present.
 ///
 /// The file is a statement about the running pooler, so a plan writes it only
 /// after the restart that makes the statement true. `None` means the env does
@@ -672,10 +673,30 @@ pub(crate) fn pooler_fingerprint(env: &BTreeMap<String, String>) -> Option<Strin
     let app = env
         .get("MARULA_APP_PASSWORD")
         .filter(|value| !value.trim().is_empty())?;
+    let tls = env
+        .get("MARULA_POSTGRES_SSL")
+        .is_some_and(|value| value.trim() == "on");
     Some(format!(
         "{}\n",
-        record::sha256_hex(format!("{owner}\n{app}\n").as_bytes())
+        pooler_fingerprint_of(
+            owner,
+            app,
+            tls,
+            env.get(crate::install::plan::POSTGRES_TLS_PARAMS_NAME)
+                .map(String::as_str)
+                .unwrap_or(""),
+        )
     ))
+}
+
+/// The bare hash for one set of credentials and one transport-TLS setting.
+///
+/// The plan has the switch and the parameters in its own state rather than in
+/// the env map, so it calls this directly; both writers have to agree or an
+/// apply and a repair would disagree about whether the running pooler is
+/// current. The plan compares it against the trimmed marker.
+fn pooler_fingerprint_of(owner: &str, app: &str, tls: bool, params: &str) -> String {
+    record::sha256_hex(format!("{owner}\n{app}\n{tls}\n{params}\n").as_bytes())
 }
 
 impl DeploymentTarget for ComposeTarget {
@@ -1061,28 +1082,33 @@ impl DeploymentTarget for ComposeTarget {
             source: format!("profiles.{}.services", profile.name),
         });
 
-        // `pooler-auth` re-renders the auth file, but a running PgBouncer keeps
-        // the credentials it loaded at start. The repository's rotation
-        // procedure (`deploy/README.md`) is render, then an explicit restart.
+        // `pooler-auth` re-renders the auth file and `pooler-config` rewrites
+        // the ini, but a running PgBouncer keeps both as it loaded them at
+        // start. The repository's rotation procedure (`deploy/README.md`) is
+        // render, then an explicit restart.
         //
-        // The fingerprint file is what makes a failed restart retryable: it is
+        // The fingerprint covers what those two one-shots write: the
+        // credentials and the transport-TLS switch (whose value is in the
+        // generated ini). It is what makes a failed restart retryable: it is
         // written only after the restart step succeeds, so an apply that dies at
         // the restart leaves the old fingerprint behind and the next plan still
         // sees work to do. An ordinary re-apply matches the fingerprint and adds
         // no step.
-        let credential_fingerprint = crate::install::record::sha256_hex(
-            format!(
-                "{}\n{}\n",
-                effective
-                    .get("POSTGRES_PASSWORD")
-                    .map(String::as_str)
-                    .unwrap_or(""),
-                effective
-                    .get("MARULA_APP_PASSWORD")
-                    .map(String::as_str)
-                    .unwrap_or(""),
-            )
-            .as_bytes(),
+        let credential_fingerprint = pooler_fingerprint_of(
+            effective
+                .get("POSTGRES_PASSWORD")
+                .map(String::as_str)
+                .unwrap_or(""),
+            effective
+                .get("MARULA_APP_PASSWORD")
+                .map(String::as_str)
+                .unwrap_or(""),
+            compose_state.postgres_tls,
+            compose_state
+                .values
+                .get(crate::install::plan::POSTGRES_TLS_PARAMS_NAME)
+                .map(String::as_str)
+                .unwrap_or(""),
         );
         let marker_path = selection.dir.join(super::POOLER_MARKER);
         let recorded_fingerprint = std::fs::read_to_string(&marker_path)
@@ -1102,7 +1128,7 @@ impl DeploymentTarget for ComposeTarget {
                     program: "docker".to_string(),
                     args,
                 },
-                reason: "makes PgBouncer read the auth file this apply re-rendered after a password changed"
+                reason: "makes PgBouncer read the config and auth file this apply re-rendered after a password or transport TLS change"
                     .to_string(),
                 source: "deploy/README.md#rotating-a-database-password".to_string(),
             });
@@ -1654,6 +1680,21 @@ mod tests {
         std::env::temp_dir().join(format!("marula-{name}-{}", uuid::Uuid::now_v7()))
     }
 
+    /// The marker a finished apply writes for a pooled install that carries
+    /// these two passwords and the default transport setting (TLS on).
+    fn pooler_marker(owner: &str, app: &str) -> String {
+        let env = BTreeMap::from([
+            ("POSTGRES_PASSWORD".to_string(), owner.to_string()),
+            ("MARULA_APP_PASSWORD".to_string(), app.to_string()),
+            ("MARULA_POSTGRES_SSL".to_string(), "on".to_string()),
+            (
+                crate::install::plan::POSTGRES_TLS_PARAMS_NAME.to_string(),
+                crate::install::plan::POSTGRES_TLS_PARAMS.to_string(),
+            ),
+        ]);
+        pooler_fingerprint(&env).expect("the marker a finished apply writes")
+    }
+
     /// Whether a plan runs `marula tls init`.
     fn mints_a_ca(plan: &Plan) -> bool {
         plan.steps.iter().any(|step| {
@@ -1696,6 +1737,83 @@ mod tests {
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "the TLS directory is created as the operator before Docker can make it root-owned"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_listen_preset_carries_the_parameters_the_switch_writes() {
+        // The split profile writes `MARULA_LISTEN_DATABASE_URL`, and that name
+        // is also the value Compose interpolates, so the preset reaches the
+        // container whole and the compose default's suffix never runs. Without
+        // the suffix the one LISTEN connection stays plaintext while the pool
+        // is verified.
+        let dir = temp("pg-tls-listen");
+        let target = target(&dir);
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        let listen = env
+            .lines()
+            .find(|line| line.starts_with("MARULA_LISTEN_DATABASE_URL="))
+            .expect("the preset");
+        assert!(
+            listen.ends_with("?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"),
+            "the preset names the CA: {listen}"
+        );
+        assert!(
+            !listen.contains("MARULA_POSTGRES_TLS_PARAMS"),
+            "the suffix is written, not the variable: {listen}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_listen_preset_follows_the_switch_on_an_apply_over_an_install() {
+        // An install that predates the client parameters carries the plaintext
+        // preset, and the switch off has to take them back off again. Only a
+        // value equal to the preset is rewritten: a URL that names another
+        // host is the operator's.
+        let dir = temp("pg-tls-listen-upgrade");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=appsecret\n\
+             MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains(
+                "MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
+            ),
+            "the carried preset takes the suffix: {env}"
+        );
+
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=appsecret\n\
+             MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=off\n\
+             MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n",
+        )
+        .expect("an env after the switch turned off");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains(
+                "MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula\n"
+            ),
+            "the switch off strips the suffix: {env}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2092,6 +2210,55 @@ mod tests {
     }
 
     #[test]
+    fn a_pooled_install_restarts_the_pooler_when_the_tls_switch_changes() {
+        // `pooler-config` rewrites the ini with the TLS block when the switch
+        // changes, and a running PgBouncer keeps the config it loaded at start.
+        // The credentials do not change here, so only a fingerprint that covers
+        // the switch makes the plan restart it.
+        let dir = temp("pooled-tls-toggle");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "POSTGRES_PASSWORD=ownersecret\n\
+             MARULA_APP_PASSWORD=appsecret\n\
+             MARULA_POSTGRES_SSL=off\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:appsecret@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+        let old: BTreeMap<String, String> = [
+            ("POSTGRES_PASSWORD", "ownersecret"),
+            ("MARULA_APP_PASSWORD", "appsecret"),
+            ("MARULA_POSTGRES_SSL", "off"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        std::fs::write(
+            dir.join(crate::install::POOLER_MARKER),
+            pooler_fingerprint(&old).expect("the marker the last apply wrote"),
+        )
+        .expect("the marker");
+
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_POSTGRES_SSL=on").expect("a boolean");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+
+        assert!(
+            plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { args, .. }
+                    if args.last().map(String::as_str) == Some("pgbouncer")
+                        && args.iter().any(|arg| arg == "restart")
+            )),
+            "the switch change restarts the pooler: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_ordinary_pooled_reapply_does_not_restart_the_pooler() {
         let dir = temp("pooled-no-rotation");
         let target = target(&dir);
@@ -2106,10 +2273,7 @@ mod tests {
         // previous apply finished, so an ordinary re-apply has nothing to do.
         std::fs::write(
             dir.join("marula.pooler-auth"),
-            format!(
-                "{}\n",
-                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
-            ),
+            format!("{}\n", pooler_marker("ownerpassword", "oldpassword")),
         )
         .expect("the fingerprint");
 
@@ -2140,10 +2304,7 @@ mod tests {
         .expect("an existing env");
         std::fs::write(
             dir.join("marula.pooler-auth"),
-            format!(
-                "{}\n",
-                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
-            ),
+            format!("{}\n", pooler_marker("ownerpassword", "oldpassword")),
         )
         .expect("the fingerprint");
         let plan = target

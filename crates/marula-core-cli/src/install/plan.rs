@@ -839,6 +839,17 @@ impl ComposeState {
     }
 }
 
+/// The direct Postgres URL the `split` and `demo` presets write, with the app
+/// password expanded.
+///
+/// The preset name is also the compose interpolation value for the LISTEN
+/// connection, so a value equal to this one is the shape's own default rather
+/// than a URL the operator chose.
+fn preset_direct_url(env: &BTreeMap<String, String>) -> Option<String> {
+    env.get("MARULA_APP_PASSWORD")
+        .map(|password| format!("postgres://marula_app:{password}@postgres:5432/marula"))
+}
+
 /// The path the compose env file carries.
 ///
 /// Windows separators become forward slashes because the value is used as a
@@ -915,6 +926,28 @@ pub fn render_env(
     // these values as data and does not expand them, so a `${NAME}` left in the
     // file would reach Postgres as a literal password.
     expand(&mut env);
+
+    // The split and demo shapes write the direct URL themselves, and the LISTEN
+    // name is also the value Compose interpolates, so the preset reaches the
+    // container whole: the compose default's TLS suffix never runs. Rewrite the
+    // preset, and only the preset, to the form the switch asks for. A URL that
+    // names another host is the operator's and stays untouched.
+    if let Some(direct) = preset_direct_url(&env) {
+        for name in ["DATABASE_URL", "MARULA_LISTEN_DATABASE_URL"] {
+            if let Some(value) = env.get_mut(name) {
+                let base = value
+                    .strip_suffix(POSTGRES_TLS_PARAMS)
+                    .unwrap_or(value.as_str());
+                if base == direct {
+                    *value = if state.postgres_tls {
+                        format!("{direct}{POSTGRES_TLS_PARAMS}")
+                    } else {
+                        direct.clone()
+                    };
+                }
+            }
+        }
+    }
 
     let mut written: Vec<&str> = Vec::new();
     for (name, value) in &profile.sets {
