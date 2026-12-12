@@ -72,16 +72,27 @@ running and copies `marula.env` beside the dump when the file is there:
 ```
 
 A failed dump stops the run before any removal, and the command names the step
-that failed. When the stack is down, no dump can be taken now; the command says
-so and requires `--no-backup`. `--no-backup` skips both the dump and the env
-copy.
+that failed. `pg_dump` takes a snapshot, so a write that commits after it starts
+and before the services stop is not in the backup; stop the application first if
+you need every row. When the stack is down, a fresh dump is impossible: the
+command says so and requires `--no-backup`, unless an earlier purge left its
+`uninstall-pending` checkpoint and dump, in which case the same command resumes
+from that backup. `--no-backup` skips the dump and the env copy, and does not
+preserve an earlier purge backup.
 
 The backup directory the purge takes survives the purge: a backup the same run
 deletes is not a backup. The receipt names it, and deleting it is your decision.
 The dump is streamed to a private temporary file and published only after
 `pg_dump` exits zero, so a failed dump never leaves a file that looks like a
 backup. The directory is reserved exclusively, and a second run that finds it
-taken stops before writing. Earlier backups under `backups/` are removed.
+taken stops before writing. Earlier backups under `backups/` are removed when
+their names match the ones this product writes. A file there that is not one of
+those is named and left.
+
+The dump holds the database, not the object store. A profile that keeps
+attachment bodies in `objectdata`, `garagedata` or `garagemeta` has that data in
+a volume the purge removes, and the plan names it so you can copy it first with
+the steps in [Backup and restore](install.md#backup-and-restore).
 
 A purge writes `uninstall-pending` beside the record, naming its backup. If a
 step fails after the stack is down, the next run reads that checkpoint and
@@ -105,8 +116,9 @@ the same command again rebuilds the plan from what is left and finishes the work
 - `0` — the plan was printed, or the removal completed.
 - `1` — a step failed.
 - `2` — refused before removing anything: no record, an unreadable record, a
-  resource whose ownership is not proved, a missing compose file, or a purge
-  that needs a dump it cannot take.
+  record for another target, a resource whose ownership is not proved, a missing
+  compose file, another uninstall holding the lock, or a purge that needs a dump
+  it cannot take.
 - `3` — a person is needed: a purge that was not confirmed.
 
 ## When there is no record
@@ -114,8 +126,10 @@ the same command again rebuilds the plan from what is left and finishes the work
 An install from before `install.json` cannot be removed by this command. It
 refuses, because it has no way to prove which containers and volumes are yours,
 and it prints the manual path: `docker ps -a` and `docker volume ls` name the
-resources, and only the ones whose `com.docker.compose.project` label names the
-install's project are yours to remove.
+resources. Remove only the containers whose `com.docker.compose.project` label
+names the install's project and whose
+`com.docker.compose.project.working_dir` label names its directory. Leave every
+volume you cannot attribute to that install.
 
 Adopt the install first and the record is written for you:
 

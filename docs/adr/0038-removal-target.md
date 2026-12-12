@@ -38,7 +38,9 @@ keeps detect, plan, apply and status.
 
 A target that cannot remove refuses with the owner of the act named. Helm and a
 cloud release return a refusal that says the cluster or the provider owns the
-release, rather than a partial removal. The trait lives beside
+release, rather than a partial removal. A record that names another target is
+refused before any Docker command runs, so a Compose teardown can never reach a
+project a Helm install happens to share a name with. The trait lives beside
 `DeploymentTarget` in the core CLI crate.
 
 ### 2. The plan is data, and every step names its resource
@@ -86,8 +88,10 @@ where they are and the line that starts the install again:
 `marula install --dir <dir> --apply`.
 
 `--purge` also removes the volumes whose labels match, the files the record
-names, the earlier backups and `install.json`. Files the record does not name
-are listed and left. The directory is removed only when it ends up empty.
+names, the earlier backups whose names this product writes, and `install.json`.
+Files the record does not name are listed and left. The directory is removed
+only when it ends up empty. A volume that holds stored objects is named as
+outside the dump, because `marula.dump` does not contain it.
 
 `--remove-images` removes only the image references the record pins, by digest.
 It is off by default and independent of the reach. A build install pins none.
@@ -101,20 +105,24 @@ and exits non-zero. A piped run without `--yes` does not wait for input.
 Before the first removal, a purge runs the documented `pg_dump` when Postgres
 is running and copies `marula.env` beside the dump. The dump streams to a
 private temporary file and is published only after the command exits zero. A
-failed dump stops the run; `--no-backup` skips the dump and the copy. When the
-stack is down, the verb says no dump can be taken now and requires `--no-backup`
-unless its checkpoint names a backup an earlier run already took, in which case
-it resumes from that backup. The dump is written under
-`<dir>/backups/uninstall-<stamp>/`. The directory is reserved exclusively before
-anything is written, and that one directory survives the purge: a backup the
-same run deletes is not a backup. The receipt names it.
+failed dump stops the run; `--no-backup` skips the dump and the copy. The dump is
+a snapshot, so a write committed after it starts and before the services stop is
+not in it. When the stack is down, the verb says no dump can be taken now and
+requires `--no-backup`, unless its checkpoint names a backup an earlier run
+already took, in which case it resumes from that backup. A run that can reach
+Postgres always takes a fresh dump, because the checkpoint may predate writes.
+The dump is written under `<dir>/backups/uninstall-<stamp>/`. The directory is
+reserved exclusively before anything is written, and that one directory survives
+the purge: a backup the same run deletes is not a backup. The receipt names it.
 
 ### 6. One operation at a time, and a receipt
 
 The steps run in order and stop at the first failure, naming the step. A rerun
 rebuilds the plan from what is there now, so it completes what the failed run
 left. A checkpoint written beside the record lets a purge that failed after
-`down` resume from the dump it already took. The receipt lists what was removed,
+`down` resume from the dump it already took. An install-scoped lock in the
+temporary directory serializes two runs of the same install, so neither can
+schedule the other's backup for deletion. The receipt lists what was removed,
 what was kept and what a person must do. It goes to stdout, or to a new file
 named by `--receipt`; an existing path is refused so a preview cannot replace an
 install file. `--json` is one object after the outcome is known.

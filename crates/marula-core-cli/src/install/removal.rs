@@ -125,7 +125,12 @@ pub enum RemovalStepKind {
         stdout_to: Option<PathBuf>,
     },
     /// Remove a volume after re-reading its labels.
-    RemoveVolume { name: String, project: String },
+    RemoveVolume {
+        name: String,
+        project: String,
+        /// The directories the volume's working-directory label may name.
+        dirs: Vec<PathBuf>,
+    },
     /// Remove an image. An absent image counts as removed.
     RemoveImage { reference: String },
     /// Remove one file.
@@ -374,7 +379,11 @@ pub(crate) fn apply_plan(plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Appl
                 args,
                 stdout_to,
             } => run_step(seam, program, args, stdout_to.as_deref()),
-            RemovalStepKind::RemoveVolume { name, project } => remove_volume(seam, name, project),
+            RemovalStepKind::RemoveVolume {
+                name,
+                project,
+                dirs,
+            } => remove_volume(seam, name, project, dirs),
             RemovalStepKind::RemoveImage { reference } => remove_image(seam, reference),
             RemovalStepKind::RemoveFile { path } => remove_file(path),
             RemovalStepKind::RemoveDirTree { path } => remove_tree(path),
@@ -465,7 +474,12 @@ fn run_step(
     result.map(|()| format!("wrote {}", path.display()))
 }
 
-fn remove_volume(seam: &mut dyn CommandSeam, name: &str, project: &str) -> Result<String, String> {
+fn remove_volume(
+    seam: &mut dyn CommandSeam,
+    name: &str,
+    project: &str,
+    dirs: &[PathBuf],
+) -> Result<String, String> {
     // Re-read the labels at the moment of removal. The plan was built before a
     // confirmation and a dump, and a volume with this name can be replaced in
     // between; deleting the replacement would delete another install's data.
@@ -480,7 +494,15 @@ fn remove_volume(seam: &mut dyn CommandSeam, name: &str, project: &str) -> Resul
         ],
     ) {
         Ok(bytes) => json_labels(&bytes),
-        Err(_) => return Ok(format!("the volume {name} was already absent")),
+        Err(error) if is_missing_volume(&error) => {
+            return Ok(format!("the volume {name} was already absent"))
+        }
+        Err(error) => {
+            return Err(format!(
+                "could not read the labels of the volume {name}: {error}. It was not removed and \
+                 the record is still in place."
+            ))
+        }
     };
     let found = labels.get("com.docker.compose.project").map(String::as_str);
     if found != Some(project) {
@@ -490,11 +512,24 @@ fn remove_volume(seam: &mut dyn CommandSeam, name: &str, project: &str) -> Resul
             found.unwrap_or("missing")
         ));
     }
+    if let Some(working_dir) = labels.get("com.docker.compose.project.working_dir") {
+        if !dirs.iter().any(|dir| same_dir(working_dir, dir)) {
+            return Err(format!(
+                "the volume {name} now carries the working directory {working_dir}, which is not \
+                 this install's. It was not removed."
+            ));
+        }
+    }
     seam.run(
         "docker",
         &["volume".to_string(), "rm".to_string(), name.to_string()],
     )?;
     Ok(format!("removed the volume {name}"))
+}
+
+/// Whether a failed `docker volume inspect` means the volume is not there.
+fn is_missing_volume(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("no such volume")
 }
 
 fn remove_image(seam: &mut dyn CommandSeam, reference: &str) -> Result<String, String> {
@@ -840,6 +875,20 @@ fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome
         }
     };
     outcome.record = Some(record.clone());
+    if record.target != "compose" {
+        // The record names the shape. A Helm or cloud install is removed by
+        // whoever owns that release, and a Compose teardown of a same-named
+        // project would be a different install's resources.
+        outcome.verdict = Verdict::Refused;
+        outcome.message = Some(format!(
+            "install.json records the {} target. `marula uninstall` removes a Compose install \
+             only; a {} release belongs to {}, not to this command.",
+            record.target,
+            record.target,
+            owner_of(&record.target)
+        ));
+        return outcome;
+    }
     let target = super::removal_compose::ComposeRemoval::new(&record, dir);
     match converge(&record, &target, request, seam, &mut outcome) {
         Ok(()) => {}
@@ -857,6 +906,56 @@ fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome
         }
     }
     outcome
+}
+
+/// An install-scoped lock held across planning-at-apply-time and execution.
+///
+/// Two purges of the same install would otherwise each reserve a backup leaf
+/// and schedule the other's for deletion. The lock lives in the temporary
+/// directory, keyed by the install path, so it does not become an unknown file
+/// inside the directory the purge is trying to empty.
+struct InstallLock {
+    path: PathBuf,
+}
+
+impl InstallLock {
+    fn acquire(dir: &Path) -> Result<Self, RemovalError> {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash as _, Hasher as _};
+        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let mut hasher = DefaultHasher::new();
+        canonical.hash(&mut hasher);
+        let path =
+            std::env::temp_dir().join(format!("marula-uninstall-{:016x}.lock", hasher.finish()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let _ = writeln!(file, "pid {}", std::process::id());
+                Ok(Self { path })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(RemovalError::Refused(format!(
+                    "another uninstall of {} is running (lock {}). Wait for it to finish. If no \
+                     run is active, remove that file and run this again.",
+                    dir.display(),
+                    path.display()
+                )))
+            }
+            Err(error) => Err(RemovalError::Refused(format!(
+                "could not take the uninstall lock {}: {error}. Nothing was removed.",
+                path.display()
+            ))),
+        }
+    }
+}
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 fn converge(
@@ -879,6 +978,7 @@ fn converge(
     if !request.apply {
         return Ok(());
     }
+    let _lock = InstallLock::acquire(&plan.dir)?;
     // The plan waited while the operator confirmed and (for a purge) while the
     // dump ran. Read the daemon again and refuse if a resource that looks like
     // this install's can no longer be proved; `down` selects by project label
@@ -901,7 +1001,12 @@ fn converge(
              again to finish what is left."
         )));
     }
-    clear_pending(record);
+    // A keep-data run does not own the checkpoint an interrupted purge left, and
+    // clearing it would strand that purge: the stack is down, and the dump it
+    // took is the only one available.
+    if plan.reach == Reach::Purge {
+        clear_pending(record);
+    }
     Ok(())
 }
 
@@ -972,6 +1077,17 @@ pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// Who owns a release this command does not remove.
+fn owner_of(target: &str) -> &'static str {
+    match target {
+        "helm" | "kubernetes" | "k8s" => {
+            "the cluster's release owner, the person or pipeline that ran `helm install`"
+        }
+        "cloud" => "the provider that operates that release",
+        _ => "whoever created it",
+    }
+}
+
 fn no_record_message(dir: &Path, adopted: Option<&str>) -> String {
     let mut message = format!(
         "No install record in {}, so uninstall cannot prove which containers and volumes are \
@@ -987,8 +1103,10 @@ fn no_record_message(dir: &Path, adopted: Option<&str>) -> String {
     }
     message.push_str(
         " To remove it by hand, list the containers with `docker ps -a` and the volumes with \
-         `docker volume ls`, and remove only the ones whose `com.docker.compose.project` label \
-         names the project this install ran under.",
+         `docker volume ls`. Remove only the containers whose `com.docker.compose.project` label \
+         names this install's project and whose `com.docker.compose.project.working_dir` label \
+         names its directory. Leave every volume you cannot attribute to this install, and copy \
+         any object-store volume separately: a database dump does not contain it.",
     );
     message
 }
@@ -2431,6 +2549,142 @@ mod tests {
             ..Request::default()
         };
         check_receipt(&fresh).expect("a new path is accepted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_non_compose_record_is_refused_before_docker() {
+        let dir = scratch("helm");
+        let mut record = record(&dir);
+        record.target = "helm".to_string();
+        std::fs::write(
+            dir.join(record::FILE_NAME),
+            record.to_json().expect("a record"),
+        )
+        .expect("the record");
+        let mut seam = Recording::default();
+
+        let outcome = execute(&dir, &Request::default(), &mut seam);
+
+        assert_eq!(outcome.code(), 2);
+        let message = outcome.message.expect("a message");
+        assert!(message.contains("helm"), "{message}");
+        assert!(message.contains("release owner"), "{message}");
+        assert!(
+            seam.taken().is_empty(),
+            "no docker ran: {:#?}",
+            seam.taken()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_uninstall_of_the_same_install_is_locked_out() {
+        let dir = scratch("lock");
+        let first = InstallLock::acquire(&dir).expect("the first lock");
+        assert!(
+            InstallLock::acquire(&dir).is_err(),
+            "a second run is refused while the first holds the lock"
+        );
+        drop(first);
+        InstallLock::acquire(&dir).expect("the lock is released");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_backup_is_left() {
+        let dir = scratch("backup-filter");
+        let record = record(&dir);
+        let target = target(&dir);
+        let backups = dir.join("backups");
+        std::fs::create_dir_all(backups.join("repair-20261212T000000Z")).expect("a backup");
+        std::fs::write(backups.join("operator-notes.txt"), "mine\n").expect("an operator file");
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![container(
+                        "marula-postgres-1",
+                        "marula",
+                        &dir,
+                        "postgres",
+                        true,
+                    )],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("a plan");
+
+        assert!(
+            plan.left
+                .iter()
+                .any(|item| item.contains("operator-notes.txt")),
+            "{:#?}",
+            plan.left
+        );
+        assert!(
+            plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::RemoveDirTree { path }
+                    if path.ends_with("repair-20261212T000000Z")
+            )),
+            "the real backup is removed: {:#?}",
+            plan.steps
+        );
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::RemoveFile { path } if path.ends_with("operator-notes.txt")
+            )),
+            "the operator's file is not removed: {:#?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_object_store_volume_is_named_as_outside_the_dump() {
+        let dir = scratch("object-store");
+        let record = record(&dir);
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![container(
+                        "marula-postgres-1",
+                        "marula",
+                        &dir,
+                        "postgres",
+                        true,
+                    )],
+                    volumes: vec![
+                        volume("marula_pgdata", "marula", &dir),
+                        volume("marula_objectdata", "marula", &dir),
+                    ],
+                },
+            )
+            .expect("a plan");
+
+        assert!(
+            plan.manual
+                .iter()
+                .any(|item| item.contains("marula_objectdata")
+                    && item.contains("marula.dump does not contain them")),
+            "{:#?}",
+            plan.manual
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

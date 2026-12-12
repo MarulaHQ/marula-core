@@ -484,32 +484,27 @@ impl RemovalTarget for ComposeRemoval {
         let mut backup = None;
         if reach == Reach::Purge {
             self.ensure_backups_root()?;
+            let postgres_up = observed.containers.iter().any(|container| {
+                container.project.as_deref() == Some(project)
+                    && container.service.as_deref() == Some("postgres")
+                    && container.running
+            });
             if request.no_backup {
                 notes.push(
                     "--no-backup: no database dump and no marula.env copy were taken before the \
                      purge."
                         .to_string(),
                 );
-            } else if let Some(leaf) = self.resume_leaf() {
-                notes.push(format!(
-                    "resuming the purge whose backup is at {}; no second dump is taken",
-                    leaf.display()
-                ));
-                backup = Some(leaf);
-            } else {
-                let postgres_up = observed.containers.iter().any(|container| {
-                    container.project.as_deref() == Some(project)
-                        && container.service.as_deref() == Some("postgres")
-                        && container.running
-                });
-                if !postgres_up {
-                    return Err(RemovalError::Refused(format!(
-                        "Postgres is not running, so a dump cannot be taken now. Start the stack \
-                         with `marula repair --dir {} --apply` and run this again, or pass \
-                         --no-backup to purge without one.",
-                        self.dir.display()
-                    )));
-                }
+            } else if postgres_up {
+                // A run that can reach Postgres takes a fresh dump. The old
+                // checkpoint is not reused, because writes may have landed
+                // since the dump it names.
+                notes.push(
+                    "the dump is a PostgreSQL snapshot. A write committed after it starts and \
+                     before the services stop is not in it; stop the application first if you \
+                     need every row."
+                        .to_string(),
+                );
                 let leaf = self.backup_leaf();
                 steps.push(RemovalStep {
                     kind: RemovalStepKind::CreateDir { path: leaf.clone() },
@@ -531,6 +526,21 @@ impl RemovalTarget for ComposeRemoval {
                         .to_string(),
                 });
                 backup = Some(leaf);
+            } else if let Some(leaf) = self.resume_leaf() {
+                // Postgres is down, so a new dump is impossible. The checkpoint
+                // names the dump an earlier run took from this same volume.
+                notes.push(format!(
+                    "resuming the purge whose backup is at {}; no second dump is taken",
+                    leaf.display()
+                ));
+                backup = Some(leaf);
+            } else {
+                return Err(RemovalError::Refused(format!(
+                    "Postgres is not running, so a dump cannot be taken now. Start the stack with \
+                     `marula repair --dir {} --apply` and run this again, or pass --no-backup to \
+                     purge without one.",
+                    self.dir.display()
+                )));
             }
         }
 
@@ -552,15 +562,25 @@ impl RemovalTarget for ComposeRemoval {
         if reach == Reach::Purge {
             let mut volumes: Vec<&VolumeFact> = owned_volumes.clone();
             volumes.sort_by(|left, right| left.name.cmp(&right.name));
+            let project_dirs = self.project_dirs();
             for volume in &volumes {
                 steps.push(RemovalStep {
                     kind: RemovalStepKind::RemoveVolume {
                         name: volume.name.clone(),
                         project: project.to_string(),
+                        dirs: project_dirs.clone(),
                     },
                     resource: format!("the volume {}", volume.name),
                     reason: "its com.docker.compose.project label names this install".to_string(),
                 });
+                if holds_stored_objects(&volume.name) {
+                    manual.push(format!(
+                        "the volume {} holds stored objects, and marula.dump does not contain \
+                         them. Copy it separately before the purge (docs/install.md, Backup and \
+                         restore).",
+                        volume.name
+                    ));
+                }
             }
             if volumes.is_empty() {
                 notes.push(
@@ -592,6 +612,20 @@ impl RemovalTarget for ComposeRemoval {
                             "{} is not directly under {} and is left in place",
                             entry.display(),
                             backups.display()
+                        ));
+                        continue;
+                    }
+                    let name = entry
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    if !looks_like_backup(&name) {
+                        // The directory is where this product writes backups,
+                        // but not every file in it is one. A file the record
+                        // does not name stays.
+                        left.push(format!(
+                            "{} is not a Marula backup and is left in place",
+                            entry.display()
                         ));
                         continue;
                     }
@@ -745,6 +779,32 @@ fn looks_like_install(project: &str, name: &str) -> bool {
     name.starts_with(&format!("{project}-")) || name.starts_with(&format!("{project}_"))
 }
 
+/// Whether a volume holds stored objects rather than database rows.
+///
+/// A purge removes it, and the database dump does not contain it. The plan says
+/// so rather than letting the receipt imply the dump is a full backup.
+fn holds_stored_objects(name: &str) -> bool {
+    ["_objectdata", "_garagedata", "_garagemeta"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+/// Whether a name under `backups/` is one this product writes.
+///
+/// The two schemes are `<version>-<stamp>` from an update and
+/// `repair-<stamp>`/`uninstall-<stamp>` from a restore or a purge, with an
+/// optional `-<n>` suffix. Anything else in that directory is the operator's.
+fn looks_like_backup(name: &str) -> bool {
+    name.split('-').any(|part| {
+        let bytes = part.as_bytes();
+        bytes.len() == 16
+            && bytes[8] == b'T'
+            && bytes[15] == b'Z'
+            && bytes[..8].iter().all(u8::is_ascii_digit)
+            && bytes[9..15].iter().all(u8::is_ascii_digit)
+    })
+}
+
 fn label(project: Option<&str>) -> &str {
     project.unwrap_or("missing")
 }
@@ -854,6 +914,23 @@ mod tests {
         assert!(looks_like_install("marula", "marula-core-api-1"));
         assert!(looks_like_install("marula", "marula_pgdata"));
         assert!(!looks_like_install("marula", "other_pgdata"));
+    }
+
+    #[test]
+    fn backup_names_are_recognised_and_other_files_are_not() {
+        assert!(looks_like_backup("repair-20261212T000000Z"));
+        assert!(looks_like_backup("0.9.0-20261212T000000Z"));
+        assert!(looks_like_backup("uninstall-20261212T000000Z-2"));
+        assert!(!looks_like_backup("operator-notes.txt"));
+        assert!(!looks_like_backup("2026-notes"));
+    }
+
+    #[test]
+    fn an_object_store_volume_is_recognised() {
+        assert!(holds_stored_objects("marula_objectdata"));
+        assert!(holds_stored_objects("marula_garagedata"));
+        assert!(holds_stored_objects("marula_garagemeta"));
+        assert!(!holds_stored_objects("marula_pgdata"));
     }
 
     #[test]
