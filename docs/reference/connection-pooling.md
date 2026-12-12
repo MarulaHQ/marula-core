@@ -182,3 +182,9 @@ session-scoped bindings; this codebase binds per transaction.
   can serve moves the queue from Postgres to the pooler.
 - **Migrations stay direct.** The `migrate` job and `pg_dump` dial Postgres
   themselves; DDL and advisory locks want a session nobody else takes.
+- **TLS is two hops, not one.** With `MARULA_POSTGRES_SSL=on`, the pooler is a
+  server to the applications and a client to Postgres. It verifies the
+  database's leaf and presents its own, so both hops have to name the internal
+  CA and the pooler's URLs carry the same `sslmode=verify-full` parameters the
+  direct ones do. A pooler that terminated TLS and reconnected in plaintext
+  would leave the hop holding tenant data in the clear.

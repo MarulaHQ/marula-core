@@ -1684,6 +1684,12 @@ mod tests {
             env.contains("MARULA_POSTGRES_SSL=on"),
             "a new install offers TLS by default: {env}"
         );
+        assert!(
+            env.contains(
+                "MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
+            ),
+            "the clients verify the server and the peer it names: {env}"
+        );
         assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
         assert!(
             plan.steps
@@ -1761,6 +1767,41 @@ mod tests {
     }
 
     #[test]
+    fn a_re_apply_regenerates_the_client_parameters_without_calling_them_lost() {
+        // The env a previous apply wrote carries the derived value. An upgrade
+        // must rewrite it, not report that this release stopped describing a
+        // lever the operator never set.
+        let dir = temp("pg-tls-reapply");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(
+            !plan
+                .notes
+                .iter()
+                .any(|note| note.contains("MARULA_POSTGRES_TLS_PARAMS")),
+            "the plan derives the value, so it is not an unknown lever: {:?}",
+            plan.notes
+        );
+        let env = env_contents(&plan);
+        assert_eq!(
+            env.matches("MARULA_POSTGRES_TLS_PARAMS=").count(),
+            1,
+            "written once, by the state block: {env}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn turning_postgres_tls_off_skips_the_ca_and_writes_the_switch() {
         let dir = temp("pg-tls-off");
         let target = target(&dir);
@@ -1771,13 +1812,47 @@ mod tests {
             .plan(&facts(8, 16384, 100, true), &selection)
             .expect("a plan");
         assert!(!mints_a_ca(&plan), "nothing would read the leaf");
-        assert!(env_contents(&plan).contains("MARULA_POSTGRES_SSL=off"));
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_POSTGRES_SSL=off"));
+        assert!(
+            !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
+            "a plaintext install names no certificate file: {env}"
+        );
         assert!(
             plan.steps
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "a TLS-off install still creates the directory as the operator"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_the_switch_off_drops_the_client_parameters_an_earlier_apply_wrote() {
+        // The plan writes both values from the switch. Leaving the parameters
+        // behind would make every client verify a server that no longer serves
+        // TLS, which is a boot failure with an env file that looks deliberate.
+        let dir = temp("pg-tls-turn-off");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n",
+        )
+        .expect("an existing env");
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_POSTGRES_SSL=off").expect("a boolean");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
+            "the derived parameters go with the switch: {env}"
+        );
+        assert!(env.contains("MARULA_POSTGRES_SSL=off"), "{env}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
