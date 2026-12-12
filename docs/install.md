@@ -508,7 +508,8 @@ an argument error rather than a setting that does nothing.
 On an install, Postgres serves TLS 1.3 on 5432, with the hybrid
 `X25519MLKEM768` key exchange first. A new install turns it on and keeps the CA
 outside the unpacked release, so updating the release cannot replace the trust
-anchor with it:
+anchor with it. `MARULA_TLS_DIR` in `marula.env` names that directory; a new
+install sets it to `$INSTALL/tls`, the paths below.
 
 | What | Where |
 |---|---|
@@ -538,10 +539,17 @@ The first prints `on`. The second prints `Protocol version: TLSv1.3` and
 `Negotiated TLS1.3 group: X25519MLKEM768`; adding `-groups X25519` proves the
 classical fallback still connects.
 
-To rotate, run `./marula tls rotate --dir "$INSTALL/tls"` from the release directory, then
-`marula_compose up -d postgres` to re-copy the pair and
-`marula_compose exec postgres psql -U marula -d marula -c 'select pg_reload_conf()'`
-to load it. Set `MARULA_POSTGRES_SSL=off`, or pass
+To rotate, read the directory the install configured, rotate it from the
+release directory, re-copy the pair, and reload the server:
+
+```sh
+TLS_DIR="$(sed -n 's/^MARULA_TLS_DIR=//p' "$INSTALL/marula.env")"
+./marula tls rotate --dir "$TLS_DIR"
+marula_compose up -d postgres
+marula_compose exec postgres psql -U marula -d marula -c 'select pg_reload_conf()'
+```
+
+Set `MARULA_POSTGRES_SSL=off`, or pass
 `--set MARULA_POSTGRES_SSL=off` to an install or update, to keep the link
 plaintext; the switch is a server argument, so changing it in `marula.env`
 takes effect on `marula_compose up -d postgres`. A stack with the switch on and
