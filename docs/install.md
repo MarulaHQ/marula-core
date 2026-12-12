@@ -498,9 +498,62 @@ To set a value yourself, pass it once:
 example. Run `./marula deploy describe --json` from the release directory to
 print the catalogue of application levers. `--set` also accepts four
 infrastructure values the installer generates itself, which do not appear there:
-both database passwords, the object store secret and the error tracker key.
-Anything outside both sets is refused before anything is written, so a typo is
+both database passwords, the object store secret and the error tracker key, plus
+the two compose values for transport TLS ([below](#transport-tls-between-the-stacks-own-services)).
+Anything outside those sets is refused before anything is written, so a typo is
 an argument error rather than a setting that does nothing.
+
+## Transport TLS between the stack's own services
+
+On an install, Postgres serves TLS 1.3 on 5432, with the hybrid
+`X25519MLKEM768` key exchange first. A new install turns it on and keeps the CA
+outside the unpacked release, so updating the release cannot replace the trust
+anchor with it. `MARULA_TLS_DIR` in `marula.env` names that directory; a new
+install sets it to `$INSTALL/tls`, the paths below.
+
+| What | Where |
+|---|---|
+| Root CA and its key | `$INSTALL/tls/ca.crt`, `ca.key` (mode `0600`) |
+| Postgres leaf | `$INSTALL/tls/postgres.crt`, `postgres.key` |
+| Trust bundle for clients | `$INSTALL/tls/bundle.crt` |
+| Switch | `MARULA_POSTGRES_SSL=on` in `marula.env` |
+
+The host key stays `0600` and owned by the installing user. The `postgres-tls`
+one-shot copies it into a volume as `0600` owned by the server's uid 70,
+because PostgreSQL refuses a key that group or others can read and the server
+does not run as the operator.
+
+The server also keeps accepting plaintext in this release; the clients the
+stack ships do not use TLS yet. That is the staged shape: offer first, switch
+clients next, and move `pg_hba.conf` to `hostssl` after both.
+
+Verify from the compose function you defined above:
+
+```sh
+marula_compose exec postgres psql -U marula -d marula -tAc 'show ssl'
+marula_compose exec postgres openssl s_client -starttls postgres \
+  -connect 127.0.0.1:5432 -brief
+```
+
+The first prints `on`. The second prints `Protocol version: TLSv1.3` and
+`Negotiated TLS1.3 group: X25519MLKEM768`; adding `-groups X25519` proves the
+classical fallback still connects.
+
+To rotate, read the directory the install configured, rotate it from the
+release directory, re-copy the pair, and reload the server:
+
+```sh
+TLS_DIR="$(sed -n 's/^MARULA_TLS_DIR=//p' "$INSTALL/marula.env")"
+./marula tls rotate --dir "$TLS_DIR"
+marula_compose up -d postgres
+marula_compose exec postgres psql -U marula -d marula -c 'select pg_reload_conf()'
+```
+
+Set `MARULA_POSTGRES_SSL=off`, or pass
+`--set MARULA_POSTGRES_SSL=off` to an install or update, to keep the link
+plaintext; the switch is a server argument, so changing it in `marula.env`
+takes effect on `marula_compose up -d postgres`. A stack with the switch on and
+no leaf refuses to start and names `marula tls init`.
 
 ## Shapes
 

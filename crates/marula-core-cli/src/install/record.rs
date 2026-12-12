@@ -691,7 +691,7 @@ fn canonical_dir(dir: &Path) -> String {
 /// during a dry run. A relative path is resolved against the process's working
 /// directory at plan time, so the record never stores a bare "." that means a
 /// different directory later.
-fn absolute_dir(dir: &Path) -> PathBuf {
+pub(crate) fn absolute_dir(dir: &Path) -> PathBuf {
     if let Ok(path) = std::fs::canonicalize(dir) {
         return path;
     }
