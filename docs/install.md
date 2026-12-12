@@ -548,10 +548,10 @@ Verify the client path, not only the listener:
 
 ```sh
 marula_compose exec postgres psql -U marula -d marula -tAc 'show ssl'
-marula_compose exec -e PGPASSWORD="$POSTGRES_PASSWORD" postgres \
-  psql "host=postgres sslmode=verify-full sslrootcert=/etc/marula/tls/ca.crt" \
+marula_compose exec postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql \
+  "host=postgres sslmode=verify-full sslrootcert=/etc/marula/tls/ca.crt" \
   -U marula -d marula -tAc \
-  "select ssl, version from pg_stat_ssl where pid = pg_backend_pid()"
+  "select ssl, version from pg_stat_ssl where pid = pg_backend_pid()"'
 marula_compose exec postgres openssl s_client -starttls postgres \
   -connect 127.0.0.1:5432 -brief
 ```
@@ -590,12 +590,14 @@ when its profile is off, so that line would run the pooler on an install that
 does not use one.
 
 To keep the link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an install
-or `marula update`. That rewrites the switch and removes the client parameters
-together; editing only the switch in `marula.env` leaves the clients verifying
-a server that no longer serves TLS, and they refuse to connect. After the plan
-runs, the server and the clients read the new value on
-`marula_compose up -d postgres core-api worker`. A stack with the switch on and
-no leaf refuses to start and names `marula tls init`.
+or `marula update`. That rewrites the switch, removes the client parameters,
+and strips them back out of the direct URL the shape writes, so the apply
+recreates Postgres and the application services against a plaintext server. A
+pooled install restarts the pooler too, because its generated config carries
+the switch. Editing only the switch in `marula.env` is not the same thing: the
+clients keep the parameters that were written with it and refuse to connect to
+a server that no longer serves TLS. A stack with the switch on and no leaf
+refuses to start and names `marula tls init`.
 
 ## Shapes
 
