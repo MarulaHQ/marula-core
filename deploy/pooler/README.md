@@ -63,9 +63,9 @@ MARULA_APP_DATABASE_URL=postgres://marula_app:<MARULA_APP_PASSWORD>@pgbouncer:64
 MARULA_WORKER_APP_DATABASE_URL=postgres://marula:<POSTGRES_PASSWORD>@pgbouncer:6432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt
 ```
 
-Those are the TLS form. The pooler verifies its own leaf against the same CA and
-serves a client that asks for TLS; `MARULA_POSTGRES_SSL=off` is an install
-without a CA, where the same two lines carry no query string. Here the URLs are
+Those are the TLS form. The applications verify the pooler's leaf against the
+same CA, and the pooler serves a client that asks for TLS; `MARULA_POSTGRES_SSL=off`
+is an install without a CA, where the same two lines carry no query string. Here the URLs are
 written by hand, so they do not inherit `MARULA_POSTGRES_TLS_PARAMS` — the
 compose defaults do, and these override them.
 

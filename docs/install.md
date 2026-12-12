@@ -573,18 +573,21 @@ release directory, re-copy the leaves, and reload the server:
 ```sh
 TLS_DIR="$(sed -n 's/^MARULA_TLS_DIR=//p' "$INSTALL/marula.env")"
 ./marula tls rotate --dir "$TLS_DIR"
-marula_compose up -d postgres pgbouncer
+marula_compose up -d postgres
 marula_compose exec postgres psql -U marula -d marula -c 'select pg_reload_conf()'
 ```
 
 A rotation replaces only the leaves; the root stays, so every client keeps its
-trust anchor. `pgbouncer` is not in every install; `up -d` ignores a service
-whose profile is off. It reads its certificate at start, so on an install with
-the pooler profile, restart it after the copy to load the new leaf:
+trust anchor. The pooler reads its certificate at start, so an install that runs
+it restarts it after the copy to load the new leaf:
 
 ```sh
 marula_compose restart pgbouncer
 ```
+
+Do not add `pgbouncer` to the `up` line instead. Naming a service starts it even
+when its profile is off, so that line would run the pooler on an install that
+does not use one.
 
 To keep the link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an install
 or `marula update`. That rewrites the switch and removes the client parameters

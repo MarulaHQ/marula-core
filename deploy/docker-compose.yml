@@ -215,10 +215,11 @@ services:
             install -m 0644 /src/ca.crt /tls/ca.crt
           fi
           # The pooler's own leaf, read by uid 65532 in a volume nothing else
-          # mounts. The CA goes beside it because PgBouncer validates itself
-          # against the same anchor. Absent only on an install whose CA predates
-          # the leaf inventory; the pooler then fails to start with a
-          # certificate error rather than serving a plaintext listener.
+          # mounts. The CA goes beside it because PgBouncer loads it at start
+          # and this image refuses to run without one. Absent only on an
+          # install whose CA predates the leaf inventory; the pooler then fails
+          # to start with a certificate error rather than serving a plaintext
+          # listener.
           if [ -f /src/pgbouncer.crt ] && [ -f /src/pgbouncer.key ] && [ -f /src/ca.crt ]; then
             install -m 0644 /src/ca.crt /tls-pooler/ca.crt
             install -m 0644 -o 65532 -g 65532 /src/pgbouncer.crt /tls-pooler/pgbouncer.crt
@@ -385,8 +386,8 @@ services:
   # serves one that does not, the same staged shape the Postgres listener
   # ships: the server keeps accepting plaintext until the enforcement switch
   # lands. `client_tls_ca_file` is not optional on this image, which carries no
-  # system trust store: PgBouncer validates its own certificate against it and
-  # refuses to start without one. The server side is `verify-full`, so the hop
+  # system trust store: PgBouncer loads the CA it names at start and refuses to
+  # run without one. The server side is `verify-full`, so the hop
   # the pooler decrypts and re-encrypts cannot fall back to plaintext.
   #
   # EXEMPTION (root): a fresh named volume arrives root-owned, and the file has
