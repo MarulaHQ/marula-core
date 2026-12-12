@@ -26,7 +26,7 @@ Versioning is two fields:
 
 ```
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "core_version": "0.1.0",
   "image": {
     "name": "marula-core",
@@ -50,7 +50,11 @@ Versioning is two fields:
       "required": true, "default": null, "secret": true,
       "description": "...",
       "consequence": "...", "default_rationale": null,
-      "requires": [], "conflicts": [] }
+      "requires": [], "conflicts": [], "values": [],
+      "effect": "signs-out" }
+  ],
+  "infrastructure": [
+    { "name": "POSTGRES_PASSWORD", "effect": "first-boot", "reason": "..." }
   ]
 }
 ```
@@ -80,6 +84,16 @@ whether a consumer must mask it (`secret`). Each one also carries:
 - `requires` — other levers that must be set alongside this one when it is in
   use. Empty for a lever that stands alone.
 - `conflicts` — levers that must not be set at the same time.
+- `effect` — when a changed value takes effect: `restart`, `recreate`,
+  `first-boot` or `signs-out`. The four classes are in
+  [`reconfigure.md`](reconfigure.md#when-a-change-takes-effect), and a diff reads
+  this field rather than repeating the rule.
+
+`infrastructure` is the same idea for the values the compose file requires that
+are not application settings. `POSTGRES_PASSWORD` is there because initdb
+consumes it once, and only a new volume accepts a new one; the effect says so.
+A consumer rendering a diff needs these rows for exactly the reason it needs a
+parameter's.
 
 Flatten the active profile's `sets` over these defaults and the result is the
 environment to run.
@@ -112,6 +126,12 @@ The descriptor is checked before it is published. `check` in
 - a profile that declares no floors, or whose presets select a local embedding
   model its own floors cannot host (a cloud model carries no local floor, so it
   is always allowed).
+- a lever whose `effect` contradicts what the lever does, or one of the facts
+  this repository has decided: a key that signs sessions out is not `restart`,
+  `POSTGRES_PASSWORD` is `first-boot`, and the shape and published-port levers
+  are `recreate`. A first-boot class outside the `infrastructure` table, a
+  `signs-out` lever that is not key material, a profile presetting a first-boot
+  value, or a name published twice are refused for the same reason.
 
 `marula deploy describe --json` refuses to print a descriptor that fails the
 check, and `marula deploy profiles --write` refuses to write one. The

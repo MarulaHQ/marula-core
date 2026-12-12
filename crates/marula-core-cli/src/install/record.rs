@@ -120,86 +120,118 @@ pub enum Detection {
 /// `fallback_version` is the descriptor's core version, used when an adopted
 /// install has no `VERSION` marker.
 #[must_use]
-pub fn detect(dir: &Path, _fallback_version: &str) -> Detection {
+pub fn detect(dir: &Path, fallback_version: &str) -> Detection {
+    detect_with_hash(dir, fallback_version).0
+}
+
+/// The detection, and the SHA-256 of the exact record bytes it parsed.
+///
+/// A caller that refuses a record changed between its plan and its write has to
+/// hash the same bytes it read. Reading the file twice lets another apply swap
+/// record A for B between the parse and the hash, and the plan would then carry
+/// B's hash while it acted on A.
+#[must_use]
+pub fn detect_with_hash(dir: &Path, _fallback_version: &str) -> (Detection, Option<String>) {
     let path = dir.join(FILE_NAME);
     match regular_file(&path) {
         Ok(false) => {}
         Ok(true) => {
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
                 Err(error) => {
-                    return Detection::Refused {
-                        reason: format!("{} is not readable: {error}", path.display()),
-                    }
+                    return (
+                        Detection::Refused {
+                            reason: format!("{} is not readable: {error}", path.display()),
+                        },
+                        None,
+                    )
                 }
             };
-            let record: InstallRecord = match serde_json::from_str(&text) {
+            let record: InstallRecord = match serde_json::from_slice(&bytes) {
                 Ok(record) => record,
                 Err(error) => {
-                    return Detection::Refused {
-                        reason: format!("{} is not an install record: {error}", path.display()),
-                    }
+                    return (
+                        Detection::Refused {
+                            reason: format!("{} is not an install record: {error}", path.display()),
+                        },
+                        None,
+                    )
                 }
             };
             if record.schema_version != SCHEMA_VERSION {
-                return Detection::Refused {
-                    reason: format!(
-                        "{} was written by record schema {}, and this build understands {SCHEMA_VERSION}",
-                        path.display(),
-                        record.schema_version
-                    ),
-                };
+                return (
+                    Detection::Refused {
+                        reason: format!(
+                            "{} was written by record schema {}, and this build understands {SCHEMA_VERSION}",
+                            path.display(),
+                            record.schema_version
+                        ),
+                    },
+                    None,
+                );
             }
             if !same_dir(&record.dir, dir) {
-                return Detection::Refused {
-                    reason: format!(
-                        "{} records {}, not {}; moving an install breaks its Compose project",
-                        path.display(),
-                        record.dir,
-                        dir.display()
-                    ),
-                };
+                return (
+                    Detection::Refused {
+                        reason: format!(
+                            "{} records {}, not {}; moving an install breaks its Compose project",
+                            path.display(),
+                            record.dir,
+                            dir.display()
+                        ),
+                    },
+                    None,
+                );
             }
             // Repair reads, backs up and (with --restore-files) overwrites every
             // name in `files`, so a key the writer would never record is refused
             // here rather than followed out of the install directory.
             for name in record.files.keys() {
                 if let Err(reason) = owned_path(dir, name) {
-                    return Detection::Refused {
-                        reason: format!("{}: {reason}", path.display()),
-                    };
+                    return (
+                        Detection::Refused {
+                            reason: format!("{}: {reason}", path.display()),
+                        },
+                        None,
+                    );
                 }
             }
-            return Detection::Recorded(record);
+            return (Detection::Recorded(record), Some(sha256_hex(&bytes)));
         }
-        Err(reason) => return Detection::Refused { reason },
+        Err(reason) => return (Detection::Refused { reason }, None),
     }
 
     let env_path = dir.join("marula.env");
     match regular_file(&env_path) {
-        Ok(false) => return Detection::None,
+        Ok(false) => return (Detection::None, None),
         Ok(true) => {}
-        Err(reason) => return Detection::Refused { reason },
+        Err(reason) => return (Detection::Refused { reason }, None),
     }
     let text = match std::fs::read_to_string(&env_path) {
         Ok(text) => text,
         Err(error) => {
-            return Detection::Refused {
-                reason: format!("{} is not readable: {error}", env_path.display()),
-            }
+            return (
+                Detection::Refused {
+                    reason: format!("{} is not readable: {error}", env_path.display()),
+                },
+                None,
+            )
         }
     };
     let env = crate::install::doctor::parse_env_file(&text);
     let all_in_one = truthy(env.get("MARULA_ALL_IN_ONE"));
     let demo = truthy(env.get("MARULA_DEMO_MODE"));
     if all_in_one && demo {
-        return Detection::Refused {
-            reason: format!(
-                "{} carries both MARULA_ALL_IN_ONE and MARULA_DEMO_MODE; the shape cannot be \
-                 inferred until one of them is removed",
-                env_path.display()
-            ),
-        };
+        return (
+            Detection::Refused {
+                reason: format!(
+                    "{} carries both MARULA_ALL_IN_ONE and MARULA_DEMO_MODE; the shape cannot be \
+                     inferred until one of them is removed",
+                    env_path.display()
+                ),
+            },
+            None,
+        );
     }
     let profile = if all_in_one {
         Some("all-in-one".to_string())
@@ -215,7 +247,7 @@ pub fn detect(dir: &Path, _fallback_version: &str) -> Detection {
         .ok()
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
-    Detection::Adopted { profile, version }
+    (Detection::Adopted { profile, version }, None)
 }
 
 /// Whether a path is a regular file, without following a symlink.
@@ -762,6 +794,24 @@ mod tests {
         let record = record(&dir);
         std::fs::write(dir.join(FILE_NAME), record.to_json().expect("json")).expect("write");
         assert_eq!(detect(&dir, "9.9.9"), Detection::Recorded(record));
+    }
+
+    /// The hash a plan carries has to describe the bytes it parsed, not a later
+    /// read: a second read can be another apply's replacement record.
+    #[test]
+    fn detection_hashes_the_bytes_it_parsed() {
+        let dir = dir("record-hash");
+        let record = record(&dir);
+        let text = record.to_json().expect("json");
+        std::fs::write(dir.join(FILE_NAME), &text).expect("write");
+
+        let (detection, hash) = detect_with_hash(&dir, "9.9.9");
+        assert_eq!(detection, Detection::Recorded(record));
+        assert_eq!(
+            hash.as_deref(),
+            Some(sha256_hex(text.as_bytes()).as_str()),
+            "the hash is the parsed snapshot"
+        );
     }
 
     #[test]

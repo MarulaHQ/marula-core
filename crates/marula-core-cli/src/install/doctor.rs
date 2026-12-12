@@ -205,6 +205,23 @@ pub fn all_ok(checks: &[Check]) -> bool {
     checks.iter().all(|check| check.ok)
 }
 
+/// Marks a failing `host floors` check as waived, and counts how many moved.
+///
+/// A developer install is allowed to miss the floors; every other check still
+/// gates it. Marking the check rather than dropping it keeps the output honest:
+/// the host is still small, and the line says who waived that answer.
+pub fn waive_floors(checks: &mut [Check]) -> usize {
+    let mut waived = 0;
+    for check in checks {
+        if check.name == "host floors" && !check.ok {
+            check.ok = true;
+            check.detail = format!("waived by --allow-unfit: {}", check.detail);
+            waived += 1;
+        }
+    }
+    waived
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +384,36 @@ mod tests {
             .expect("the docker check");
         assert!(!docker.ok);
         assert!(docker.detail.contains("daemon"));
+    }
+
+    #[test]
+    fn the_floor_waiver_marks_the_check_and_leaves_every_other_failure() {
+        let desc = deploy::descriptor();
+        let mut checks = run(
+            &desc,
+            &profile("split"),
+            &facts(2, 1024, true),
+            &env_with_required(),
+            |_| Ok(()),
+            true,
+        );
+        // Make another check fail so the waiver is proved to be scoped.
+        if let Some(docker) = checks.iter_mut().find(|check| check.name == "docker") {
+            docker.ok = false;
+        }
+        assert_eq!(waive_floors(&mut checks), 1);
+        let floors = checks
+            .iter()
+            .find(|check| check.name == "host floors")
+            .expect("the floors check");
+        assert!(floors.ok);
+        assert!(floors.detail.contains("waived by --allow-unfit"));
+        assert!(floors.detail.contains("cores"), "{}", floors.detail);
+        assert!(
+            checks
+                .iter()
+                .any(|check| check.name == "docker" && !check.ok),
+            "only the floors are waived"
+        );
     }
 }

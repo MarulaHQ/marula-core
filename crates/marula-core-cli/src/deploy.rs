@@ -24,7 +24,87 @@ use std::path::{Path, PathBuf};
 /// `requires` and `conflicts` to every parameter, and `floors` to every
 /// profile. A consumer that rendered `1` renders `2` without loss, but one that
 /// validates strictly would refuse the extra keys, so the bump is honest.
-pub const SCHEMA_VERSION: u32 = 2;
+///
+/// `3` added `effect` to every parameter and the `infrastructure` section:
+/// when a changed lever takes effect, as a closed class rather than a sentence
+/// a handler writes. A consumer that validates strictly refuses the extra keys,
+/// so this is a bump by the same rule as `2`.
+pub const SCHEMA_VERSION: u32 = 3;
+
+/// When a changed lever takes effect.
+///
+/// The class is data, not a comment in a handler. `marula reconfigure` reads it
+/// for every row of its diff, and [`crate::deploy_check`] refuses a descriptor
+/// whose class contradicts what the lever does. Four classes cover the decision
+/// an operator faces before writing a value: what has to restart, what is
+/// rebuilt, what an existing volume ignores, and what invalidates live state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Effect {
+    /// The long-running services read it when they start again. The container
+    /// is replaced with the same configuration and the new value.
+    Restart,
+    /// A container's shape changes (a published port, the profile's service
+    /// list), so Compose recreates what it has to.
+    Recreate,
+    /// Only a new volume sees it. An existing volume keeps the value it was
+    /// initialised with, so writing a different one changes nothing.
+    FirstBoot,
+    /// Live state is invalidated: sessions are signed out, or a cluster has to
+    /// restart together for every node to agree on the new value. A lever in
+    /// this class says what breaks in its own consequence; the class says the
+    /// change is not a routine restart.
+    SignsOut,
+}
+
+impl Effect {
+    /// The class in the words an operator reads beside a changed row.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Recreate => "recreate",
+            Self::FirstBoot => "first boot",
+            Self::SignsOut => "signs out",
+        }
+    }
+}
+
+/// One value the compose stack requires that is infrastructure rather than an
+/// application setting, so it is not a [`Param`].
+///
+/// The list is the compose file's own contract (`deploy/docker-compose.yml`
+/// header: eight required variables, four of them parameters). A name here that
+/// the compose file stops requiring is harmless; a name it starts requiring is
+/// not, which is why the file's `:?` guards are the authority and this list is
+/// their projection. The effect travels with the name because a value that only
+/// an initialised volume can accept (`POSTGRES_PASSWORD`) is a different
+/// decision from one a restart picks up (`MARULA_APP_PASSWORD`).
+#[must_use]
+pub fn infra_requirements() -> &'static [(&'static str, &'static str, Effect)] {
+    &[
+        (
+            "POSTGRES_PASSWORD",
+            "the owner role's password, applied by initdb on the first boot of the data volume. Generated once for a fresh volume; an existing volume keeps the password it was initialised with, so edit this value rather than rotating it alone.",
+            Effect::FirstBoot,
+        ),
+        (
+            "MARULA_APP_PASSWORD",
+            "the app role's password, applied to the role on every start. Generated once; rotate it here and the one-shot applies it on the next start.",
+            Effect::Restart,
+        ),
+        (
+            "GARAGE_RPC_SECRET",
+            "the object store's inter-node secret. Generated once; changing it on a running cluster needs the nodes restarted together.",
+            Effect::SignsOut,
+        ),
+        (
+            "GLITCHTIP_SECRET_KEY",
+            "the error tracker's signing key. Generated once; changing it signs out the tracker's own sessions, not Marula's.",
+            Effect::SignsOut,
+        ),
+    ]
+}
 
 /// The one image and the roles it can run.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -123,14 +203,38 @@ pub struct Param {
     /// preset outside the set, so a wizard can render a select without deciding
     /// for itself what the process parses.
     pub values: &'static [&'static str],
+    /// When a changed value takes effect. The diff a reconfigure shows reads
+    /// this class rather than a sentence written in a handler.
+    pub effect: Effect,
 }
 
 impl Param {
+    /// Whether this integer lever names a TCP port, and is therefore bounded.
+    ///
+    /// The catalogue states the unit in the name: `MARULA_HTTP_PORT`,
+    /// `MARULA_WEB_PORT` and `SMTP_PORT` are the whole set today. A name-based
+    /// rule keeps a new port lever bounded the day it is added, instead of
+    /// requiring a second list that drifts from this one. The check is on
+    /// [`Self::kind`] as well, so a free-text lever whose name happens to end
+    /// in `_PORT` is not silently treated as a number.
+    #[must_use]
+    pub fn is_tcp_port(&self) -> bool {
+        self.kind == ParamKind::Integer && self.name.ends_with("_PORT")
+    }
+
     /// The operator-facing consequence. Required: the check fails on a lever
     /// that has none, or one too short to say anything.
     #[must_use]
     fn consequence(mut self, consequence: &'static str) -> Self {
         self.consequence = consequence;
+        self
+    }
+
+    /// When a changed value takes effect, for the levers a restart is not the
+    /// whole answer to.
+    #[must_use]
+    fn effect(mut self, effect: Effect) -> Self {
+        self.effect = effect;
         self
     }
 
@@ -181,6 +285,38 @@ pub struct DeployDescriptor {
     /// distribution. The policy is `core_domain::retrieval`'s; this is a
     /// projection plus a live probe, never a second copy of the rules.
     pub retrieval: RetrievalSpec,
+    /// Values the compose file requires that are infrastructure rather than
+    /// application settings, with the effect a change to each one has. A
+    /// consumer rendering a diff needs their class for the same reason it needs
+    /// a parameter's.
+    pub infrastructure: Vec<InfraLever>,
+}
+
+/// One infrastructure value, published beside the parameters it is not.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct InfraLever {
+    pub name: &'static str,
+    pub reason: &'static str,
+    #[serde(rename = "effect")]
+    pub effect: Effect,
+}
+
+impl DeployDescriptor {
+    /// When a change to this name takes effect, or `None` for a name this build
+    /// does not publish.
+    #[must_use]
+    pub fn effect_of(&self, name: &str) -> Option<Effect> {
+        self.params
+            .iter()
+            .find(|param| param.name == name)
+            .map(|param| param.effect)
+            .or_else(|| {
+                self.infrastructure
+                    .iter()
+                    .find(|lever| lever.name == name)
+                    .map(|lever| lever.effect)
+            })
+    }
 }
 
 /// Every retry preset and the budgets it sets, one entry per subsystem.
@@ -614,6 +750,11 @@ fn param(
         requires: Vec::new(),
         conflicts: Vec::new(),
         values: &[],
+        // Every lever starts as the common case: the process reads its
+        // environment when it starts. The levers a restart is not the whole
+        // answer for say so with `.effect(…)`, and the descriptor check refuses
+        // a class that contradicts the lever's job.
+        effect: Effect::Restart,
     }
 }
 
@@ -667,6 +808,18 @@ fn requires(
     }
 }
 
+/// The published parameter names, without building the descriptor.
+///
+/// [`descriptor`] resolves the embedding section, which reads this environment
+/// and, when no memory value is declared, probes the host's capacity — a
+/// subprocess on macOS. A caller that only needs the names (the environment
+/// scrub before every Compose command) reads this projection instead, so one
+/// catalogue entry added to `params()` is still scrubbed the day it is added,
+/// without paying for a section it does not read.
+pub fn parameter_names() -> impl Iterator<Item = &'static str> {
+    params().into_iter().map(|param| param.name)
+}
+
 /// The full descriptor, built fresh (cheap, all static).
 #[must_use]
 pub fn descriptor() -> DeployDescriptor {
@@ -684,6 +837,14 @@ pub fn descriptor() -> DeployDescriptor {
         retries: retry_spec(),
         embedding: embedding_spec(),
         retrieval: retrieval_spec(),
+        infrastructure: infra_requirements()
+            .iter()
+            .map(|(name, reason, effect)| InfraLever {
+                name,
+                reason,
+                effect: *effect,
+            })
+            .collect(),
     }
 }
 
@@ -842,6 +1003,7 @@ fn params() -> Vec<Param> {
         )
         .consequence("One container runs both roles. The background loops share core-api's memory and restart with it, so a fault the split shape contained now takes the API down too.")
         .rationale("Split is the default because a stalled worker restarts without interrupting the API a user is talking to.")
+        .effect(Effect::Recreate)
         .needs(&["MARULA_WORKER_DATABASE_URL"]),
         param(
             "BIND_ADDR",
@@ -853,6 +1015,28 @@ fn params() -> Vec<Param> {
         )
         .consequence("The address and port core-api binds. A loopback-only value is unreachable from a proxy in another container, and a taken port stops the API at boot.")
         .rationale("The shipped compose stack and chart both target 0.0.0.0:8080. A loopback address would break container networking."),
+        param(
+            "MARULA_HTTP_PORT",
+            "topology",
+            Integer,
+            Some("8080"),
+            false,
+            "Host port the API is published on. The container keeps listening on 8080.",
+        )
+        .consequence("The host port the API answers on. Changing it recreates core-api, frees the old port, and leaves every link and proxy that still names the old one pointing at nothing until they are moved too.")
+        .rationale("8080 is the port the install page, the wizard and the demo all document, so the first install needs no decision here.")
+        .effect(Effect::Recreate),
+        param(
+            "MARULA_WEB_PORT",
+            "topology",
+            Integer,
+            Some("3000"),
+            false,
+            "Host port the web client is published on. The container keeps listening on 3000.",
+        )
+        .consequence("The host port the browser client answers on. Changing it recreates the web container, and a WEB_BASE_URL that still names the old port sends the SSO callback to a closed door.")
+        .rationale("3000 is the development web port every reference in this repository names.")
+        .effect(Effect::Recreate),
         param(
             "MARULA_WORKER_BIND_ADDR",
             "topology",
@@ -988,7 +1172,8 @@ fn params() -> Vec<Param> {
             "64 hex chars. Access/refresh token signing. Boot refuses without it outside dev.",
         )
         .consequence("Signs access and refresh tokens. Rotating it signs every session out at once. A missing one outside dev stops the API before it serves a request.")
-        .rationale("No default at all, because a signing key that ships with the product would be a shared secret across every install."),
+        .rationale("No default at all, because a signing key that ships with the product would be a shared secret across every install.")
+        .effect(Effect::SignsOut),
         requires(
             "MARULA_SECRET_KEY",
             "secrets",
@@ -998,7 +1183,8 @@ fn params() -> Vec<Param> {
             "64 hex chars. AES-256 at-rest key for sealed integration secrets.",
         )
         .consequence("Encrypts integration credentials at rest. Rotating it without re-sealing the stored values makes every third-party secret unreadable, and integrations start failing one by one.")
-        .rationale("No default at all. The key that seals customer credentials cannot come from the image."),
+        .rationale("No default at all. The key that seals customer credentials cannot come from the image.")
+        .effect(Effect::SignsOut),
         requires(
             "MARULA_INTERNAL_TOKEN",
             "secrets",
@@ -3488,17 +3674,31 @@ mod tests {
         assert!(!v["core_version"].as_str().unwrap_or("").is_empty());
     }
 
-    /// Schema 2 is the shape a consumer pins: every lever states its
-    /// consequence, why its default is what it is, and which levers it needs or
-    /// cannot sit beside. A field that quietly disappears breaks a wizard that
-    /// renders from it, so the shape is asserted rather than assumed.
+    #[test]
+    fn the_parameter_names_projection_matches_the_descriptor() {
+        // The scrub reads this projection instead of building the descriptor,
+        // because the descriptor's embedding section probes host memory. It has
+        // to name every parameter the descriptor publishes, or a lever the
+        // install writes could be outranked by the shell's copy.
+        let projected: Vec<&str> = parameter_names().collect();
+        let published: Vec<&str> = descriptor().params.iter().map(|param| param.name).collect();
+        assert_eq!(projected, published);
+        assert!(projected.contains(&"JWT_SECRET"));
+        assert!(projected.contains(&"MARULA_HTTP_PORT"));
+    }
+
+    /// Schema 3 is the shape a consumer pins: every lever states its
+    /// consequence, why its default is what it is, which levers it needs or
+    /// cannot sit beside, and when a change takes effect. A field that quietly
+    /// disappears breaks a wizard that renders from it, so the shape is asserted
+    /// rather than assumed.
     #[test]
     fn every_lever_publishes_its_consequence_and_edges() {
         let json = describe_json(None).expect("json");
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
-        assert_eq!(v["schema_version"], 2);
+        assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 180);
+        assert_eq!(params.len(), 182);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();

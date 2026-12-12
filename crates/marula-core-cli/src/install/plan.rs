@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::deploy::{DeployDescriptor, Param, Profile};
+use crate::deploy::{DeployDescriptor, Param, ParamKind, Profile};
 
 use super::host::HostFacts;
 
@@ -140,6 +140,17 @@ impl RestartPolicy {
     }
 }
 
+/// Splits a `NAME=value` assignment, trimmed the way planning reads it.
+///
+/// Planning and the rerun suggestion parse one assignment with this function, so
+/// a name with a space before the `=` is the same name in both places.
+#[must_use]
+pub fn split_assignment(assignment: &str) -> Option<(&str, &str)> {
+    assignment
+        .split_once('=')
+        .map(|(name, value)| (name.trim(), value.trim()))
+}
+
 impl Selection {
     #[must_use]
     pub fn new(profile: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
@@ -161,14 +172,11 @@ impl Selection {
     /// Adds one `NAME=value` override. The shape is parsed here so an operator's
     /// typo is an argument error, not a silently ignored setting.
     pub fn set(&mut self, assignment: &str) -> Result<(), PlanError> {
-        let (name, value) = assignment
-            .split_once('=')
+        let (name, value) = split_assignment(assignment)
             .ok_or_else(|| PlanError::BadOverride(assignment.to_string()))?;
-        let name = name.trim();
         if name.is_empty() {
             return Err(PlanError::BadOverride(assignment.to_string()));
         }
-        let value = value.trim();
         // Both of these are substituted into `postgres://…:PASSWORD@host` without
         // percent-encoding, so a delimiter would truncate the authority.
         if matches!(name, "POSTGRES_PASSWORD" | "MARULA_APP_PASSWORD")
@@ -198,6 +206,26 @@ pub enum PlanError {
     UnknownLever {
         name: String,
     },
+    /// A published lever whose value is outside the set the process accepts.
+    ///
+    /// The catalogue publishes a closed vocabulary for the levers whose parser
+    /// refuses anything else. Writing a value outside it would report a change
+    /// the process ignores or falls back from.
+    ValueNotAllowed {
+        name: String,
+        value: String,
+        allowed: Vec<&'static str>,
+    },
+    /// A published lever whose value is not the kind the descriptor names.
+    ///
+    /// The kind is what the process parses: an integer lever written as
+    /// `notaport` reaches Compose as a string, and a port outside the TCP range
+    /// fails the container step after the file was already written. Refusing at
+    /// plan time keeps the cost on the review instead of on a failed start.
+    ValueNotOfKind {
+        name: String,
+        expected: &'static str,
+    },
     BadOverride(String),
     /// A password is spliced into a connection URL without encoding, so a value
     /// holding a URL delimiter would end the authority and point the client at a
@@ -210,6 +238,21 @@ pub enum PlanError {
     FloorsNotMet {
         profile: String,
         missing: Vec<String>,
+    },
+    /// A selected shape's Compose overlay hard-codes this lever.
+    ///
+    /// The service's own `environment` map wins over `marula.env`, so writing
+    /// the value would report a change the container never reads.
+    OverlayPinned {
+        profile: String,
+        name: String,
+    },
+    /// A selected shape's Compose overlay replaces this URL instead of reading
+    /// it, so the override would sit in `marula.env` while the service kept
+    /// dialling the bundled database.
+    OverlayIgnoresUrl {
+        profile: String,
+        name: String,
     },
     /// A registry install with no digest for a service it would start. A tag is
     /// mutable; a digest is what the release signed.
@@ -265,6 +308,17 @@ impl std::fmt::Display for PlanError {
             Self::UnknownLever { name } => {
                 write!(f, "{name} is not a lever this build publishes")
             }
+            // The value is deliberately not printed: a lever with a closed
+            // vocabulary is not a secret today, and an error message is the
+            // wrong place for a future one to start leaking.
+            Self::ValueNotAllowed { name, allowed, .. } => write!(
+                f,
+                "{name} takes one of: {}; the value given is not one of them",
+                allowed.join(", ")
+            ),
+            Self::ValueNotOfKind { name, expected } => {
+                write!(f, "{name} takes {expected}; the value given is not one")
+            }
             Self::BadOverride(raw) => write!(f, "expected NAME=value, got {raw:?}"),
             Self::PasswordNotUrlSafe { name } => write!(
                 f,
@@ -281,6 +335,19 @@ impl std::fmt::Display for PlanError {
                 f,
                 "profile {profile} needs more machine than this host has: {}",
                 missing.join("; ")
+            ),
+            Self::OverlayPinned { profile, name } => write!(
+                f,
+                "{name} is hard-coded in the {profile} shape's Compose overlay, so writing it \
+                 would report a change the running service never reads. Edit the overlay \
+                 deliberately if the shape should change, or leave the value alone"
+            ),
+            Self::OverlayIgnoresUrl { profile, name } => write!(
+                f,
+                "the {profile} shape's Compose overlay writes the service's connection URL \
+                 itself, so it never reads {name}: the value would sit in marula.env while the \
+                 container kept dialling the bundled Postgres. Set it on the split shape, or \
+                 edit the overlay deliberately if the shape should change"
             ),
             Self::ImageDigestMissing { service } => write!(
                 f,
@@ -860,9 +927,27 @@ pub fn render_env(
     resolved: &BTreeMap<String, String>,
     state: &ComposeState,
 ) -> String {
+    render_env_for(desc, profile, selection, resolved, state, "install --apply")
+}
+
+/// The same file, with the verb that wrote it named in the header.
+///
+/// A reconfigure rewrites the file an install generated, and the header has to
+/// say so: a file claiming `marula install --apply` that a reconfigure wrote is
+/// a false statement about its own provenance. Everything else is one
+/// implementation, so the two verbs cannot produce two dialects of the file.
+#[must_use]
+pub fn render_env_for(
+    desc: &DeployDescriptor,
+    profile: &Profile,
+    selection: &Selection,
+    resolved: &BTreeMap<String, String>,
+    state: &ComposeState,
+    verb: &str,
+) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "# marula {} — generated by `marula install --apply` for profile {}\n",
+        "# marula {} — generated by `marula {verb}` for profile {}\n",
         desc.core_version, profile.name
     ));
     out.push_str("# Do not edit by hand without reading docs/deploy-descriptor.md:\n");
@@ -939,7 +1024,7 @@ pub fn render_env(
         out.push_str(&format!("{name}={value}\n\n"));
         written.push(name);
     }
-    for (name, reason) in infra_requirements() {
+    for (name, reason, _) in infra_requirements() {
         if written.contains(name) {
             continue;
         }
@@ -961,35 +1046,13 @@ pub fn render_env(
     out
 }
 
-/// Values the compose file requires that the descriptor does not describe,
-/// because they are infrastructure rather than application settings.
-///
-/// The list is the compose file's own contract (`deploy/docker-compose.yml`
-/// header: eight required variables, four of them parameters). A name here that
-/// the compose file stops requiring is harmless; a name it starts requiring is
-/// not, which is why the file's `:?` guards are the authority and this list is
-/// their projection.
-#[must_use]
-pub fn infra_requirements() -> &'static [(&'static str, &'static str)] {
-    &[
-        (
-            "POSTGRES_PASSWORD",
-            "the owner role's password, applied by initdb on the first boot of the data volume. Generated once for a fresh volume; an existing volume keeps the password it was initialised with, so edit this value rather than rotating it alone.",
-        ),
-        (
-            "MARULA_APP_PASSWORD",
-            "the app role's password, applied to the role on every start. Generated once; rotate it here and the one-shot applies it on the next start.",
-        ),
-        (
-            "GARAGE_RPC_SECRET",
-            "the object store's inter-node secret. Generated once; changing it on a running cluster needs the nodes restarted together.",
-        ),
-        (
-            "GLITCHTIP_SECRET_KEY",
-            "the error tracker's signing key. Generated once; changing it signs out the tracker's own sessions, not Marula's.",
-        ),
-    ]
-}
+/// Values the compose file requires that the descriptor does not describe as
+/// parameters, because they are infrastructure rather than application
+/// settings. The table, the effect of changing each one and the reason it is
+/// required live in [`crate::deploy::infra_requirements`], beside the rest of
+/// the published surface; this re-export keeps the installer's call sites on
+/// one import.
+pub use crate::deploy::infra_requirements;
 
 /// Third-party images an operator may replace with a mirror.
 ///
@@ -1032,7 +1095,9 @@ pub fn optional_image_vars() -> &'static [(&'static str, &'static str)] {
 #[must_use]
 pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
     desc.params.iter().any(|param| param.name == name)
-        || infra_requirements().iter().any(|(infra, _)| *infra == name)
+        || infra_requirements()
+            .iter()
+            .any(|(infra, _, _)| *infra == name)
         || optional_image_vars()
             .iter()
             .any(|(variable, _)| *variable == name)
@@ -1044,6 +1109,170 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | "MARULA_TLS_DIR"
                 | "MARULA_POSTGRES_SSL"
         )
+}
+
+/// Checks an explicit `--set` value against the descriptor's closed vocabulary.
+///
+/// A lever with an empty `values` list is free text, and anything is accepted.
+/// A carried value is never checked here: an upgrade must not reject a value the
+/// install already holds, even when the catalogue no longer describes it.
+pub fn check_closed_value(
+    desc: &DeployDescriptor,
+    name: &str,
+    value: &str,
+) -> Result<(), PlanError> {
+    let Some(param) = desc.params.iter().find(|param| param.name == name) else {
+        return Ok(());
+    };
+    if param.values.is_empty() || value_is_allowed(name, param.values, value) {
+        return Ok(());
+    }
+    Err(PlanError::ValueNotAllowed {
+        name: name.to_string(),
+        value: value.to_string(),
+        allowed: param.values.to_vec(),
+    })
+}
+
+/// Whether a closed lever accepts a value, following the parser that reads it.
+///
+/// `EMAIL_TRANSPORT` is the one lever whose runtime parser trims and lowercases
+/// before it matches (`core_mail::TransportKind::parse`), so `SES` selects the
+/// `ses` transport. `MARULA_EMBEDDING_TIER` goes through
+/// `EmbeddingTier::parse`, the same case-insensitive parser the fit calculation
+/// and the boot path use, so `MINIMAL` is the tier the process selects. Every
+/// other closed lever compares exactly, because its parser does.
+#[must_use]
+pub fn value_is_allowed(name: &str, allowed: &[&str], value: &str) -> bool {
+    match name {
+        "EMAIL_TRANSPORT" => {
+            let value = value.trim();
+            allowed
+                .iter()
+                .any(|choice| choice.eq_ignore_ascii_case(value))
+        }
+        "MARULA_EMBEDDING_TIER" => core_domain::embedding::EmbeddingTier::parse(value)
+            .is_some_and(|tier| allowed.contains(&tier.as_str())),
+        _ => allowed.contains(&value),
+    }
+}
+
+/// Checks an explicit `--set` value against the descriptor's kind.
+///
+/// The closed vocabulary is checked first ([`check_closed_value`]); this is the
+/// other half, for the levers whose value is free text but whose process parses
+/// one shape. A carried value is never checked: an upgrade must not reject a
+/// value the install already holds. A value that is not the kind is refused
+/// before the plan exists, so nothing is written and no container step pays for
+/// a value the file could not use.
+///
+/// - Integer levers parse as a whole number. One whose name marks a TCP port is
+///   bounded `1..=65535`, which is the range Compose accepts for a published
+///   port; the descriptor decides which levers those are
+///   ([`crate::deploy::Param::is_tcp_port`]), not a second list here.
+/// - Boolean levers take the two spellings the product writes: `1`/`0` and
+///   `true`/`false`, case-insensitive.
+/// - URL levers parse as a URL. A value that still carries a `${…}` template is
+///   left alone: it is expanded after every override is known, and the expanded
+///   value is what the service reads.
+/// - String and secret levers are free text.
+pub fn check_value_kind(desc: &DeployDescriptor, name: &str, value: &str) -> Result<(), PlanError> {
+    let Some(param) = desc.params.iter().find(|param| param.name == name) else {
+        return Ok(());
+    };
+    let value = value.trim();
+    let not_of_kind = |expected: &'static str| PlanError::ValueNotOfKind {
+        name: name.to_string(),
+        expected,
+    };
+    match param.kind {
+        ParamKind::Integer => {
+            let parsed: i64 = value.parse().map_err(|_| not_of_kind("a whole number"))?;
+            if param.is_tcp_port() && !(1..=65535).contains(&parsed) {
+                return Err(not_of_kind("a TCP port between 1 and 65535"));
+            }
+        }
+        ParamKind::Boolean => {
+            if !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "1" | "0" | "true" | "false"
+            ) {
+                return Err(not_of_kind("1, 0, true or false"));
+            }
+        }
+        ParamKind::Url => {
+            if !value.contains("${") {
+                url::Url::parse(value).map_err(|_| {
+                    not_of_kind("a URL with a scheme, as in https://marula.example")
+                })?;
+            }
+        }
+        ParamKind::String | ParamKind::Secret => {}
+    }
+    Ok(())
+}
+
+/// Whether a shape's Compose overlay replaces this URL override instead of
+/// reading it.
+///
+/// The base file passes `MARULA_APP_DATABASE_URL` into the API's `DATABASE_URL`
+/// and `MARULA_WORKER_APP_DATABASE_URL` into the worker's, so both are real
+/// levers on the split shape. The all-in-one overlay writes the API's
+/// `DATABASE_URL` itself (and runs the worker loops inside the API), and the
+/// demo overlay writes both services' URLs, so on those shapes the override sits
+/// in `marula.env` while the container keeps dialling the bundled Postgres.
+/// Writing one would report a change the running stack never reads.
+#[must_use]
+pub fn overlay_ignores_url(profile: &str, name: &str) -> bool {
+    match name {
+        "MARULA_APP_DATABASE_URL" => profile == "all-in-one" || profile == DEMO_PROFILE,
+        "MARULA_WORKER_APP_DATABASE_URL" => profile == DEMO_PROFILE,
+        _ => false,
+    }
+}
+
+/// Refuses an override the selected shape's overlay does not read.
+pub fn check_overlay_reads_url(profile: &str, name: &str) -> Result<(), PlanError> {
+    if overlay_ignores_url(profile, name) {
+        return Err(PlanError::OverlayIgnoresUrl {
+            profile: profile.to_string(),
+            name: name.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The levers a shape's Compose overlay hard-codes in a service environment.
+///
+/// A value in `marula.env` only reaches a container when the Compose file names
+/// it there. These names are written as literals by the shape's overlay, so an
+/// override would sit in the file while the service kept the overlay's value.
+#[must_use]
+pub fn overlay_pinned(profile: &str) -> &'static [&'static str] {
+    match profile {
+        "all-in-one" => &[
+            // The small-install cadence block.
+            "EMAIL_POLL_SECS",
+            "QUEUE_IDLE_MS",
+            "EVAL_INTERVAL_SECS",
+            "TIME_AUDIT_POLL_SECS",
+            "DELIVERY_POLL_SECS",
+            "USAGE_REFRESH_SECS",
+            "DIGEST_POLL_SECS",
+            "RETENTION_SWEEP_SECS",
+            // The overlay builds these from the two passwords it is given.
+            "DATABASE_URL",
+            "MARULA_LISTEN_DATABASE_URL",
+            "MARULA_WORKER_DATABASE_URL",
+        ],
+        DEMO_PROFILE => &[
+            "CORS_ORIGIN",
+            "MARULA_EMBEDDING_TIER",
+            "DATABASE_URL",
+            "MARULA_LISTEN_DATABASE_URL",
+        ],
+        _ => &[],
+    }
 }
 
 /// Whether a name is tuned by a shape rather than by the operator.
@@ -1326,21 +1555,69 @@ pub fn volume_conflicts(generates_password: bool, volume_present: bool) -> bool 
     generates_password && volume_present
 }
 
+/// What Docker says about a volume: a fact, a confirmed absence, or silence.
+///
+/// [`volume_present`] collapses the third case into `false`, which is right for
+/// an install that only refuses when it can see a volume. A verb that *promises*
+/// a change did not happen needs the third case: a probe that could not answer is
+/// not evidence that the volume is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeState {
+    Present,
+    Absent,
+    /// Docker did not answer, so nothing can be said either way.
+    Unknown,
+}
+
+/// Whether Docker reports this volume, distinguishing silence from absence.
+///
+/// The volume is inspected directly rather than behind a separate `docker info`:
+/// one command answers both questions, and its own words are the only evidence
+/// of absence. A probe that fails for any other reason — a daemon that is down,
+/// a socket this process may not open — is [`VolumeState::Unknown`], because
+/// treating it as `Absent` is how a new owner password gets written over a
+/// volume that exists.
+#[must_use]
+pub fn volume_state(name: &str) -> VolumeState {
+    let output = std::process::Command::new("docker")
+        .args(["volume", "inspect", name])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    match output {
+        Ok(output) => classify_volume_inspect(
+            output.status.success(),
+            &String::from_utf8_lossy(&output.stderr),
+        ),
+        Err(_) => VolumeState::Unknown,
+    }
+}
+
+/// Reads one `docker volume inspect` result.
+///
+/// Docker's CLI names a missing volume with "no such volume" on stderr. Every
+/// other failure is silence about whether the volume exists, never a claim that
+/// it does not.
+fn classify_volume_inspect(success: bool, stderr: &str) -> VolumeState {
+    if success {
+        VolumeState::Present
+    } else if stderr.to_lowercase().contains("no such volume") {
+        VolumeState::Absent
+    } else {
+        VolumeState::Unknown
+    }
+}
+
 /// Whether docker reports this volume.
 ///
 /// A probe that cannot answer — no docker on the path, a daemon that is down —
 /// is not evidence of a volume, so it answers `false` and the install proceeds.
 /// The alternative is refusing every install on a host whose docker socket is
 /// slow to answer, which is a worse failure than the one this check exists for.
+/// A verb that must not confuse silence with absence reads [`volume_state`].
 #[must_use]
 pub fn volume_present(name: &str) -> bool {
-    std::process::Command::new("docker")
-        .args(["volume", "inspect", name])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    volume_state(name) == VolumeState::Present
 }
 
 /// Every required value, with a generated default for any the caller did not
@@ -1361,7 +1638,7 @@ pub fn resolve_required(
         .iter()
         .filter(|param| param.required)
         .map(|param| param.name)
-        .chain(infra_requirements().iter().map(|(name, _)| *name));
+        .chain(infra_requirements().iter().map(|(name, _, _)| *name));
     for name in names {
         if let Some(from_operator) = selection.overrides.get(name) {
             resolved.insert(name.to_string(), from_operator.clone());
@@ -1637,7 +1914,7 @@ mod tests {
             )),
             "the profile's URL carries the generated password"
         );
-        for (name, reason) in infra_requirements() {
+        for (name, reason, _) in infra_requirements() {
             assert!(text.contains(name), "{name} is missing");
             assert!(text.contains(reason), "the reason for {name} is missing");
         }
@@ -1720,6 +1997,171 @@ mod tests {
         assert!(!volume_conflicts(true, false));
         assert!(!volume_conflicts(false, true));
         assert!(!volume_conflicts(false, false));
+    }
+
+    /// Silence is not an absence: only Docker's own "no such volume" may be
+    /// read as the volume not existing. A daemon that is down, or a socket this
+    /// process cannot open, leaves the question unanswered.
+    #[test]
+    fn the_volume_probe_distinguishes_absence_from_silence() {
+        assert_eq!(
+            classify_volume_inspect(true, ""),
+            VolumeState::Present,
+            "a successful inspect is the volume"
+        );
+        assert_eq!(
+            classify_volume_inspect(
+                false,
+                "Error response from daemon: get marula_pgdata: no such volume"
+            ),
+            VolumeState::Absent,
+            "Docker's own words are the only evidence of absence"
+        );
+        assert_eq!(
+            classify_volume_inspect(false, "Cannot connect to the Docker daemon"),
+            VolumeState::Unknown,
+            "a daemon that did not answer is not an absence"
+        );
+        assert_eq!(
+            classify_volume_inspect(false, ""),
+            VolumeState::Unknown,
+            "an empty failure says nothing either way"
+        );
+    }
+
+    #[test]
+    fn an_explicit_value_outside_the_closed_set_is_refused() {
+        let desc = deploy::descriptor();
+        check_closed_value(&desc, "OBJECT_STORE", "s3").expect("a published choice");
+        check_closed_value(&desc, "PUBLIC_BASE_URL", "https://anything.example")
+            .expect("free text accepts any value");
+        let error = check_closed_value(&desc, "OBJECT_STORE", "bogus")
+            .expect_err("an unpublished choice is refused");
+        assert!(
+            matches!(error, PlanError::ValueNotAllowed { .. }),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("OBJECT_STORE"), "{message}");
+        assert!(message.contains("local"), "{message}");
+        assert!(message.contains("s3"), "{message}");
+        assert!(
+            !message.contains("bogus"),
+            "the refused value is not echoed: {message}"
+        );
+        // The worker trims and lowercases the transport before it matches, so
+        // the check follows that parser rather than rejecting a spelling it
+        // accepts.
+        check_closed_value(&desc, "EMAIL_TRANSPORT", "SES").expect("the runtime lowercases it");
+        check_closed_value(&desc, "EMAIL_TRANSPORT", " ses ").expect("and trims it");
+        check_closed_value(&desc, "EMAIL_TRANSPORT", "bogus")
+            .expect_err("an unknown transport is still refused");
+        // Another closed lever keeps its exact comparison.
+        check_closed_value(&desc, "OBJECT_STORE", "S3")
+            .expect_err("the store's parser is case-sensitive");
+    }
+
+    #[test]
+    fn the_embedding_tier_accepts_the_spellings_its_parser_accepts() {
+        let desc = deploy::descriptor();
+        // The fit calculation and the boot path both call `EmbeddingTier::parse`,
+        // which trims and compares case-insensitively.
+        for value in ["minimal", "MINIMAL", " Minimal ", "advanced"] {
+            check_closed_value(&desc, "MARULA_EMBEDDING_TIER", value)
+                .unwrap_or_else(|error| panic!("{value:?} is a tier the parser accepts: {error}"));
+        }
+        check_closed_value(&desc, "MARULA_EMBEDDING_TIER", "bogus")
+            .expect_err("an unknown tier is still refused");
+        // The tier is normalised; a lever whose parser compares exactly keeps
+        // rejecting another case.
+        check_closed_value(&desc, "OBJECT_STORE", "S3")
+            .expect_err("the store's parser is case-sensitive");
+    }
+
+    #[test]
+    fn a_typed_lever_refuses_a_value_its_process_cannot_parse() {
+        let desc = deploy::descriptor();
+        // Integer levers.
+        check_value_kind(&desc, "MARULA_HTTP_PORT", "8090").expect("a port");
+        for value in ["notaport", "80.5", ""] {
+            let error =
+                check_value_kind(&desc, "MARULA_HTTP_PORT", value).expect_err("not a whole number");
+            assert!(
+                matches!(error, PlanError::ValueNotOfKind { .. }),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains("MARULA_HTTP_PORT"), "{error}");
+            assert!(error.to_string().contains("whole number"), "{error}");
+        }
+        // A port outside the range Compose accepts is refused with the bound.
+        for value in ["0", "65536", "-1"] {
+            let error =
+                check_value_kind(&desc, "MARULA_HTTP_PORT", value).expect_err("not a TCP port");
+            assert!(
+                matches!(error, PlanError::ValueNotOfKind { .. }),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains("1 and 65535"), "{error}");
+        }
+        check_value_kind(&desc, "MARULA_HTTP_PORT", "65535").expect("the top of the range");
+        check_value_kind(&desc, "SMTP_PORT", "1").expect("the bottom of the range");
+        // An integer lever that is not a port keeps the unbounded number check.
+        check_value_kind(&desc, "MARULA_DB_POOL_MAX", "0").expect("zero is a number");
+        check_value_kind(&desc, "MARULA_DB_POOL_MAX", "lots").expect_err("not a number");
+        // Boolean, URL and free-text kinds.
+        for value in ["1", "0", "true", "FALSE"] {
+            check_value_kind(&desc, "RUN_MIGRATIONS", value).expect("a boolean spelling");
+        }
+        check_value_kind(&desc, "RUN_MIGRATIONS", "yes")
+            .expect_err("not a spelling the product writes");
+        check_value_kind(&desc, "PUBLIC_BASE_URL", "https://marula.example").expect("a URL");
+        check_value_kind(&desc, "PUBLIC_BASE_URL", "marula.example").expect_err("no scheme");
+        check_value_kind(
+            &desc,
+            "DATABASE_URL",
+            "postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula",
+        )
+        .expect("a template is expanded after every override is known");
+        // Secret and string levers stay free text.
+        check_value_kind(&desc, "JWT_SECRET", "not-a-hex-key").expect("secret");
+        check_value_kind(&desc, "CORS_ORIGIN", "not a url either").expect("string");
+    }
+
+    #[test]
+    fn the_port_levers_are_the_descriptor_entries_whose_name_says_so() {
+        let ports: Vec<&str> = deploy::descriptor()
+            .params
+            .iter()
+            .filter(|param| param.is_tcp_port())
+            .map(|param| param.name)
+            .collect();
+        assert!(ports.contains(&"MARULA_HTTP_PORT"), "{ports:?}");
+        assert!(ports.contains(&"MARULA_WEB_PORT"), "{ports:?}");
+        assert!(ports.contains(&"SMTP_PORT"), "{ports:?}");
+        assert!(
+            !ports.contains(&"MARULA_DB_POOL_MAX"),
+            "a pool ceiling is an integer but not a TCP port: {ports:?}"
+        );
+    }
+
+    #[test]
+    fn an_overlay_that_replaces_a_url_does_not_read_its_override() {
+        // The split overlay passes the base file's URL levers through.
+        for name in ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"] {
+            check_overlay_reads_url("split", name)
+                .unwrap_or_else(|error| panic!("split reads {name}: {error}"));
+        }
+        // All-in-one writes the API's DATABASE_URL itself and runs the worker
+        // loops inside it, so the app URL never reaches a container.
+        check_overlay_reads_url("all-in-one", "MARULA_APP_DATABASE_URL")
+            .expect_err("all-in-one replaces the API URL");
+        // The demo overlay writes the worker's URL too.
+        check_overlay_reads_url("demo", "MARULA_APP_DATABASE_URL")
+            .expect_err("demo replaces the API URL");
+        check_overlay_reads_url("demo", "MARULA_WORKER_APP_DATABASE_URL")
+            .expect_err("demo replaces the worker URL");
+        // Every other lever is not a URL override.
+        check_overlay_reads_url("demo", "MARULA_HTTP_PORT").expect("not a URL override");
     }
 
     #[test]
