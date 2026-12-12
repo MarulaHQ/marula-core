@@ -457,6 +457,13 @@ export function writeManifest(options) {
       `--release-url must be an absolute http(s) address (got ${JSON.stringify(options.releaseUrl)})`,
     );
   }
+  // The archive name is appended to this value, so a query or fragment would
+  // turn the filename into part of the query instead of the path.
+  if (/[?#]/.test(downloadRoot)) {
+    throw new Error(
+      `--release-url must be a base address without a query or fragment (got ${JSON.stringify(options.releaseUrl)})`,
+    );
+  }
 
   /** @type {Record<string, {archive: string, sums: string, signature: string, offline?: string}>} */
   const assets = {};
@@ -921,6 +928,20 @@ function selfTest() {  const assert = (condition, message) => {
     assert(
       refusedUrl?.includes("absolute"),
       "a download address that resolves to a bare path is refused",
+    );
+    let refusedQuery = null;
+    try {
+      writeManifest({
+        version: "9.9.9",
+        out,
+        releaseUrl: "https://mirror.example/releases?mirror=1",
+      });
+    } catch (error) {
+      refusedQuery = error.message;
+    }
+    assert(
+      refusedQuery?.includes("query"),
+      "a release root with a query string would swallow the archive name",
     );
     assert(
       parseSums(readFileSync(join(out, "SHA256SUMS"), "utf8")).some(([, path]) => path === "release.json"),

@@ -221,7 +221,7 @@ pub fn release_dir(
             dir.display()
         )));
     }
-    let images = crate::install::release::resolve(dir, None)
+    let images = crate::install::release::resolve(dir, Some(&dir.join("release.json")))
         .map_err(UpdateError::Refused)?
         .ok_or_else(|| {
             UpdateError::Refused(format!(

@@ -225,10 +225,18 @@ impl Manifest {
                     asset.archive
                 ))
             })?;
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
-                return Err(UpdateError::Manifest(format!(
+            let parsed = url::Url::parse(&url).map_err(|error| {
+                UpdateError::Manifest(format!(
                     "the release document names {url:?} for {platform}, which is not an absolute \
-                     http(s) address an operator can download from"
+                     http(s) address an operator can download from: {error}"
+                ))
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none_or(str::is_empty)
+            {
+                return Err(UpdateError::Manifest(format!(
+                    "the release document names {url:?} for {platform}, which has no host to \
+                     download from. A release asset needs an absolute http(s) address."
                 )));
             }
             let sha256 = asset.sha256.ok_or_else(|| {
@@ -500,6 +508,13 @@ mod tests {
         value["assets"]["linux-x64"]["url"] = serde_json::json!("marula-0.4.0-linux-x64.tar.gz");
         let refused = Manifest::parse(&value.to_string()).expect_err("a relative address");
         assert!(refused.to_string().contains("absolute"), "{refused}");
+
+        // A scheme with no host is not an address either.
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        value["assets"]["linux-x64"]["url"] = serde_json::json!("https://");
+        let refused = Manifest::parse(&value.to_string()).expect_err("no host");
+        assert!(refused.to_string().contains("host"), "{refused}");
     }
 
     /// A bundle's own `release.json` names one platform's images and no

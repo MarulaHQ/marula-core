@@ -5,7 +5,7 @@ called done until the doctor agrees.
 
 ```sh
 marula update --check --manifest release.json --signature release.json.sig --key release-keys/allowed_signers
-marula update --apply --manifest release.json --release ./marula-0.4.0-linux-x64 --dir /srv/marula
+marula update --apply --manifest release.json --release ./marula-0.4.0-linux-x64 --dir /srv/marula --key release-keys/allowed_signers
 marula artifact verify --sums SHA256SUMS --signature SHA256SUMS.sig --key release-keys/allowed_signers --root .
 marula artifact checksum marula
 ```
@@ -175,8 +175,9 @@ install, which is the older two-file flow.
 A build install keeps building. `--release` is refused for it and the refusal
 says to run the update from the new checkout, because a directory of prebuilt
 images is not a source tree. An air-gapped site updates the same way: unpack
-the offline bundle, point `--release` at it, and keep the mirror prefix the
-install already records. The CLI makes no network request of its own, so with
+the offline bundle and point `--release` at the inner
+`marula-<version>-<os>-<arch>` directory it holds, then keep the mirror prefix
+the install already records. The CLI makes no network request of its own, so with
 the images loaded into the local registry and the daemon pointed there, the
 apply runs with the network off.
 
