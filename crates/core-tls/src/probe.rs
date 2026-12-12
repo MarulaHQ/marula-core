@@ -1,0 +1,423 @@
+//! Probe a TLS endpoint and report what the handshake actually agreed.
+//!
+//! Purpose: prove the *client* path is hybrid, not just that a server accepts
+//! the hybrid group. A server-side handshake can succeed while the
+//! application itself negotiates classical key exchange, so this probe uses
+//! the process's installed provider (the one every real client in the binary
+//! uses), performs the protocol preamble the link needs, and reads
+//! `negotiated_key_exchange_group()` back off the completed handshake.
+//!
+//! Three preambles cover the inventory. Postgres answers a single-byte
+//! `SSLRequest` packet with `S`; SMTP offers `STARTTLS` after `EHLO`; Valkey,
+//! the S3 terminator and the OTLP collector speak TLS from the first byte and
+//! need no preamble.
+//!
+//! Non-purpose: no application protocol. The probe does not send a query, a
+//! command or a request after the handshake, and it does not validate a
+//! certificate beyond the trust bundle it is given. Its verdict is about the
+//! transport.
+
+use std::io::{self, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore};
+
+use crate::{REQUIRED_KX_GROUP, REQUIRED_KX_GROUP_NAME};
+
+/// How long a probe waits for a TCP connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long it waits for any single read or write.
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The protocol exchange that precedes the TLS handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartTls {
+    /// Postgres `SSLRequest` (8 bytes, code 80877103), answered with `S`.
+    Postgres,
+    /// SMTP `EHLO`, then `STARTTLS`, answered with `220`.
+    Smtp,
+}
+
+/// Where to connect and what name the certificate must carry.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    /// TCP host or IP to dial. May differ from `servername` (a probe often
+    /// dials loopback and asks the certificate for its service name).
+    pub host: &'a str,
+    /// TCP port.
+    pub port: u16,
+    /// SNI name and certificate identity to verify.
+    pub servername: &'a str,
+    /// Protocol preamble, or `None` for a bare handshake.
+    pub starttls: Option<StartTls>,
+}
+
+/// What a completed handshake agreed.
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// TLS protocol version, e.g. `TLSv1_3`.
+    pub protocol_version: String,
+    /// Negotiated cipher suite, e.g. `TLS13_AES_256_GCM_SHA384`.
+    pub cipher_suite: String,
+    /// The key-exchange group, or `None` when the handshake is TLS 1.2.
+    pub key_exchange_group: Option<String>,
+    /// Whether [`Self::key_exchange_group`] is [`REQUIRED_KX_GROUP`].
+    pub hybrid: bool,
+}
+
+impl Report {
+    /// Whether the negotiated group is the hybrid post-quantum one.
+    pub fn is_hybrid(&self) -> bool {
+        self.hybrid
+    }
+
+    /// The acceptance check: a live link must negotiate the hybrid group.
+    ///
+    /// TLS 1.2 has no key-exchange group on the wire, so it fails here by
+    /// definition; the transport target is TLS 1.3, which does.
+    pub fn ensure_hybrid(&self) -> Result<(), Error> {
+        if self.hybrid {
+            return Ok(());
+        }
+        Err(Error::ClassicalKeyExchange {
+            negotiated: self
+                .key_exchange_group
+                .clone()
+                .unwrap_or_else(|| "none (TLS 1.2 or earlier)".to_owned()),
+            required: REQUIRED_KX_GROUP_NAME,
+        })
+    }
+}
+
+/// Why a probe did not produce a report.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The host name did not resolve to an address.
+    #[error("resolving {host}:{port}: {source}")]
+    Resolve {
+        host: String,
+        port: u16,
+        #[source]
+        source: io::Error,
+    },
+
+    /// Every resolved address refused or timed out.
+    #[error("connecting to {host}:{port}: {source}")]
+    Connect {
+        host: String,
+        port: u16,
+        #[source]
+        source: io::Error,
+    },
+
+    /// A read or write in the preamble or the handshake failed.
+    #[error("{stage}: {source}")]
+    Io {
+        stage: &'static str,
+        #[source]
+        source: io::Error,
+    },
+
+    /// The file the operator pointed at held no certificates.
+    #[error("the trust bundle holds no CERTIFICATE blocks")]
+    EmptyTrustBundle,
+
+    /// The trust bundle was not valid PEM.
+    #[error("decoding the trust bundle: {0}")]
+    Pem(#[from] pem::PemError),
+
+    /// A certificate in the bundle was rejected as a trust anchor.
+    #[error("adding a trust anchor: {source}")]
+    Root {
+        #[source]
+        source: rustls::Error,
+    },
+
+    /// The SNI name is not a valid DNS name (an IP literal, for example).
+    #[error("{servername:?} is not a valid TLS server name: {source}")]
+    ServerName {
+        servername: String,
+        #[source]
+        source: rustls::pki_types::InvalidDnsNameError,
+    },
+
+    /// No process provider was installed before the probe ran.
+    #[error("no process TLS provider is installed; call core_tls::install() before probing")]
+    NoProvider,
+
+    /// The client configuration could not be built from the provider.
+    #[error("building the TLS client configuration: {source}")]
+    Config {
+        #[source]
+        source: rustls::Error,
+    },
+
+    /// The handshake could not be started.
+    #[error("starting the TLS handshake: {source}")]
+    Handshake {
+        #[source]
+        source: rustls::Error,
+    },
+
+    /// The peer refused the preamble, or answered something else.
+    #[error("the peer did not follow the protocol preamble: {0}")]
+    Preamble(String),
+
+    /// The handshake succeeded with a non-hybrid group.
+    #[error("negotiated {negotiated}, not {required}: this client path is classical")]
+    ClassicalKeyExchange {
+        negotiated: String,
+        required: &'static str,
+    },
+}
+
+/// Run the probe against `target`, trusting only the PEM certificates in
+/// `trust_bundle`.
+///
+/// The caller is expected to have installed the process provider first
+/// (`crate::install()`), which is what makes this the same provider the real
+/// clients use. Without one this returns [`Error::NoProvider`] rather than
+/// letting rustls' builder panic.
+pub fn probe(target: Target<'_>, trust_bundle: &[u8]) -> Result<Report, Error> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .ok_or(Error::NoProvider)?;
+    let roots = roots_from_pem(trust_bundle)?;
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|source| Error::Config { source })?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name =
+        ServerName::try_from(target.servername.to_owned()).map_err(|source| Error::ServerName {
+            servername: target.servername.to_owned(),
+            source,
+        })?;
+    let mut connection = ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|source| Error::Handshake { source })?;
+
+    let mut stream = connect(target)?;
+    match target.starttls {
+        Some(StartTls::Postgres) => postgres_preamble(&mut stream)?,
+        Some(StartTls::Smtp) => smtp_preamble(&mut stream)?,
+        None => {}
+    }
+
+    connection
+        .complete_io(&mut stream)
+        .map_err(|source| Error::Io {
+            stage: "TLS handshake",
+            source,
+        })?;
+
+    let protocol_version = connection
+        .protocol_version()
+        .map(|version| format!("{version:?}"))
+        .unwrap_or_else(|| "none".to_owned());
+    let cipher_suite = connection
+        .negotiated_cipher_suite()
+        .map(|suite| format!("{:?}", suite.suite()))
+        .unwrap_or_else(|| "none".to_owned());
+    let group = connection.negotiated_key_exchange_group();
+    let key_exchange_group = group.map(|group| format!("{:?}", group.name()));
+    let hybrid = group
+        .map(|group| group.name() == REQUIRED_KX_GROUP)
+        .unwrap_or(false);
+
+    Ok(Report {
+        protocol_version,
+        cipher_suite,
+        key_exchange_group,
+        hybrid,
+    })
+}
+
+/// Build a trust store from every `CERTIFICATE` block in `bundle`.
+pub fn roots_from_pem(bundle: &[u8]) -> Result<RootCertStore, Error> {
+    let mut roots = RootCertStore::empty();
+    let mut count = 0usize;
+    for block in pem::parse_many(bundle)? {
+        if block.tag() != "CERTIFICATE" {
+            continue;
+        }
+        roots
+            .add(CertificateDer::from(block.into_contents()))
+            .map_err(|source| Error::Root { source })?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(Error::EmptyTrustBundle);
+    }
+    Ok(roots)
+}
+
+fn connect(target: Target<'_>) -> Result<TcpStream, Error> {
+    let addresses = (target.host, target.port)
+        .to_socket_addrs()
+        .map_err(|source| Error::Resolve {
+            host: target.host.to_owned(),
+            port: target.port,
+            source,
+        })?;
+
+    let mut last: Option<io::Error> = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                stream
+                    .set_read_timeout(Some(IO_TIMEOUT))
+                    .map_err(|source| Error::Io {
+                        stage: "setting the read timeout",
+                        source,
+                    })?;
+                stream
+                    .set_write_timeout(Some(IO_TIMEOUT))
+                    .map_err(|source| Error::Io {
+                        stage: "setting the write timeout",
+                        source,
+                    })?;
+                return Ok(stream);
+            }
+            Err(error) => last = Some(error),
+        }
+    }
+
+    Err(Error::Connect {
+        host: target.host.to_owned(),
+        port: target.port,
+        source: last.unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "the name resolved to no addresses")
+        }),
+    })
+}
+
+fn postgres_preamble(stream: &mut TcpStream) -> Result<(), Error> {
+    // Length 8, then 80877103 (0x04D2162F): the protocol's TLS request.
+    stream
+        .write_all(&[0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F])
+        .map_err(|source| Error::Io {
+            stage: "writing the Postgres SSLRequest",
+            source,
+        })?;
+    let mut answer = [0u8; 1];
+    stream.read_exact(&mut answer).map_err(|source| Error::Io {
+        stage: "reading the Postgres SSLRequest answer",
+        source,
+    })?;
+    match answer[0] {
+        b'S' => Ok(()),
+        b'N' => Err(Error::Preamble(
+            "the Postgres server answered N (TLS not available)".to_owned(),
+        )),
+        other => Err(Error::Preamble(format!(
+            "the Postgres server answered {other:#x}, which is neither S nor N"
+        ))),
+    }
+}
+
+fn smtp_preamble(stream: &mut TcpStream) -> Result<(), Error> {
+    let greeting = read_reply(stream, "reading the SMTP greeting")?;
+    if greeting.code != "220" {
+        return Err(Error::Preamble(format!(
+            "the SMTP greeting carried {}, not 220",
+            greeting.code
+        )));
+    }
+
+    write_line(stream, "EHLO marula-probe\r\n", "writing SMTP EHLO")?;
+    let ehlo = read_reply(stream, "reading the SMTP EHLO reply")?;
+    if ehlo.code != "250" {
+        return Err(Error::Preamble(format!(
+            "the SMTP EHLO reply carried {}, not 250",
+            ehlo.code
+        )));
+    }
+    if !ehlo.text.to_ascii_uppercase().contains("STARTTLS") {
+        return Err(Error::Preamble(
+            "the SMTP server does not advertise STARTTLS".to_owned(),
+        ));
+    }
+
+    write_line(stream, "STARTTLS\r\n", "writing SMTP STARTTLS")?;
+    let reply = read_reply(stream, "reading the SMTP STARTTLS reply")?;
+    if reply.code != "220" {
+        return Err(Error::Preamble(format!(
+            "the SMTP STARTTLS reply carried {}, not 220",
+            reply.code
+        )));
+    }
+    Ok(())
+}
+
+/// One complete SMTP reply: the three-digit code and every text line after it.
+struct SmtpReply {
+    code: String,
+    text: String,
+}
+
+/// Read a complete SMTP reply.
+///
+/// RFC 5321 allows both multi-line replies (`250-foo` … `250 bar`) and a final
+/// line that is only the code (`250`). A line continues when the byte after
+/// the code is `-`; any other byte (a space, CR, or the end of the line) ends
+/// the reply. Reading one line and calling it final would stall on a bare code
+/// and leave a multi-line greeting half-consumed.
+fn read_reply(stream: &mut TcpStream, stage: &'static str) -> Result<SmtpReply, Error> {
+    let mut text = String::new();
+    loop {
+        let line = read_line(stream, stage)?;
+        let bytes = line.as_bytes();
+        if bytes.len() < 3 || !bytes[..3].iter().all(u8::is_ascii_digit) {
+            return Err(Error::Preamble(format!(
+                "expected an SMTP reply code, got {line:?}"
+            )));
+        }
+        let code = String::from_utf8_lossy(&bytes[..3]).into_owned();
+        let continues = bytes.get(3) == Some(&b'-');
+        let body_start = if continues || bytes.get(3) == Some(&b' ') {
+            4
+        } else {
+            3
+        };
+        if body_start < bytes.len() {
+            text.push_str(&String::from_utf8_lossy(&bytes[body_start..]));
+            text.push('\n');
+        }
+        if !continues {
+            return Ok(SmtpReply { code, text });
+        }
+    }
+}
+
+fn write_line(stream: &mut TcpStream, line: &str, stage: &'static str) -> Result<(), Error> {
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|source| Error::Io { stage, source })
+}
+
+/// Read one CRLF- (or bare LF-) terminated line, one byte at a time so no
+/// TLS bytes are consumed before the handshake begins.
+fn read_line(stream: &mut TcpStream, stage: &'static str) -> Result<String, Error> {
+    let mut line = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        stream
+            .read_exact(&mut byte)
+            .map_err(|source| Error::Io { stage, source })?;
+        line.push(byte[0]);
+        if line.ends_with(b"\n") {
+            break;
+        }
+        if line.len() > 4096 {
+            return Err(Error::Preamble(
+                "the peer sent a line longer than 4096 bytes".to_owned(),
+            ));
+        }
+    }
+    String::from_utf8(line)
+        .map_err(|_| Error::Preamble("the peer sent a non-UTF-8 line".to_owned()))
+}
