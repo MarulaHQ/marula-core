@@ -258,6 +258,20 @@ pub fn require_signed_digests(
     bundle: &crate::install::release::Images,
     signed: &BTreeMap<String, String>,
 ) -> Result<(), UpdateError> {
+    // A partial map is worse than none: the services it names are checked while
+    // the ones it omits are pulled from whatever the directory happens to hold.
+    // When the document publishes images, it has to publish every one the plan
+    // applies.
+    if !signed.is_empty() {
+        for service in bundle.digests.keys() {
+            if !signed.contains_key(service) {
+                return Err(UpdateError::Refused(format!(
+                    "the release directory pins {service}, and the signed release does not name \
+                     it. Refusing to pull an image the signed update does not authorize."
+                )));
+            }
+        }
+    }
     for (service, reference) in signed {
         let Some((_, digest)) = reference.rsplit_once('@') else {
             return Err(UpdateError::Refused(format!(
@@ -1037,6 +1051,28 @@ mod tests {
             .expect_err("the document names a different digest");
         assert!(refused.to_string().contains("core-api"), "{refused}");
         assert!(refused.to_string().contains("signed release"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A document that names some of the images is not coverage for the rest.
+    /// A same-version directory could otherwise supply its own digest for a
+    /// service the signed map never mentioned.
+    #[test]
+    fn a_partial_signed_image_map_does_not_authorize_the_others() {
+        let dir = release_fixture_dir("0.4.0");
+        let images = release_dir(&dir, "0.4.0").expect("the release's images");
+        let mut value: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("the fixture parses as JSON");
+        value["images"]
+            .as_object_mut()
+            .expect("images")
+            .remove("worker");
+        let partial = Manifest::parse(&value.to_string()).expect("the document still parses");
+
+        let refused = require_signed_digests(&images, &partial.images)
+            .expect_err("worker is not authorized by the document");
+        assert!(refused.to_string().contains("worker"), "{refused}");
+        assert!(refused.to_string().contains("does not name"), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

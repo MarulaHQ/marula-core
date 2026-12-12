@@ -452,14 +452,22 @@ export function writeManifest(options) {
   const downloadRoot = (
     options.releaseUrl ?? `https://github.com/MarulaHQ/marula-core/releases/download/v${version}`
   ).replace(/\/+$/, "");
-  if (!/^https?:\/\/[^/]+/.test(downloadRoot)) {
+  let base;
+  try {
+    base = new URL(downloadRoot);
+  } catch {
     throw new Error(
       `--release-url must be an absolute http(s) address (got ${JSON.stringify(options.releaseUrl)})`,
     );
   }
+  if (!["http:", "https:"].includes(base.protocol) || !base.hostname) {
+    throw new Error(
+      `--release-url must name a host (got ${JSON.stringify(options.releaseUrl)})`,
+    );
+  }
   // The archive name is appended to this value, so a query or fragment would
   // turn the filename into part of the query instead of the path.
-  if (/[?#]/.test(downloadRoot)) {
+  if (base.search || base.hash) {
     throw new Error(
       `--release-url must be a base address without a query or fragment (got ${JSON.stringify(options.releaseUrl)})`,
     );
@@ -942,6 +950,16 @@ function selfTest() {  const assert = (condition, message) => {
     assert(
       refusedQuery?.includes("query"),
       "a release root with a query string would swallow the archive name",
+    );
+    let refusedHost = null;
+    try {
+      writeManifest({ version: "9.9.9", out, releaseUrl: "https://:443/releases" });
+    } catch (error) {
+      refusedHost = error.message;
+    }
+    assert(
+      refusedHost?.includes("http") || refusedHost?.includes("host"),
+      "a release root with no host publishes an archive address nobody can fetch",
     );
     assert(
       parseSums(readFileSync(join(out, "SHA256SUMS"), "utf8")).some(([, path]) => path === "release.json"),
