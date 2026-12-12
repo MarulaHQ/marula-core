@@ -100,6 +100,18 @@ export interface Status {
   error: string | null;
 }
 
+export interface Installation {
+  /** `recorded`, `adopted`, `none` or `refused`. */
+  source: "recorded" | "adopted" | "none" | "refused";
+  profile: string | null;
+  version: string | null;
+  dir: string;
+  target: string | null;
+  compose_project: string | null;
+  owned_files: string[];
+  reason: string | null;
+}
+
 export interface State {
   host: HostFacts;
   profiles: Profile[];
@@ -108,10 +120,20 @@ export interface State {
   groups: string[];
   env: ConfigRow[];
   status: Status;
+  installation: Installation;
+  /** Choices an existing install already made; null fields mean none. */
+  defaults: InstallDefaults;
   dir: string;
   embedding: string;
   retrieval: string;
   param_count: number;
+}
+
+export interface InstallDefaults {
+  profile: string | null;
+  images: "build" | "registry" | null;
+  restart: "unless-stopped" | "always" | "no" | null;
+  image_base: string | null;
 }
 
 export interface PlanStep {
@@ -127,6 +149,8 @@ export interface Plan {
   raw: string;
   steps: PlanStep[];
   manual: string[];
+  /** What the plan noticed and did not decide: a dropped lever, a rebuilt shape. */
+  notes: string[];
   config: ConfigRow[];
   generated: string[];
   /** Floors this host misses, when a developer install planned past them. */
