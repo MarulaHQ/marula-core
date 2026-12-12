@@ -1,0 +1,34 @@
+name: Edge PQ handshake
+
+# The edge is hybrid post-quantum because Caddy's Go toolchain prefers
+# X25519MLKEM768 by default. A version bump or a base-image change can take
+# that away without touching any test, and no Caddyfile states the group, so
+# this job does the handshake against the image the deploy files build, using
+# the deployed cf-origin configuration and its local certificate pair.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/edge/**"
+      - ".github/workflows/edge-pq-handshake.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-pq-handshake-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          # ConnectionState.CurveID needs Go 1.25 or newer.
+          go-version: "1.27.x"
+      - name: Build the edge image and prove the negotiated group
+        run: bash deploy/edge/check-pq-handshake.sh
