@@ -641,11 +641,14 @@ const FILE_OWNED: &[&str] = &[
     // the running stack is not using.
     "MARULA_HTTP_PORT",
     "MARULA_WEB_PORT",
-    // The API's origin allowlist is recorded in the env file too. Compose
-    // interpolates a shell `CORS_ORIGIN` before `--env-file`, so an exported
-    // origin would silently win over the value this plan wrote and the stack
-    // would keep allowing the origin the operator moved away from.
+    // The API's origin allowlist and the two public addresses are recorded in
+    // the env file too. Compose interpolates a shell copy before `--env-file`,
+    // so an exported `CORS_ORIGIN`, `PUBLIC_BASE_URL` or `WEB_BASE_URL` would
+    // silently win over the value this plan wrote and the stack would keep
+    // using the address the operator moved away from.
     "CORS_ORIGIN",
+    "PUBLIC_BASE_URL",
+    "WEB_BASE_URL",
 ];
 
 /// Removes the shell's copies of the values the env file owns.
@@ -2801,8 +2804,29 @@ mod tests {
             "POSTGRES_PASSWORD",
             "COMPOSE_PROJECT_NAME",
             "CORS_ORIGIN",
+            "PUBLIC_BASE_URL",
+            "WEB_BASE_URL",
         ] {
             assert!(removed.iter().any(|removed| removed == name), "{name}");
+        }
+    }
+
+    /// The API reads both URLs from its own environment, and a container only
+    /// gets the variables its service names. A shipped file that stopped
+    /// passing them would make a reconfigure report a change the container never
+    /// sees.
+    #[test]
+    fn the_shipped_compose_passes_the_public_urls_to_the_api() {
+        let compose = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/docker-compose.yml"
+        ))
+        .expect("the base compose file is part of the release");
+        for name in ["PUBLIC_BASE_URL", "WEB_BASE_URL"] {
+            assert!(
+                compose.contains(&format!("{name}: ${{{name}")),
+                "{name} is passed to the API"
+            );
         }
     }
 

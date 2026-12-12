@@ -1229,9 +1229,15 @@ pub fn plan(
     // the write a value the container never sees, so the edit is refused rather
     // than reported as effective.
     for name in ["PUBLIC_BASE_URL", "WEB_BASE_URL"] {
-        if diff.rows().any(|row| row.name == name)
-            && !compose_reads(Path::new(&record.compose_file), name)
-        {
+        // A removed value is not a change the container has to apply: with the
+        // variable gone it reads its own default. Only an added or changed one
+        // is refused.
+        let written = diff
+            .changed
+            .iter()
+            .chain(&diff.added)
+            .any(|row| row.name == name);
+        if written && !compose_reads(Path::new(&record.compose_file), name) {
             return Err(ReconfigureError::Refused(format!(
                 "the compose file this install runs ({}) does not pass {name} to the API, so \
                  writing it would change the file and not the running service. Update to a release \

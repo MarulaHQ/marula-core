@@ -275,13 +275,12 @@ impl std::fmt::Display for PlanError {
             Self::UnknownLever { name } => {
                 write!(f, "{name} is not a lever this build publishes")
             }
-            Self::ValueNotAllowed {
-                name,
-                value,
-                allowed,
-            } => write!(
+            // The value is deliberately not printed: a lever with a closed
+            // vocabulary is not a secret today, and an error message is the
+            // wrong place for a future one to start leaking.
+            Self::ValueNotAllowed { name, allowed, .. } => write!(
                 f,
-                "{name}={value} is not a value this build accepts; it takes one of: {}",
+                "{name} takes one of: {}; the value given is not one of them",
                 allowed.join(", ")
             ),
             Self::BadOverride(raw) => write!(f, "expected NAME=value, got {raw:?}"),
@@ -1645,9 +1644,13 @@ mod tests {
             "{error:?}"
         );
         let message = error.to_string();
-        assert!(message.contains("OBJECT_STORE=bogus"), "{message}");
+        assert!(message.contains("OBJECT_STORE"), "{message}");
         assert!(message.contains("local"), "{message}");
         assert!(message.contains("s3"), "{message}");
+        assert!(
+            !message.contains("bogus"),
+            "the refused value is not echoed: {message}"
+        );
     }
 
     #[test]
