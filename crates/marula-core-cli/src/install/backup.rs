@@ -28,7 +28,10 @@ pub(crate) fn stamp_now() -> String {
 /// when they open `backups/`. A taken name gets `-2`, `-3`, … rather than
 /// sharing a directory.
 pub(crate) fn create_leaf(backups: &Path, name: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(backups)
+    // A backup leaf holds `marula.env`, so neither it nor its parent is for
+    // anyone but the owner. The files inside are written owner-only; the
+    // directory modes are the other half of that.
+    private_dir_all(backups)
         .map_err(|error| format!("could not create {}: {error}", backups.display()))?;
     for attempt in 1..=1000_u16 {
         let candidate = if attempt == 1 {
@@ -36,7 +39,7 @@ pub(crate) fn create_leaf(backups: &Path, name: &str) -> Result<PathBuf, String>
         } else {
             backups.join(format!("{name}-{attempt}"))
         };
-        match std::fs::create_dir(&candidate) {
+        match private_dir(&candidate) {
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
@@ -51,4 +54,66 @@ pub(crate) fn create_leaf(backups: &Path, name: &str) -> Result<PathBuf, String>
         "no free name for a backup under {}: 1000 names are taken",
         backups.display()
     ))
+}
+
+/// Creates a directory (and its parents) that only its owner can enter.
+#[cfg(unix)]
+fn private_dir_all(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+#[cfg(not(unix))]
+fn private_dir_all(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+/// Creates one directory that only its owner can enter.
+#[cfg(unix)]
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "marula-backup-{}-{name}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_backup_leaf_is_owner_only() {
+        let root = scratch("modes");
+        let backups = root.join("backups");
+        let leaf = create_leaf(&backups, "reconfigure-test").expect("leaf");
+        for path in [&backups, &leaf] {
+            let mode = std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "{} is owner-only", path.display());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

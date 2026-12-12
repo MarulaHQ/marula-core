@@ -24,7 +24,7 @@ What changes
       The host port the API answers on. Changing it recreates core-api, frees
       the old port, and leaves every link and proxy that still names the old
       one pointing at nothing until they are moved too.
-  services recreated: core-api, worker
+  services recreated: core-api
   note: PUBLIC_BASE_URL still names port 8080, which this plan frees. Move it
         to the new port as well, or every link Marula builds points at a
         closed port.
@@ -67,8 +67,11 @@ check refuses a classification that contradicts the lever.
    That check covers one invocation: `--apply` builds the plan, prints it and
    writes it in one process, and an edit between the print and the write stops
    the run. A separate preview followed by a separate `--apply` builds a fresh
-   diff, so read that diff before the second command. Binding an apply to an
-   earlier preview would need a stored plan file and is not what this verb does.
+   diff, so read that diff before the second command. The apply prints the diff
+   it is about to write before it writes anything, but it does not prompt: stop
+   the process if the printed rows are not the ones you reviewed. Binding an
+   apply to an earlier preview would need a stored plan file and is not what this
+   verb does.
 2. Rechecks the data volume when the change moves `POSTGRES_PASSWORD`, because a
    stack that started since the plan may have initialised one. The probe runs
    under the lock, after both file checks and immediately before the backup, so
@@ -84,10 +87,11 @@ check refuses a classification that contradicts the lever.
    every file this installer writes.
 4. Stops the service a shape change would leave holding a port: the split
    `worker` before all-in-one takes 8082, the all-in-one API before the split
-   worker takes it. Then it runs `docker compose up -d --wait --remove-orphans`
-   for the new service list. `--remove-orphans` clears any container the file
-   set no longer defines, and the command returns only when every healthcheck
-   passes.
+   worker takes it. It removes the containers the old shape started and the new
+   one does not, by name, then runs `docker compose up -d --wait` for the new
+   service list and returns only when every healthcheck passes. It never passes
+   `--remove-orphans`: an operator's edge overlay runs in the same Compose
+   project, and its proxy is an orphan to this file set.
 5. Writes `install.json` with the new shape and the hashes of the bytes it
    wrote, as the last step of the apply, then runs the doctor. The record names
    the install that exists, so the next `marula repair` reads that rather than
@@ -96,7 +100,10 @@ check refuses a classification that contradicts the lever.
    when the doctor passes, so a run that stops before verification leaves an
    install the next `--apply` finishes checking. That later run verifies the
    stack under the lock even when it has no value to write; it does not print
-   `nothing to change` and exit zero over a check nobody made.
+   `nothing to change` and exit zero over a check nobody made. A run that stopped
+   at a container step marks that state, and the next run also compares the live
+   published ports with the recorded values before it clears anything: a failed
+   `up` can leave a container on the new port while the old file is back.
 
 A failed step names itself and the copy in `backups/` stays. What happens to the
 file, and what the exit code says, depends on how far the run got.
@@ -127,7 +134,10 @@ the API before the worker starts. No volume is touched either way: `marula_pgdat
 keeps its data and the password it was initialised with.
 
 A shape the host cannot carry is refused with the floors it misses. `--allow-unfit`
-plans it anyway, for a developer install, and the plan says what is short.
+plans it anyway, for a developer install, and the plan names what is short. That
+waiver covers the doctor's host-floors check for the apply and for a later run
+that resumes its verification; service readiness and every other check still
+gate the result.
 
 `MARULA_ALL_IN_ONE` and `MARULA_DEMO_MODE` are the shape selectors, and `--set`
 cannot change them: the compose files, the services and the volumes move with the
@@ -135,7 +145,17 @@ shape, so `--profile` is the only way in.
 
 A registry install pins one digest per service it starts. A shape that adds a
 service the install has no digest for is refused before anything is written,
-because starting it would build an image on a host meant to run signed ones.
+because starting it would build an image on a host meant to run signed ones. Its
+`marula.images.yml` must still match the record on any apply: a missing or
+edited pin file is refused rather than letting Compose fall back to the base
+build definitions, and a registry install cannot move to the demo shape, whose
+seeder has no published image and is built from a source checkout.
+
+A value the selected shape's overlay hard-codes is refused as well. The
+all-in-one overlay writes its own cadence block (including `QUEUE_IDLE_MS`) and
+database URLs; the demo overlay writes `CORS_ORIGIN`, the embedding tier and its
+database URLs. The service environment wins over `marula.env`, so a written
+value would never be read.
 
 The demo shape is the exception to the published ports. Its overlay pins the API
 and web ports with `DEMO_API_PORT` and `DEMO_WEB_PORT`, so a `--set` of
@@ -174,9 +194,15 @@ It stops before writing, with exit code `2`, in these cases.
   it pastes a value with a URL delimiter into a database password.
 - `--set` gives a lever with a closed vocabulary a value outside it. `OBJECT_STORE`
   takes `local` or `s3`, `EMAIL_TRANSPORT` takes `none`, `smtp`, `postmark` or
-  `ses`, and the embedding and retrieval levers publish their own sets. A value a
-  carried install already holds is kept as it is: this check is for what the
-  operator types.
+  `ses` (in any spelling, because the worker lowercases it), and the embedding and
+  retrieval levers publish their own sets. A value a carried install already holds
+  is kept as it is: this check is for what the operator types.
+- `--set` names a lever the selected shape's overlay hard-codes, such as
+  `QUEUE_IDLE_MS` on all-in-one or `CORS_ORIGIN` on demo. The service environment
+  wins over `marula.env`, so the written value would never be read.
+- The install is a registry one and the apply would rely on a `marula.images.yml`
+  that is missing or no longer matches the record, or the move is to the demo
+  shape, whose seeder is built from sources a release archive does not carry.
 - A required secret is set to an empty value. An empty signing key or an empty
   database password is not a value this verb writes.
 - The change is `POSTGRES_PASSWORD` and `marula_pgdata` already exists. Postgres
@@ -211,9 +237,13 @@ prose. `--json` prints exactly one object after the outcome is known, carrying
 same safety sentences the human preview prints. Progress text stays off stdout,
 so the stream is always one valid document.
 
-The suggested `--apply` command repeats your `--set` flags. A value that is a
-credential, or that carries one inside it, prints as `…`: replace that with the
-value yourself, because reconfigure never puts a credential in a command line.
+The suggested `--apply` command repeats your `--set` flags, with the directory and
+every path shell-quoted so a directory with a space stays one argument. A value
+that is a credential, or that carries one inside it, prints as `…`: replace that
+with the value yourself, because reconfigure never puts a credential in a command
+line. The same holds for a password in a URL's userinfo,
+`https://alice:secret@example.com`: the preview and the JSON show `****` there, and
+the suggested command prints `…`.
 
 Exit codes follow the lifecycle verbs:
 
@@ -222,7 +252,7 @@ Exit codes follow the lifecycle verbs:
   needed no new value).
 - `1` — a file step failed before any container step ran, and the old file is
   back in place.
-- `2` — refused before writing.
+- `2` — refused before writing, including another reconfigure holding the lock.
 - `3` — a person is needed: a doctor check still fails, a service is not running,
   a container step had run (or failed) when the run stopped, a credential reached
-  the database, or another reconfigure holds the lock.
+  the database, or the live published ports do not match the recorded values.

@@ -238,7 +238,9 @@ pub fn check(d: &DeployDescriptor) -> Vec<Violation> {
     for profile in &d.profiles {
         for (name, value) in &profile.sets {
             if let Some(param) = d.params.iter().find(|param| param.name == *name) {
-                if !param.values.is_empty() && !param.values.contains(value) {
+                if !param.values.is_empty()
+                    && !crate::install::plan::value_is_allowed(name, param.values, value)
+                {
                     out.push(Violation::ChoiceNotAllowed {
                         param: (*name).to_string(),
                         value: (*value).to_string(),
@@ -257,7 +259,9 @@ pub fn check(d: &DeployDescriptor) -> Vec<Violation> {
             });
         }
         if let Some(default) = param.default {
-            if !param.values.is_empty() && !param.values.contains(&default) {
+            if !param.values.is_empty()
+                && !crate::install::plan::value_is_allowed(param.name, param.values, default)
+            {
                 out.push(Violation::ChoiceNotAllowed {
                     param: param.name.to_string(),
                     value: default.to_string(),

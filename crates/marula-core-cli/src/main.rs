@@ -639,10 +639,15 @@ async fn main() -> anyhow::Result<()> {
             json,
             allow_unfit,
         } => {
-            anyhow::ensure!(
-                !(apply && dry_run),
-                "--apply executes the diff; --dry-run prints it. Pick one."
-            );
+            // Conflicting execution flags are a refusal before anything is read,
+            // and it goes through the same renderer so `--json` still gets one
+            // object rather than an empty stdout.
+            if apply && dry_run {
+                std::process::exit(install::reconfigure::refusal(
+                    json,
+                    "--apply executes the diff; --dry-run prints it. Pick one.",
+                ));
+            }
             let request = install::reconfigure::Request {
                 apply,
                 plan_only: plan,
@@ -1688,19 +1693,14 @@ fn doctor_command(
 
     println!("marula doctor — profile {name}, values from {source}\n");
     let mut checks = install::doctor::run_default(&descriptor, chosen, &facts, &env, !running);
-    let mut waived = 0usize;
-    if allow_unfit {
+    let waived = if allow_unfit {
         // The floors are the one check a CI host is allowed to miss. It is
         // marked waived rather than removed, so the output still says the host
         // is small instead of pretending it passed.
-        for check in &mut checks {
-            if check.name == "host floors" && !check.ok {
-                check.ok = true;
-                check.detail = format!("waived by --allow-unfit: {}", check.detail);
-                waived += 1;
-            }
-        }
-    }
+        install::doctor::waive_floors(&mut checks)
+    } else {
+        0
+    };
     for check in &checks {
         println!("{}", check.render());
     }

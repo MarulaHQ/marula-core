@@ -5,7 +5,8 @@
 //! prints added, changed and removed rows. Every changed row carries the
 //! descriptor's own `consequence` and the `effect` class that says when it takes
 //! effect. `--apply` backs the file up, writes it, starts the stack through the
-//! same target with `--remove-orphans`, runs the doctor and updates the record.
+//! same target, retires the containers the old shape started and the new one
+//! does not, runs the doctor and updates the record.
 //!
 //! Three rules decide the refusals, and each one exists because the alternative
 //! is a lie:
@@ -166,14 +167,36 @@ pub struct ReconfigurePlan {
     /// The `install.json` bytes the plan was built from, checked for the same
     /// reason: an edit made after the plan is not this plan's to overwrite.
     pub record_hash: String,
-    /// The bytes (or confirmed absence) of every overlay the plan overwrites,
-    /// captured when the plan was built. A shape change rewrites a generated
-    /// override, and an edit made after the plan is refused for the same reason
-    /// `marula.env` is.
+    /// The Compose file's digest, read once when the plan checked its port
+    /// wiring. An apply refuses when the file changed after that check, because
+    /// the mapping the plan validated may not be the one Compose reads.
+    pub compose_hash: Option<String>,
+    /// The bytes (or confirmed absence) of every overlay the plan overwrites or
+    /// relies on, captured when the plan was built. A shape change rewrites a
+    /// generated override, and an edit made after the plan is refused for the
+    /// same reason `marula.env` is. A file the plan does not rewrite (a
+    /// registry install's pin file) is held here too, so a later apply does not
+    /// start from bytes it never read.
     pub overlays: BTreeMap<String, Option<String>>,
     /// Credentials a database accepted during the run, so a failed apply cannot
     /// put the old file back and call that an undo.
     pub committed: Vec<String>,
+    /// Whether the operator waived the host floors for this shape.
+    ///
+    /// Verification honours it for the doctor's floor check and no other: a
+    /// waived floor is a small machine, not a stack that is allowed to be down.
+    pub allow_unfit: bool,
+    /// Credential values that must not appear in a failure message either.
+    ///
+    /// A Compose failure's stderr is not the plan's text, but it can quote a
+    /// value the run wrote. Masking it here keeps the promise the diff makes.
+    pub redactions: Vec<String>,
+    /// Whether a credential is too short to redact from a failure message.
+    ///
+    /// A one- or two-character password cannot be replaced in arbitrary text
+    /// without mangling it, so a failure's own output is withheld and the
+    /// operator reads it from `docker compose logs` instead.
+    pub withhold_failure_detail: bool,
 }
 
 impl ReconfigurePlan {
@@ -212,6 +235,25 @@ pub fn run(dir: &Path, request: &Request) -> i32 {
         eprintln!("{message}");
     }
     outcome.code()
+}
+
+/// Reports a request the verb cannot run (conflicting flags) in the same shape
+/// as every other refusal, so a `--json` caller still reads one object.
+pub fn refusal(json: bool, message: &str) -> i32 {
+    let outcome = refusal_outcome(message);
+    if json {
+        println!("{}", outcome.json());
+    }
+    eprintln!("{message}");
+    outcome.code()
+}
+
+fn refusal_outcome(message: &str) -> Outcome {
+    Outcome {
+        verdict: Verdict::Refused,
+        message: Some(message.to_string()),
+        ..Outcome::default()
+    }
 }
 
 /// How a run ended.
@@ -433,7 +475,6 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         )));
     }
     let record_dir = PathBuf::from(&record.dir);
-    let pending = pending_marker(&record_dir).is_file();
     let compose_file = PathBuf::from(&record.compose_file);
     if !compose_file.is_file() {
         return Err(ReconfigureError::Refused(format!(
@@ -499,13 +540,8 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         if !request.json {
             if !planned.has_work() {
                 println!("\nnothing to change.");
-            } else if !request.plan_only {
-                println!(
-                    "\nRun this to write them:\n  {}",
-                    rerun(&descriptor, request, &planned, &credentials)
-                );
             }
-            if pending {
+            if marker_present(&record_dir)? {
                 println!(
                     "\na previous reconfigure wrote its values but did not finish verifying the \
                      stack; the next --apply resumes that check."
@@ -516,12 +552,25 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
     }
 
     if !planned.has_work() {
-        if pending {
+        // The marker is read under the apply lock, and the bytes the plan read
+        // are confirmed again before this run says there is nothing to do:
+        // planning does not hold the lock, so a concurrent apply can move a
+        // value and clear its marker while this run is still building its diff.
+        // Exiting zero on that stale snapshot would report a result this run
+        // never observed, and it would answer a request the other run replaced.
+        let resume = {
+            let _lock = Lock::take(&planned.dir)?;
+            if marker_present(&planned.dir)? {
+                true
+            } else {
+                confirm_unchanged(&planned)?;
+                false
+            }
+        };
+        if resume {
             // A previous run wrote the values but never confirmed the stack. An
             // apply with nothing new to write still has to finish that check:
             // exiting zero here would report a result this run never observed.
-            // The check takes the same lock as an apply, so it cannot clear the
-            // marker for a run that is still mid-write.
             let result = resume_verification(&target, &planned, &descriptor, outcome);
             if !request.json {
                 println!("\nverifying the previous reconfigure:");
@@ -568,6 +617,50 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
     Ok(())
 }
 
+/// Confirms the files a no-work plan read are still the bytes it read.
+///
+/// Called with the apply lock held, so a concurrent apply cannot write between
+/// the check and the caller's "nothing to change". A change here means this run
+/// would answer a request the other run already replaced.
+fn confirm_unchanged(plan: &ReconfigurePlan) -> Result<(), ReconfigureError> {
+    let env_path = plan.dir.join("marula.env");
+    let env = std::fs::read(&env_path).map_err(|error| {
+        ReconfigureError::Refused(format!(
+            "{} could not be read to confirm the no-change result ({error}). Nothing was written.",
+            env_path.display()
+        ))
+    })?;
+    if record::sha256_hex(&env) != plan.env_hash {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed while this run was planning, so its request no longer describes the file \
+             it would leave. Run `marula reconfigure` again; nothing was written.",
+            env_path.display()
+        )));
+    }
+    let record_path = plan.dir.join(record::FILE_NAME);
+    let record = std::fs::read(&record_path).map_err(|error| {
+        ReconfigureError::Refused(format!(
+            "{} could not be read to confirm the no-change result ({error}). Nothing was written.",
+            record_path.display()
+        ))
+    })?;
+    if record::sha256_hex(&record) != plan.record_hash {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed while this run was planning, so its request no longer describes the \
+             install it would leave. Run `marula reconfigure` again; nothing was written.",
+            record_path.display()
+        )));
+    }
+    if file_digest(Path::new(&plan.record.compose_file)) != plan.compose_hash {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed while this run was planning, so the port wiring it validated is not the \
+             wiring Compose would read. Run `marula reconfigure` again; nothing was written.",
+            plan.record.compose_file
+        )));
+    }
+    Ok(())
+}
+
 /// Writes the plan, restores the old file when a step fails, and runs the doctor
 /// once the stack is up.
 ///
@@ -588,7 +681,15 @@ where
         plan,
         run,
         |plan| plan::volume_state(&plan::postgres_volume_for(&plan.record.compose_project)),
-        || diagnose(target, &plan.record, &target.descriptor, &plan.dir),
+        |waive_floors| {
+            diagnose(
+                target,
+                &plan.record,
+                &target.descriptor,
+                &plan.dir,
+                waive_floors,
+            )
+        },
         outcome,
     )
 }
@@ -609,7 +710,7 @@ fn apply_with<R, V, D>(
 where
     R: FnOnce(&Plan) -> Applied,
     V: FnOnce(&ReconfigurePlan) -> plan::VolumeState,
-    D: FnOnce() -> Result<Diagnosis, ReconfigureError>,
+    D: FnOnce(bool) -> Result<Diagnosis, ReconfigureError>,
 {
     let record = &plan.record;
     // One apply at a time per install. The hash check below closes the window
@@ -619,8 +720,10 @@ where
     let _lock = Lock::take(&plan.dir)?;
     // A marker from an earlier run is read under the lock: that run finished
     // before this one started, and its container state is not this attempt's to
-    // declare settled.
-    let pending_before = pending_marker(&plan.dir).is_file();
+    // declare settled. A marker this build cannot read is a refusal, not an
+    // absence.
+    marker_present(&plan.dir)?;
+    let pending_before = pending_state(&plan.dir)?;
     let env_path = plan.dir.join("marula.env");
     let current = std::fs::read(&env_path).map_err(|error| {
         ReconfigureError::Refused(format!(
@@ -658,12 +761,23 @@ where
         let path = plan.dir.join(name);
         if file_digest(&path) != *expected {
             return Err(ReconfigureError::Refused(format!(
-                "{} changed between the plan and the apply, so this run would replace an edit it \
-                 did not read. Run `marula reconfigure` again to see the current diff; nothing was \
+                "{} changed between the plan and the apply, so this run would act on bytes it did \
+                 not read. Run `marula reconfigure` again to see the current diff; nothing was \
                  written.",
                 path.display()
             )));
         }
+    }
+    // The port guard read this file at plan time. If it changed since, the
+    // mapping the plan validated may no longer be the one Compose reads, so the
+    // write would move a value nothing maps. Refuse before the backup.
+    if file_digest(Path::new(&plan.record.compose_file)) != plan.compose_hash {
+        return Err(ReconfigureError::Refused(format!(
+            "{} changed between the plan and the apply, so the port wiring this plan checked is \
+             not the wiring Compose would read. Run `marula reconfigure` again; nothing was \
+             written.",
+            plan.record.compose_file
+        )));
     }
     // The owner password is the one value a volume takes once. The plan saw no
     // volume; a stack that started since then would have initialised one with
@@ -695,7 +809,11 @@ where
     // The record is written before the doctor reads the stack back. Mark the run
     // incomplete until that check passes, so a later apply resumes it instead of
     // reporting "nothing to change" over a stack nobody verified.
-    mark_pending(&plan.dir)?;
+    mark_pending(
+        &plan.dir,
+        pending_before.stopped_at_service,
+        plan.allow_unfit,
+    )?;
     let applied: Applied = run(&install_plan);
     outcome.applied = applied.done.clone();
 
@@ -714,18 +832,34 @@ where
         .position(is_up_step)
         .is_some_and(|index| index <= applied.done.len());
     if let Some(failed) = applied.failed {
+        // The failure text is not the plan's, but it can quote a value this run
+        // wrote. Redact the same credentials the diff redacts; when one is too
+        // short to replace safely, withhold the detail instead of leaking it.
+        let failed = if plan.withhold_failure_detail {
+            "a container step (its output is withheld: the install holds a credential too short to \
+             redact safely; read it with `docker compose logs`)"
+                .to_string()
+        } else {
+            plan::mask_secrets(&failed, &plan.redactions)
+        };
         // A credential the database already accepted cannot be rolled back by
         // restoring the file, so in that case the file stays and a person is
         // told which value is now the database's.
         if credential_step_reached && !plan.committed.is_empty() {
             return Err(ReconfigureError::NeedsPerson(format!(
-                "reconfigure stopped at {failed}. {} may already be committed to the database by \
-                 the start that ran, and no file can undo that, so marula.env was left as this run \
+                "reconfigure stopped at {0}. {1} may already be committed to the database by the \
+                 start that ran, and no file can undo that, so marula.env was left as this run \
                  wrote it. Check that the database takes the value it holds; the copy from before \
-                 the write is in {}. A later `marula reconfigure --apply` resumes the verification \
-                 this run did not finish.",
+                 the write is in {2}. The record still describes the previous values, so converge \
+                 it before verifying: `marula install --dir {3} --compose-file {4} --profile {5} \
+                 --apply` writes the record for the values on disk and starts the recorded shape, \
+                 keeping the new credential in marula.env.",
+                failed,
                 plan.committed.join(" and "),
-                backup.display()
+                backup.display(),
+                shell_quote(&plan.dir.display().to_string()),
+                shell_quote(&record.compose_file),
+                record.profile
             )));
         }
         let restored = restore(&plan.dir, &files, &backup);
@@ -741,27 +875,36 @@ where
             // A stop or a start reached Compose, and a failed `up` may already
             // have recreated containers. The values are back on disk but the
             // running stack is not necessarily the old one, so this is not a
-            // clean failure. The pending marker stays, so the next apply checks
-            // the stack rather than trusting the restored file.
+            // clean failure. The marker says the run stopped at a container
+            // step, so the next apply reads the live configuration before it
+            // clears anything rather than trusting the restored file.
+            let _ = mark_pending(&plan.dir, true, plan.allow_unfit);
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}. The previous marula.env is back in place, but a \
                  container step ran, so the stack may be running a mix of the old and new values. \
-                 `marula install --dir '{0}' --compose-file '{1}' --profile {2} --apply` rewrites \
+                 `marula install --dir {0} --compose-file {1} --profile {2} --apply` rewrites \
                  the recorded values and starts the recorded shape, including a compose file the \
                  install did not take from the default path. The copy taken before the write is in \
-                 {3}. A later `marula reconfigure --apply` resumes the verification this run did \
-                 not finish.",
-                plan.dir.display(),
-                record.compose_file,
+                 {3}. A later `marula reconfigure --apply` checks the live stack, including the \
+                 published ports, before it clears that state.",
+                shell_quote(&plan.dir.display().to_string()),
+                shell_quote(&record.compose_file),
                 plan.from_profile,
                 backup.display()
             )));
         }
-        // Only a marker this attempt wrote is cleared: an earlier apply may
-        // have reached Compose and left a stack nobody verified, and this file
-        // failure does not settle that.
-        if !pending_before {
-            clear_pending(&plan.dir);
+        // A marker an earlier run left is not this file failure's to settle.
+        // Restore it as it was, waiver included, so its own resume still knows
+        // what that operation was allowed to skip. Only a marker this attempt
+        // wrote is cleared.
+        if pending_before.exists {
+            let _ = mark_pending(
+                &plan.dir,
+                pending_before.stopped_at_service,
+                pending_before.waived_floors,
+            );
+        } else {
+            let _ = clear_pending(&plan.dir);
         }
         return Err(ReconfigureError::Failed(format!(
             "reconfigure stopped at {failed}. The previous marula.env is back in place and no \
@@ -770,7 +913,7 @@ where
         )));
     }
 
-    settle_verification(&plan.dir, outcome, verify())
+    settle_verification(&plan.dir, outcome, verify(plan.allow_unfit))
 }
 
 /// Whether a step is the Compose start.
@@ -836,15 +979,88 @@ impl Drop for Lock {
 /// resume the check instead of reporting "nothing to change".
 const PENDING_NAME: &str = "reconfigure.pending";
 
+/// What an earlier run left to finish.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Pending {
+    /// The marker is on disk.
+    exists: bool,
+    /// The run stopped at a container step, so the files on disk may not
+    /// describe the stack that is running. The next run checks the live config
+    /// before it clears anything.
+    stopped_at_service: bool,
+    /// The run was planned with `--allow-unfit`, so the waiver survives into the
+    /// no-op retry that finishes its verification.
+    waived_floors: bool,
+}
+
 fn pending_marker(dir: &Path) -> PathBuf {
     dir.join(PENDING_NAME)
 }
 
-fn mark_pending(dir: &Path) -> Result<(), ReconfigureError> {
+/// Whether the marker exists, and a refusal for a marker this build cannot read.
+///
+/// Only `NotFound` is absence. A directory or an unreadable file at the marker's
+/// path is not "nothing to verify": treating it as absent would let a no-op
+/// apply exit zero over a stack a previous run never settled.
+fn marker_present(dir: &Path) -> Result<bool, ReconfigureError> {
     let path = pending_marker(dir);
-    let text = "A reconfigure run wrote its values but did not finish verifying the stack. Run \
-                `marula reconfigure --dir <this directory> --apply` to check it; that apply resumes \
-                here.\n";
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(ReconfigureError::NeedsPerson(format!(
+            "{} exists but is not a regular file, so reconfigure cannot tell whether a stack is \
+             waiting to be verified. Remove or replace it, then run again.",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ReconfigureError::NeedsPerson(format!(
+            "{} could not be read ({error}), so reconfigure cannot tell whether a stack is \
+             waiting to be verified. Fix its permissions, then run again.",
+            path.display()
+        ))),
+    }
+}
+
+/// Reads the marker. A file this build did not write reads as a run that
+/// stopped at a container step: the safe reading, because it checks the live
+/// stack rather than trusting a state it cannot parse. Only `NotFound` is
+/// absence; an unreadable marker is a refusal, not a default.
+fn pending_state(dir: &Path) -> Result<Pending, ReconfigureError> {
+    let path = pending_marker(dir);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Pending::default()),
+        Err(error) => {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "{} could not be read ({error}), so reconfigure cannot tell whether the stack is \
+                 waiting to be verified. Fix its permissions or remove it, then run again.",
+                path.display()
+            )))
+        }
+    };
+    Ok(Pending {
+        exists: true,
+        stopped_at_service: !text.contains("state=verifying"),
+        waived_floors: text.contains("allow_unfit=1"),
+    })
+}
+
+fn mark_pending(
+    dir: &Path,
+    stopped_at_service: bool,
+    allow_unfit: bool,
+) -> Result<(), ReconfigureError> {
+    let path = pending_marker(dir);
+    let text = format!(
+        "state={}\nallow_unfit={}\nA reconfigure run wrote its values but did not finish \
+         verifying the stack. Run `marula reconfigure --dir <this directory> --apply` to check \
+         it; that apply resumes here.\n",
+        if stopped_at_service {
+            "incomplete"
+        } else {
+            "verifying"
+        },
+        u8::from(allow_unfit)
+    );
     super::compose::write_bytes(&path, text.as_bytes()).map_err(|error| {
         ReconfigureError::Refused(format!(
             "{} could not be written ({error}), so a later run could not tell that this apply needs \
@@ -854,8 +1070,15 @@ fn mark_pending(dir: &Path) -> Result<(), ReconfigureError> {
     })
 }
 
-fn clear_pending(dir: &Path) {
-    let _ = std::fs::remove_file(pending_marker(dir));
+/// Removes the marker. A marker another process removed is already settled;
+/// anything else is reported, because a survivor makes the next apply recheck a
+/// stack this run verified.
+fn clear_pending(dir: &Path) -> Result<(), std::io::Error> {
+    match std::fs::remove_file(pending_marker(dir)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Finishes a verification an earlier apply could not: under the same lock, so
@@ -908,20 +1131,21 @@ fn resume_verification(
             plan.dir.join(record::FILE_NAME).display()
         )));
     }
-    if !pending_marker(&plan.dir).is_file() {
+    if !marker_present(&plan.dir)? {
         // Another run finished the earlier operation while this one waited.
         return Ok(());
     }
+    let pending = pending_state(&plan.dir)?;
     // The record is written last. If it still names the previous env, the
     // previous apply stopped between the file and the record, and no doctor run
     // can prove a stack the record does not describe.
     if record.files.get("marula.env") != Some(&env_hash) {
         return Err(ReconfigureError::NeedsPerson(format!(
             "an earlier reconfigure wrote marula.env but did not finish: install.json still \
-             records {3} for that file. Run `marula install --dir '{0}' --compose-file '{1}' \
+             records {3} for that file. Run `marula install --dir {0} --compose-file {1} \
              --profile {2} --apply` to converge the install, then reconfigure again.",
-            plan.dir.display(),
-            record.compose_file,
+            shell_quote(&plan.dir.display().to_string()),
+            shell_quote(&record.compose_file),
             record.profile,
             record
                 .files
@@ -930,12 +1154,29 @@ fn resume_verification(
                 .unwrap_or_else(|| "no hash".to_string())
         )));
     }
-    let diagnosis = diagnose(target, &record, descriptor, &plan.dir);
+    // Convergence is not this verb's to run: the record names the base file and
+    // its own overlays, not every overlay the operator started with (the
+    // documented edge proxy is one), so starting the recorded shape could undo a
+    // posture the record cannot describe. A run that stopped at a container
+    // step therefore verifies the live state it can see and keeps the marker
+    // for a person to converge; the message says so.
+    let diagnosis = diagnose(
+        target,
+        &record,
+        descriptor,
+        &plan.dir,
+        plan.allow_unfit || pending.waived_floors,
+    );
     settle_verification(&plan.dir, outcome, diagnosis)
 }
 
 /// Hands a diagnosis to the outcome and clears the pending marker only when the
 /// stack checked out.
+///
+/// A marker that cannot be removed is not a passing result: the next apply would
+/// re-run this check against the same stack, and reporting "verified" while the
+/// marker survives hides that. `NotFound` is success, because another run
+/// removed it.
 fn settle_verification(
     dir: &Path,
     outcome: &mut Outcome,
@@ -946,7 +1187,13 @@ fn settle_verification(
     if let Some(message) = diagnosis.verdict {
         return Err(ReconfigureError::NeedsPerson(message));
     }
-    clear_pending(dir);
+    if let Err(error) = clear_pending(dir) {
+        return Err(ReconfigureError::NeedsPerson(format!(
+            "the stack verified, but {} could not be removed ({error}), so a later apply would \
+             check it again. Remove the file by hand to record the result.",
+            pending_marker(dir).display()
+        )));
+    }
     Ok(())
 }
 
@@ -955,11 +1202,19 @@ fn settle_verification(
 /// A status command that could not answer is a failure, not an empty stack, and
 /// a recorded service that is not running is a person's problem: the doctor's
 /// checks ask whether the host can run the shape, never whether it is running.
+///
+/// The live published ports are checked against the values the run will leave
+/// in `marula.env`. The doctor cannot supply this: for a running install it
+/// treats the ports as held by the install on purpose. Without it, a failed
+/// `up` that recreated the API on the new port while the old file was restored
+/// would read as verified, because every service is up and the file says the
+/// old port.
 fn diagnose(
     target: &ComposeTarget,
     record: &InstallRecord,
     descriptor: &DeployDescriptor,
     dir: &Path,
+    waive_floors: bool,
 ) -> Result<Diagnosis, ReconfigureError> {
     let profile = target.recorded_profile(record)?;
     let env_path = dir.join("marula.env");
@@ -971,8 +1226,8 @@ fn diagnose(
     })?;
     let env = expanded(&doctor::parse_env_file(&env_text));
     let facts = HostFacts::detect(dir);
-    let states = target
-        .recorded_states_in(record, &env, &env_path)
+    let (states, ports) = target
+        .recorded_snapshot_in(record, &env, &env_path)
         .map_err(|error| {
             ReconfigureError::NeedsPerson(format!(
                 "the values are written and the stack was started, but reading it back failed: \
@@ -996,7 +1251,26 @@ fn diagnose(
             )),
         });
     }
-    let checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    let shortfalls = port_shortfalls(&expected_published(profile.name, &env), &ports);
+    if !shortfalls.is_empty() {
+        return Ok(Diagnosis {
+            checks: Vec::new(),
+            verdict: Some(format!(
+                "the stack is running but not on the recorded values: {0}. A container step ran \
+                 and the stack did not converge; `marula install --dir {1} --compose-file {2} \
+                 --profile {3} --apply` starts the recorded shape, then `marula reconfigure \
+                 --apply` finishes this check.",
+                shortfalls.join("; "),
+                shell_quote(&record.dir),
+                shell_quote(&record.compose_file),
+                record.profile
+            )),
+        });
+    }
+    let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if waive_floors {
+        doctor::waive_floors(&mut checks);
+    }
     let failed: Vec<&doctor::Check> = checks.iter().filter(|check| !check.ok).collect();
     let verdict = (!failed.is_empty()).then(|| {
         format!(
@@ -1012,6 +1286,73 @@ fn diagnose(
         )
     });
     Ok(Diagnosis { checks, verdict })
+}
+
+/// The ports a shape publishes on the host, and the value each should read.
+///
+/// The demo overlay replaces the general port levers with its own, so its
+/// expected map is built from `DEMO_API_PORT`/`DEMO_WEB_PORT`. Every other
+/// shape reads `MARULA_HTTP_PORT`/`MARULA_WEB_PORT`, and the all-in-one API and
+/// the demo worker also publish the embedded worker's fixed 8082.
+fn expected_published(
+    profile: &str,
+    env: &BTreeMap<String, String>,
+) -> Vec<(&'static str, u16, u16)> {
+    let port = |name: &str, default: u16| {
+        env.get(name)
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(default)
+    };
+    let (api, web) = if profile == plan::DEMO_PROFILE {
+        (port("DEMO_API_PORT", 8080), port("DEMO_WEB_PORT", 3000))
+    } else {
+        (
+            port("MARULA_HTTP_PORT", 8080),
+            port("MARULA_WEB_PORT", 3000),
+        )
+    };
+    let mut expected = vec![("core-api", 8080, api), ("web", 3000, web)];
+    match profile {
+        "all-in-one" => expected.push(("core-api", 8082, 8082)),
+        plan::DEMO_PROFILE => expected.push(("worker", 8082, 8082)),
+        _ => {}
+    }
+    expected
+}
+
+/// The services whose live published port does not match the recorded value.
+///
+/// A container that publishes nothing on the expected port is not a shortfall:
+/// the documented edge overlay reclaims the base file's publishes on purpose,
+/// and the value then moves nothing. The check exists for the opposite case, a
+/// container still publishing the old or new host port while the file names
+/// another one.
+fn port_shortfalls(
+    expected: &[(&str, u16, u16)],
+    live: &BTreeMap<String, Vec<(u16, u16)>>,
+) -> Vec<String> {
+    let mut shortfalls = Vec::new();
+    for (service, container, host) in expected {
+        let Some(publishers) = live.get(*service) else {
+            continue;
+        };
+        let published: Vec<u16> = publishers
+            .iter()
+            .filter(|(target, _)| target == container)
+            .map(|(_, published)| *published)
+            .collect();
+        if published.iter().any(|port| port != host) {
+            shortfalls.push(format!(
+                "{service} publishes {container} on {} but the recorded values publish {host}",
+                published
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ));
+        }
+    }
+    shortfalls
 }
 
 /// The doctor's reading, and the sentence that says a person is needed.
@@ -1038,6 +1379,12 @@ pub fn plan(
         record_hash,
     } = snapshot;
     let descriptor = &target.descriptor;
+    // The Compose file is read once: the port guard compares this text, and the
+    // apply later refuses if the file no longer hashes to the same bytes.
+    let compose_text = std::fs::read_to_string(&record.compose_file).ok();
+    let compose_hash = compose_text
+        .as_ref()
+        .map(|text| record::sha256_hex(text.as_bytes()));
     let violations = crate::deploy_check::check(descriptor);
     if !violations.is_empty() {
         return Err(ReconfigureError::Refused(format!(
@@ -1073,20 +1420,32 @@ pub fn plan(
     // plan did not reach.
     target.ensure_required_files(to_profile)?;
 
+    // The demo shape builds `demo-seed` from a source checkout. A registry
+    // install carries no sources, so moving a registry install to demo would
+    // pass the digest checks and then fail in the build; the install planner
+    // refuses it at plan time, and reconfigure refuses it before writing.
+    if record.images == ImageSource::Registry && to_profile.name == plan::DEMO_PROFILE {
+        return Err(plan::PlanError::DemoNeedsSources.into());
+    }
+
     // A shape the host cannot carry is refused unless the operator says the
     // floors are wrong for this box. A developer install may plan past them; the
     // sentence it prints names what is short rather than pretending they were
-    // met.
+    // met, and verification waives that one check for this run.
+    let mut waived = Vec::new();
     if shape_changes {
         let facts = HostFacts::detect(&PathBuf::from(&record.dir));
         let missing = plan::missing_for(to_profile, &facts);
-        if !missing.is_empty() && !request.allow_unfit {
-            return Err(ReconfigureError::Refused(format!(
-                "profile {} needs more machine than this host has: {}. Pass --allow-unfit to plan \
-                 it anyway, and the plan will name what is short.",
-                to_profile.name,
-                missing.join("; ")
-            )));
+        if !missing.is_empty() {
+            if !request.allow_unfit {
+                return Err(ReconfigureError::Refused(format!(
+                    "profile {} needs more machine than this host has: {}. Pass --allow-unfit to \
+                     plan it anyway, and the plan will name what is short.",
+                    to_profile.name,
+                    missing.join("; ")
+                )));
+            }
+            waived = missing;
         }
     }
 
@@ -1112,6 +1471,17 @@ pub fn plan(
         // is built; a value outside the set is one the process ignores or falls
         // back from, so writing it would report a change that never happens.
         plan::check_closed_value(descriptor, name, value)?;
+        // The selected shape's overlay writes some levers as literals into the
+        // service environment, which outranks `marula.env`. Writing one of
+        // those would report a change the running service never reads.
+        if plan::overlay_pinned(to_profile.name).contains(&name.as_str()) {
+            return Err(ReconfigureError::Refused(format!(
+                "{name} is hard-coded by the {} shape's Compose overlay, so writing it would \
+                 report a change the running service never reads. Edit the overlay deliberately if \
+                 the shape should change, or leave the value alone.",
+                to_profile.name
+            )));
+        }
     }
     // The demo overlay replaces the published ports with its own levers, so
     // writing the general one there would be a value nothing reads.
@@ -1252,6 +1622,9 @@ pub fn plan(
     );
 
     let mut notes = Vec::new();
+    if !waived.is_empty() {
+        notes.push(waived_note(to_profile.name, &waived));
+    }
     if postgres_changes && volume == plan::VolumeState::Absent {
         notes.push(format!(
             "POSTGRES_PASSWORD is applied when the {} volume is first initialised. The apply \
@@ -1280,14 +1653,17 @@ pub fn plan(
     // A port lever is only real if the compose file the record names reads it. An
     // install from an earlier release carries a literal `8080:8080`, so the value
     // would be written and nothing would move.
-    for (lever, container) in [("MARULA_HTTP_PORT", "8080"), ("MARULA_WEB_PORT", "3000")] {
+    for (lever, service, container) in [
+        ("MARULA_HTTP_PORT", "core-api", "8080"),
+        ("MARULA_WEB_PORT", "web", "3000"),
+    ] {
         if diff.rows().any(|row| row.name == lever) {
-            // The mapping form, not a mention of the name: a comment that
-            // quotes the variable would otherwise pass for a mapping that
-            // publishes it.
-            let reads = std::fs::read_to_string(&record.compose_file)
-                .map(|text| compose_maps_port(&text, lever, container))
-                .unwrap_or(false);
+            // The intended service's mapping, not a mention of the name: a
+            // comment or a label that quotes the variable would otherwise pass
+            // for a mapping that publishes it.
+            let reads = compose_text
+                .as_deref()
+                .is_some_and(|text| compose_maps_port(text, service, lever, container));
             if !reads {
                 return Err(ReconfigureError::Refused(format!(
                     "the compose file this install runs ({}) does not read {lever}, so writing it \
@@ -1312,7 +1688,11 @@ pub fn plan(
             .iter()
             .chain(&diff.added)
             .any(|row| row.name == name);
-        if written && !service_reads_env(Path::new(&record.compose_file), "core-api", name) {
+        if written
+            && !compose_text
+                .as_deref()
+                .is_some_and(|text| service_reads_env(text, "core-api", name))
+        {
             return Err(ReconfigureError::Refused(format!(
                 "the compose file this install runs ({}) does not pass {name} to the API, so \
                  writing it would change the file and not the running service. Update to a release \
@@ -1326,6 +1706,18 @@ pub fn plan(
     // The record is written last, after the stack came up. It names the new
     // shape and hashes the bytes this plan writes, so the next repair reads the
     // install that exists rather than the one it replaced.
+    //
+    // `marula.env` is always one of this verb's files, and a record that does
+    // not name it is not a record this verb can extend: rewriting it would
+    // touch a file the record cannot prove the install wrote.
+    if !record.files.contains_key("marula.env") {
+        return Err(ReconfigureError::Refused(format!(
+            "install.json does not record marula.env, so reconfigure cannot tell whether the file \
+             it would rewrite is the one this install wrote. Run `marula repair --dir {}`, or \
+             reinstall this shape from its release; nothing was written.",
+            shell_quote(&record.dir)
+        )));
+    }
     let mut next = record.clone();
     next.profile = to_profile.name.to_string();
     let mut saved = vec!["marula.env".to_string()];
@@ -1347,6 +1739,11 @@ pub fn plan(
     // name them. Each is rewritten only when the record owns it and its bytes
     // change, so a value-only reconfigure touches one file and a file the record
     // does not own is never edited.
+    //
+    // Each overlay is read once, and the hash stored for the apply check comes
+    // from those same bytes: reading it again for the hash would let an edit
+    // between the two reads be recorded as the expected value and overwritten.
+    let mut overlays: BTreeMap<String, Option<String>> = BTreeMap::new();
     if shape_changes {
         let restart = if record.files.contains_key("marula.restart.yml") {
             target.regenerate(&next, "marula.restart.yml", &effective)?
@@ -1355,9 +1752,16 @@ pub fn plan(
         };
         if let Some(restart) = restart {
             let path = Path::new(&record.dir).join("marula.restart.yml");
-            let current = std::fs::read_to_string(&path).ok();
-            if current.as_deref() != Some(restart.as_str()) {
+            let current = std::fs::read(&path).ok();
+            let current_text = current
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok());
+            if current_text != Some(restart.as_str()) {
                 saved.push("marula.restart.yml".to_string());
+                overlays.insert(
+                    "marula.restart.yml".to_string(),
+                    current.as_deref().map(record::sha256_hex),
+                );
                 next.files.insert(
                     "marula.restart.yml".to_string(),
                     record::sha256_hex(restart.as_bytes()),
@@ -1395,8 +1799,16 @@ pub fn plan(
             match target.regenerate(&next, "marula.images.yml", &effective) {
                 Ok(Some(images)) => {
                     let path = Path::new(&record.dir).join("marula.images.yml");
-                    if std::fs::read_to_string(&path).ok().as_deref() != Some(images.as_str()) {
+                    let current = std::fs::read(&path).ok();
+                    let current_text = current
+                        .as_deref()
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok());
+                    if current_text != Some(images.as_str()) {
                         saved.push("marula.images.yml".to_string());
+                        overlays.insert(
+                            "marula.images.yml".to_string(),
+                            current.as_deref().map(record::sha256_hex),
+                        );
                         next.files.insert(
                             "marula.images.yml".to_string(),
                             record::sha256_hex(images.as_bytes()),
@@ -1446,6 +1858,49 @@ pub fn plan(
                  worker starts",
             )?);
         }
+        // Only the services this transition actually retires are removed, by
+        // name. `--remove-orphans` cannot be used: the project may also run an
+        // operator's edge overlay, whose proxy is an orphan to this file set,
+        // and removing it would take the public HTTPS endpoint down.
+        if !services.removed.is_empty() {
+            steps.push(target.retire_step(
+                record,
+                before,
+                &services.removed,
+                "removes the containers the old shape started and the new one does not, by name, \
+                 so nothing else running in this project is touched",
+            )?);
+        }
+    }
+
+    // A registry install starts only signed images: `up` passes
+    // `marula.images.yml` when its bytes still match the record and omits it
+    // otherwise, which would let Compose build the base definitions. A plan that
+    // does not rewrite the pin file therefore requires the recorded one to be
+    // present and unchanged; a drifted or missing file is refused before the
+    // env write rather than failing later on a release-only host.
+    if record.images == ImageSource::Registry {
+        let rewritten = saved.iter().any(|name| name == "marula.images.yml");
+        if !rewritten {
+            let path = Path::new(&record.dir).join("marula.images.yml");
+            let expected = record.files.get("marula.images.yml");
+            let matches = expected
+                .is_some_and(|expected| file_digest(&path).as_deref() == Some(expected.as_str()));
+            if !matches {
+                return Err(ReconfigureError::Refused(format!(
+                    "install.json records a registry install, but {} is missing or no longer \
+                     matches the digest the record holds, so the start would build the base images \
+                     instead of running the signed ones. Restore the file with `marula repair \
+                     --restore-files --from <backup>`, or reinstall this shape from its release; \
+                     nothing was written.",
+                    path.display()
+                )));
+            }
+            // The plan does not rewrite this file, so the apply checks the
+            // same bytes again: an edit between the two is refused rather than
+            // started from, because `up` would then omit the file and build.
+            overlays.insert("marula.images.yml".to_string(), expected.cloned());
+        }
     }
 
     let mut planned = Vec::new();
@@ -1454,7 +1909,7 @@ pub fn plan(
             planned.push(name.to_string());
         }
     }
-    steps.push(target.up_step_for(&next, &effective, &planned, true)?);
+    steps.push(target.up_step_for(&next, &effective, &planned)?);
 
     let record_text = next.to_json().map_err(|error| {
         ReconfigureError::Refused(format!("the record could not be written: {error}"))
@@ -1480,17 +1935,6 @@ pub fn plan(
         .map(str::to_string)
         .collect();
 
-    let mut overlays = BTreeMap::new();
-    for name in &saved {
-        if name == "marula.env" {
-            continue;
-        }
-        overlays.insert(
-            name.clone(),
-            file_digest(&Path::new(&record.dir).join(name)),
-        );
-    }
-
     Ok(ReconfigurePlan {
         dir: Path::new(&record.dir).to_path_buf(),
         from_profile: from_profile.name.to_string(),
@@ -1504,8 +1948,12 @@ pub fn plan(
         record: next,
         env_hash: env_hash.to_string(),
         record_hash: record_hash.to_string(),
+        compose_hash,
         overlays,
         committed,
+        allow_unfit: request.allow_unfit,
+        redactions: credentials.values.clone(),
+        withhold_failure_detail: !credentials.short.is_empty(),
     })
 }
 
@@ -1514,7 +1962,8 @@ pub fn plan(
 /// It carries the flags the preview used, because a suggestion that drops
 /// `--set` names a command that would apply none of the changes just shown. A
 /// secret's value is never echoed: the operator already has it, and a scrollback
-/// is not the place for it.
+/// is not the place for it. Every path is shell-escaped, so a directory with a
+/// space stays one argument.
 fn rerun(
     descriptor: &DeployDescriptor,
     request: &Request,
@@ -1522,9 +1971,12 @@ fn rerun(
     credentials: &Credentials,
 ) -> String {
     let secrets = secret_names(descriptor);
-    let mut command = format!("marula reconfigure --dir {}", plan.dir.display());
+    let mut command = format!(
+        "marula reconfigure --dir {}",
+        shell_quote(&plan.dir.display().to_string())
+    );
     if let Some(profile) = &request.profile {
-        command.push_str(&format!(" --profile '{profile}'"));
+        command.push_str(&format!(" --profile {}", shell_quote(profile)));
     }
     if request.allow_unfit {
         command.push_str(" --allow-unfit");
@@ -1542,21 +1994,105 @@ fn rerun(
             command.push_str(" --set '<unparsed>'");
             continue;
         }
-        if secrets.contains(name) || carries_credential(value, credentials) {
-            command.push_str(&format!(" --set '{name}=…'"));
+        if secrets.contains(name)
+            || carries_credential(value, credentials)
+            || url_userinfo_password(value).is_some()
+        {
+            command.push_str(" --set ");
+            command.push_str(&shell_quote(&format!("{name}={RERUN_MASK}")));
         } else if shell_safe(value) {
-            command.push_str(&format!(" --set '{name}={value}'"));
+            command.push_str(" --set ");
+            command.push_str(&shell_quote(&format!("{name}={value}")));
         } else {
-            command.push_str(&format!(" --set '{name}=…'"));
+            command.push_str(" --set ");
+            command.push_str(&shell_quote(&format!("{name}={RERUN_MASK}")));
         }
     }
     command.push_str(" --apply");
     command
 }
 
+/// The marker a rerun suggestion prints where a value must not be echoed.
+const RERUN_MASK: &str = "…";
+
+/// Wraps a value in single quotes, escaping any quote inside it.
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// A path or flag, escaped for a shell that will paste it.
+///
+/// Always quoted: an empty or space-bearing directory would otherwise split
+/// into two arguments, and a plain one resolves to the same directory either
+/// way.
+fn shell_quote(value: &str) -> String {
+    shell_single_quote(value)
+}
+
 /// Whether a field survives the single quotes this suggestion wraps it in.
 fn shell_safe(value: &str) -> bool {
     !value.chars().any(|c| c == '\'' || c.is_control())
+}
+
+/// The password in a URL's userinfo, when it carries one.
+///
+/// `https://alice:secret@example.com` is an accepted value for a URL lever, and
+/// the password is not a known credential the installer collected. The last
+/// `@` separates the userinfo, because a password may contain one.
+fn url_userinfo_password(value: &str) -> Option<&str> {
+    let scheme_end = value.find("://")? + 3;
+    let rest = &value[scheme_end..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let at = authority.rfind('@')?;
+    let userinfo = &authority[..at];
+    let password = userinfo.split_once(':')?.1;
+    (!password.is_empty()).then_some(password)
+}
+
+/// Rewrites the password in a URL's userinfo to the mask.
+///
+/// The rest of the URL survives, so the row still reads as the address an
+/// operator is reviewing while the credential in it does not. A password too
+/// short to mask into something readable hides the whole value, the same rule
+/// the row renderer applies to a short secret.
+fn mask_url_userinfo(value: &str) -> String {
+    let Some(password) = url_userinfo_password(value) else {
+        return value.to_string();
+    };
+    if password.len() < 8 {
+        return plan::MASK.to_string();
+    }
+    let scheme_end = value.find("://").map_or(0, |index| index + 3);
+    let rest = &value[scheme_end..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let at = authority.rfind('@').unwrap_or(authority.len());
+    let userinfo = &authority[..at];
+    let colon = userinfo.find(':').unwrap_or(userinfo.len());
+    let masked = format!(
+        "{}{}:{}{}",
+        &value[..scheme_end],
+        &userinfo[..colon],
+        plan::MASK,
+        &rest[at..]
+    );
+    // The same password may appear again later in the value, where the scheme
+    // rewrite does not reach.
+    masked.replace(password, plan::MASK)
+}
+
+/// The sentence that records a waived host-floor shortfall.
+///
+/// The plan prints it so the review says what this machine is short of, and the
+/// verification waives that one doctor check rather than the stack's readiness.
+fn waived_note(profile: &str, missing: &[String]) -> String {
+    format!(
+        "profile {profile} needs more machine than this host has: {}. --allow-unfit plans it \
+         anyway: the doctor's host-floors check is waived for this apply and for a later run that \
+         resumes its verification, and every other check still gates the result.",
+        missing.join("; ")
+    )
 }
 
 /// The message for a value the file never had.
@@ -1709,11 +2245,43 @@ fn services(diff: &Diff, from: &Profile, to: &Profile, old: &[String], new: &[St
         .filter(|name| !new.contains(name))
         .cloned()
         .collect();
-    let recreate = from.name != to.name || diff.rows().any(|row| row.effect == Effect::Recreate);
-    let restart = !recreate && !diff.is_empty();
+    let shape_changed = from.name != to.name;
+    let recreate = if shape_changed {
+        kept.clone()
+    } else {
+        // A value that recreates a container names the service it belongs to.
+        // Listing every kept service would report a worker recreation for an
+        // API port change, and the web console is not in the profile's service
+        // list, so it has to be named explicitly.
+        let mut affected: Vec<&str> = Vec::new();
+        let mut conservative = false;
+        for row in diff.rows().filter(|row| row.effect == Effect::Recreate) {
+            match row.name.as_str() {
+                "MARULA_HTTP_PORT" | "MARULA_ALL_IN_ONE" => affected.push("core-api"),
+                "MARULA_WEB_PORT" => affected.push("web"),
+                // A recreating lever this table does not know: be conservative
+                // rather than claim a smaller change than Compose makes.
+                _ => {
+                    conservative = true;
+                    break;
+                }
+            }
+        }
+        if conservative {
+            kept.clone()
+        } else {
+            kept.iter()
+                .map(String::as_str)
+                .chain(std::iter::once("web"))
+                .filter(|name| affected.contains(name))
+                .map(str::to_string)
+                .collect()
+        }
+    };
+    let restart = recreate.is_empty() && !diff.is_empty();
     Services {
-        restart: if restart { kept.clone() } else { Vec::new() },
-        recreate: if recreate { kept } else { Vec::new() },
+        restart: if restart { kept } else { Vec::new() },
+        recreate,
         added,
         removed,
     }
@@ -1729,21 +2297,80 @@ fn compose_code(line: &str) -> Option<&str> {
     (!trimmed.is_empty() && !trimmed.starts_with('#')).then_some(code)
 }
 
-/// Whether a Compose file publishes this lever on this container's port.
+/// Whether a Compose service publishes this lever on this container's port.
 ///
+/// The search is scoped to the service's own `ports:` mapping: a label, a
+/// comment or another service that mentions the interpolation is not a publish.
 /// Every interpolation form Compose accepts for the same mapping is read:
-/// `${LEVER}`, `${LEVER:-8080}`, `${LEVER:8080}` and `${LEVER-8080}`. Only code
-/// counts, so a comment that quotes the mapping cannot pass for one.
-fn compose_maps_port(text: &str, lever: &str, container: &str) -> bool {
+/// `${LEVER}`, `${LEVER:-8080}`, `${LEVER:8080}` and `${LEVER-8080}`.
+fn compose_maps_port(text: &str, service: &str, lever: &str, container: &str) -> bool {
     let forms = [
         format!("${{{lever}:-{container}}}:{container}"),
         format!("${{{lever}:{container}}}:{container}"),
         format!("${{{lever}-{container}}}:{container}"),
         format!("${{{lever}}}:{container}"),
     ];
-    text.lines().any(|line| {
-        compose_code(line).is_some_and(|code| forms.iter().any(|form| code.contains(form)))
-    })
+    let mut in_services = false;
+    let mut services_indent = 0;
+    let mut in_service = false;
+    let mut service_indent = 0;
+    let mut in_ports = false;
+    let mut ports_indent = 0;
+    for line in text.lines() {
+        let Some(code) = compose_code(line) else {
+            continue;
+        };
+        let indent = code.len() - code.trim_start().len();
+        let code = code.trim_start();
+        if in_services && indent <= services_indent {
+            in_services = false;
+            in_service = false;
+            in_ports = false;
+        }
+        if !in_services {
+            if code == "services:" {
+                in_services = true;
+                services_indent = indent;
+            }
+            continue;
+        }
+        if in_service && indent <= service_indent {
+            in_service = false;
+            in_ports = false;
+        }
+        if !in_service {
+            if code.trim_end_matches(':') == service {
+                in_service = true;
+                service_indent = indent;
+            }
+            continue;
+        }
+        if in_ports && indent <= ports_indent {
+            in_ports = false;
+        }
+        if !in_ports {
+            let Some((key, value)) = code.split_once(':') else {
+                continue;
+            };
+            if key.trim() != "ports" {
+                continue;
+            }
+            let value = value.trim();
+            if value.starts_with('[') {
+                return forms.iter().any(|form| value.contains(form));
+            }
+            if value.is_empty() || value.starts_with('!') {
+                in_ports = true;
+                ports_indent = indent;
+                continue;
+            }
+            return forms.iter().any(|form| value.contains(form));
+        }
+        if code.starts_with('-') && forms.iter().any(|form| code.contains(form)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a Compose service passes this variable into its environment.
@@ -1756,14 +2383,29 @@ fn compose_maps_port(text: &str, lever: &str, container: &str) -> bool {
 /// This is a guard against a recorded file from an older release, not a Compose
 /// parser: `env_file:` and YAML anchors are not followed. The shipped file uses
 /// neither for these two names.
-fn service_reads_env(path: &Path, service: &str, name: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
+///
+/// The value must be the supplied one: `${NAME}`, `${NAME:-default}`,
+/// `${NAME:?error}` or `${NAME-default}` pass it, and a bare `- NAME` passes it.
+/// `${NAME:+alternative}` does not, because it substitutes the alternative
+/// whenever the value is set.
+fn service_reads_env(text: &str, service: &str, name: &str) -> bool {
     let braced = format!("${{{name}}}");
-    let defaulted = format!("${{{name}:");
+    let defaulted = format!("${{{name}:-");
+    let required = format!("${{{name}:?");
     let hyphened = format!("${{{name}-");
     let plain = format!("${name}");
+    let passes = |value: &str| {
+        // `$$` is a literal dollar in Compose, so `$${NAME}` is not a
+        // substitution and must not pass for one.
+        if value.contains("$$") {
+            return false;
+        }
+        value.contains(&braced)
+            || value.contains(&defaulted)
+            || value.contains(&required)
+            || value.contains(&hyphened)
+            || value == plain
+    };
     let mut in_service = false;
     let mut service_indent = 0;
     let mut in_environment = false;
@@ -1800,17 +2442,18 @@ fn service_reads_env(path: &Path, service: &str, name: &str) -> bool {
         if code == format!("- {name}") {
             return true;
         }
+        // A list entry may assign the interpolation too: `- NAME=${NAME}` passes
+        // the value, while `- NAME=https://fixed.example` does not.
+        if let Some(rest) = code.strip_prefix(&format!("- {name}=")) {
+            return passes(rest.trim());
+        }
         let Some((key, value)) = code.split_once(':') else {
             continue;
         };
         if key.trim() != name {
             continue;
         }
-        let value = value.trim();
-        return value.contains(&braced)
-            || value.contains(&defaulted)
-            || value.contains(&hyphened)
-            || value == plain;
+        return passes(value.trim());
     }
     false
 }
@@ -1889,8 +2532,9 @@ fn display(value: &str, secret: bool, credentials: &Credentials) -> String {
         plan::MASK.to_string()
     } else {
         // A long credential is replaced inside the value, so the URL a person
-        // is reviewing still reads as one.
-        plan::mask_secrets(value, &credentials.values)
+        // is reviewing still reads as one. A URL's own userinfo is masked even
+        // when its password never appeared in a row named secret.
+        plan::mask_secrets(&mask_url_userinfo(value), &credentials.values)
     }
 }
 
@@ -1921,7 +2565,18 @@ fn credentials_of(
         }
     }
     let names: Vec<String> = secrets.iter().cloned().collect();
-    let values = plan::secret_values(&names, &material);
+    let mut values = plan::secret_values(&names, &material);
+    // A URL can carry credentials of its own that never appear in a row named
+    // secret. They are masked in the rendering and must be redacted from a
+    // failure message too.
+    for value in before.values().chain(after.values()) {
+        if let Some(password) = url_userinfo_password(value) {
+            if password.len() >= 8 && !values.iter().any(|known| known == password) {
+                values.push(password.to_string());
+            }
+        }
+    }
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
     let mut short: Vec<String> = material
         .lines()
         .filter_map(|line| line.split_once('='))
@@ -2006,18 +2661,17 @@ const SHAPE_SELECTORS: &[&str] = &["MARULA_ALL_IN_ONE", "MARULA_DEMO_MODE"];
 const LOCK_NAME: &str = "marula.reconfigure.lock";
 
 fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
+    let quoted = shell_quote(&dir.display().to_string());
     match detected {
         Some(profile) => format!(
             "{} holds an install with no install.json. Reconfigure reads the record, and adoption \
-             writes it: run `marula install --dir {} --profile {profile} --apply` first.",
-            dir.display(),
+             writes it: run `marula install --dir {quoted} --profile {profile} --apply` first.",
             dir.display()
         ),
         None => format!(
             "{} holds an install with no install.json and no shape marker in marula.env, so split \
              and demo cannot be told apart. Decide which shape the install is and run `marula \
-             install --dir {} --profile <shape> --apply` to write the record.",
-            dir.display(),
+             install --dir {quoted} --profile <shape> --apply` to write the record.",
             dir.display()
         ),
     }
@@ -2026,9 +2680,9 @@ fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
 fn no_install_message(dir: &Path) -> String {
     format!(
         "no install at {} — reconfigure needs a recorded install. Pass --dir with the directory \
-         that holds install.json, or create one here with `marula install --dir {}`.",
+         that holds install.json, or create one here with `marula install --dir {} --apply`.",
         dir.display(),
-        dir.display()
+        shell_quote(&dir.display().to_string())
     )
 }
 
@@ -2042,7 +2696,7 @@ fn ensure_same_dir(dir: &Path, record: &InstallRecord) -> Result<(), Reconfigure
             recorded.join(record::FILE_NAME).display(),
             recorded.display(),
             given.display(),
-            recorded.display()
+            shell_quote(&recorded.display().to_string())
         )));
     }
     Ok(())
@@ -2368,8 +3022,8 @@ mod tests {
         );
         assert_eq!(
             plan.services.recreate,
-            vec!["core-api".to_string(), "worker".to_string()],
-            "{:?}",
+            vec!["core-api".to_string()],
+            "only the service whose mapping changes is recreated: {:?}",
             plan.services
         );
         assert!(
@@ -2435,6 +3089,12 @@ mod tests {
             plan.notes.iter().any(|note| note.contains("CORS_ORIGIN")),
             "a new browser origin needs the allowlist moved with it: {:?}",
             plan.notes
+        );
+        assert_eq!(
+            plan.services.recreate,
+            vec!["web".to_string()],
+            "a web port change recreates the web container, not the API: {:?}",
+            plan.services
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2718,11 +3378,17 @@ mod tests {
             .find(|step| step.headline().contains(" up "))
             .expect("the start");
         assert!(
-            up.headline().contains("--remove-orphans"),
-            "{}",
+            !up.headline().contains("--remove-orphans"),
+            "an orphan sweep would delete an operator's edge proxy: {}",
             up.headline()
         );
         assert!(!up.headline().contains("worker"), "{}", up.headline());
+        let retire = plan
+            .steps
+            .iter()
+            .find(|step| step.headline().contains("rm --stop --force worker"))
+            .expect("the retired worker is removed by name");
+        assert!(retire.reason.contains("by name"), "{}", retire.reason);
         assert_eq!(plan.record.profile, "all-in-one");
         assert!(
             plan.steps
@@ -2883,6 +3549,40 @@ mod tests {
         assert!(
             !outcome.applied.is_empty(),
             "the steps that ran are reported"
+        );
+        let pending = pending_state(&dir).expect("the marker");
+        assert!(
+            pending.exists && pending.stopped_at_service,
+            "a failed start leaves a marker the next run checks against the live stack: {pending:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_file_step_leaves_no_marker_when_it_wrote_one() {
+        let dir = scratch("failed-file-marker");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        apply(
+            &target(&dir),
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: Some("write marula.env: permission denied".to_string()),
+                manual: Vec::new(),
+            },
+            &mut outcome,
+        )
+        .expect_err("the write failed");
+        assert!(
+            !pending_marker(&dir).exists(),
+            "no service step ran, so nothing is left to verify"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3254,7 +3954,7 @@ mod tests {
                 probed.set(true);
                 plan::VolumeState::Present
             },
-            || panic!("a refused run never verifies"),
+            |_| panic!("a refused run never verifies"),
             &mut outcome,
         )
         .expect_err("the file changed");
@@ -3285,7 +3985,7 @@ mod tests {
                 manual: Vec::new(),
             },
             |_| plan::VolumeState::Present,
-            || panic!("a refused run never verifies"),
+            |_| panic!("a refused run never verifies"),
             &mut outcome,
         )
         .expect_err("the volume exists at apply time");
@@ -3635,11 +4335,16 @@ mod tests {
     fn a_port_comment_is_not_a_mapping_and_a_hyphen_default_is() {
         let commented = "# ports: ['${MARULA_HTTP_PORT:-8080}:8080']\nservices:\n  core-api:\n    ports: ['8080:8080']\n";
         assert!(
-            !compose_maps_port(commented, "MARULA_HTTP_PORT", "8080"),
+            !compose_maps_port(commented, "core-api", "MARULA_HTTP_PORT", "8080"),
             "a quoted comment is not a mapping"
         );
         let hyphen = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT-8080}:8080']\n";
-        assert!(compose_maps_port(hyphen, "MARULA_HTTP_PORT", "8080"));
+        assert!(compose_maps_port(
+            hyphen,
+            "core-api",
+            "MARULA_HTTP_PORT",
+            "8080"
+        ));
     }
 
     #[test]
@@ -3659,14 +4364,27 @@ mod tests {
             "{error}"
         );
 
-        let api_env = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n    environment:\n      - PUBLIC_BASE_URL\n      WEB_BASE_URL: ${WEB_BASE_URL}\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
+        let api_env = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n    environment:\n      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL}\n      - WEB_BASE_URL=${WEB_BASE_URL}\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
         std::fs::write(dir.join("docker-compose.yml"), api_env).expect("compose");
         built(
             &dir,
             &request(&["PUBLIC_BASE_URL=https://marula.example"], None),
             plan::VolumeState::Absent,
         )
-        .expect("the list pass-through is a mapping");
+        .expect("the interpolated list assignment is a mapping");
+
+        let literal = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n    environment:\n      - PUBLIC_BASE_URL=https://fixed.example\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
+        std::fs::write(dir.join("docker-compose.yml"), literal).expect("compose");
+        let error = built(
+            &dir,
+            &request(&["PUBLIC_BASE_URL=https://marula.example"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("a fixed literal does not read the value");
+        assert!(
+            error.to_string().contains("does not pass PUBLIC_BASE_URL"),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3771,7 +4489,7 @@ mod tests {
                 }
             },
             |_| plan::VolumeState::Absent,
-            || {
+            |_| {
                 Err(ReconfigureError::NeedsPerson(
                     "reading the stack back failed".to_string(),
                 ))
@@ -3790,6 +4508,11 @@ mod tests {
         assert!(
             pending_marker(&dir).exists(),
             "the next apply must resume verification"
+        );
+        let state = pending_state(&dir).expect("the marker");
+        assert!(
+            state.exists && !state.stopped_at_service,
+            "a run that only failed to verify is not a failed container step: {state:?}"
         );
 
         // The next apply has nothing to write, so it must check the stack rather
@@ -3812,6 +4535,577 @@ mod tests {
         .expect("the resumed check passes");
         assert!(!pending_marker(&dir).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_removed_is_not_reported_as_verified() {
+        let dir = scratch("marker-stuck");
+        // A directory at the marker's path cannot be removed by `remove_file`,
+        // which is how a read-only or replaced directory behaves.
+        std::fs::create_dir(pending_marker(&dir)).expect("a marker path that will not unlink");
+        let mut outcome = Outcome::default();
+        let error = settle_verification(
+            &dir,
+            &mut outcome,
+            Ok(Diagnosis {
+                checks: Vec::new(),
+                verdict: None,
+            }),
+        )
+        .expect_err("a verified stack with a marker left behind is not a pass");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("could not be removed"),
+            "{error}"
+        );
+        assert!(
+            pending_marker(&dir).exists(),
+            "the marker the message names is the one that survived"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marker_another_run_removed_is_already_settled() {
+        let dir = scratch("marker-gone");
+        let mut outcome = Outcome::default();
+        settle_verification(
+            &dir,
+            &mut outcome,
+            Ok(Diagnosis {
+                checks: Vec::new(),
+                verdict: None,
+            }),
+        )
+        .expect("a missing marker is success");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_no_change_apply_with_a_marker_verifies_instead_of_exiting_zero() {
+        let dir = std::fs::canonicalize(scratch("no-change-pending")).expect("canonical scratch");
+        let text = installed(&dir);
+        // The record still names the file before this edit, so the resumed
+        // check refuses before it reaches Docker. That refusal is the proof the
+        // run took the verification branch rather than "nothing to change".
+        std::fs::write(dir.join("marula.env"), format!("{text}# edited\n")).expect("edit");
+        std::fs::write(pending_marker(&dir), "state=verifying\nallow_unfit=0\n").expect("marker");
+        let code = run(
+            &dir,
+            &Request {
+                apply: true,
+                ..Request::default()
+            },
+        );
+        assert_eq!(code, 3, "a pending check is not 'nothing to change'");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_waived_shortfall_is_named_in_the_plan_note() {
+        let missing = vec!["40 GB free disk (has 35)".to_string()];
+        let note = waived_note("split", &missing);
+        assert!(note.contains("needs more machine"), "{note}");
+        assert!(note.contains("40 GB free disk (has 35)"), "{note}");
+        assert!(note.contains("waived"), "{note}");
+    }
+
+    #[test]
+    fn a_lever_the_selected_overlay_hard_codes_is_refused() {
+        let dir = scratch("overlay-pinned");
+        installed(&dir);
+        let all_in_one = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            sets: vec!["QUEUE_IDLE_MS=250".to_string()],
+            ..Request::default()
+        };
+        let error = built(&dir, &all_in_one, plan::VolumeState::Absent)
+            .expect_err("the all-in-one overlay pins the cadence");
+        assert!(error.to_string().contains("QUEUE_IDLE_MS"), "{error}");
+        assert!(error.to_string().contains("hard-coded"), "{error}");
+
+        let demo = Request {
+            profile: Some("demo".to_string()),
+            allow_unfit: true,
+            sets: vec!["CORS_ORIGIN=http://localhost:3001".to_string()],
+            ..Request::default()
+        };
+        let error = built(&dir, &demo, plan::VolumeState::Absent)
+            .expect_err("the demo overlay pins the origin");
+        assert!(error.to_string().contains("CORS_ORIGIN"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn registry_record(dir: &Path, profile: &str) -> InstallRecord {
+        let mut signed = record(dir);
+        signed.profile = profile.to_string();
+        signed.images = ImageSource::Registry;
+        signed.image_base = Some("ghcr.io/marulahq/marula".to_string());
+        signed.image_digests = BTreeMap::from([
+            ("core-api".to_string(), "sha256:aa".to_string()),
+            ("worker".to_string(), "sha256:bb".to_string()),
+            ("web".to_string(), "sha256:cc".to_string()),
+            ("migrate".to_string(), "sha256:dd".to_string()),
+        ]);
+        signed
+    }
+
+    fn plan_with_record(
+        dir: &Path,
+        signed: &InstallRecord,
+        request: &Request,
+    ) -> Result<ReconfigurePlan, ReconfigureError> {
+        let text = std::fs::read_to_string(dir.join("marula.env")).expect("env");
+        let raw = doctor::parse_env_file(&text);
+        let before = expanded(&raw);
+        let snapshot = Snapshot {
+            raw,
+            before,
+            env_hash: record::sha256_hex(text.as_bytes()),
+            record_hash: std::fs::read(dir.join(record::FILE_NAME))
+                .map(|bytes| record::sha256_hex(&bytes))
+                .unwrap_or_default(),
+        };
+        plan(
+            &target(dir),
+            signed,
+            request,
+            &snapshot,
+            plan::VolumeState::Absent,
+        )
+    }
+
+    #[test]
+    fn a_registry_install_cannot_move_to_the_demo_shape() {
+        let dir = scratch("registry-demo");
+        installed(&dir);
+        let mut signed = registry_record(&dir, "split");
+        signed.files.insert(
+            "marula.images.yml".to_string(),
+            record::sha256_hex(b"pinned\n"),
+        );
+        std::fs::write(dir.join("marula.images.yml"), "pinned\n").expect("pin file");
+        let demo = Request {
+            profile: Some("demo".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let error = plan_with_record(&dir, &signed, &demo)
+            .expect_err("a release archive cannot build demo-seed");
+        assert!(error.to_string().contains("demo"), "{error}");
+        assert!(error.to_string().contains("source"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_registry_value_change_requires_the_pin_file_it_does_not_rewrite() {
+        let dir = scratch("registry-pin");
+        installed(&dir);
+        let mut signed = registry_record(&dir, "split");
+        signed.files.insert(
+            "marula.images.yml".to_string(),
+            record::sha256_hex(b"pinned\n"),
+        );
+        let value_only = request(&["MARULA_HTTP_PORT=8090"], None);
+        let error = plan_with_record(&dir, &signed, &value_only)
+            .expect_err("a missing pin file would start a build");
+        assert!(error.to_string().contains("marula.images.yml"), "{error}");
+        assert!(error.to_string().contains("signed"), "{error}");
+
+        std::fs::write(dir.join("marula.images.yml"), "pinned\n").expect("pin file");
+        let plan =
+            plan_with_record(&dir, &signed, &value_only).expect("the recorded pin file plans");
+        let up = plan
+            .steps
+            .iter()
+            .find(|step| step.headline().contains(" up "))
+            .expect("the start");
+        assert!(
+            up.headline().contains("marula.images.yml"),
+            "a matching pin file is passed to the start: {}",
+            up.headline()
+        );
+
+        std::fs::write(dir.join("marula.images.yml"), "drifted\n").expect("drifted pin file");
+        let error = plan_with_record(&dir, &signed, &value_only)
+            .expect_err("a drifted pin file would start a build");
+        assert!(error.to_string().contains("marula.images.yml"), "{error}");
+
+        // A plan that relies on the pin file holds it in the apply's check too:
+        // an edit after the plan is refused rather than started from.
+        std::fs::write(dir.join("marula.images.yml"), "pinned\n").expect("pin file");
+        let plan = plan_with_record(&dir, &signed, &value_only).expect("plan");
+        assert!(
+            plan.overlays.contains_key("marula.images.yml"),
+            "the relied-on pin file is checked at apply time: {:?}",
+            plan.overlays
+        );
+        std::fs::write(dir.join("marula.images.yml"), "edited\n").expect("edit");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |_| Applied {
+                done: Vec::new(),
+                failed: None,
+                manual: Vec::new(),
+            },
+            &mut outcome,
+        )
+        .expect_err("an edited pin file is refused");
+        assert!(matches!(error, ReconfigureError::Refused(_)), "{error:?}");
+        assert!(error.to_string().contains("marula.images.yml"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_overlay_hash_is_taken_from_the_bytes_the_plan_compared() {
+        let dir = scratch("overlay-hash");
+        installed(&dir);
+        std::fs::write(dir.join("marula.restart.yml"), "services: {}\n").expect("restart override");
+        let before = record::sha256_hex(
+            &std::fs::read(dir.join("marula.restart.yml")).expect("the restart override"),
+        );
+        let shape = Request {
+            profile: Some("all-in-one".to_string()),
+            allow_unfit: true,
+            ..Request::default()
+        };
+        let plan = built(&dir, &shape, plan::VolumeState::Absent).expect("plan");
+        assert_eq!(
+            plan.overlays.get("marula.restart.yml"),
+            Some(&Some(before)),
+            "the expected hash is the compared bytes, not a second read"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rerun_command_quotes_a_directory_with_a_space() {
+        let root = scratch("rerun-space");
+        let dir = root.join("Marula Production");
+        std::fs::create_dir_all(&dir).expect("space dir");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let command = rerun(
+            &crate::deploy::descriptor(),
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            &plan,
+            &Credentials {
+                values: Vec::new(),
+                short: Vec::new(),
+            },
+        );
+        assert!(
+            command.contains(&format!("--dir '{}'", dir.display())),
+            "the directory is one argument: {command}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_recovery_command_quotes_a_directory_with_a_space() {
+        let root = scratch("recovery-space");
+        let dir = root.join("Marula Production");
+        std::fs::create_dir_all(&dir).expect("space dir");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |install_plan| {
+                let mut done = Vec::new();
+                if let Some(Step {
+                    kind: StepKind::WriteFile { path, contents },
+                    ..
+                }) = install_plan.steps.first()
+                {
+                    std::fs::write(path, contents).expect("write");
+                    done.push(format!("wrote {}", path.display()));
+                }
+                Applied {
+                    done,
+                    failed: Some("docker compose up exited 1: unhealthy".to_string()),
+                    manual: Vec::new(),
+                }
+            },
+            &mut outcome,
+        )
+        .expect_err("the start failed");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("--dir '{}'", dir.display())),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_port_lever_in_a_label_is_not_a_published_mapping() {
+        let label_only = "services:\n  core-api:\n    labels:\n      note: ${MARULA_HTTP_PORT:-8080}:8080\n    ports: ['8080:8080']\n";
+        assert!(
+            !compose_maps_port(label_only, "core-api", "MARULA_HTTP_PORT", "8080"),
+            "a label that quotes the interpolation is not a publish"
+        );
+        let mapping =
+            "services:\n  core-api:\n    ports:\n      - ${MARULA_HTTP_PORT:-8080}:8080\n";
+        assert!(compose_maps_port(
+            mapping,
+            "core-api",
+            "MARULA_HTTP_PORT",
+            "8080"
+        ));
+        let other_service = "services:\n  web:\n    ports:\n      - ${MARULA_HTTP_PORT:-8080}:8080\n  core-api:\n    ports:\n      - '8080:8080'\n";
+        assert!(
+            !compose_maps_port(other_service, "core-api", "MARULA_HTTP_PORT", "8080"),
+            "another service's mapping is not the intended service's"
+        );
+    }
+
+    #[test]
+    fn a_url_mapping_that_substitutes_a_fixed_alternative_is_refused() {
+        let dir = scratch("url-alternative");
+        installed(&dir);
+        let alternative = "services:\n  core-api:\n    ports: ['${MARULA_HTTP_PORT:-8080}:8080']\n    environment:\n      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:+https://fixed.example}\n      WEB_BASE_URL: ${WEB_BASE_URL}\n  web:\n    ports: ['${MARULA_WEB_PORT:-3000}:3000']\n";
+        std::fs::write(dir.join("docker-compose.yml"), alternative).expect("compose");
+        let error = built(
+            &dir,
+            &request(&["PUBLIC_BASE_URL=https://marula.example"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("the container would receive the fixed alternative");
+        assert!(
+            error.to_string().contains("does not pass PUBLIC_BASE_URL"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failure_message_cannot_echo_a_written_credential() {
+        let dir = scratch("failure-redaction");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_APP_PASSWORD=newapppassword"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &plan,
+            |install_plan| {
+                let mut done = Vec::new();
+                if let Some(Step {
+                    kind: StepKind::WriteFile { path, contents },
+                    ..
+                }) = install_plan.steps.first()
+                {
+                    std::fs::write(path, contents).expect("write");
+                    done.push(format!("wrote {}", path.display()));
+                }
+                Applied {
+                    done,
+                    failed: Some(
+                        "docker compose up exited 1: dial postgres://marula_app:newapppassword@postgres failed"
+                            .to_string(),
+                    ),
+                    manual: Vec::new(),
+                }
+            },
+            &mut outcome,
+        )
+        .expect_err("the start failed");
+        assert!(
+            !error.to_string().contains("newapppassword"),
+            "a failure's stderr is redacted like the diff: {error}"
+        );
+
+        // A URL's independent userinfo password is not a named secret, so it is
+        // collected for the same redaction.
+        let userinfo = built(
+            &dir,
+            &request(
+                &["PUBLIC_BASE_URL=https://alice:independentpassword@marula.example"],
+                None,
+            ),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &userinfo,
+            |_| Applied {
+                done: Vec::new(),
+                failed: Some(
+                    "docker compose up exited 1: https://alice:independentpassword@marula.example"
+                        .to_string(),
+                ),
+                manual: Vec::new(),
+            },
+            &mut outcome,
+        )
+        .expect_err("the start failed");
+        assert!(
+            !error.to_string().contains("independentpassword"),
+            "URL userinfo is redacted too: {error}"
+        );
+
+        // A credential too short to replace safely withholds the detail rather
+        // than printing it.
+        let short = built(
+            &dir,
+            &request(&["MARULA_APP_PASSWORD=abc"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let mut outcome = Outcome::default();
+        let error = apply(
+            &target(&dir),
+            &short,
+            |_| Applied {
+                done: Vec::new(),
+                failed: Some("docker compose up exited 1: dial :abc@postgres failed".to_string()),
+                manual: Vec::new(),
+            },
+            &mut outcome,
+        )
+        .expect_err("the start failed");
+        assert!(error.to_string().contains("withheld"), "{error}");
+        assert!(!error.to_string().contains("dial :abc"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_url_with_independent_userinfo_credentials_is_masked() {
+        let dir = scratch("userinfo");
+        installed(&dir);
+        let userinfo_value = "fixture-userinfo-value";
+        let plan = built(
+            &dir,
+            &request(
+                &[&format!(
+                    "PUBLIC_BASE_URL=https://alice:{userinfo_value}@marula.example"
+                )],
+                None,
+            ),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        let row = plan
+            .diff
+            .changed
+            .iter()
+            .find(|row| row.name == "PUBLIC_BASE_URL")
+            .expect("the URL row");
+        let after = row.after.as_deref().unwrap_or_default();
+        assert!(after.contains(plan::MASK), "{after}");
+        assert!(!after.contains(userinfo_value), "{after}");
+        let json = plan_json(&plan);
+        assert!(!json.contains(userinfo_value), "{json}");
+        let credentials = Credentials {
+            values: Vec::new(),
+            short: Vec::new(),
+        };
+        let command = rerun(
+            &crate::deploy::descriptor(),
+            &request(
+                &[&format!(
+                    "PUBLIC_BASE_URL=https://alice:{userinfo_value}@marula.example"
+                )],
+                None,
+            ),
+            &plan,
+            &credentials,
+        );
+        assert!(!command.contains(userinfo_value), "{command}");
+        assert!(command.contains("--set 'PUBLIC_BASE_URL=…'"), "{command}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_runtime_transport_spelling_is_accepted() {
+        let dir = scratch("ses-spelling");
+        installed(&dir);
+        built(
+            &dir,
+            &request(&["EMAIL_TRANSPORT=SES"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("the worker lowercases the transport before it matches");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_live_port_that_differs_from_the_recorded_value_is_a_shortfall() {
+        let expected = vec![("core-api", 8080u16, 8080u16), ("web", 3000, 3000)];
+        // A failed up recreated the API on the new port while the file names
+        // the old one.
+        let moved = BTreeMap::from([
+            ("core-api".to_string(), vec![(8080, 8090)]),
+            ("web".to_string(), vec![(3000, 3000)]),
+        ]);
+        let shortfalls = port_shortfalls(&expected, &moved);
+        assert_eq!(shortfalls.len(), 1, "{shortfalls:?}");
+        assert!(shortfalls[0].contains("core-api"), "{shortfalls:?}");
+        assert!(shortfalls[0].contains("8090"), "{shortfalls:?}");
+
+        // An unreclaimed publish matches.
+        let matches = BTreeMap::from([
+            ("core-api".to_string(), vec![(8080, 8080)]),
+            ("web".to_string(), vec![(3000, 3000)]),
+        ]);
+        assert!(port_shortfalls(&expected, &matches).is_empty());
+
+        // The edge overlay reclaims the base publishes, so nothing is published
+        // and a normal verification has nothing to disagree with.
+        assert!(port_shortfalls(&expected, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_record_that_does_not_own_marula_env_is_refused() {
+        let dir = scratch("env-unowned");
+        installed(&dir);
+        let mut unowned = record(&dir);
+        unowned.files.remove("marula.env");
+        let error = plan_with_record(&dir, &unowned, &request(&["MARULA_HTTP_PORT=8090"], None))
+            .expect_err("the plan would overwrite a file the record does not own");
+        assert!(
+            error.to_string().contains("does not record marula.env"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_flag_conflict_renders_one_refusal_object() {
+        let outcome = refusal_outcome("--apply executes the diff; --dry-run prints it. Pick one.");
+        let object: serde_json::Value =
+            serde_json::from_str(&outcome.json()).expect("one json object");
+        assert_eq!(object["schema"], "marula.reconfigure/1");
+        assert_eq!(object["error"]["kind"], "refused");
+        assert!(object["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--dry-run")));
+        assert_eq!(outcome.code(), 2);
     }
 
     #[test]

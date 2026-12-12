@@ -229,6 +229,14 @@ pub enum PlanError {
         profile: String,
         missing: Vec<String>,
     },
+    /// A selected shape's Compose overlay hard-codes this lever.
+    ///
+    /// The service's own `environment` map wins over `marula.env`, so writing
+    /// the value would report a change the container never reads.
+    OverlayPinned {
+        profile: String,
+        name: String,
+    },
     /// A registry install with no digest for a service it would start. A tag is
     /// mutable; a digest is what the release signed.
     ImageDigestMissing {
@@ -293,6 +301,12 @@ impl std::fmt::Display for PlanError {
                 f,
                 "profile {profile} needs more machine than this host has: {}",
                 missing.join("; ")
+            ),
+            Self::OverlayPinned { profile, name } => write!(
+                f,
+                "{name} is hard-coded in the {profile} shape's Compose overlay, so writing it \
+                 would report a change the running service never reads. Edit the overlay \
+                 deliberately if the shape should change, or leave the value alone"
             ),
             Self::ImageDigestMissing { service } => write!(
                 f,
@@ -922,7 +936,7 @@ pub fn check_closed_value(
     let Some(param) = desc.params.iter().find(|param| param.name == name) else {
         return Ok(());
     };
-    if param.values.is_empty() || param.values.contains(&value) {
+    if param.values.is_empty() || value_is_allowed(name, param.values, value) {
         return Ok(());
     }
     Err(PlanError::ValueNotAllowed {
@@ -930,6 +944,57 @@ pub fn check_closed_value(
         value: value.to_string(),
         allowed: param.values.to_vec(),
     })
+}
+
+/// Whether a closed lever accepts a value, following the parser that reads it.
+///
+/// `EMAIL_TRANSPORT` is the one lever whose runtime parser trims and lowercases
+/// before it matches (`core_mail::TransportKind::parse`), so `SES` selects the
+/// `ses` transport. Every other closed lever compares exactly, because its
+/// parser does.
+#[must_use]
+pub fn value_is_allowed(name: &str, allowed: &[&str], value: &str) -> bool {
+    if name == "EMAIL_TRANSPORT" {
+        let value = value.trim();
+        allowed
+            .iter()
+            .any(|choice| choice.eq_ignore_ascii_case(value))
+    } else {
+        allowed.contains(&value)
+    }
+}
+
+/// The levers a shape's Compose overlay hard-codes in a service environment.
+///
+/// A value in `marula.env` only reaches a container when the Compose file names
+/// it there. These names are written as literals by the shape's overlay, so an
+/// override would sit in the file while the service kept the overlay's value.
+#[must_use]
+pub fn overlay_pinned(profile: &str) -> &'static [&'static str] {
+    match profile {
+        "all-in-one" => &[
+            // The small-install cadence block.
+            "EMAIL_POLL_SECS",
+            "QUEUE_IDLE_MS",
+            "EVAL_INTERVAL_SECS",
+            "TIME_AUDIT_POLL_SECS",
+            "DELIVERY_POLL_SECS",
+            "USAGE_REFRESH_SECS",
+            "DIGEST_POLL_SECS",
+            "RETENTION_SWEEP_SECS",
+            // The overlay builds these from the two passwords it is given.
+            "DATABASE_URL",
+            "MARULA_LISTEN_DATABASE_URL",
+            "MARULA_WORKER_DATABASE_URL",
+        ],
+        DEMO_PROFILE => &[
+            "CORS_ORIGIN",
+            "MARULA_EMBEDDING_TIER",
+            "DATABASE_URL",
+            "MARULA_LISTEN_DATABASE_URL",
+        ],
+        _ => &[],
+    }
 }
 
 /// Whether a name is tuned by a shape rather than by the operator.
@@ -1651,6 +1716,16 @@ mod tests {
             !message.contains("bogus"),
             "the refused value is not echoed: {message}"
         );
+        // The worker trims and lowercases the transport before it matches, so
+        // the check follows that parser rather than rejecting a spelling it
+        // accepts.
+        check_closed_value(&desc, "EMAIL_TRANSPORT", "SES").expect("the runtime lowercases it");
+        check_closed_value(&desc, "EMAIL_TRANSPORT", " ses ").expect("and trims it");
+        check_closed_value(&desc, "EMAIL_TRANSPORT", "bogus")
+            .expect_err("an unknown transport is still refused");
+        // Another closed lever keeps its exact comparison.
+        check_closed_value(&desc, "OBJECT_STORE", "S3")
+            .expect_err("the store's parser is case-sensitive");
     }
 
     #[test]
