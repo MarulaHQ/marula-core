@@ -2,11 +2,11 @@
  * The installer once an instance exists: a status board, four actions, and one
  * update screen that checks only when a person asks.
  *
- * The screens follow docs/install-lifecycle.md and #283: one rail, one main
- * column, a header with a status pill, borders over shadows, and the kit's
- * components. Configure, Repair and Remove show the exact command and its
- * record-backed sentence while their own screens are the next lane; nothing
- * here pretends a write happened.
+ * The screens follow docs/install-lifecycle.md and the lifecycle design
+ * contract: one rail, one main column, a header with a status pill, borders
+ * over shadows, and the kit's components. Configure, Repair and Remove show
+ * the exact command and its record-backed sentence while their own screens are
+ * the next lane; nothing here pretends a write happened.
  */
 
 import { useMemo, useState } from "react";

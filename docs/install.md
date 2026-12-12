@@ -501,11 +501,11 @@ example. Run `./marula deploy describe --json` from the release directory to
 print the catalogue of application levers. `--set` also accepts four
 infrastructure values the installer generates itself, which do not appear there:
 both database passwords, the object store secret and the error tracker key, plus
-the two compose values for transport TLS ([below](#transport-tls-between-the-stacks-own-services)).
+the two compose values for transport TLS ([below](#transport-tls-inside-the-stack)).
 Anything outside those sets is refused before anything is written, so a typo is
 an argument error rather than a setting that does nothing.
 
-## Transport TLS between the stack's own services
+## Transport TLS inside the stack
 
 On an install, Postgres serves TLS 1.3 on 5432, with the hybrid
 `X25519MLKEM768` key exchange first. A new install turns it on and keeps the CA

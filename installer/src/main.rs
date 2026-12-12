@@ -24,7 +24,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use marula_core_cli::install::lifecycle::UpdateCheckView;
-use marula_core_cli::install::view::{ApplyView, DoctorView, PlanView, Session, StateView};use serde::Deserialize;
+use marula_core_cli::install::view::{ApplyView, DoctorView, PlanView, Session, StateView};
+use serde::Deserialize;
 use tauri::Manager as _;
 
 /// The engine, bound to one install directory for the lifetime of the window.
