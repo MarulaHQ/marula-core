@@ -487,6 +487,34 @@ impl ComposeTarget {
     ) -> Result<Step, PlanError> {
         let profile = self.recorded_profile(record)?;
         let pooled = self.recorded_pooled(profile, env);
+        let mut args = self.start_file_args(record, env, planned, pins)?;
+        args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
+        args.extend(self.service_list(profile, pooled));
+        Ok(Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "starts the services the record names and waits for their healthchecks"
+                .to_string(),
+            source: "install.json".to_string(),
+        })
+    }
+
+    /// The compose invocation with every file the install's start reads.
+    ///
+    /// Shared by the full start and the recovery start, so a registry install's
+    /// pin file or a restart override cannot be present in one and missing from
+    /// the other.
+    fn start_file_args(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+        planned: &[String],
+        pins: PinsValidated,
+    ) -> Result<Vec<String>, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
         let dir = Path::new(&record.dir);
         let mut args = self.compose_prefix(&dir.join("marula.env"), profile, pooled);
         // The restart policy is written for every install; the image override
@@ -525,16 +553,42 @@ impl ComposeTarget {
             args.push("-f".to_string());
             args.push(dir.join("marula.images.yml").display().to_string());
         }
-        args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
-        args.extend(self.service_list(profile, pooled));
+        Ok(args)
+    }
+
+    /// The step that recreates named services from the env file as it is.
+    ///
+    /// A reconfigure that stopped at a container step restored `marula.env` but
+    /// not the container. Recreating the services that step touched is what
+    /// makes the stack read the values on disk again, and it is the documented
+    /// recovery path. The named services are the failed step's own, recorded in
+    /// the pending marker; they are never inferred from the profile, so a
+    /// retired service is not started again.
+    pub(crate) fn recreate_services_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+        services: &[String],
+        pins: PinsValidated,
+    ) -> Result<Step, PlanError> {
+        let mut args = self.start_file_args(record, env, &[], pins)?;
+        args.extend([
+            "up".to_string(),
+            "-d".to_string(),
+            "--force-recreate".to_string(),
+            "--wait".to_string(),
+        ]);
+        args.extend(services.iter().cloned());
         Ok(Step {
             kind: StepKind::Run {
                 program: "docker".to_string(),
                 args,
             },
-            reason: "starts the services the record names and waits for their healthchecks"
-                .to_string(),
-            source: "install.json".to_string(),
+            reason:
+                "recreates the services a failed reconfigure touched, from the values that are \
+                     on disk now"
+                    .to_string(),
+            source: "reconfigure.pending".to_string(),
         })
     }
 
@@ -945,9 +999,13 @@ impl DeploymentTarget for ComposeTarget {
         }
         // A published name is not yet a value the process accepts: the levers
         // with a closed vocabulary are checked against it, because a value
-        // outside the set is one the process ignores or falls back from.
+        // outside the set is one the process ignores or falls back from. The
+        // typed kinds are checked too: a lever whose kind is integer is parsed
+        // here, so a non-number or a port outside Compose's range is refused
+        // before any file is written.
         for (name, value) in &selection.overrides {
             crate::install::plan::check_closed_value(&self.descriptor, name, value)?;
+            crate::install::plan::check_value_kind(&self.descriptor, name, value)?;
         }
         // A URL override the selected overlay replaces does not reach the
         // service either: the overlay writes the container's own connection
@@ -3036,6 +3094,40 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_lever_refuses_a_value_its_process_cannot_parse_before_a_write() {
+        let dir = std::env::temp_dir().join(format!("marula-plan-{}", uuid::Uuid::now_v7()));
+        let target = target(&dir);
+        for (name, value) in [("MARULA_HTTP_PORT", "abc"), ("MARULA_HTTP_PORT", "70000")] {
+            let mut selection = Selection::new("split", &dir);
+            selection
+                .set(&format!("{name}={value}"))
+                .expect("the assignment parses");
+            let error = target
+                .plan(&facts(8, 16384, 100, true), &selection)
+                .expect_err("the port lever takes a whole number in the TCP range");
+            assert!(
+                matches!(error, PlanError::ValueNotOfKind { .. }),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains(name), "{error}");
+            assert!(
+                !dir.join("marula.env").exists(),
+                "the plan refused before writing anything"
+            );
+        }
+        // A valid value still plans.
+        let mut selection = Selection::new("split", &dir);
+        selection
+            .set("MARULA_HTTP_PORT=8090")
+            .expect("the assignment");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a port in range plans");
+        assert!(env_contents(&plan).contains("MARULA_HTTP_PORT=8090"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_validated_pin_file_is_passed_without_reading_it_again() {
         let dir = temp("pin-validated");
         std::fs::create_dir_all(&dir).expect("dir");
@@ -3077,6 +3169,23 @@ mod tests {
             !recorded.headline().contains("marula.images.yml"),
             "a caller that did not validate omits a file that no longer matches: {}",
             recorded.headline()
+        );
+
+        // The recovery start shares the file list, so a recreation cannot drop
+        // the pin file the full start would pass.
+        let recreate = target(&dir)
+            .recreate_services_step(
+                &record,
+                &BTreeMap::new(),
+                &["core-api".to_string()],
+                PinsValidated::PlanChecked,
+            )
+            .expect("a recovery step");
+        let headline = recreate.headline();
+        assert!(headline.contains("marula.images.yml"), "{headline}");
+        assert!(
+            headline.contains("up -d --force-recreate --wait core-api"),
+            "{headline}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

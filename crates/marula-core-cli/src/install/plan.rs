@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::deploy::{DeployDescriptor, Param, Profile};
+use crate::deploy::{DeployDescriptor, Param, ParamKind, Profile};
 
 use super::host::HostFacts;
 
@@ -216,6 +216,16 @@ pub enum PlanError {
         value: String,
         allowed: Vec<&'static str>,
     },
+    /// A published lever whose value is not the kind the descriptor names.
+    ///
+    /// The kind is what the process parses: an integer lever written as
+    /// `notaport` reaches Compose as a string, and a port outside the TCP range
+    /// fails the container step after the file was already written. Refusing at
+    /// plan time keeps the cost on the review instead of on a failed start.
+    ValueNotOfKind {
+        name: String,
+        expected: &'static str,
+    },
     BadOverride(String),
     /// A password is spliced into a connection URL without encoding, so a value
     /// holding a URL delimiter would end the authority and point the client at a
@@ -298,6 +308,9 @@ impl std::fmt::Display for PlanError {
                 "{name} takes one of: {}; the value given is not one of them",
                 allowed.join(", ")
             ),
+            Self::ValueNotOfKind { name, expected } => {
+                write!(f, "{name} takes {expected}; the value given is not one")
+            }
             Self::BadOverride(raw) => write!(f, "expected NAME=value, got {raw:?}"),
             Self::PasswordNotUrlSafe { name } => write!(
                 f,
@@ -981,6 +994,61 @@ pub fn value_is_allowed(name: &str, allowed: &[&str], value: &str) -> bool {
             .is_some_and(|tier| allowed.contains(&tier.as_str())),
         _ => allowed.contains(&value),
     }
+}
+
+/// Checks an explicit `--set` value against the descriptor's kind.
+///
+/// The closed vocabulary is checked first ([`check_closed_value`]); this is the
+/// other half, for the levers whose value is free text but whose process parses
+/// one shape. A carried value is never checked: an upgrade must not reject a
+/// value the install already holds. A value that is not the kind is refused
+/// before the plan exists, so nothing is written and no container step pays for
+/// a value the file could not use.
+///
+/// - Integer levers parse as a whole number. One whose name marks a TCP port is
+///   bounded `1..=65535`, which is the range Compose accepts for a published
+///   port; the descriptor decides which levers those are
+///   ([`crate::deploy::Param::is_tcp_port`]), not a second list here.
+/// - Boolean levers take the two spellings the product writes: `1`/`0` and
+///   `true`/`false`, case-insensitive.
+/// - URL levers parse as a URL. A value that still carries a `${…}` template is
+///   left alone: it is expanded after every override is known, and the expanded
+///   value is what the service reads.
+/// - String and secret levers are free text.
+pub fn check_value_kind(desc: &DeployDescriptor, name: &str, value: &str) -> Result<(), PlanError> {
+    let Some(param) = desc.params.iter().find(|param| param.name == name) else {
+        return Ok(());
+    };
+    let value = value.trim();
+    let not_of_kind = |expected: &'static str| PlanError::ValueNotOfKind {
+        name: name.to_string(),
+        expected,
+    };
+    match param.kind {
+        ParamKind::Integer => {
+            let parsed: i64 = value.parse().map_err(|_| not_of_kind("a whole number"))?;
+            if param.is_tcp_port() && !(1..=65535).contains(&parsed) {
+                return Err(not_of_kind("a TCP port between 1 and 65535"));
+            }
+        }
+        ParamKind::Boolean => {
+            if !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "1" | "0" | "true" | "false"
+            ) {
+                return Err(not_of_kind("1, 0, true or false"));
+            }
+        }
+        ParamKind::Url => {
+            if !value.contains("${") {
+                url::Url::parse(value).map_err(|_| {
+                    not_of_kind("a URL with a scheme, as in https://marula.example")
+                })?;
+            }
+        }
+        ParamKind::String | ParamKind::Secret => {}
+    }
+    Ok(())
 }
 
 /// Whether a shape's Compose overlay replaces this URL override instead of
@@ -1792,6 +1860,72 @@ mod tests {
         // rejecting another case.
         check_closed_value(&desc, "OBJECT_STORE", "S3")
             .expect_err("the store's parser is case-sensitive");
+    }
+
+    #[test]
+    fn a_typed_lever_refuses_a_value_its_process_cannot_parse() {
+        let desc = deploy::descriptor();
+        // Integer levers.
+        check_value_kind(&desc, "MARULA_HTTP_PORT", "8090").expect("a port");
+        for value in ["notaport", "80.5", ""] {
+            let error =
+                check_value_kind(&desc, "MARULA_HTTP_PORT", value).expect_err("not a whole number");
+            assert!(
+                matches!(error, PlanError::ValueNotOfKind { .. }),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains("MARULA_HTTP_PORT"), "{error}");
+            assert!(error.to_string().contains("whole number"), "{error}");
+        }
+        // A port outside the range Compose accepts is refused with the bound.
+        for value in ["0", "65536", "-1"] {
+            let error =
+                check_value_kind(&desc, "MARULA_HTTP_PORT", value).expect_err("not a TCP port");
+            assert!(
+                matches!(error, PlanError::ValueNotOfKind { .. }),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains("1 and 65535"), "{error}");
+        }
+        check_value_kind(&desc, "MARULA_HTTP_PORT", "65535").expect("the top of the range");
+        check_value_kind(&desc, "SMTP_PORT", "1").expect("the bottom of the range");
+        // An integer lever that is not a port keeps the unbounded number check.
+        check_value_kind(&desc, "MARULA_DB_POOL_MAX", "0").expect("zero is a number");
+        check_value_kind(&desc, "MARULA_DB_POOL_MAX", "lots").expect_err("not a number");
+        // Boolean, URL and free-text kinds.
+        for value in ["1", "0", "true", "FALSE"] {
+            check_value_kind(&desc, "RUN_MIGRATIONS", value).expect("a boolean spelling");
+        }
+        check_value_kind(&desc, "RUN_MIGRATIONS", "yes")
+            .expect_err("not a spelling the product writes");
+        check_value_kind(&desc, "PUBLIC_BASE_URL", "https://marula.example").expect("a URL");
+        check_value_kind(&desc, "PUBLIC_BASE_URL", "marula.example").expect_err("no scheme");
+        check_value_kind(
+            &desc,
+            "DATABASE_URL",
+            "postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula",
+        )
+        .expect("a template is expanded after every override is known");
+        // Secret and string levers stay free text.
+        check_value_kind(&desc, "JWT_SECRET", "not-a-hex-key").expect("secret");
+        check_value_kind(&desc, "CORS_ORIGIN", "not a url either").expect("string");
+    }
+
+    #[test]
+    fn the_port_levers_are_the_descriptor_entries_whose_name_says_so() {
+        let ports: Vec<&str> = deploy::descriptor()
+            .params
+            .iter()
+            .filter(|param| param.is_tcp_port())
+            .map(|param| param.name)
+            .collect();
+        assert!(ports.contains(&"MARULA_HTTP_PORT"), "{ports:?}");
+        assert!(ports.contains(&"MARULA_WEB_PORT"), "{ports:?}");
+        assert!(ports.contains(&"SMTP_PORT"), "{ports:?}");
+        assert!(
+            !ports.contains(&"MARULA_DB_POOL_MAX"),
+            "a pool ceiling is an integer but not a TCP port: {ports:?}"
+        );
     }
 
     #[test]

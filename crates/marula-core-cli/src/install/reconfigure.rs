@@ -828,18 +828,28 @@ where
             ))
         },
     )?;
-    if let Err(error) = mark_pending(&plan.dir, true, plan.allow_unfit) {
+    if let Err(error) = mark_pending(
+        &plan.dir,
+        true,
+        plan.allow_unfit,
+        &plan_start_services(plan),
+    ) {
         let _ = std::fs::remove_file(candidate_record(&plan.dir));
         return Err(error);
     }
     let applied: Applied = run(&install_plan);
     outcome.applied = applied.done.clone();
+    // The services the failed step touched, when that step is the start. The
+    // marker records them so a no-work retry can recreate exactly those
+    // containers from the values on disk instead of asking for a command that
+    // would do nothing.
+    let failed_services = failed_step_services(&install_plan, &applied);
     // Every step reached Compose, so the live stack now reads the files this
     // plan wrote: what remains is verification, not a half-applied container.
     // Saying so keeps a later verification-only retry read-only; a crash before
     // this point keeps the conservative state the marker started in.
     if applied.failed.is_none() {
-        write_pending(&plan.dir, false, plan.allow_unfit).map_err(|error| {
+        write_pending(&plan.dir, false, plan.allow_unfit, &[]).map_err(|error| {
             ReconfigureError::NeedsPerson(format!(
                 "the stack started, but {} could not be updated ({error}). A later apply will \
                  treat this run as a failed container step and ask you to converge; the values \
@@ -907,11 +917,13 @@ where
             // A stop or a start reached Compose, and a failed `up` may already
             // have recreated containers. The values are back on disk but the
             // running stack is not necessarily the old one, so this is not a
-            // clean failure. The marker says the run stopped at a container
-            // step, so the next apply refuses to settle it on readiness alone
-            // and asks for convergence. The candidate record hashes values that
-            // are no longer on disk, so it cannot be published either.
-            let _ = mark_pending(&plan.dir, true, plan.allow_unfit);
+            // clean failure. The marker records the failed start's services, so
+            // the next no-work apply recreates them from the restored file and
+            // verifies; when the step was a stop or a retirement, the marker
+            // names none and the guidance is the install convergence. The
+            // candidate record hashes values that are no longer on disk, so it
+            // cannot be published either.
+            let _ = mark_pending(&plan.dir, true, plan.allow_unfit, &failed_services);
             let _ = std::fs::remove_file(candidate_record(&plan.dir));
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}. The previous marula.env is back in place, but a \
@@ -919,8 +931,9 @@ where
                  `marula install --dir {0} --compose-file {1} --profile {2} --apply` rewrites \
                  the recorded values and starts the recorded shape, including a compose file the \
                  install did not take from the default path. The copy taken before the write is in \
-                 {3}. A later `marula reconfigure --apply` checks the live stack, including the \
-                 published ports, before it clears that state.",
+                 {3}. A later `marula reconfigure --apply` recreates the services this start named \
+                 from the values on disk before it clears that state, or asks for the install \
+                 convergence when the step named none.",
                 shell_quote(&plan.dir.display().to_string()),
                 shell_quote(&record.compose_file),
                 plan.from_profile,
@@ -940,6 +953,7 @@ where
                 &plan.dir,
                 pending_before.stopped_at_service,
                 pending_before.waived_floors,
+                &pending_before.services,
             );
         } else {
             let _ = clear_pending(&plan.dir);
@@ -959,6 +973,56 @@ where
 /// Whether a step is the Compose start.
 fn is_up_step(step: &Step) -> bool {
     matches!(&step.kind, StepKind::Run { args, .. } if args.iter().any(|arg| arg == "up"))
+}
+
+/// The services a Compose start step names, in its own string form.
+///
+/// The start's bare arguments after `up` are the service list: the flags before
+/// them (`-d`, `--wait`, `--force-recreate`) all begin with a dash. Anything
+/// else is not a reconciliation target, so it returns an empty list: a `stop`
+/// or `rm` step names containers the move is retiring, and starting them again
+/// from the current env would undo the move.
+fn up_step_services(step: &Step) -> Vec<String> {
+    let StepKind::Run { args, .. } = &step.kind else {
+        return Vec::new();
+    };
+    let Some(position) = args.iter().position(|arg| arg == "up") else {
+        return Vec::new();
+    };
+    let mut services: Vec<String> = Vec::new();
+    for arg in &args[position + 1..] {
+        if arg.starts_with('-') {
+            continue;
+        }
+        if !services.contains(arg) {
+            services.push(arg.clone());
+        }
+    }
+    services
+}
+
+/// The services the failed step touched, when that step is a start.
+fn failed_step_services(plan: &Plan, applied: &Applied) -> Vec<String> {
+    plan.steps
+        .get(applied.done.len())
+        .map(up_step_services)
+        .unwrap_or_default()
+}
+
+/// The services the plan's start step names.
+///
+/// The marker written before the run carries them, so a crash during the start
+/// leaves a recovery that does not depend on a failed-step record this process
+/// never wrote. A crash during a stop or a retirement is not recoverable this
+/// way, and that marker is rewritten with the step's own (empty) list.
+fn plan_start_services(plan: &ReconfigurePlan) -> Vec<String> {
+    plan.steps
+        .iter()
+        .find_map(|step| {
+            let services = up_step_services(step);
+            (!services.is_empty()).then_some(services)
+        })
+        .unwrap_or_default()
 }
 
 /// An exclusive OS lock beside the install, held for the length of an apply.
@@ -1020,17 +1084,24 @@ impl Drop for Lock {
 const PENDING_NAME: &str = "reconfigure.pending";
 
 /// What an earlier run left to finish.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Pending {
     /// The marker is on disk.
     exists: bool,
     /// The run stopped at a container step, so the files on disk may not
-    /// describe the stack that is running. The next run checks the live config
-    /// before it clears anything.
+    /// describe the stack that is running. The next run reconciles the named
+    /// services before it clears anything.
     stopped_at_service: bool,
     /// The run was planned with `--allow-unfit`, so the waiver survives into the
     /// no-op retry that finishes its verification.
     waived_floors: bool,
+    /// The services the failed container step touched.
+    ///
+    /// Written when the step fails, so a no-work retry can recreate exactly
+    /// those containers from the values on disk. Empty on a marker this build
+    /// did not write, or one from a step whose services cannot be reconciled
+    /// (`stop`, `rm`); that case keeps the refusal.
+    services: Vec<String>,
 }
 
 fn pending_marker(dir: &Path) -> PathBuf {
@@ -1151,19 +1222,61 @@ fn pending_state(dir: &Path) -> Result<Pending, ReconfigureError> {
             )))
         }
     };
+    let services = text
+        .lines()
+        .find_map(|line| line.strip_prefix("services="))
+        .map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|service| !service.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    // The marker is a file in the install directory, so its service list is
+    // data, not a command. Each name is passed to Compose as an argument, and a
+    // name that starts with a dash would be read as a flag. Refuse the marker
+    // instead of guessing which of its names was meant.
+    if let Some(service) = services.iter().find(|service| !valid_service_name(service)) {
+        return Err(ReconfigureError::NeedsPerson(format!(
+            "{} names {service:?} in its services line, which is not a service name this build \
+             will pass to Compose. Remove the marker and run `marula install --dir <this \
+             directory> --apply` to start the recorded shape from the values on disk.",
+            path.display()
+        )));
+    }
     Ok(Pending {
         exists: true,
         stopped_at_service: !text.contains("state=verifying"),
         waived_floors: text.contains("allow_unfit=1"),
+        // `services=` was added after the first markers shipped. A marker
+        // without it is not an error: it reads as "the services are unknown"
+        // and the retry keeps the refusal, which is the honest answer.
+        services,
     })
+}
+
+/// Whether a marker's service entry can be passed to Compose as an argument.
+///
+/// A Compose service key is a bare name. A leading dash would be parsed as a
+/// flag, and whitespace or a control character cannot be part of the name this
+/// build wrote. Anything else is left to Compose to resolve, which fails safely
+/// when the name is not in the file set.
+fn valid_service_name(service: &str) -> bool {
+    !service.is_empty()
+        && !service.starts_with('-')
+        && !service
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
 }
 
 fn mark_pending(
     dir: &Path,
     stopped_at_service: bool,
     allow_unfit: bool,
+    services: &[String],
 ) -> Result<(), ReconfigureError> {
-    write_pending(dir, stopped_at_service, allow_unfit).map_err(|error| {
+    write_pending(dir, stopped_at_service, allow_unfit, services).map_err(|error| {
         ReconfigureError::Refused(format!(
             "{} could not be written ({error}), so a later run could not tell that this apply needs \
              verification. Nothing was written.",
@@ -1173,18 +1286,31 @@ fn mark_pending(
 }
 
 /// Writes the marker, with the caller choosing how a failure is reported.
-fn write_pending(dir: &Path, stopped_at_service: bool, allow_unfit: bool) -> std::io::Result<()> {
+fn write_pending(
+    dir: &Path,
+    stopped_at_service: bool,
+    allow_unfit: bool,
+    services: &[String],
+) -> std::io::Result<()> {
     let path = pending_marker(dir);
-    let text = format!(
-        "state={}\nallow_unfit={}\nA reconfigure run wrote its values but did not finish \
-         verifying the stack. Run `marula reconfigure --dir <this directory> --apply` to check \
-         it; that apply resumes here.\n",
+    let mut text = format!(
+        "state={}\nallow_unfit={}\n",
         if stopped_at_service {
             "incomplete"
         } else {
             "verifying"
         },
         u8::from(allow_unfit)
+    );
+    // Only an incomplete run names services: they are what the next no-work
+    // apply recreates before it can call the stack verified. A marker without
+    // this line is read as "unknown", never as "nothing to reconcile".
+    if stopped_at_service && !services.is_empty() {
+        text.push_str(&format!("services={}\n", services.join(",")));
+    }
+    text.push_str(
+        "A reconfigure run wrote its values but did not finish verifying the stack. Run \
+         `marula reconfigure --dir <this directory> --apply` to check it; that apply resumes here.\n",
     );
     super::compose::write_bytes(&path, text.as_bytes())
 }
@@ -1200,6 +1326,36 @@ fn clear_pending(dir: &Path) -> Result<(), std::io::Error> {
     }
 }
 
+/// Settles a reconfigure marker after another verb started the recorded shape.
+///
+/// `install --apply` starts the stack from the files on disk and writes the
+/// record those files hash, so the state a failed reconfigure left is gone: its
+/// start recreated every container whose configuration changed, from the values
+/// now on disk. Call this only after that apply ran every step, and only the
+/// record that matches `marula.env` counts as convergence; a mismatch leaves the
+/// marker for reconfigure's own recovery, which can say what is wrong.
+pub fn settle_after_install(dir: &Path) {
+    // The marker is reconfigure's state, so this does not remove it while a
+    // live apply holds the lock. A marker that survives is read by the next
+    // reconfigure, which can say why it is still there.
+    let Ok(_lock) = Lock::take(dir) else {
+        return;
+    };
+    let record = std::fs::read(dir.join(record::FILE_NAME))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<InstallRecord>(&bytes).ok());
+    let env = std::fs::read(dir.join("marula.env")).ok();
+    let (Some(record), Some(env)) = (record, env) else {
+        return;
+    };
+    let env_hash = record::sha256_hex(&env);
+    if record.files.get("marula.env") != Some(&env_hash) {
+        return;
+    }
+    let _ = std::fs::remove_file(pending_marker(dir));
+    let _ = std::fs::remove_file(candidate_record(dir));
+}
+
 /// Finishes a verification an earlier apply could not: under the same lock, so
 /// a live apply is never reported on by a second run.
 ///
@@ -1213,6 +1369,33 @@ fn resume_verification(
     descriptor: &DeployDescriptor,
     outcome: &mut Outcome,
 ) -> Result<(), ReconfigureError> {
+    resume_verification_with(
+        target,
+        plan,
+        descriptor,
+        |recreate| target.apply(recreate),
+        |record, waive_floors| diagnose(target, record, descriptor, &plan.dir, waive_floors),
+        outcome,
+    )
+}
+
+/// [`resume_verification`] with the start and the doctor injected.
+///
+/// Taking both as parameters is what makes the recovery a unit test without a
+/// Docker daemon: a no-work retry recreates the services the failed step named,
+/// then verifies, then clears the marker.
+fn resume_verification_with<R, D>(
+    target: &ComposeTarget,
+    plan: &ReconfigurePlan,
+    descriptor: &DeployDescriptor,
+    run: R,
+    verify: D,
+    outcome: &mut Outcome,
+) -> Result<(), ReconfigureError>
+where
+    R: FnOnce(&Plan) -> Applied,
+    D: FnOnce(&InstallRecord, bool) -> Result<Diagnosis, ReconfigureError>,
+{
     let _lock = Lock::take(&plan.dir)?;
     let env_path = plan.dir.join("marula.env");
     let env = std::fs::read(&env_path).map_err(|error| {
@@ -1257,24 +1440,92 @@ fn resume_verification(
     let pending = pending_state(&plan.dir)?;
     // A run that stopped at a container step restored the file but not the
     // container. Readiness and ports cannot prove what environment the running
-    // container holds, so a read-only check would clear the marker while the API
-    // still answers with the value that run wrote. Convergence is not this
-    // verb's to run unasked: the record names the base file and its own
-    // overlays, not every overlay the operator started with (the documented edge
-    // proxy is one). So the honest answer is to ask for a real apply, which
-    // rewrites the values and starts the stack again.
+    // container holds, so the retry reconciles the services that step touched
+    // from the values on disk before it verifies. The names come from the
+    // marker; a marker this build did not write names none, and that case keeps
+    // the honest refusal because no service can be proved.
     if pending.stopped_at_service {
-        return Err(ReconfigureError::NeedsPerson(format!(
-            "an earlier reconfigure stopped at a container step: marula.env is back in place, but \
-             a container may still be running the value that run wrote, and reading the stack \
-             back cannot prove a container's environment. Run `marula reconfigure --dir {0} \
-             --apply` with the values you meant to set, or `marula install --dir {0} \
-             --compose-file {1} --profile {2} --apply` to converge the recorded shape. Nothing \
-             was changed by this run.",
-            shell_quote(&plan.dir.display().to_string()),
-            shell_quote(&record.compose_file),
-            record.profile
-        )));
+        if pending.services.is_empty() {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "an earlier reconfigure stopped at a container step, but its marker does not name \
+                 the services it touched, so this run cannot prove that the containers match \
+                 marula.env. Run `marula install --dir {0} --compose-file {1} --profile {2} \
+                 --apply` to start the recorded shape from the current values and clear this \
+                 state, or run `marula reconfigure --dir {0} --apply` with a value change so the \
+                 plan applies and starts the stack. Nothing was changed by this run.",
+                shell_quote(&plan.dir.display().to_string()),
+                shell_quote(&record.compose_file),
+                record.profile
+            )));
+        }
+        // A registry install starts only signed images. The pin file was
+        // validated by the failed run, and a replacement since then must not
+        // turn this recovery into a build.
+        let pins_path = plan.dir.join("marula.images.yml");
+        if record.images == ImageSource::Registry {
+            let matches = record
+                .files
+                .get("marula.images.yml")
+                .is_some_and(|expected| {
+                    file_digest(&pins_path).as_deref() == Some(expected.as_str())
+                });
+            if !matches {
+                return Err(ReconfigureError::NeedsPerson(format!(
+                    "an earlier reconfigure stopped at a container step, and the recovery would \
+                     start {} from values it cannot pin: {} is missing or no longer matches \
+                     install.json. Restore it with `marula repair --restore-files --from <backup>`, \
+                     then run this apply again. Nothing was changed by this run.",
+                    pending.services.join(", "),
+                    pins_path.display()
+                )));
+            }
+        }
+        let env_text = std::str::from_utf8(&env).map_err(|error| {
+            ReconfigureError::NeedsPerson(format!(
+                "{} is not text this build can parse ({error}), so the failed container step \
+                 cannot be reconciled. The marker is kept.",
+                env_path.display()
+            ))
+        })?;
+        let env_values = expanded(&doctor::parse_env_file(env_text));
+        let step = target.recreate_services_step(
+            &record,
+            &env_values,
+            &pending.services,
+            PinsValidated::PlanChecked,
+        )?;
+        let recreate = Plan {
+            target: "compose",
+            profile: plan.to_profile.clone(),
+            facts: HostFacts::detect(&plan.dir),
+            steps: vec![step],
+            manual: Vec::new(),
+            notes: Vec::new(),
+            secret_names: Vec::new(),
+            dropped: Vec::new(),
+        };
+        let applied = run(&recreate);
+        outcome.applied = applied.done.clone();
+        if let Some(failed) = applied.failed {
+            let failed = if plan.withhold_failure_detail {
+                "a container step (its output is withheld: the install holds a credential too \
+                 short to redact safely; read it with `docker compose logs`)"
+                    .to_string()
+            } else {
+                plan::mask_secrets(&failed, &plan.redactions)
+            };
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "an earlier reconfigure stopped at a container step. Recreating {services} from \
+                 the current values failed at {failed}, so the marker is kept and the stack is \
+                 not verified. `marula install --dir {dir} --compose-file {compose_file} \
+                 --profile {profile} --apply` starts the recorded shape and clears this state \
+                 once that apply succeeds.",
+                services = pending.services.join(", "),
+                dir = shell_quote(&plan.dir.display().to_string()),
+                compose_file = shell_quote(&record.compose_file),
+                profile = record.profile
+            )));
+        }
     }
     // The candidate is the record for the values on disk. The published record
     // still describes the install before this operation, so verifying the shape
@@ -1312,11 +1563,8 @@ fn resume_verification(
                 .unwrap_or_else(|| "no hash".to_string())
         )));
     }
-    let diagnosis = diagnose(
-        target,
+    let diagnosis = verify(
         verification_record,
-        descriptor,
-        &plan.dir,
         plan.allow_unfit || pending.waived_floors,
     );
     settle_verification(&plan.dir, outcome, diagnosis, candidate_names_env)
@@ -1640,6 +1888,10 @@ pub fn plan(
         // is built; a value outside the set is one the process ignores or falls
         // back from, so writing it would report a change that never happens.
         plan::check_closed_value(descriptor, name, value)?;
+        // The kind is what the process parses. A non-number for an integer
+        // lever, or a port outside 1..=65535, is refused here instead of
+        // costing a container step that fails on the value.
+        plan::check_value_kind(descriptor, name, value)?;
         // The selected shape's overlay writes some levers as literals into the
         // service environment, which outranks `marula.env`. Writing one of
         // those would report a change the running service never reads.
@@ -3791,6 +4043,13 @@ mod tests {
             pending.exists && pending.stopped_at_service,
             "a failed start leaves a marker the next run checks against the live stack: {pending:?}"
         );
+        assert!(
+            pending.services.contains(&"core-api".to_string())
+                && pending.services.contains(&"web".to_string()),
+            "the failed start names the services it touched, so a no-work retry can recreate \
+             them: {:?}",
+            pending.services
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4333,6 +4592,66 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_lever_refuses_a_value_its_process_cannot_parse_before_a_write() {
+        let dir = std::fs::canonicalize(scratch("typed-value")).expect("canonical scratch");
+        let before = installed(&dir);
+        // Preview refuses at plan time, with the lever and its kind named.
+        let error = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=notaport"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect_err("a port takes a whole number");
+        assert!(
+            matches!(
+                error,
+                ReconfigureError::Plan(plan::PlanError::ValueNotOfKind { .. })
+            ),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("MARULA_HTTP_PORT"), "{error}");
+
+        // Apply is a refusal too, and it leaves no file, backup or marker
+        // behind: the value never reaches a container step.
+        let code = run(
+            &dir,
+            &Request {
+                apply: true,
+                sets: vec!["MARULA_HTTP_PORT=70000".to_string()],
+                ..Request::default()
+            },
+        );
+        assert_eq!(code, 2, "a refused value never applies");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            before,
+            "marula.env is untouched"
+        );
+        assert!(
+            !pending_marker(&dir).exists(),
+            "no apply started, so no verification is pending"
+        );
+        assert!(
+            !dir.join("backups").exists(),
+            "the refusal comes before the backup"
+        );
+
+        // A valid value still previews, and the diff names it.
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("a port in range plans");
+        assert!(plan
+            .diff
+            .changed
+            .iter()
+            .any(|row| row.name == "MARULA_HTTP_PORT"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_public_url_the_compose_file_does_not_pass_is_refused() {
         let dir = scratch("url-wiring");
         installed(&dir);
@@ -4703,6 +5022,23 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_that_names_a_switch_is_not_passed_to_compose() {
+        let dir = scratch("marker-switch");
+        std::fs::write(
+            pending_marker(&dir),
+            "state=incomplete\nservices=--profile\n",
+        )
+        .expect("marker");
+        let error = pending_state(&dir).expect_err("a switch is not a service name");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("--profile"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_verification_that_could_not_run_is_resumed_by_the_next_apply() {
         let dir = scratch("pending-apply");
         write_env(&dir, ENV);
@@ -4834,7 +5170,7 @@ mod tests {
     }
 
     #[test]
-    fn an_incomplete_apply_is_not_settled_by_a_read_only_retry() {
+    fn an_old_marker_without_services_refuses_with_the_real_recovery() {
         let dir = scratch("incomplete-retry");
         write_env(&dir, ENV);
         let plan = built(
@@ -4843,26 +5179,155 @@ mod tests {
             plan::VolumeState::Absent,
         )
         .expect("plan");
+        // A marker written before this build recorded the failed step's
+        // services names none.
         std::fs::write(pending_marker(&dir), "state=incomplete\nallow_unfit=0\n").expect("marker");
+        let pending = pending_state(&dir).expect("marker");
+        assert!(pending.services.is_empty(), "{pending:?}");
         let compose = target(&dir);
         let mut outcome = Outcome::default();
         let error = resume_verification(&compose, &plan, &compose.descriptor, &mut outcome)
-            .expect_err("readiness and ports cannot prove a container's environment");
+            .expect_err("no service can be proved, so the marker is not settled");
         assert!(
             matches!(error, ReconfigureError::NeedsPerson(_)),
             "{error:?}"
         );
+        let message = error.to_string();
+        assert!(message.contains("does not name the services"), "{message}");
         assert!(
-            error.to_string().contains("stopped at a container step"),
-            "{error}"
-        );
-        assert!(
-            error.to_string().contains("reconfigure --dir"),
-            "the way forward is a real apply: {error}"
+            message.contains("marula install --dir") && message.contains("--apply"),
+            "the recovery is the install convergence, not a no-op reconfigure: {message}"
         );
         assert!(
             pending_marker(&dir).exists(),
             "the marker survives the refusal"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_no_work_resume_recreates_the_named_services_and_clears_the_marker() {
+        let dir = scratch("incomplete-recover");
+        write_env(&dir, ENV);
+        // The failed run restored this file before it exited; the next apply has
+        // nothing to write and must reconcile the containers the start touched.
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        std::fs::write(
+            pending_marker(&dir),
+            "state=incomplete\nallow_unfit=0\nservices=core-api,worker\n",
+        )
+        .expect("marker");
+        let compose = target(&dir);
+        let ran = std::cell::RefCell::new(Vec::new());
+        let mut outcome = Outcome::default();
+        resume_verification_with(
+            &compose,
+            &plan,
+            &compose.descriptor,
+            |recreate| {
+                ran.borrow_mut()
+                    .extend(recreate.steps.iter().map(Step::headline));
+                Applied {
+                    done: Vec::new(),
+                    failed: None,
+                    manual: Vec::new(),
+                }
+            },
+            |_, _| {
+                Ok(Diagnosis {
+                    checks: Vec::new(),
+                    verdict: None,
+                })
+            },
+            &mut outcome,
+        )
+        .expect("the reconciliation and the doctor pass");
+        let ran = ran.into_inner();
+        assert_eq!(ran.len(), 1, "{ran:?}");
+        assert!(
+            ran[0].contains("up -d --force-recreate --wait core-api worker"),
+            "the failed step's services are recreated from the current values: {}",
+            ran[0]
+        );
+        assert!(
+            !pending_marker(&dir).exists(),
+            "a reconciled and verified stack clears the marker"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_reconciliation_keeps_the_marker() {
+        let dir = scratch("incomplete-recover-fail");
+        write_env(&dir, ENV);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        std::fs::write(
+            pending_marker(&dir),
+            "state=incomplete\nallow_unfit=0\nservices=core-api\n",
+        )
+        .expect("marker");
+        let compose = target(&dir);
+        let mut outcome = Outcome::default();
+        let error = resume_verification_with(
+            &compose,
+            &plan,
+            &compose.descriptor,
+            |_| Applied {
+                done: Vec::new(),
+                failed: Some("docker compose up exited 1: unhealthy".to_string()),
+                manual: Vec::new(),
+            },
+            |_, _| panic!("a failed reconciliation never reaches the doctor"),
+            &mut outcome,
+        )
+        .expect_err("the recovery start failed");
+        assert!(
+            matches!(error, ReconfigureError::NeedsPerson(_)),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("core-api"), "{error}");
+        assert!(
+            pending_marker(&dir).exists(),
+            "a failed reconciliation keeps the state for a person"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_install_apply_clears_the_marker_only_when_the_record_matches_the_file() {
+        let dir = scratch("install-settles");
+        write_env(&dir, ENV);
+        std::fs::write(pending_marker(&dir), "state=incomplete\n").expect("marker");
+        std::fs::write(candidate_record(&dir), "{}").expect("candidate");
+        settle_after_install(&dir);
+        assert!(
+            !pending_marker(&dir).exists(),
+            "the install wrote the record those files hash, so the marker is settled"
+        );
+        assert!(
+            !candidate_record(&dir).exists(),
+            "a candidate the install's record replaced is stale"
+        );
+
+        // A file the record does not name is not convergence, so the marker
+        // stays for reconfigure to report.
+        let edited = format!("{ENV}# edited\n");
+        std::fs::write(dir.join("marula.env"), edited).expect("edit");
+        std::fs::write(pending_marker(&dir), "state=incomplete\n").expect("marker");
+        settle_after_install(&dir);
+        assert!(
+            pending_marker(&dir).exists(),
+            "a record that does not match the file is not convergence"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

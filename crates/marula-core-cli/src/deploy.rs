@@ -209,6 +209,19 @@ pub struct Param {
 }
 
 impl Param {
+    /// Whether this integer lever names a TCP port, and is therefore bounded.
+    ///
+    /// The catalogue states the unit in the name: `MARULA_HTTP_PORT`,
+    /// `MARULA_WEB_PORT` and `SMTP_PORT` are the whole set today. A name-based
+    /// rule keeps a new port lever bounded the day it is added, instead of
+    /// requiring a second list that drifts from this one. The check is on
+    /// [`Self::kind`] as well, so a free-text lever whose name happens to end
+    /// in `_PORT` is not silently treated as a number.
+    #[must_use]
+    pub fn is_tcp_port(&self) -> bool {
+        self.kind == ParamKind::Integer && self.name.ends_with("_PORT")
+    }
+
     /// The operator-facing consequence. Required: the check fails on a lever
     /// that has none, or one too short to say anything.
     #[must_use]

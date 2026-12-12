@@ -106,10 +106,13 @@ check refuses a classification that contradicts the lever.
    that stops before verification leaves an install the next `--apply` finishes
    checking. That later run verifies the stack under the lock even when it has no
    value to write. It does not print `nothing to change` and exit zero over a
-   check nobody made. A run that stopped at a container step marks that state,
-   and a read-only retry will not settle it: readiness and published ports cannot
-   prove what environment a running container holds, so the next run asks for a
-   real apply or an install convergence instead of clearing the marker.
+   check nobody made. A run that stopped at a container step writes the services
+   that step touched into the marker. The next `--apply` runs with no value to
+   write, recreates exactly those services from the values on disk, then clears
+   the marker once the doctor passes, so the recovery the failure message names
+   is the command it runs. A marker from a build that did not record its services
+   cannot prove which containers to reconcile, so that case keeps the refusal and
+   names the install convergence instead.
 
 A failed step names itself and the copy in `backups/` stays. What happens to the
 file, and what the exit code says, depends on how far the run got.
@@ -118,10 +121,12 @@ file, and what the exit code says, depends on how far the run got.
   service was touched, so the install still runs the values it had.
 - A failure at or after a stop or a start is exit `3`. Compose may have recreated
   a container before a healthcheck said no, so the stack can be running a mix.
-  The old file is restored and the message names the command that converges the
-  recorded shape (`marula install --dir <dir> --compose-file <recorded>
-  --profile <recorded> --apply`). It does not claim an undo the services may not
-  have performed.
+  The old file is restored, the marker records the services the failed start
+  touched, and the message names the commands that converge the stack: another
+  `marula reconfigure --apply`, which recreates them from the values on disk, or
+  `marula install --dir <dir> --compose-file <recorded> --profile <recorded>
+  --apply`, which starts the recorded shape and clears the marker. It does not
+  claim an undo the services may not have performed.
 - A failure after `MARULA_APP_PASSWORD` or `POSTGRES_PASSWORD` reached the
   database is also exit `3`, and the new file stays. The app-role one-shot and
   initdb commit a credential no file can take back, so putting the old file there
@@ -205,6 +210,11 @@ It stops before writing, with exit code `2`, in these cases.
   `ses` (in any spelling, because the worker lowercases it), and the embedding and
   retrieval levers publish their own sets. A value a carried install already holds
   is kept as it is: this check is for what the operator types.
+- `--set` gives a typed lever a value its process cannot parse. An integer lever
+  takes a whole number, a boolean takes `1`, `0`, `true` or `false`, a URL takes a
+  scheme and a host, and a port lever takes `1` to `65535`. The plan is refused
+  here, before anything is written, instead of failing at a container step that
+  has already touched the stack.
 - `--set` names a lever the selected shape's overlay hard-codes, such as
   `QUEUE_IDLE_MS` on all-in-one or `CORS_ORIGIN` on demo. The service environment
   wins over `marula.env`, so the written value would never be read.
@@ -262,6 +272,6 @@ Exit codes follow the lifecycle verbs:
   back in place.
 - `2` — refused before writing, including another reconfigure holding the lock.
 - `3` — a person is needed: a doctor check still fails, a service is not running,
-  a container step had run (or failed) when the run stopped and the stack needs
-  convergence, a credential reached the database, or the live published ports do
-  not match the recorded values.
+  a container step had run (or failed) when the run stopped and the recovery could
+  not reconcile it, a credential reached the database, or the live published ports
+  do not match the recorded values.

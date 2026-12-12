@@ -1800,6 +1800,12 @@ async fn install_command(
         }
         anyhow::bail!("install stopped: {failed}");
     }
+    // Every step ran, so this install started the recorded shape from the files
+    // on disk and wrote the record those files hash. A reconfigure marker left
+    // by a failed run describes a stack this start just reconciled, so this is
+    // the recovery that marker's message names. A marker whose file and record
+    // still disagree is left for reconfigure to report.
+    install::reconfigure::settle_after_install(&dir);
     println!("\ninstall applied. Still yours to do:");
     for item in &applied.manual {
         println!("  - {item}");
