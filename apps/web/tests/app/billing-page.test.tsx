@@ -16,11 +16,22 @@ const INV_ID = "40000000-0000-4000-8000-000000000001";
 const RUN_ID = "41000000-0000-4000-8000-000000000001";
 
 /** What the page's owner route needs: the ledger read, the money reads, and
- *  the run's own gate (`commercial:create`). */
+ *  the run's own gate (`invoicing:create`). */
 const OWNER_PERMISSIONS = [
   "financial:read",
   "commercial:view",
   "commercial:create",
+  "invoicing:create",
+  "clients:view",
+];
+
+/** The bookkeeper preset: the full invoicing matrix, commercial visibility
+ *  only, and financial visibility. The run is an invoicing action, so this
+ *  role reaches the composer without `commercial:create`. */
+const BOOKKEEPER_PERMISSIONS = [
+  "financial:read",
+  "commercial:view",
+  "invoicing:create",
   "clients:view",
 ];
 
@@ -153,6 +164,19 @@ describe("/billing integration", () => {
     expect(screen.getByText("INV-000002")).toBeInTheDocument();
     expect(screen.getByText("RUN-000001")).toBeInTheDocument();
     // An owner holds the run's gate, so the composer stays reachable.
+    expect(screen.getByRole("button", { name: "New invoice run" })).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("shows a bookkeeper the run control without commercial:create", async () => {
+    setupApi(BOOKKEEPER_PERMISSIONS);
+    render(
+      <AuthProvider>
+        <BillingPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("INV-000001");
+    expect(screen.getByText("RUN-000001")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New invoice run" })).toBeInTheDocument();
     cleanup();
   });
