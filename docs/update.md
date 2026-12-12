@@ -90,8 +90,9 @@ The update reads `install.json` and `marula.env` before it plans. It keeps the
 shape, the image source, the restart policy and every value the new release
 still publishes: `PUBLIC_BASE_URL`, `CORS_ORIGIN`, the embedding choice, and the
 rest. It never changes shape. It also reads `release.json` from the unpacked
-release directory (`--release`), from beside the install, or from the working
-directory, in that order, and takes the new image digests from it. A prefix
+release directory (`--release`) when one is given, otherwise from the working
+directory and then from beside the install, and takes the new image digests from
+it. A prefix
 recorded for a mirror stays the source. The bundle must name the version the
 signed document names: a bundle that describes another release is refused,
 because its digests are not evidence for this one. An

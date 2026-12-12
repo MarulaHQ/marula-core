@@ -1,7 +1,7 @@
 //! The update engine (Wave 60 lane W60-5).
 //!
-//! Purpose: `marula update` reads a signed manifest, says whether the installed
-//! version is behind, backs the install up, applies through the same
+//! Purpose: `marula update` reads a signed release document, says whether the
+//! installed version is behind, backs the install up, applies through the same
 //! [`DeploymentTarget`] the installer uses, verifies the result, and puts the
 //! files back if either the apply or the verdict fails.
 //!

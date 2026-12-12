@@ -172,10 +172,10 @@ enum Command {
         #[arg(long)]
         allow_unfit: bool,
     },
-    /// Update Marula from a signed manifest (Wave 60 lane W60-5). `--check`
+    /// Update Marula from a signed release (Wave 60 lane W60-5). `--check`
     /// prints whether a newer release exists and what it fixes; `--apply`
-    /// backs the install up, applies through the same target, verifies, and
-    /// rolls the files back if either step fails.
+    /// backs the install up, applies the release through the same target,
+    /// verifies, and rolls the files back if either step fails.
     Update {
         /// Ask what is available; change nothing.
         #[arg(long)]
@@ -183,7 +183,8 @@ enum Command {
         /// Apply the update. Refused without a signature and a trusted key.
         #[arg(long)]
         apply: bool,
-        /// The signed manifest, as published by the release.
+        /// The signed release document the release publishes (`release.json`,
+        /// and its `.sig` beside it).
         #[arg(long)]
         manifest: std::path::PathBuf,
         /// The shape this install is. Default: the shape `install.json`
@@ -532,6 +533,15 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// The signature the release publishes beside its document.
+///
+/// `release.json.sig` sits next to `release.json` on the release page, so a
+/// command that names the document and the key need not name the signature.
+fn signature_beside(manifest: &std::path::Path) -> Option<std::path::PathBuf> {
+    let beside = std::path::PathBuf::from(format!("{}.sig", manifest.display()));
+    beside.is_file().then_some(beside)
+}
+
 /// `marula update` (Wave 60 lane W60-5). Reads a signed release, says what is
 /// available, and — only with a verified signature — backs the install up,
 /// applies through the same target the installer used, verifies the result and
@@ -569,10 +579,7 @@ async fn update_command(
     // The release publishes `release.json.sig` beside the document, which is
     // how a person downloads it. Reading it by default means the common command
     // is the verified one, and an explicit --signature still wins.
-    let signature = signature.or_else(|| {
-        let beside = std::path::PathBuf::from(format!("{}.sig", manifest.display()));
-        beside.is_file().then_some(beside)
-    });
+    let signature = signature.or_else(|| signature_beside(&manifest));
 
     let verified = match &signature {
         Some(path) => {
@@ -737,8 +744,17 @@ async fn update_command(
         let bundle = match &release {
             // The release directory the operator unpacked is both the files and
             // the digests, and `release_dir` checks that its version is the one
-            // the signed document names.
-            Some(release) => update::release_dir(release, &release_version)?,
+            // the signed document names. It is a filesystem read, so it runs on
+            // a blocking worker like the resolution below.
+            Some(release) => {
+                let release = release.clone();
+                let expected = release_version.clone();
+                tokio::task::spawn_blocking(move || update::release_dir(&release, &expected))
+                    .await
+                    .map_err(|error| {
+                        anyhow::anyhow!("reading the release directory failed: {error}")
+                    })??
+            }
             None => {
                 let bundle_dir = dir.clone();
                 let found = tokio::task::spawn_blocking(move || {
@@ -2087,6 +2103,23 @@ mod tests {
     fn parse(args: &[&str]) -> Result<Command, clap::Error> {
         Cli::try_parse_from(std::iter::once("marula").chain(args.iter().copied()))
             .map(|cli| cli.command)
+    }
+
+    #[test]
+    fn the_signature_beside_the_document_is_the_default() {
+        let dir = std::env::temp_dir().join(format!("marula-sig-default-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let manifest = dir.join("release.json");
+        std::fs::write(&manifest, "{}").expect("a document");
+        assert_eq!(
+            signature_beside(&manifest),
+            None,
+            "a document with no signature beside it is read, not refused"
+        );
+        let signature = dir.join("release.json.sig");
+        std::fs::write(&signature, "-----BEGIN SSH SIGNATURE-----\n").expect("a signature");
+        assert_eq!(signature_beside(&manifest), Some(signature));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

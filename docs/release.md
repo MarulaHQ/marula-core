@@ -21,6 +21,7 @@ and the tracking issue records how to restore it.
 | `SHA256SUMS-<os>-<arch>.sig` | An SSH signature over that one line, made with the release key. |
 | `marula-<version>-offline-<os>-<arch>.tar.zst` | The air-gapped bundle for a Linux host, built for the Linux legs only. |
 | `release.json` | The release document: the version, each platform's archive with its download address and checksum, the image digests, the channel, the advisories and the revocation floor. |
+| `release.json.sig` | An SSH signature over the release document, so `marula update --check --manifest release.json` verifies the same bytes the page carries. |
 | `SHA256SUMS` and `SHA256SUMS.sig` | One combined list over every file above, and its signature. Useful for a mirror or a release page. |
 
 Unpacked, a release directory holds:
@@ -200,8 +201,8 @@ version that may still run. `--release-url` points the addresses at a mirror.
 The automated pipeline passes the version, the commit and the images. Advisories
 and a revocation floor are a per-release judgement, so a release that has
 something to say is assembled with those flags, and the result is signed by the
-same job. `SHA256SUMS` covers `release.json` and the release job signs
-`release.json.sig` over it, so an operator's `marula update --check --manifest
+same job. `SHA256SUMS` covers `release.json`, and the job signs `release.json`
+itself as `release.json.sig`, so an operator's `marula update --check --manifest
 release.json` verifies the same bytes the release page carries.
 
 A manual run can rehearse the pipeline:
