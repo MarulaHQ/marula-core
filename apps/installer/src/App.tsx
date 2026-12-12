@@ -159,7 +159,13 @@ export function App() {
         if (cancelled) return;
         setApply(next);
         if (next.running) window.setTimeout(poll, 900);
-        else if (next.failed === null) await runDoctor();
+        else if (next.failed === null) {
+          await runDoctor();
+          // A successful apply wrote the record. Reloading the state is what
+          // turns the wizard into the instance home, with the version that now
+          // runs rather than the one the screen started from.
+          await load();
+        }
       } catch (error) {
         if (cancelled) return;
         setApply((current) =>
@@ -174,7 +180,7 @@ export function App() {
       cancelled = true;
       window.clearTimeout(first);
     };
-  }, [apply?.running, runDoctor]);
+  }, [apply?.running, runDoctor, load]);
 
   useEffect(() => {
     if (typeof localStorage !== "undefined") localStorage.setItem(THEME_KEY, theme);
