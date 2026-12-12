@@ -295,7 +295,9 @@ enum Command {
         /// Print the plan and remove nothing (the default).
         #[arg(long)]
         dry_run: bool,
-        /// Print the numbered plan without the surrounding prose.
+        /// Print the numbered plan with its notes and manual items. With
+        /// --apply the receipt is printed instead, because the run says what
+        /// it did.
         #[arg(long)]
         plan: bool,
         /// Print one stable JSON object.

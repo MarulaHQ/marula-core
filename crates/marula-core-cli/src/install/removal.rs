@@ -390,7 +390,17 @@ pub(crate) fn apply_plan(plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Appl
             RemovalStepKind::RemoveDirIfEmpty { path } => remove_if_empty(path),
         };
         match result {
-            Ok(line) => done.push(line),
+            Ok(line) => {
+                done.push(line);
+                // `compose down` reports a project network it cannot remove as
+                // a warning and still exits zero. The network is held by a
+                // container of another project, which this purge must not
+                // touch, so the receipt names the network as kept instead of
+                // implying the teardown finished.
+                if let Some(note) = network_kept(seam, step) {
+                    done.push(note);
+                }
+            }
             Err(message) => {
                 return Applied {
                     done,
@@ -464,14 +474,104 @@ fn run_step(
         seam.run_to(program, args, &mut file)?;
         file.flush()
             .map_err(|error| format!("could not write {}: {error}", partial.display()))?;
+        // A rename publishes a name; it does not put the bytes on disk. The
+        // dump is the only copy a purge keeps, so it is synced before the name
+        // moves and the directory is synced after it: a crash between the two
+        // cannot leave a published dump whose contents were never written, and
+        // the checkpoint step that follows cannot survive one.
+        file.sync_all()
+            .map_err(|error| format!("could not flush {} to disk: {error}", partial.display()))?;
         drop(file);
         std::fs::rename(&partial, path)
-            .map_err(|error| format!("could not publish {}: {error}", path.display()))
+            .map_err(|error| format!("could not publish {}: {error}", path.display()))?;
+        sync_dir(path.parent())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&partial);
     }
     result.map(|()| format!("wrote {}", path.display()))
+}
+
+/// The project network a `compose down` left behind, as a receipt line.
+///
+/// Compose removes a project's containers, then its network. When a container
+/// of another project is attached to that network, Compose warns, exits zero
+/// and keeps it. The check runs after the step and names what is left; the
+/// independent container is never touched.
+fn network_kept(seam: &mut dyn CommandSeam, step: &RemovalStep) -> Option<String> {
+    let RemovalStepKind::Run { program, args, .. } = &step.kind else {
+        return None;
+    };
+    if program != "docker" || !args.iter().any(|arg| arg == "down") {
+        return None;
+    }
+    let project = args
+        .windows(2)
+        .find(|pair| pair[0] == "--project-name")
+        .map(|pair| pair[1].as_str())?;
+    let listed = seam.run(
+        "docker",
+        &[
+            "network".to_string(),
+            "ls".to_string(),
+            "--filter".to_string(),
+            format!("label=com.docker.compose.project={project}"),
+            "--format".to_string(),
+            "{{.Name}}".to_string(),
+        ],
+    );
+    let names = match listed {
+        Ok(bytes) => String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        Err(error) => {
+            // The teardown itself succeeded. Saying the network was not checked
+            // is honest; failing the run here would not put anything back.
+            return Some(format!(
+                "the project network could not be checked for leftovers: {error}. List it with \
+                 `docker network ls`."
+            ));
+        }
+    };
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the network {} is still in use, so Compose kept it. An independent container is \
+         attached to it; disconnect or remove that container, then remove the network yourself.",
+        names.join(", ")
+    ))
+}
+
+/// Flushes a directory's entries so a rename into it survives a crash.
+///
+/// Not every platform can open a directory as a file. Where it cannot, the
+/// rename is the best guarantee available; a filesystem that answers
+/// `EINVAL`/`EOPNOTSUPP` is saying so, and the file itself was still synced.
+fn sync_dir(dir: Option<&Path>) -> Result<(), String> {
+    #[cfg(unix)]
+    if let Some(dir) = dir {
+        match std::fs::File::open(dir).and_then(|handle| handle.sync_all()) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+                ) => {}
+            Err(error) => {
+                return Err(format!(
+                    "could not flush the directory {} to disk: {error}",
+                    dir.display()
+                ))
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 fn remove_volume(
@@ -539,8 +639,10 @@ fn remove_image(seam: &mut dyn CommandSeam, reference: &str) -> Result<String, S
         Err(error) => {
             // A rerun reaches an image the first run already removed. Docker
             // reports that as a failure, and `inspect` is what tells the two
-            // apart: an image still there fails its own removal, an absent one
-            // fails `inspect`.
+            // apart. Only a confirmed not-found is proof of absence: when the
+            // daemon is unreachable, `inspect` fails too, and calling that
+            // "already absent" would finish the purge and drop the record the
+            // retry needs.
             match seam.run(
                 "docker",
                 &[
@@ -550,10 +652,21 @@ fn remove_image(seam: &mut dyn CommandSeam, reference: &str) -> Result<String, S
                 ],
             ) {
                 Ok(_) => Err(format!("could not remove the image {reference}: {error}")),
-                Err(_) => Ok(format!("the image {reference} was already absent")),
+                Err(inspect) if is_missing_image(&inspect) => {
+                    Ok(format!("the image {reference} was already absent"))
+                }
+                Err(inspect) => Err(format!(
+                    "could not remove the image {reference}: {error}. Docker could not be asked \
+                     whether the image is still there: {inspect}"
+                )),
             }
         }
     }
+}
+
+/// Whether a failed `docker image inspect` means the image is not there.
+fn is_missing_image(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("no such image")
 }
 
 fn json_labels(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
@@ -818,25 +931,52 @@ fn check_receipt(request: &Request) -> Result<(), String> {
     Ok(())
 }
 
+/// What this run prints and writes as its receipt.
+fn receipt_text(outcome: &Outcome, request: &Request) -> String {
+    if request.json {
+        return outcome.json();
+    }
+    // A numbered plan is a preview. Once the run applied the plan, the receipt
+    // is what says what ran, what was kept and what is manual, so `--plan
+    // --apply` keeps the receipt rather than replacing it with the plan.
+    if request.plan_only && !request.apply {
+        return outcome.plan.as_ref().map(plan_preview).unwrap_or_default();
+    }
+    render_human(outcome)
+}
+
+/// The plan as a numbered list, with the notes and the manual items.
+///
+/// It is what `--plan` prints and what a purge writes to stderr before it asks
+/// for confirmation. The numbered steps alone hid the notes and the manual
+/// items, and the object-store warning is a manual item: without them an
+/// operator could confirm a purge without seeing that a volume's contents are
+/// not in the dump.
+fn plan_preview(plan: &RemovalPlan) -> String {
+    let mut text = String::from("What uninstall will do\n");
+    if plan.steps.is_empty() {
+        text.push_str("  nothing: no resource of this install is left.\n");
+    }
+    for (index, step) in plan.steps.iter().enumerate() {
+        text.push_str(&format!("  {:02}  {}\n", index + 1, step.headline()));
+    }
+    if !plan.notes.is_empty() {
+        text.push_str("\nNotes\n");
+        for note in &plan.notes {
+            text.push_str(&format!("  - {note}\n"));
+        }
+    }
+    if !plan.manual.is_empty() {
+        text.push_str("\nAfter this\n");
+        for item in &plan.manual {
+            text.push_str(&format!("  - {item}\n"));
+        }
+    }
+    text.trim_end().to_string()
+}
+
 fn emit(outcome: &Outcome, request: &Request) -> bool {
-    let text = if request.json {
-        outcome.json()
-    } else if request.plan_only {
-        outcome
-            .plan
-            .as_ref()
-            .map(|plan| {
-                plan.steps
-                    .iter()
-                    .enumerate()
-                    .map(|(index, step)| format!("{:02}  {}", index + 1, step.headline()))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default()
-    } else {
-        render_human(outcome)
-    };
+    let text = receipt_text(outcome, request);
     let mut receipt_ok = true;
     if let Some(path) = &request.receipt {
         if let Err(error) = write_new_owner_only(path, format!("{text}\n").as_bytes()) {
@@ -973,6 +1113,12 @@ fn converge(
         return Err(RemovalError::Refused(plan.refused.join("\n")));
     }
     if needs_confirmation {
+        // The prompt names only the install directory. The plan itself — the
+        // steps, the notes and the manual items, the object-store warning
+        // among them — goes to stderr first, so the operator confirms what
+        // will run. Stdout stays clear for the one final receipt.
+        eprintln!("{}", plan_preview(&plan));
+        eprintln!();
         confirm(record, request)?;
     }
     if !request.apply {
@@ -990,6 +1136,20 @@ fn converge(
         return Err(RemovalError::Refused(format!(
             "the daemon changed while this plan waited: {}. Nothing was removed.",
             check.refused.join(" ")
+        )));
+    }
+    // Postgres can start between the two observations, and the planner then
+    // takes a new dump instead of reusing the checkpointed one. The plan that
+    // runs is the one the operator confirmed, so a revalidated plan that
+    // decides the backup differently, or removes different resources, stops
+    // the run and is shown for a fresh confirmation instead.
+    if !same_removal(&plan, &check) {
+        outcome.plan = Some(check.clone());
+        return Err(RemovalError::NeedsPerson(format!(
+            "the daemon changed while this plan waited, so the plan you confirmed is not the one \
+             that would run now: {}. Nothing was removed. The plan above is the current one; run \
+             the command again to confirm it.",
+            describe_change(&plan, &check)
         )));
     }
     let applied = target.apply_removal(&plan, seam);
@@ -1022,6 +1182,85 @@ fn clear_pending(record: &InstallRecord) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => eprintln!("could not remove {}: {error}", path.display()),
     }
+}
+
+/// How a plan treats the database before it removes anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BackupDecision {
+    /// No dump and no env copy.
+    None,
+    /// A dump is taken now.
+    Fresh,
+    /// The dump a checkpoint names is reused.
+    Resume(PathBuf),
+}
+
+fn backup_decision(plan: &RemovalPlan) -> BackupDecision {
+    let dumps = plan.steps.iter().any(|step| {
+        matches!(&step.kind, RemovalStepKind::Run { args, stdout_to: Some(_), .. }
+            if args.iter().any(|arg| arg == "pg_dump"))
+    });
+    match (dumps, plan.backup.as_deref()) {
+        (true, _) => BackupDecision::Fresh,
+        (false, Some(leaf)) => BackupDecision::Resume(leaf.to_path_buf()),
+        (false, None) => BackupDecision::None,
+    }
+}
+
+/// Whether a step writes the purge's own backup.
+///
+/// Those steps name a leaf a fresh plan reserves with a new timestamp, so two
+/// plans taken a second apart carry different paths by design. The backup they
+/// write is compared through [`BackupDecision`] instead.
+fn is_backup_step(step: &RemovalStep, backup: Option<&Path>) -> bool {
+    match &step.kind {
+        RemovalStepKind::CreateDir { path } => backup == Some(path.as_path()),
+        RemovalStepKind::CopyFile { to, .. } => backup.is_some_and(|leaf| to.starts_with(leaf)),
+        RemovalStepKind::Run {
+            stdout_to: Some(to),
+            ..
+        } => backup.is_some_and(|leaf| to.starts_with(leaf)),
+        RemovalStepKind::WriteFile { path, .. } => path
+            .file_name()
+            .is_some_and(|name| name == std::ffi::OsStr::new(PENDING)),
+        _ => false,
+    }
+}
+
+/// The steps that change the host, in a form two plans can be compared by.
+fn removal_steps(plan: &RemovalPlan) -> Vec<String> {
+    plan.steps
+        .iter()
+        .filter(|step| !is_backup_step(step, plan.backup.as_deref()))
+        .map(RemovalStep::headline)
+        .collect()
+}
+
+/// Whether two plans would do the same thing to the host.
+fn same_removal(confirmed: &RemovalPlan, fresh: &RemovalPlan) -> bool {
+    backup_decision(confirmed) == backup_decision(fresh)
+        && removal_steps(confirmed) == removal_steps(fresh)
+}
+
+/// What changed between the confirmed plan and the one a revalidation made.
+fn describe_change(confirmed: &RemovalPlan, fresh: &RemovalPlan) -> String {
+    match (backup_decision(confirmed), backup_decision(fresh)) {
+        (BackupDecision::Resume(_), BackupDecision::Fresh) => {
+            return "Postgres is running now, so a new dump would be taken instead of resuming \
+                    the earlier one"
+                .to_string()
+        }
+        (BackupDecision::Fresh, BackupDecision::Resume(_)) => {
+            return "Postgres is no longer running, so the earlier dump would be resumed instead \
+                    of taking a new one"
+                .to_string()
+        }
+        (confirmed, fresh) if confirmed != fresh => {
+            return "the backup decision changed".to_string()
+        }
+        _ => {}
+    }
+    "the resources to remove changed".to_string()
 }
 
 /// The typed confirmation a purge requires.
@@ -1308,24 +1547,44 @@ mod tests {
     struct Recording {
         commands: Mutex<Vec<(String, Vec<String>)>>,
         fail_on: Option<&'static str>,
+        /// The message a failing command answers with.
+        failure: String,
         /// The project a `docker volume inspect` answers with.
         volume_project: Option<String>,
+        /// The networks `docker network ls` names.
+        networks: Vec<String>,
     }
 
     impl Recording {
         fn failing_on(needle: &'static str) -> Self {
             Self {
-                commands: Mutex::new(Vec::new()),
                 fail_on: Some(needle),
-                volume_project: None,
+                ..Self::default()
+            }
+        }
+
+        /// A seam whose failed command answers with `message`, as Docker does
+        /// for an absent image or an unreachable daemon.
+        fn failing_with(needle: &'static str, message: &str) -> Self {
+            Self {
+                fail_on: Some(needle),
+                failure: message.to_string(),
+                ..Self::default()
             }
         }
 
         fn with_volume_project(project: &str) -> Self {
             Self {
-                commands: Mutex::new(Vec::new()),
-                fail_on: None,
                 volume_project: Some(project.to_string()),
+                ..Self::default()
+            }
+        }
+
+        /// A seam whose project network is still held by another container.
+        fn with_networks(networks: &[&str]) -> Self {
+            Self {
+                networks: networks.iter().map(|name| name.to_string()).collect(),
+                ..Self::default()
             }
         }
 
@@ -1343,8 +1602,22 @@ mod tests {
             let (program, args) = (program.to_string(), args.to_vec());
             if let Some(needle) = self.fail_on {
                 if args.iter().any(|arg| arg == needle) {
-                    return Err(format!("{program} refused"));
+                    let failure = if self.failure.is_empty() {
+                        "refused"
+                    } else {
+                        self.failure.as_str()
+                    };
+                    return Err(format!("{program} {failure}"));
                 }
+            }
+            if args.first().map(String::as_str) == Some("network")
+                && args.get(1).map(String::as_str) == Some("ls")
+            {
+                let mut bytes = self.networks.join("\n").into_bytes();
+                if !self.networks.is_empty() {
+                    bytes.push(b'\n');
+                }
+                return Ok(bytes);
             }
             if args.first().map(String::as_str) == Some("volume")
                 && args.get(1).map(String::as_str) == Some("inspect")
@@ -2468,14 +2741,54 @@ mod tests {
             )
             .expect("a plan");
 
-        // `image rm` and `image inspect` both fail, which is what an image the
-        // previous run removed looks like.
-        let mut seam = Recording::failing_on("image");
+        // `image rm` and `image inspect` both answer "no such image", which is
+        // what an image the previous run removed looks like.
+        let mut seam = Recording::failing_with("image", "Error: No such image");
         let applied = target.apply_removal(&plan, &mut seam);
 
         assert!(applied.failed.is_none(), "{applied:#?}");
         assert!(
             applied
+                .done
+                .iter()
+                .any(|line| line.contains("already absent")),
+            "{:#?}",
+            applied.done
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_image_check_that_cannot_reach_docker_is_not_absence() {
+        let dir = scratch("image-daemon-down");
+        let record = registry_record(&dir);
+        let target = super::super::removal_compose::ComposeRemoval::new(&record, &dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    remove_images: true,
+                    ..Request::default()
+                },
+                &Observed::default(),
+            )
+            .expect("a plan");
+
+        // The daemon went away between `down` and the image step. `inspect`
+        // fails without saying the image is gone, so the image may still be
+        // installed and the run must not claim it was removed.
+        let mut seam = Recording::failing_with("image", "Cannot connect to the Docker daemon");
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(
+            applied
+                .failed
+                .as_ref()
+                .is_some_and(|failure| failure.contains("could not be asked")),
+            "{applied:#?}"
+        );
+        assert!(
+            !applied
                 .done
                 .iter()
                 .any(|line| line.contains("already absent")),
@@ -2684,6 +2997,548 @@ mod tests {
                     && item.contains("marula.dump does not contain them")),
             "{:#?}",
             plan.manual
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A target that answers each observation from its own fixture, in order.
+    ///
+    /// A revalidation reads the daemon twice; this plays the host changing
+    /// between the two reads.
+    struct ChangingTarget {
+        inner: super::super::removal_compose::ComposeRemoval,
+        observations: Mutex<Vec<Observed>>,
+    }
+
+    impl RemovalTarget for ChangingTarget {
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+
+        fn observe(&self, _seam: &mut dyn CommandSeam) -> Result<Observed, RemovalError> {
+            let mut observations = self.observations.lock().expect("the observations");
+            if observations.is_empty() {
+                return Ok(Observed::default());
+            }
+            Ok(observations.remove(0))
+        }
+
+        fn plan_removal(
+            &self,
+            record: &InstallRecord,
+            request: &Request,
+            observed: &Observed,
+        ) -> Result<RemovalPlan, RemovalError> {
+            self.inner.plan_removal(record, request, observed)
+        }
+    }
+
+    /// A postgres container in the given state, which is what decides whether a
+    /// purge takes a dump or resumes the checkpoint's.
+    fn postgres(dir: &Path, running: bool) -> ContainerFact {
+        ContainerFact {
+            name: "marula-postgres-1".to_string(),
+            project: Some("marula".to_string()),
+            working_dir: Some(dir.display().to_string()),
+            service: Some("postgres".to_string()),
+            running,
+        }
+    }
+
+    /// A checkpointed backup the purge that failed after `down` left behind.
+    fn checkpointed_backup(dir: &Path) -> PathBuf {
+        let leaf = dir.join("backups/uninstall-20261212T101500Z");
+        std::fs::create_dir_all(&leaf).expect("the backup leaf");
+        std::fs::write(leaf.join("marula.dump"), "a dump\n").expect("the dump");
+        std::fs::write(leaf.join("marula.env"), ENV).expect("the env copy");
+        std::fs::write(dir.join(PENDING), format!("{}\n", leaf.display())).expect("the checkpoint");
+        leaf
+    }
+
+    #[test]
+    fn a_retry_after_the_env_file_is_gone_still_runs_the_teardown() {
+        let dir = scratch("resume-env");
+        let record = record(&dir);
+        let target = target(&dir);
+        let leaf = checkpointed_backup(&dir);
+        // The failed run removed marula.env as one of the record's files before
+        // it stopped on a later step.
+        std::fs::remove_file(dir.join("marula.env")).expect("the env file is gone");
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![postgres(&dir, false)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("the retry plans");
+
+        assert_eq!(plan.backup.as_deref(), Some(leaf.as_path()));
+        let (_, args) = plan
+            .commands()
+            .into_iter()
+            .find(|(_, args)| args.iter().any(|arg| arg == "down"))
+            .expect("a down step");
+        let expected = leaf.join("marula.env").display().to_string();
+        let env_at = args
+            .windows(2)
+            .find(|pair| pair[0] == "--env-file")
+            .map(|pair| pair[1].clone());
+        assert_eq!(
+            env_at.as_deref(),
+            Some(expected.as_str()),
+            "the teardown reads the backup's copy when the install's is gone: {args:?}"
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("marula.env is gone")),
+            "{:#?}",
+            plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_operator_backup_with_a_timestamp_in_its_name_is_left() {
+        let dir = scratch("foreign-backup");
+        let record = record(&dir);
+        let target = target(&dir);
+        let operator = dir.join("backups/operator-export-20261212T000000Z-notes");
+        std::fs::create_dir_all(&operator).expect("the operator's directory");
+        std::fs::create_dir_all(dir.join("backups/uninstall-20261212T000000Z"))
+            .expect("a real backup");
+
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![postgres(&dir, true)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("a plan");
+
+        assert!(
+            plan.left
+                .iter()
+                .any(|item| item.contains("operator-export-20261212T000000Z-notes")),
+            "the operator's directory is named: {:#?}",
+            plan.left
+        );
+        assert!(
+            !plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::RemoveDirTree { path }
+                    if path.ends_with("operator-export-20261212T000000Z-notes")
+            )),
+            "the operator's directory is not removed: {:#?}",
+            plan.steps
+        );
+        assert!(
+            plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                RemovalStepKind::RemoveDirTree { path }
+                    if path.ends_with("uninstall-20261212T000000Z")
+            )),
+            "a real backup is removed: {:#?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_checkpoint_is_written_only_after_the_dump_is_published() {
+        let dir = scratch("dump-before-checkpoint");
+        let record = record(&dir);
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![postgres(&dir, true)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("a plan");
+
+        let dump = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(&step.kind, RemovalStepKind::Run { args, .. }
+                    if args.iter().any(|arg| arg == "pg_dump"))
+            })
+            .expect("a dump step");
+        let checkpoint = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(&step.kind, RemovalStepKind::WriteFile { path, .. }
+                    if path.ends_with(PENDING))
+            })
+            .expect("a checkpoint step");
+        assert!(
+            dump < checkpoint,
+            "the checkpoint follows the dump: {:#?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dump_that_did_not_finish_leaves_no_checkpoint() {
+        let dir = scratch("dump-durable");
+        let record = record(&dir);
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    apply: true,
+                    yes: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![postgres(&dir, true)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("a plan");
+        let leaf = plan.backup.clone().expect("a backup leaf");
+
+        let mut seam = Recording::failing_on("pg_dump");
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(applied.failed.is_some(), "{applied:#?}");
+        assert!(
+            !dir.join(PENDING).exists(),
+            "a dump that is not on disk is not checkpointed"
+        );
+        assert!(
+            !leaf.join("marula.dump").exists(),
+            "no dump file is published"
+        );
+        assert!(
+            !leaf.join(".marula.dump.partial").exists(),
+            "the partial file is removed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_network_the_teardown_left_in_use_is_named_in_the_receipt() {
+        let dir = scratch("network-kept");
+        let record = record(&dir);
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    apply: true,
+                    yes: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![postgres(&dir, true)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("a plan");
+
+        let mut seam = Recording::with_networks(&["marula_default"]);
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(applied.failed.is_none(), "{applied:#?}");
+        assert!(
+            applied
+                .done
+                .iter()
+                .any(|line| line.contains("marula_default") && line.contains("still in use")),
+            "the receipt names the network: {:#?}",
+            applied.done
+        );
+        assert!(
+            !seam.taken().iter().any(|(_, args)| {
+                args.first().is_some_and(|arg| arg == "network")
+                    && args.get(1).is_some_and(|arg| arg == "rm")
+            }),
+            "the network is never removed here: {:#?}",
+            seam.taken()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_network_is_not_reported() {
+        let dir = scratch("network-gone");
+        let record = record(&dir);
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    apply: true,
+                    yes: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![postgres(&dir, true)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("a plan");
+
+        let mut seam = Recording::default();
+        let applied = target.apply_removal(&plan, &mut seam);
+
+        assert!(applied.failed.is_none(), "{applied:#?}");
+        assert!(
+            !applied
+                .done
+                .iter()
+                .any(|line| line.contains("still in use") || line.contains("could not be checked")),
+            "a teardown that removed its network says nothing about one: {:#?}",
+            applied.done
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_and_apply_keeps_the_execution_receipt() {
+        let dir = scratch("receipt-plan-apply");
+        let record = record(&dir);
+        let target = target(&dir);
+        let request = Request {
+            apply: true,
+            plan_only: true,
+            ..Request::default()
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request::default(),
+                &Observed {
+                    containers: vec![container(
+                        "marula-core-api-1",
+                        "marula",
+                        &dir,
+                        "core-api",
+                        true,
+                    )],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            )
+            .expect("a plan");
+        let outcome = Outcome {
+            record: Some(record),
+            plan: Some(plan),
+            applied: vec!["docker compose down --remove-orphans".to_string()],
+            ..Outcome::default()
+        };
+
+        let text = receipt_text(&outcome, &request);
+        assert!(text.contains("Receipt"), "{text}");
+        assert!(text.contains("what ran"), "{text}");
+
+        let preview = receipt_text(
+            &outcome,
+            &Request {
+                plan_only: true,
+                ..Request::default()
+            },
+        );
+        assert!(!preview.contains("Receipt"), "{preview}");
+        assert!(preview.contains("What uninstall will do"), "{preview}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_plan_a_purge_shows_before_the_prompt_names_the_object_store_warning() {
+        let dir = scratch("prompt-plan");
+        let record = record(&dir);
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    no_backup: true,
+                    apply: true,
+                    ..Request::default()
+                },
+                &Observed {
+                    containers: vec![postgres(&dir, true)],
+                    volumes: vec![
+                        volume("marula_pgdata", "marula", &dir),
+                        volume("marula_objectdata", "marula", &dir),
+                    ],
+                },
+            )
+            .expect("a plan");
+
+        let text = plan_preview(&plan);
+
+        assert!(text.contains("What uninstall will do"), "{text}");
+        assert!(text.contains("01  "), "the steps are numbered: {text}");
+        assert!(
+            text.contains("holds stored objects"),
+            "the object-store warning is shown before the prompt: {text}"
+        );
+        assert!(
+            text.contains("--no-backup"),
+            "the notes are shown before the prompt: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_plan_with_a_later_backup_leaf_is_the_same_removal() {
+        let dir = scratch("same-removal");
+        let record = record(&dir);
+        let target = target(&dir);
+        let observed = Observed {
+            containers: vec![postgres(&dir, true)],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let plan = target
+            .plan_removal(
+                &record,
+                &Request {
+                    purge: true,
+                    apply: true,
+                    yes: true,
+                    ..Request::default()
+                },
+                &observed,
+            )
+            .expect("a plan");
+        let leaf = plan.backup.clone().expect("a backup leaf");
+
+        // The revalidation runs a second later, so it reserves a different
+        // leaf. The backup it writes is compared as a decision, not a path.
+        let later = dir.join("backups/uninstall-20991231T235959Z");
+        let mut revalidated = plan.clone();
+        revalidated.backup = Some(later.clone());
+        for step in &mut revalidated.steps {
+            match &mut step.kind {
+                RemovalStepKind::CreateDir { path } if path == &leaf => *path = later.clone(),
+                RemovalStepKind::CopyFile { to, .. } if to.starts_with(&leaf) => {
+                    *to = later.join("marula.env");
+                }
+                RemovalStepKind::Run {
+                    stdout_to: Some(to),
+                    ..
+                } if to.starts_with(&leaf) => *to = later.join("marula.dump"),
+                _ => {}
+            }
+        }
+
+        assert_eq!(backup_decision(&plan), BackupDecision::Fresh);
+        assert!(same_removal(&plan, &revalidated), "{:#?}", plan.steps);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_revalidation_that_decides_the_backup_differently_stops_the_run() {
+        let dir = scratch("revalidate");
+        let record = record(&dir);
+        let leaf = checkpointed_backup(&dir);
+        let target = ChangingTarget {
+            inner: target(&dir),
+            // Postgres is down at the first read, so the plan resumes; it is
+            // running by the second, so the fresh plan would take a new dump.
+            observations: Mutex::new(vec![
+                Observed {
+                    containers: vec![postgres(&dir, false)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+                Observed {
+                    containers: vec![postgres(&dir, true)],
+                    volumes: vec![volume("marula_pgdata", "marula", &dir)],
+                },
+            ]),
+        };
+        let request = Request {
+            purge: true,
+            apply: true,
+            yes: true,
+            ..Request::default()
+        };
+        let mut seam = Recording::default();
+        let mut outcome = Outcome::default();
+
+        let error = converge(&record, &target, &request, &mut seam, &mut outcome)
+            .expect_err("the plan changed while it waited");
+
+        assert!(matches!(error, RemovalError::NeedsPerson(_)), "{error:?}");
+        assert!(
+            error.to_string().contains("Postgres is running now"),
+            "{error}"
+        );
+        assert!(seam.taken().is_empty(), "nothing ran: {:#?}", seam.taken());
+        let shown = outcome.plan.expect("the new plan is shown");
+        assert_eq!(backup_decision(&shown), BackupDecision::Fresh);
+        assert_ne!(
+            shown.backup.as_deref(),
+            Some(leaf.as_path()),
+            "the plan shown for a fresh confirmation does not reuse the checkpoint's backup"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_revalidation_that_matches_applies_the_confirmed_plan() {
+        let dir = scratch("revalidate-same");
+        let record = record(&dir);
+        let observed = Observed {
+            containers: vec![postgres(&dir, true)],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let target = FixedTarget {
+            inner: target(&dir),
+            observed,
+        };
+        let request = Request {
+            purge: true,
+            apply: true,
+            yes: true,
+            no_backup: true,
+            ..Request::default()
+        };
+        let mut seam = Recording::default();
+        let mut outcome = Outcome::default();
+
+        converge(&record, &target, &request, &mut seam, &mut outcome)
+            .expect("the same plan applies");
+
+        assert_eq!(outcome.verdict, Verdict::Ok);
+        assert!(
+            seam.taken()
+                .iter()
+                .any(|(_, args)| args.iter().any(|arg| arg == "down")),
+            "the confirmed plan ran: {:#?}",
+            seam.taken()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
