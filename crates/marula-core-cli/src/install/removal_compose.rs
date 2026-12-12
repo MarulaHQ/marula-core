@@ -53,22 +53,33 @@ impl ComposeRemoval {
     /// The install's own files are passed, overlays included, so removal
     /// resolves the model the install resolved: a demo or all-in-one install
     /// carries services in its overlay that the base file does not describe.
-    fn compose_args(&self, record: &InstallRecord) -> Vec<String> {
+    fn compose_args(&self, record: &InstallRecord, env: Option<&Path>) -> Vec<String> {
         let mut args = vec![
             "compose".to_string(),
             "--project-name".to_string(),
             self.project.clone(),
         ];
-        if self.env_file.is_file() {
-            args.extend([
-                "--env-file".to_string(),
-                self.env_file.display().to_string(),
-            ]);
+        if let Some(env) = env {
+            args.extend(["--env-file".to_string(), env.display().to_string()]);
         }
         for file in self.compose_files(record) {
             args.extend(["-f".to_string(), file.display().to_string()]);
         }
         args
+    }
+
+    /// The env file a teardown reads.
+    ///
+    /// Normally the install's own `marula.env`. A purge that failed after `down`
+    /// may already have removed it as one of the record's files, and the retry
+    /// still has to resolve the Compose model; the copy the backup took holds
+    /// the same bytes and outlives the original, so it becomes the source.
+    fn teardown_env(&self, backup: Option<&Path>) -> Option<PathBuf> {
+        if self.env_file.is_file() {
+            return Some(self.env_file.clone());
+        }
+        let copy = backup?.join("marula.env");
+        copy.is_file().then_some(copy)
     }
 
     /// The compose files the install ran with.
@@ -111,8 +122,8 @@ impl ComposeRemoval {
             .any(|dir| super::removal::same_dir(label, dir))
     }
 
-    fn down_step(&self, record: &InstallRecord) -> RemovalStep {
-        let mut args = self.compose_args(record);
+    fn down_step(&self, record: &InstallRecord, env: Option<&Path>) -> RemovalStep {
+        let mut args = self.compose_args(record, env);
         // `--remove-orphans` targets containers that carry this project's label
         // and no longer appear in the file, which is still this install's work.
         // `-v` is never passed: the volumes are removed one at a time, after
@@ -129,8 +140,8 @@ impl ComposeRemoval {
         }
     }
 
-    fn dump_step(&self, record: &InstallRecord, leaf: &Path) -> RemovalStep {
-        let mut args = self.compose_args(record);
+    fn dump_step(&self, record: &InstallRecord, leaf: &Path, env: Option<&Path>) -> RemovalStep {
+        let mut args = self.compose_args(record, env);
         args.extend([
             "exec".to_string(),
             "-T".to_string(),
@@ -192,14 +203,22 @@ impl ComposeRemoval {
     /// A purge that failed after `down` leaves no running Postgres, so a fresh
     /// dump is impossible. The checkpoint lets the same command resume instead
     /// of demanding `--no-backup` and losing the protection the first run had.
+    ///
+    /// The checkpoint records the path the earlier run wrote it with, and that
+    /// path carries that run's spelling of `--dir`: `./backups/...` for
+    /// `--dir .`, an absolute path, or one through a symlinked parent. A retry
+    /// may spell the same directory differently, so the checkpoint contributes
+    /// only the leaf's own name and the path is rebuilt under this run's
+    /// `backups/`. A name this product does not write, or one that is not a
+    /// direct child of the backup root, is not a checkpoint to resume from.
     fn resume_leaf(&self) -> Option<PathBuf> {
         let text = std::fs::read_to_string(self.dir.join(super::removal::PENDING)).ok()?;
-        let leaf = PathBuf::from(text.trim());
-        // The checkpoint is a file an operator can edit. Only a leaf directly
-        // under this install's backups directory counts.
-        if leaf.parent() != Some(self.dir.join("backups").as_path()) {
+        let recorded = Path::new(text.trim());
+        let name = recorded.file_name()?.to_string_lossy().to_string();
+        if !name.starts_with("uninstall-") || !looks_like_backup(&name) {
             return None;
         }
+        let leaf = self.dir.join("backups").join(name);
         if !leaf.join("marula.dump").is_file() {
             return None;
         }
@@ -310,14 +329,14 @@ impl RemovalTarget for ComposeRemoval {
     }
 
     fn observe(&self, seam: &mut dyn CommandSeam) -> Result<Observed, RemovalError> {
-        let containers = seam
+        let ids = seam
             .run(
                 "docker",
                 &[
                     "ps".to_string(),
                     "-a".to_string(),
                     "--format".to_string(),
-                    "{{json .}}".to_string(),
+                    "{{.ID}}".to_string(),
                 ],
             )
             .map_err(|error| {
@@ -326,14 +345,32 @@ impl RemovalTarget for ComposeRemoval {
                      cannot see."
                 ))
             })?;
-        let volumes = seam
+        let ids = lines_of(&ids);
+        let containers = if ids.is_empty() {
+            Vec::new()
+        } else {
+            let mut args = vec![
+                "inspect".to_string(),
+                "--format".to_string(),
+                CONTAINER_FORMAT.to_string(),
+            ];
+            args.extend(ids);
+            let bytes = seam.run("docker", &args).map_err(|error| {
+                RemovalError::Refused(format!(
+                    "docker could not read the labels of its containers: {error}. Uninstall does \
+                     not remove what it cannot read."
+                ))
+            })?;
+            parse_containers(&bytes)
+        };
+        let names = seam
             .run(
                 "docker",
                 &[
                     "volume".to_string(),
                     "ls".to_string(),
                     "--format".to_string(),
-                    "{{json .}}".to_string(),
+                    "{{.Name}}".to_string(),
                 ],
             )
             .map_err(|error| {
@@ -342,9 +379,28 @@ impl RemovalTarget for ComposeRemoval {
                      cannot see."
                 ))
             })?;
+        let names = lines_of(&names);
+        let volumes = if names.is_empty() {
+            Vec::new()
+        } else {
+            let mut args = vec![
+                "volume".to_string(),
+                "inspect".to_string(),
+                "--format".to_string(),
+                VOLUME_FORMAT.to_string(),
+            ];
+            args.extend(names);
+            let bytes = seam.run("docker", &args).map_err(|error| {
+                RemovalError::Refused(format!(
+                    "docker could not read the labels of its volumes: {error}. Uninstall does not \
+                     remove what it cannot read."
+                ))
+            })?;
+            parse_volumes(&bytes)
+        };
         Ok(Observed {
-            containers: parse_containers(&containers),
-            volumes: parse_volumes(&volumes),
+            containers,
+            volumes,
         })
     }
 
@@ -481,8 +537,7 @@ impl RemovalTarget for ComposeRemoval {
         // the purge does not remove: a backup the same run deletes is not a
         // backup. The leaf is reserved at apply time so two concurrent runs
         // cannot write into each other's directory.
-        let mut backup = None;
-        if reach == Reach::Purge {
+        let backup_plan = if reach == Reach::Purge {
             self.ensure_backups_root()?;
             let postgres_up = observed.containers.iter().any(|container| {
                 container.project.as_deref() == Some(project)
@@ -495,6 +550,7 @@ impl RemovalTarget for ComposeRemoval {
                      purge."
                         .to_string(),
                 );
+                BackupPlan::None
             } else if postgres_up {
                 // A run that can reach Postgres takes a fresh dump. The old
                 // checkpoint is not reused, because writes may have landed
@@ -505,27 +561,7 @@ impl RemovalTarget for ComposeRemoval {
                      need every row."
                         .to_string(),
                 );
-                let leaf = self.backup_leaf();
-                steps.push(RemovalStep {
-                    kind: RemovalStepKind::CreateDir { path: leaf.clone() },
-                    resource: format!("the backup directory {}", leaf.display()),
-                    reason: "reserved before anything is written, so two runs cannot share it"
-                        .to_string(),
-                });
-                if let Some(step) = self.env_copy_step(&leaf) {
-                    steps.push(step);
-                }
-                steps.push(self.dump_step(record, &leaf));
-                steps.push(RemovalStep {
-                    kind: RemovalStepKind::WriteFile {
-                        path: self.dir.join(super::removal::PENDING),
-                        contents: format!("{}\n", leaf.display()),
-                    },
-                    resource: "the purge checkpoint".to_string(),
-                    reason: "lets a purge that fails after down resume without a second dump"
-                        .to_string(),
-                });
-                backup = Some(leaf);
+                BackupPlan::Fresh(self.backup_leaf())
             } else if let Some(leaf) = self.resume_leaf() {
                 // Postgres is down, so a new dump is impossible. The checkpoint
                 // names the dump an earlier run took from this same volume.
@@ -533,7 +569,14 @@ impl RemovalTarget for ComposeRemoval {
                     "resuming the purge whose backup is at {}; no second dump is taken",
                     leaf.display()
                 ));
-                backup = Some(leaf);
+                if !self.env_file.is_file() && leaf.join("marula.env").is_file() {
+                    notes.push(format!(
+                        "the install's marula.env is gone, so the teardown reads the copy the \
+                         backup took at {}",
+                        leaf.join("marula.env").display()
+                    ));
+                }
+                BackupPlan::Resume(leaf)
             } else {
                 return Err(RemovalError::Refused(format!(
                     "Postgres is not running, so a dump cannot be taken now. Start the stack with \
@@ -542,9 +585,36 @@ impl RemovalTarget for ComposeRemoval {
                     self.dir.display()
                 )));
             }
+        } else {
+            BackupPlan::None
+        };
+        let backup = backup_plan.leaf().map(Path::to_path_buf);
+        // A retry whose earlier run removed marula.env still has to resolve the
+        // Compose model, so the backup's copy stands in for the original.
+        let env = self.teardown_env(backup.as_deref());
+        if let BackupPlan::Fresh(leaf) = &backup_plan {
+            steps.push(RemovalStep {
+                kind: RemovalStepKind::CreateDir { path: leaf.clone() },
+                resource: format!("the backup directory {}", leaf.display()),
+                reason: "reserved before anything is written, so two runs cannot share it"
+                    .to_string(),
+            });
+            if let Some(step) = self.env_copy_step(leaf) {
+                steps.push(step);
+            }
+            steps.push(self.dump_step(record, leaf, env.as_deref()));
+            steps.push(RemovalStep {
+                kind: RemovalStepKind::WriteFile {
+                    path: self.dir.join(super::removal::PENDING),
+                    contents: format!("{}\n", leaf.display()),
+                },
+                resource: "the purge checkpoint".to_string(),
+                reason: "lets a purge that fails after down resume without a second dump"
+                    .to_string(),
+            });
         }
 
-        steps.push(self.down_step(record));
+        steps.push(self.down_step(record, env.as_deref()));
 
         // Images come before the record and the files: a failed image removal
         // must leave enough state for the next run to retry it.
@@ -789,24 +859,113 @@ fn holds_stored_objects(name: &str) -> bool {
         .any(|suffix| name.ends_with(suffix))
 }
 
+/// What a purge decided about the database backup it takes before it removes
+/// anything.
+enum BackupPlan {
+    /// No dump: `--no-backup`, or the default reach.
+    None,
+    /// A dump this run takes into the leaf.
+    Fresh(PathBuf),
+    /// The dump an earlier run took, named by the checkpoint.
+    Resume(PathBuf),
+}
+
+impl BackupPlan {
+    /// The backup leaf this plan keeps, when it has one.
+    fn leaf(&self) -> Option<&Path> {
+        match self {
+            Self::None => None,
+            Self::Fresh(leaf) | Self::Resume(leaf) => Some(leaf),
+        }
+    }
+}
+
 /// Whether a name under `backups/` is one this product writes.
 ///
-/// The two schemes are `<version>-<stamp>` from an update and
-/// `repair-<stamp>`/`uninstall-<stamp>` from a restore or a purge, with an
-/// optional `-<n>` suffix. Anything else in that directory is the operator's.
+/// Three writers exist: an update's `<major>.<minor>.<patch>-<stamp>`, and
+/// `repair-<stamp>` or `uninstall-<stamp>` from a restore or a purge. The last
+/// two add `-<n>` when a second run in the same second takes the next free
+/// name. Anything else in that directory belongs to the operator, and a purge
+/// leaves it alone.
 fn looks_like_backup(name: &str) -> bool {
-    name.split('-').any(|part| {
-        let bytes = part.as_bytes();
-        bytes.len() == 16
-            && bytes[8] == b'T'
-            && bytes[15] == b'Z'
-            && bytes[..8].iter().all(u8::is_ascii_digit)
-            && bytes[9..15].iter().all(u8::is_ascii_digit)
+    let candidates = [Some(name), without_counter(name)];
+    candidates.into_iter().flatten().any(|candidate| {
+        let Some((prefix, stamp)) = candidate.rsplit_once('-') else {
+            return false;
+        };
+        if !looks_like_stamp(stamp) {
+            return false;
+        }
+        matches!(prefix, "repair" | "uninstall") || looks_like_version(prefix)
+    })
+}
+
+/// A `YYYYMMDDTHHMMSSZ` stamp, the part every backup name ends with.
+fn looks_like_stamp(stamp: &str) -> bool {
+    let bytes = stamp.as_bytes();
+    bytes.len() == 16
+        && bytes[8] == b'T'
+        && bytes[15] == b'Z'
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+}
+
+/// The name without the `-<n>` a second run in the same second adds.
+fn without_counter(name: &str) -> Option<&str> {
+    let (head, counter) = name.rsplit_once('-')?;
+    (!counter.is_empty() && counter.bytes().all(|byte| byte.is_ascii_digit())).then_some(head)
+}
+
+/// Whether a backup prefix is the release version an update names one by.
+///
+/// Three numeric parts, with an optional pre-release suffix such as `-rc.1`,
+/// which is what the version manifests carry.
+fn looks_like_version(prefix: &str) -> bool {
+    let (core, pre_release) = match prefix.split_once('-') {
+        Some((core, rest)) => (core, Some(rest)),
+        None => (prefix, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    pre_release.is_none_or(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
     })
 }
 
 fn label(project: Option<&str>) -> &str {
     project.unwrap_or("missing")
+}
+
+/// The template a container's labels are read with.
+///
+/// `docker ps` joins a container's labels into one comma-separated string, which
+/// cannot be split back when a value contains a comma: the working directory
+/// `/srv/marula,blue/deploy` would read as `/srv/marula`. `docker inspect`
+/// reports the labels as a JSON object, so one encoded line per container
+/// carries them without an escaping question.
+const CONTAINER_FORMAT: &str =
+    "{\"name\":{{json .Name}},\"running\":{{json .State.Running}},\"labels\":{{json .Config.Labels}}}";
+
+/// The template a volume's labels are read with, for the same reason.
+const VOLUME_FORMAT: &str = "{\"name\":{{json .Name}},\"labels\":{{json .Labels}}}";
+
+/// The non-empty lines of a command's output, trimmed.
+fn lines_of(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn parse_containers(bytes: &[u8]) -> Vec<ContainerFact> {
@@ -818,18 +977,11 @@ fn parse_containers(bytes: &[u8]) -> Vec<ContainerFact> {
                 return None;
             }
             let row: serde_json::Value = serde_json::from_str(line).ok()?;
-            let labels = parse_labels(row.get("Labels"));
-            let name = row
-                .get("Names")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .split(',')
-                .next()
-                .unwrap_or_default()
-                .to_string();
+            let name = container_name(row.get("name")?);
             if name.is_empty() {
                 return None;
             }
+            let labels = parse_labels(row.get("labels"));
             Some(ContainerFact {
                 name,
                 project: labels.get("com.docker.compose.project").cloned(),
@@ -837,10 +989,21 @@ fn parse_containers(bytes: &[u8]) -> Vec<ContainerFact> {
                     .get("com.docker.compose.project.working_dir")
                     .cloned(),
                 service: labels.get("com.docker.compose.service").cloned(),
-                running: row.get("State").and_then(serde_json::Value::as_str) == Some("running"),
+                running: row
+                    .get("running")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
             })
         })
         .collect()
+}
+
+/// The name `docker inspect` reports, without its leading slash.
+fn container_name(raw: &serde_json::Value) -> String {
+    raw.as_str()
+        .unwrap_or_default()
+        .trim_start_matches('/')
+        .to_string()
 }
 
 fn parse_volumes(bytes: &[u8]) -> Vec<VolumeFact> {
@@ -852,15 +1015,15 @@ fn parse_volumes(bytes: &[u8]) -> Vec<VolumeFact> {
                 return None;
             }
             let row: serde_json::Value = serde_json::from_str(line).ok()?;
-            let labels = parse_labels(row.get("Labels"));
             let name = row
-                .get("Name")
+                .get("name")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             if name.is_empty() {
                 return None;
             }
+            let labels = parse_labels(row.get("labels"));
             Some(VolumeFact {
                 name,
                 project: labels.get("com.docker.compose.project").cloned(),
@@ -872,13 +1035,20 @@ fn parse_volumes(bytes: &[u8]) -> Vec<VolumeFact> {
         .collect()
 }
 
+/// The labels a structured answer carried, as a map.
+///
+/// `null` is a container or volume with no labels at all, which is not an error.
 fn parse_labels(raw: Option<&serde_json::Value>) -> std::collections::BTreeMap<String, String> {
-    let Some(text) = raw.and_then(serde_json::Value::as_str) else {
+    let Some(labels) = raw.and_then(serde_json::Value::as_object) else {
         return std::collections::BTreeMap::new();
     };
-    text.split(',')
-        .filter_map(|pair| pair.split_once('='))
-        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+    labels
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .as_str()
+                .map(|value| (name.clone(), value.to_string()))
+        })
         .collect()
 }
 
@@ -888,7 +1058,7 @@ mod tests {
 
     #[test]
     fn container_labels_are_read_and_a_running_state_is_kept() {
-        let row = r#"{"Names":"marula-core-api-1","State":"running","Labels":"com.docker.compose.project=marula,com.docker.compose.project.working_dir=/srv/marula,com.docker.compose.service=core-api"}"#;
+        let row = r#"{"name":"/marula-core-api-1","running":true,"labels":{"com.docker.compose.project":"marula","com.docker.compose.project.working_dir":"/srv/marula","com.docker.compose.service":"core-api"}}"#;
         let containers = parse_containers(row.as_bytes());
         assert_eq!(containers.len(), 1);
         assert_eq!(containers[0].name, "marula-core-api-1");
@@ -899,10 +1069,25 @@ mod tests {
     }
 
     #[test]
+    fn a_label_value_keeps_a_comma_it_contains() {
+        // `docker ps` joins labels with commas, so a working directory with one
+        // read back as `/srv/marula` and the install's own container was
+        // refused. The inspect template reports the labels as a map instead.
+        let row = r#"{"name":"/marula-core-api-1","running":false,"labels":{"com.docker.compose.project":"marula","com.docker.compose.project.working_dir":"/srv/marula,blue/deploy"}}"#;
+        let containers = parse_containers(row.as_bytes());
+
+        assert_eq!(containers.len(), 1);
+        assert_eq!(
+            containers[0].working_dir.as_deref(),
+            Some("/srv/marula,blue/deploy")
+        );
+    }
+
+    #[test]
     fn volume_labels_are_read_and_a_missing_label_is_none() {
         let rows =
-            "{\"Name\":\"marula_pgdata\",\"Labels\":\"com.docker.compose.project=marula\"}\n\
-                    {\"Name\":\"other_pgdata\",\"Labels\":null}\n";
+            "{\"name\":\"marula_pgdata\",\"labels\":{\"com.docker.compose.project\":\"marula\"}}\n\
+                    {\"name\":\"other_pgdata\",\"labels\":null}\n";
         let volumes = parse_volumes(rows.as_bytes());
         assert_eq!(volumes.len(), 2);
         assert_eq!(volumes[0].project.as_deref(), Some("marula"));
@@ -917,12 +1102,21 @@ mod tests {
     }
 
     #[test]
-    fn backup_names_are_recognised_and_other_files_are_not() {
+    fn backup_names_are_recognised_and_operator_names_are_not() {
         assert!(looks_like_backup("repair-20261212T000000Z"));
         assert!(looks_like_backup("0.9.0-20261212T000000Z"));
+        assert!(looks_like_backup("0.9.0-rc.1-20261212T000000Z"));
+        assert!(looks_like_backup("uninstall-20261212T000000Z"));
         assert!(looks_like_backup("uninstall-20261212T000000Z-2"));
+        assert!(looks_like_backup("repair-20261212T000000Z-3"));
         assert!(!looks_like_backup("operator-notes.txt"));
         assert!(!looks_like_backup("2026-notes"));
+        // A timestamp somewhere in the name is not proof the product wrote it:
+        // a purge must not delete a directory it cannot attribute to a writer.
+        assert!(!looks_like_backup("operator-export-20261212T000000Z-notes"));
+        assert!(!looks_like_backup("operator-20261212T000000Z"));
+        assert!(!looks_like_backup("1969-07-20-20261212T000000Z"));
+        assert!(!looks_like_backup("uninstall-20261212T000000Z-notes"));
     }
 
     #[test]
@@ -957,6 +1151,80 @@ mod tests {
             second.file_name().expect("a name").to_string_lossy(),
             "uninstall-20261212T101500Z-2"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A target over a scratch install with a checkpointed backup in place.
+    fn resuming_target(name: &str, checkpoint: &str) -> (PathBuf, ComposeRemoval) {
+        let dir =
+            std::env::temp_dir().join(format!("marula-uninstall-{name}-{}", uuid::Uuid::now_v7()));
+        let leaf = dir.join("backups/uninstall-20261212T101500Z");
+        std::fs::create_dir_all(&leaf).expect("the backup leaf");
+        std::fs::write(leaf.join("marula.dump"), "a dump\n").expect("the dump");
+        std::fs::write(
+            dir.join(super::super::removal::PENDING),
+            format!("{checkpoint}\n"),
+        )
+        .expect("the checkpoint");
+        let target = ComposeRemoval {
+            dir: dir.clone(),
+            project: "marula".to_string(),
+            compose_file: dir.join("deploy/docker-compose.yml"),
+            env_file: dir.join("marula.env"),
+        };
+        (dir, target)
+    }
+
+    #[test]
+    fn a_checkpoint_finds_the_same_leaf_whatever_spelling_wrote_it() {
+        // The earlier run's `--dir .` writes `./backups/...`; a retry with the
+        // absolute path must find the same dump instead of reporting none.
+        let (dir, target) =
+            resuming_target("resume-relative", "./backups/uninstall-20261212T101500Z");
+        let expected = dir.join("backups/uninstall-20261212T101500Z");
+        assert_eq!(target.resume_leaf().as_deref(), Some(expected.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, target) = resuming_target("resume-absolute", &expected.display().to_string());
+        let expected = dir.join("backups/uninstall-20261212T101500Z");
+        assert_eq!(target.resume_leaf().as_deref(), Some(expected.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A path that carries a parent component resolves to the same leaf.
+        let (dir, target) = resuming_target(
+            "resume-parent",
+            "./backups/../backups/uninstall-20261212T101500Z",
+        );
+        let expected = dir.join("backups/uninstall-20261212T101500Z");
+        assert_eq!(target.resume_leaf().as_deref(), Some(expected.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_checkpoint_that_names_something_else_does_not_resume() {
+        // A name no backup of this install carries is not this install's dump,
+        // even when it looks like one.
+        let (dir, target) = resuming_target(
+            "resume-outside",
+            "/tmp/somewhere-else/uninstall-20200101T000000Z",
+        );
+        assert!(target.resume_leaf().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A leaf name the writers do not produce is not a checkpoint either.
+        let (dir, target) = resuming_target(
+            "resume-foreign",
+            "./backups/operator-export-20261212T101500Z",
+        );
+        std::fs::create_dir_all(dir.join("backups/operator-export-20261212T101500Z"))
+            .expect("the operator's directory");
+        std::fs::write(
+            dir.join("backups/operator-export-20261212T101500Z/marula.dump"),
+            "not ours\n",
+        )
+        .expect("its dump");
+        assert!(target.resume_leaf().is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
