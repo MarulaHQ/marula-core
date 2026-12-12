@@ -2,6 +2,25 @@
 
 <!-- One or two sentences. Link the issue if there is one. -->
 
+## Measurement
+
+<!-- Required when this pull request carries the `perf` label; the
+     `Measurement` check reads this section and fails a labelled PR with no
+     numbers. Leave the section out of every other pull request. -->
+
+Fixture:
+Host:
+
+| Metric | Before | After | Change | Command |
+|---|---|---|---|---|
+|  |  |  |  |  |
+
+<details><summary>Raw harness output</summary>
+
+</details>
+
+Guardrails:
+
 ## Checklist
 
 - [ ] Every commit is signed off per the [DCO](https://developercertificate.org) (`git commit -s`), and the `Signed-off-by` trailer matches the commit's author.

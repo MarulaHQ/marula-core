@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::seed::md5_uuid;
-use crate::{PERF_ORG_ID, PERF_PASSWORD, PERF_USER_EMAIL};
+use crate::PERF_ORG_ID;
 
 /// Configuration for one load run.
 #[derive(Debug, Clone)]
@@ -71,6 +71,12 @@ pub struct LoadReport {
     pub budget_ms: Option<f64>,
     /// true when p95 came in under the budget (or no budget was set).
     pub within_budget: bool,
+    /// Response body bytes read across the run, and the mean per request.
+    pub total_bytes: u64,
+    pub mean_bytes: f64,
+    /// Responses whose status arrived but whose body could not be read. They
+    /// contribute no bytes, and this count is what keeps that visible.
+    pub body_errors: u64,
 }
 
 /// Deterministic request-mix generator: tiny LCG over the six path shapes
@@ -132,6 +138,11 @@ impl Mix {
 struct Sample {
     latency_ms: f64,
     ok: bool,
+    /// Response body bytes read, or 0 when no response arrived or the read
+    /// failed. `body_error` says which, so a zero is never mistaken for an
+    /// empty body.
+    bytes: u64,
+    body_error: bool,
 }
 
 /// Runs the load test. Logs in once per worker, then drives requests until
@@ -143,29 +154,7 @@ pub async fn run(config: &LoadConfig) -> anyhow::Result<LoadReport> {
         .context("build http client")?;
 
     // Login through the real flow; every worker shares the bearer token.
-    let login_url = format!("{}/api/auth/login", config.base_url.trim_end_matches('/'));
-    let resp = client
-        .post(&login_url)
-        .json(&serde_json::json!({
-            "email": PERF_USER_EMAIL,
-            "password": PERF_PASSWORD,
-        }))
-        .send()
-        .await
-        .context("login request failed — is core-api running at --base-url?")?;
-    anyhow::ensure!(
-        resp.status().is_success(),
-        "perf login failed with {} — seed the org and boot core-api first",
-        resp.status()
-    );
-    let body: serde_json::Value = resp.json().await?;
-    // LoginResponse::Tokens variant carries access_token (MFA variant
-    // cannot occur: the seeded harness user has no MFA enrollment).
-    let token = body
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .with_context(|| format!("login response missing access_token: {body}"))?
-        .to_string();
+    let token = crate::session::login(&client, &config.base_url).await?;
 
     // One untimed probe resolves the keyset anchor for the deep-page leg:
     // a single-row request at depth 40k returns the server's resume
@@ -209,17 +198,25 @@ pub async fn run(config: &LoadConfig) -> anyhow::Result<LoadReport> {
                     .send()
                     .await;
                 let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
-                let ok = match result {
+                let (ok, bytes, body_error) = match result {
                     Ok(resp) => {
                         // Drain the body so the connection returns to the
-                        // pool with predictable timing.
+                        // pool with predictable timing. Its length is the
+                        // per-response wire figure the report carries.
                         let status = resp.status();
-                        let _ = resp.bytes().await;
-                        status.is_success()
+                        match resp.bytes().await {
+                            Ok(body) => (status.is_success(), body.len() as u64, false),
+                            Err(_) => (status.is_success(), 0, true),
+                        }
                     }
-                    Err(_) => false,
+                    Err(_) => (false, 0, false),
                 };
-                samples.push(Sample { latency_ms, ok });
+                samples.push(Sample {
+                    latency_ms,
+                    ok,
+                    bytes,
+                    body_error,
+                });
             }
             samples
         }));
@@ -245,6 +242,13 @@ pub async fn run(config: &LoadConfig) -> anyhow::Result<LoadReport> {
         }
     };
     let throughput_rps = requests as f64 / config.duration.as_secs_f64();
+    let total_bytes: u64 = all.iter().map(|s| s.bytes).sum();
+    let body_errors = all.iter().filter(|s| s.body_error).count() as u64;
+    let mean_bytes = if requests == 0 {
+        0.0
+    } else {
+        total_bytes as f64 / requests as f64
+    };
 
     let report = LoadReport {
         base_url: config.base_url.clone(),
@@ -260,6 +264,9 @@ pub async fn run(config: &LoadConfig) -> anyhow::Result<LoadReport> {
         max_ms: latencies.last().copied().unwrap_or(0.0),
         budget_ms: config.budget_ms,
         within_budget: config.budget_ms.map(|b| p(0.95) <= b).unwrap_or(true),
+        total_bytes,
+        mean_bytes,
+        body_errors,
     };
     Ok(report)
 }

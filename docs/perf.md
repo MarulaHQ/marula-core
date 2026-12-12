@@ -413,3 +413,58 @@ dataset-insensitive between 50k and 100k. The method and the raw reports are in
 
 The full model, with the sizing table, the calculator and the limits, is
 `docs/capacity-model.md`.
+
+## 8. Reporting a change
+
+A pull request that carries the `perf` label reports what it changed, in numbers, in its description. The check is `node scripts/check-measurement.mjs`, and it reads the `## Measurement` section of the pull request template.
+
+```
+## Measurement
+Fixture: perf-harness seed --tickets 50000 --clients 1000 --users 25
+Host: <machine>, release build, 5 warmups and 40 timed runs
+
+| Metric | Before | After | Change | Command |
+|---|---|---|---|---|
+| bytes, ticket list | 412 KB | 61 KB | -85% | curl -w '%{size_download}' |
+```
+
+Four rules make the table mean something:
+
+- **"Before" is measured, not remembered.** Run the same command against the merge base on the same host. A number copied from an older report answers a different question.
+- **The command is a column.** If a reviewer cannot rerun it, the row is a claim rather than evidence.
+- **Raw output goes in a `<details>` block.** The harness JSON is what lets a reviewer check the arithmetic.
+- **A missed target is reported with its reason and its follow-up.** Silence reads as a pass.
+
+The check verifies presence and shape. It does not judge whether a delta is plausible, and it does not replace the nightly trend.
+
+### Where the numbers come from
+
+| Question | Command |
+|---|---|
+| Is the SQL path faster? | `perf-harness measure --budget-ms 150` |
+| Is a session faster? | `perf-harness journey --users 64 --think-ms 500` |
+| Is saturation better? | `perf-harness load --concurrency 8` |
+| Is the payload smaller? | `curl -s -o /dev/null -w '%{size_download}'`, and `marula.http.response_bytes` |
+| How many requests does a page make? | a Playwright network count |
+| Did the bundle grow? | `pnpm --filter @marula-core/web perf:budget` |
+
+### Response bytes
+
+`marula.http.response_bytes` is a histogram of response body size by route template, method, status and direction. `direction=representation` is what the handler produced. `direction=wire` is what left the process after content encoding, and it is recorded once compression is in the path. The counter `marula.http.response_bytes.total` carries the same series summed, for a panel that wants a total rather than a distribution.
+
+Both are `Experimental` in the observability contract until a release of history exists.
+
+### Baseline
+
+Recorded against the 50k fixture on a release build, with `perf-harness bytes`. The representation and wire columns agree because no response is compressed yet, and the run negotiates identity by default. Once compression ships, `perf-harness bytes --accept-encoding 'zstd, gzip'` records the encoded half of the same table.
+
+| Route | Representation bytes | Wire bytes | Encoding |
+|---|---|---|---|
+| `GET /api/v1/tickets?limit=50` | 59,772 | 59,772 | identity |
+| `GET /api/v1/tickets/{id}` | 1,195 | 1,195 | identity |
+| `GET /api/v1/search?q=network&limit=20` | 5,668 | 5,668 | identity |
+| `GET /api/v1/boards/nav` | 193 | 193 | identity |
+| `GET /api/v1/clients` | 236,894 | 236,894 | identity |
+| `GET /openapi.json` | 1,827,065 | 1,827,065 | identity |
+
+The client directory is the number to watch. It is fetched whole to name the clients on a ticket page, and it is larger than everything else a workspace surface reads put together. The list and the detail rows are already close to their field count, so the payload work is mostly about the directory and the documents.
