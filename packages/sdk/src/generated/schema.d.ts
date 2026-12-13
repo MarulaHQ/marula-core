@@ -28,8 +28,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /api/accounting/connections/{id}/ledger — the customer's chart of
-         *     accounts and tax codes (claims-gap G2).
+         * GET /api/accounting/connections/{id}/ledger — the accounts and tax codes
+         *     the connected accounting system offers, for building an export mapping.
          * @description This is the read leg that makes a mapping a choice instead of a guess: the
          *     UI builds its pick list from `accounts`, and `tax_codes` is the same list the
          *     export validates a mapping against.
@@ -2202,8 +2202,7 @@ export interface paths {
         /**
          * GET /api/billing/preview — evaluate EVERY billable contract in the
          *     org over `[from, to]` (cancelled contracts excluded; effective windows
-         *     must intersect). READ-ONLY: the org-wide dry-run of a Wave-9 invoice
-         *     run.
+         *     must intersect). READ-ONLY: the org-wide dry-run of an invoice run.
          */
         get: operations["billing_preview"];
         put?: never;
@@ -9041,9 +9040,9 @@ export interface paths {
         put?: never;
         /**
          * POST /api/plugins/distribution/staged/registry — a public marketplace
-         *     registry entry (static JSON, git-tag pinned, code-signature/digest
-         *     shape: the BUILD-PROMPT v1 fixture). The SERVER fetches and the
-         *     adapter validates BEFORE anything registers.
+         *     registry entry (static JSON, git-tag pinned, carrying a code signature
+         *     and digest). The SERVER fetches and the adapter validates BEFORE
+         *     anything registers.
          */
         post: operations["plugin_distribution_stage_registry"];
         delete?: never;
@@ -11876,7 +11875,7 @@ export interface paths {
         put?: never;
         /**
          * POST /api/purchase-orders/{id}/receive — the receipt that posts into
-         *     the lane-1 movement ledger at `location_id`.
+         *     the stock movement ledger at `location_id`.
          */
         post: operations["purchase_orders_receive"];
         delete?: never;
@@ -29030,7 +29029,7 @@ export interface components {
         };
         /**
          * @description Org-wide preview: every billable contract's evaluation for the window
-         *     plus the grand total — the shape a Wave-9 invoice run will consume.
+         *     plus the grand total — the shape an invoice run consumes.
          */
         OrgBillingPreview: {
             evaluations: components["schemas"]["BillingEvaluation"][];
@@ -32069,7 +32068,7 @@ export interface components {
             id: string;
             /**
              * Format: uuid
-             * @description The lane-1 append-only ledger row this line posted.
+             * @description The stock movement row this line posted.
              */
             movement_id?: string | null;
             /** Format: uuid */
@@ -33400,7 +33399,7 @@ export interface components {
             lines: components["schemas"]["ReceiveLineInput"][];
             /**
              * Format: uuid
-             * @description Where the goods landed (lane-1 stock location).
+             * @description The stock location the goods land at.
              */
             location_id: string;
             note?: string | null;
