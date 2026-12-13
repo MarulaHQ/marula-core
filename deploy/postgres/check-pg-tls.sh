@@ -63,7 +63,9 @@ PY
 }
 
 PORT="$(free_port 35432)"
-printf 'services:\n  postgres:\n    ports: !override\n      - "127.0.0.1:%s:5432"\n' "$PORT" > "$PORT_OVERRIDE"
+# The pooler gets no host port: every probe reaches it on the Compose network,
+# and a developer's own pooler already owns 127.0.0.1:6432.
+printf 'services:\n  postgres:\n    ports: !override\n      - "127.0.0.1:%s:5432"\n  pgbouncer:\n    ports: !override []\n' "$PORT" > "$PORT_OVERRIDE"
 
 compose() {
   # The pooler profile stays enabled for every call, including `down`: a
