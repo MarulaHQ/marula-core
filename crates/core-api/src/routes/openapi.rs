@@ -7263,7 +7263,11 @@ mod internal_label_tests {
     fn label_in(text: &str) -> Option<String> {
         for (start, _) in text.match_indices("Wave") {
             let mut end = start + "Wave".len();
-            if text[end..].starts_with('-') {
+            // Both separators the document can carry: `Wave-9` is what a doc
+            // comment holds, and `Wave 9` survives where the scrubber cannot
+            // reach. strip_build_history rewrites strings under `description`
+            // and `summary` only, so an example value keeps the space form.
+            if text[end..].starts_with('-') || text[end..].starts_with(' ') {
                 end += 1;
             }
             let digits = digit_run(text, end);
@@ -7341,6 +7345,9 @@ mod internal_label_tests {
         for label in [
             "the Wave-9 invoice run",
             "a Wave9 invoice run",
+            // The space form reaches the document through any string the
+            // scrubber does not own, an example value above all others.
+            "the Wave 9 invoice run",
             "the lane-1 movement ledger",
             "the BUILD-PROMPT v1 fixture",
             "a claims-gap note",
@@ -7355,12 +7362,42 @@ mod internal_label_tests {
             "the lane-x share",
             "two BUILD-PROMPTS",
             "a claim-gap note",
-            // The space form never reaches the document: strip_build_history
-            // removes it at assembly, so the rule is written without it.
-            "the Wave 9 invoice run",
         ] {
             assert!(label_in(near).is_none(), "{near} is not a label");
         }
+    }
+
+    #[test]
+    fn the_scan_reaches_a_string_outside_a_description() {
+        // The scrubber owns `description` and `summary` and nothing else, so a
+        // label written into an example value publishes untouched. The walk
+        // reads every string in the document, not those two keys.
+        let spec = serde_json::json!({
+            "paths": {
+                "/api/v1/example": {
+                    "get": {
+                        "operationId": "example_get",
+                        "responses": {
+                            "200": {
+                                "content": {
+                                    "application/json": {
+                                        "example": {"note": "the Wave 9 run"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let published = published_text(&spec);
+        assert!(
+            published
+                .iter()
+                .any(|entry| entry.owner == "operation example_get"
+                    && label_in(&entry.text).is_some()),
+            "an example value is read and its label matched"
+        );
     }
 
     #[test]
