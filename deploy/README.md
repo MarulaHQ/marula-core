@@ -81,12 +81,16 @@ The operator runbook is
 
 ## Connections
 
-On an install, every Postgres client verifies the server against the internal CA
-and encrypts the link: the shipped URLs end in
+On an install, every Postgres client the stack ships verifies the server
+against the internal CA and encrypts the link: the shipped URLs end in
 `sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt`, appended from
 `MARULA_POSTGRES_TLS_PARAMS` when `MARULA_POSTGRES_SSL=on`. A checkout and the
 test stack have no CA, so the same URLs carry no parameters and connect in
 plaintext. `docs/install.md` has the certificate layout and the switch.
+
+A URL you set yourself, `MARULA_APP_DATABASE_URL` or
+`MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same
+parameters, or the connection it names stays plaintext.
 
 A single-node stack dials Postgres directly. core-api and the worker hold 54
 connections per instance, which fits inside the 100 a stock Postgres allows, so
