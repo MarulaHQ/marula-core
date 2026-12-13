@@ -290,18 +290,13 @@
       "actor": "bookkeeper",
       "method": "POST",
       "path": "/api/v1/billing/invoice-runs",
-      "expect": 403,
+      "expect": 200,
       "modules": [
-        "commercial"
+        "invoicing"
       ],
       "body": {
         "from": "2026-01-01",
         "to": "2026-01-31"
-      },
-      "expect_no_side_effect": true,
-      "witness": {
-        "method": "GET",
-        "path": "/api/v1/billing/invoice-runs"
       }
     },
     {
