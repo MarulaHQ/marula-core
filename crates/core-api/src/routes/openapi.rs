@@ -7133,6 +7133,231 @@ mod not_found_tests {
     }
 }
 
+/// The published contract names no internal plan.
+///
+/// The document is served at `/openapi.json`, committed as the SDK and fixture
+/// pins, and rendered into `docs/site/reference/api.md`. Whatever a doc comment
+/// says about waves, lanes, prompts or claims gaps therefore reaches a user,
+/// and the public repository carries no build tracker. The table below is the
+/// only way published text avoids the rule; an entry names what owns the text
+/// and why the label has to stay.
+#[cfg(test)]
+mod internal_label_tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// Published text allowed to carry an internal label, with the reason.
+    ///
+    /// An entry names what owns the text: `operation <operationId>` for text
+    /// under one operation, `components/<kind>/<name>` for a shared schema,
+    /// parameter, response or request body, `tag <name>` for a tag, and
+    /// `document/<root key>` for document-level text. An entry whose owner
+    /// publishes no label fails the second test, so a stale entry cannot
+    /// outlive the text that justified it.
+    const EXCEPTIONS: [(&str, &str); 0] = [];
+
+    /// One string the document publishes, with the key that owns it.
+    struct Published {
+        owner: String,
+        text: String,
+    }
+
+    fn document() -> Value {
+        openapi_json()
+    }
+
+    /// Every string the document publishes, with its owner.
+    ///
+    /// The walk follows the document's structure instead of a list of places to
+    /// look, so an operation summary, a parameter description, a schema
+    /// description, a tag and any subtree a later producer adds are all read
+    /// without this scan being told about them.
+    fn published_text(spec: &Value) -> Vec<Published> {
+        let mut published = Vec::new();
+        for (path, item) in spec["paths"].as_object().into_iter().flatten() {
+            for (method, operation) in item.as_object().into_iter().flatten() {
+                let owner = if matches!(
+                    method.as_str(),
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+                ) {
+                    let id = operation
+                        .get("operationId")
+                        .and_then(Value::as_str)
+                        .unwrap_or(method);
+                    format!("operation {id}")
+                } else {
+                    format!("path {path}")
+                };
+                collect(operation, owner, &mut published);
+            }
+        }
+        for (kind, group) in spec["components"].as_object().into_iter().flatten() {
+            for (name, component) in group.as_object().into_iter().flatten() {
+                collect(
+                    component,
+                    format!("components/{kind}/{name}"),
+                    &mut published,
+                );
+            }
+        }
+        for tag in spec["tags"].as_array().into_iter().flatten() {
+            let name = tag.get("name").and_then(Value::as_str).unwrap_or("?");
+            collect(tag, format!("tag {name}"), &mut published);
+        }
+        for (key, value) in spec.as_object().into_iter().flatten() {
+            if matches!(key.as_str(), "paths" | "components" | "tags") {
+                continue;
+            }
+            collect(value, format!("document/{key}"), &mut published);
+        }
+        published
+    }
+
+    fn collect(value: &Value, owner: String, published: &mut Vec<Published>) {
+        match value {
+            Value::String(text) => published.push(Published {
+                owner,
+                text: text.clone(),
+            }),
+            Value::Object(map) => {
+                for child in map.values() {
+                    collect(child, owner.clone(), published);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    collect(child, owner.clone(), published);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// True when the character counts as a word character to `\b`.
+    fn is_word(ch: char) -> bool {
+        ch.is_alphanumeric() || ch == '_'
+    }
+
+    fn at_word_boundary(text: &str, start: usize, end: usize) -> bool {
+        text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_word(ch))
+            && text[end..].chars().next().is_none_or(|ch| !is_word(ch))
+    }
+
+    /// The digit run starting at `start`, as a byte length.
+    fn digit_run(text: &str, start: usize) -> usize {
+        let rest = &text[start..];
+        rest.len()
+            - rest
+                .trim_start_matches(|ch: char| ch.is_ascii_digit())
+                .len()
+    }
+
+    /// The internal label `text` carries, if any.
+    ///
+    /// The rule is `\b(Wave-?\d+|lane-\d+|BUILD-PROMPT|claims-gap)\b`, written
+    /// out instead of compiled: four literal needles do not justify a regex
+    /// dependency in a crate that only reads the document here.
+    fn label_in(text: &str) -> Option<String> {
+        for (start, _) in text.match_indices("Wave") {
+            let mut end = start + "Wave".len();
+            if text[end..].starts_with('-') {
+                end += 1;
+            }
+            let digits = digit_run(text, end);
+            if digits == 0 {
+                continue;
+            }
+            end += digits;
+            if at_word_boundary(text, start, end) {
+                return Some(text[start..end].to_string());
+            }
+        }
+        for needle in ["lane-", "BUILD-PROMPT", "claims-gap"] {
+            for (start, _) in text.match_indices(needle) {
+                let mut end = start + needle.len();
+                if needle.ends_with('-') {
+                    let digits = digit_run(text, end);
+                    if digits == 0 {
+                        continue;
+                    }
+                    end += digits;
+                }
+                if at_word_boundary(text, start, end) {
+                    return Some(text[start..end].to_string());
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_published_text_names_no_internal_plan() {
+        let spec = document();
+        let published = published_text(&spec);
+        let mut found = Vec::new();
+        for entry in &published {
+            let Some(label) = label_in(&entry.text) else {
+                continue;
+            };
+            if EXCEPTIONS
+                .iter()
+                .any(|(owner, reason)| *owner == entry.owner.as_str() && !reason.trim().is_empty())
+            {
+                continue;
+            }
+            found.push(format!("{} carries `{label}`: {}", entry.owner, entry.text));
+        }
+
+        // The scan reads the document's own text rather than a fixture or a
+        // hand list, so it proves its reach before its verdict: one known
+        // operation is present, and the count covers the whole tree.
+        assert!(
+            published
+                .iter()
+                .any(|entry| entry.owner == "operation accounting_ledger_read"),
+            "the scan reaches the operation summaries"
+        );
+        assert!(
+            published.len() > 30_000,
+            "the scan read {} published strings; the document carries tens of thousands",
+            published.len()
+        );
+        assert!(
+            found.is_empty(),
+            "{} published strings carry an internal label:\n{}",
+            found.len(),
+            found.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_exception_table_names_only_live_labels() {
+        let spec = document();
+        let published = published_text(&spec);
+        let mut seen = std::collections::HashSet::new();
+        for (owner, reason) in EXCEPTIONS {
+            assert!(
+                !reason.trim().is_empty(),
+                "{owner} is in the exception table without a reason"
+            );
+            assert!(
+                seen.insert(owner),
+                "{owner} is listed twice in the exception table"
+            );
+            let live = published
+                .iter()
+                .any(|entry| entry.owner.as_str() == owner && label_in(&entry.text).is_some());
+            assert!(
+                live,
+                "{owner} is in the exception table but publishes no internal label"
+            );
+        }
+    }
+}
+
 /// The document's own shape guarantees: one component per name, a response
 /// that names the schema it returns, and the statuses a gated write can
 /// answer.

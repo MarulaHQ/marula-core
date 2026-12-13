@@ -279,7 +279,7 @@ pub struct PreviewQuery {
 }
 
 /// Org-wide preview: every billable contract's evaluation for the window
-/// plus the grand total — the shape a Wave-9 invoice run will consume.
+/// plus the grand total — the shape an invoice run consumes.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct OrgBillingPreview {
     pub from: chrono::NaiveDate,
@@ -1198,8 +1198,7 @@ pub async fn preview_contract(
 
 /// GET /api/billing/preview — evaluate EVERY billable contract in the
 /// org over `[from, to]` (cancelled contracts excluded; effective windows
-/// must intersect). READ-ONLY: the org-wide dry-run of a Wave-9 invoice
-/// run.
+/// must intersect). READ-ONLY: the org-wide dry-run of an invoice run.
 #[utoipa::path(operation_id = "billing_preview", get, path = "/api/billing/preview", tag = "billing", security(("bearer" = [])),
     params(PreviewQuery),
     responses((status = 200, body = OrgBillingPreview),

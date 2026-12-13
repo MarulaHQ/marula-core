@@ -1580,8 +1580,8 @@ pub async fn get_run(
     Ok(Json(run_view(run, receipt)))
 }
 
-/// GET /api/accounting/connections/{id}/ledger — the customer's chart of
-/// accounts and tax codes (claims-gap G2).
+/// GET /api/accounting/connections/{id}/ledger — the accounts and tax codes
+/// the connected accounting system offers, for building an export mapping.
 ///
 /// This is the read leg that makes a mapping a choice instead of a guess: the
 /// UI builds its pick list from `accounts`, and `tax_codes` is the same list the
