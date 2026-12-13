@@ -922,7 +922,7 @@ pub struct PurchaseReceiptLine {
     #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
     pub po_line_id: Uuid,
     pub qty_milli: i64,
-    /// The lane-1 append-only ledger row this line posted.
+    /// The stock movement row this line posted.
     #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
     pub movement_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,

@@ -820,7 +820,7 @@ pub struct ReceiveLineInput {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct ReceiveOrderRequest {
-    /// Where the goods landed (lane-1 stock location).
+    /// The stock location the goods land at.
     pub location_id: Uuid,
     #[serde(default)]
     pub carrier: Option<String>,
@@ -4169,7 +4169,7 @@ async fn issue_recharge(
 }
 
 /// POST /api/purchase-orders/{id}/receive — the receipt that posts into
-/// the lane-1 movement ledger at `location_id`.
+/// the stock movement ledger at `location_id`.
 #[utoipa::path(operation_id = "purchase_orders_receive", post, path = "/api/purchase-orders/{id}/receive", tag = "purchasing", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
     request_body = ReceiveOrderRequest,
