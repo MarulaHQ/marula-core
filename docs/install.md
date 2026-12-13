@@ -501,7 +501,7 @@ example. Run `./marula deploy describe --json` from the release directory to
 print the catalogue of application levers. `--set` also accepts four
 infrastructure values the installer generates itself, which do not appear there:
 both database passwords, the object store secret and the error tracker key, plus
-the compose values for transport TLS ([below](#transport-tls-between-the-stacks-own-services)).
+the two compose values for transport TLS ([below](#transport-tls-between-the-stack-s-own-services)).
 Anything outside those sets is refused before anything is written, so a typo is
 an argument error rather than a setting that does nothing.
 

@@ -48,7 +48,7 @@ use axum::{
 use core_billing::ChargeRequest;
 use core_domain::entities::{
     BillingCandidateLine, BillingLineKind, ContractType, DunningState, Invoice, InvoiceLine,
-    InvoicePayment, InvoiceRun, InvoiceStatus,
+    InvoicePayment, InvoiceRun, InvoiceStatus, Principal,
 };
 use core_domain::events::{
     types, InvoiceCreated, InvoiceDunningChanged, InvoicePaymentRecorded, InvoiceRunCompleted,
@@ -66,6 +66,22 @@ fn commercial(action: Action) -> Permission {
         module: Module::Commercial,
         action,
     }
+}
+
+fn invoicing(action: Action) -> Permission {
+    Permission::Matrix {
+        module: Module::Invoicing,
+        action,
+    }
+}
+
+/// The run's authority: invoicing control plus financial visibility. The
+/// run issues invoices, so it belongs to the Invoicing module; the
+/// bookkeeper preset holds that matrix in full while `Commercial` is only
+/// `View` for it.
+fn require_invoice_run(principal: &Principal) -> ApiResult<()> {
+    require_permission(principal, invoicing(Action::Create))?;
+    require_permission(principal, Permission::ViewFinancials)
 }
 
 /// Upper bound on a run window (same contract as the previews): the
@@ -320,8 +336,9 @@ pub async fn create_run(
     Json(req): Json<CreateInvoiceRunRequest>,
 ) -> ApiResult<Json<InvoiceRunResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
-    require_permission(&authed.principal, commercial(Action::Create))?;
-    require_permission(&authed.principal, Permission::ViewFinancials)?;
+    // The run is an invoicing action, not a commercial one: the bookkeeper
+    // preset holds the full invoicing matrix and only `View` on commercial.
+    require_invoice_run(&authed.principal)?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     parse_run_window(req.from, req.to)?;
@@ -2184,4 +2201,62 @@ struct StatementMutation {
     #[serde(flatten)]
     response: SendStatementResponse,
     mutation: instant::MutationMeta,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_domain::entities::User;
+
+    fn principal(permissions: Vec<Permission>) -> Principal {
+        let org_id = Uuid::now_v7();
+        Principal {
+            user: User {
+                id: Uuid::now_v7(),
+                org_id,
+                email: "bookkeeper@example.test".into(),
+                display_name: "bookkeeper".into(),
+                timezone: "UTC".into(),
+                is_active: true,
+                mfa_totp_secret: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            },
+            roles: Vec::new(),
+            permissions,
+        }
+    }
+
+    /// The run issues invoices, so `invoicing:create` plus `financial:read`
+    /// is the whole authority — no `commercial:create` required.
+    #[test]
+    fn invoice_run_gate_accepts_invoicing_control_with_financial_visibility() {
+        let who = principal(vec![invoicing(Action::Create), Permission::ViewFinancials]);
+        assert!(require_invoice_run(&who).is_ok());
+    }
+
+    /// Holding `commercial:create` is not enough: the run is an invoicing
+    /// action, and a role that can only edit commercial data must be refused.
+    #[test]
+    fn invoice_run_gate_refuses_commercial_create_without_invoicing() {
+        let who = principal(vec![commercial(Action::Create), Permission::ViewFinancials]);
+        match require_invoice_run(&who) {
+            Err(ApiError::Forbidden(message)) => {
+                assert!(message.contains("invoicing:create"), "{message}");
+            }
+            other => panic!("expected forbidden, got {other:?}"),
+        }
+    }
+
+    /// Invoicing control without financial visibility is still refused.
+    #[test]
+    fn invoice_run_gate_refuses_invoicing_create_without_financial_visibility() {
+        let who = principal(vec![invoicing(Action::Create)]);
+        match require_invoice_run(&who) {
+            Err(ApiError::Forbidden(message)) => {
+                assert!(message.contains("financial:read"), "{message}");
+            }
+            other => panic!("expected forbidden, got {other:?}"),
+        }
+    }
 }
