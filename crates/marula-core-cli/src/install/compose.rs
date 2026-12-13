@@ -1524,18 +1524,16 @@ impl DeploymentTarget for ComposeTarget {
         scrub_environment(&mut command);
         let output = command.args(&args).output();
         match output {
-            Ok(output) if output.status.success() => {
-                let services: Vec<String> = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .map(str::to_string)
-                    .collect();
-                Status {
-                    target: self.name(),
-                    services,
-                    error: None,
-                }
-            }
+            Ok(output) if output.status.success() => Status {
+                target: self.name(),
+                // `ps` is asked for `{{.Service}} {{.State}}`, one line per
+                // container. The state is the readiness question the doctor
+                // asks; the name is what the expected-service comparison and
+                // both hosts need. Keeping the whole line here made a healthy
+                // install read as `needs repair` in `marula status`.
+                services: running_services(&String::from_utf8_lossy(&output.stdout)),
+                error: None,
+            },
             Ok(output) => Status {
                 target: self.name(),
                 services: Vec::new(),
@@ -1548,6 +1546,18 @@ impl DeploymentTarget for ComposeTarget {
             },
         }
     }
+}
+
+/// The service names in `docker compose ps` output.
+///
+/// The format is `{{.Service}} {{.State}}`. Both hosts and the expected-service
+/// comparison want the name; the state belongs to the readiness probe.
+fn running_services(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Every name whose value is a credential: the descriptor's secrets and the
@@ -3556,5 +3566,18 @@ mod tests {
                 "{name} is not scrubbed"
             );
         }
+    }
+
+    #[test]
+    fn the_status_probe_names_the_service_not_its_state() {
+        // The producer asks for `{{.Service}} {{.State}}`; the consumer compares
+        // bare names. A whole line here made every recorded install look like it
+        // needed repair.
+        let output = "core-api running\nworker healthy\npostgres exited\n";
+        assert_eq!(
+            running_services(output),
+            vec!["core-api", "worker", "postgres"]
+        );
+        assert!(running_services("").is_empty());
     }
 }

@@ -83,6 +83,17 @@ describe("the lifecycle home", () => {
     );
     expect(health.state).toBe("not running");
   });
+
+  it("does not upgrade a partial stack to healthy without the doctor", () => {
+    // `postgres` alone is non-empty; the CLI compares the recorded expected set
+    // and says `needs repair`. The app keeps the weaker word until Check again.
+    const health = healthFor(
+      state({ status: { target: "compose", services: ["postgres"], error: null } }),
+      null,
+    );
+    expect(health.state).toBe("running");
+    expect(health.sentence).toContain("Check again");
+  });
 });
 
 describe("the update row", () => {
@@ -164,5 +175,6 @@ describe("tones", () => {
     expect(toneFor("healthy")).toBe("success");
     expect(toneFor("needs repair")).toBe("attention");
     expect(toneFor("not running")).toBe("breached");
+    expect(toneFor("running")).toBe("neutral");
   });
 });

@@ -346,6 +346,11 @@ enum Command {
         /// Refuse rather than prompt when a person is needed.
         #[arg(long = "no-input")]
         no_input: bool,
+        /// Report the host floors as waived instead of failing on them. The
+        /// same waiver install and doctor take, for a deliberately undersized
+        /// host whose other checks should still run.
+        #[arg(long)]
+        allow_unfit: bool,
     },
     /// Remove an install in tiers (lifecycle issue #271).
     /// The default removes the containers and network and keeps the volumes,
@@ -770,6 +775,7 @@ async fn main() -> anyhow::Result<()> {
             from,
             yes,
             no_input,
+            allow_unfit,
         } => {
             anyhow::ensure!(
                 !(apply && dry_run),
@@ -783,6 +789,7 @@ async fn main() -> anyhow::Result<()> {
                 from,
                 yes,
                 no_input,
+                allow_unfit,
             };
             // Repair reads the record and the Compose state synchronously. Run
             // it on a blocking worker like the install and update reads.

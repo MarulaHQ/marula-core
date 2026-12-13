@@ -362,43 +362,22 @@ if [ "$MODE" = offline ]; then
   exit 0
 fi
 
-say "tearing the first stack down before the second one takes its ports"
-(cd "$ROOT" && docker compose --env-file "$INSTALL_DIR/marula.env" \
-  -f deploy/docker-compose.yml \
-  ${OVERLAYS[@]+"${OVERLAYS[@]}"} down -v) ||
-  say "teardown of the first stack reported a problem; continuing to the compose path"
-
-# The compose path is a different front door: no CLI plan, one generated env
-# file, and compose itself. It has to work from the bundle's own files or the
-# archive is only half a distribution.
-"$ROOT/gen-env.sh" "$INSTALL_DIR/compose.env"
-# The base file's four application services are `build:`-only and a bundle
-# carries no sources, so this leg needs the overrides the installer wrote:
-# `marula.images.yml` pins each service to the published digest and resets
-# `build:`. Without them compose tries to compile and the leg cannot pass.
-# The shape decides which services exist: all-in-one runs the loops inside
-# core-api and has no worker. Starting the base file's worker there would build a
-# service the shape never starts, from a directory with no sources.
-# The shape is recorded in the installer's env file, not in the one `gen-env.sh`
-# writes: that one carries the eight secrets and nothing about the topology.
-SHAPE_SERVICES=(core-api worker web)
-SHAPE_FILES=()
+# The compose path below starts a stack from a fresh `compose.env`. The
+# lifecycle phase must run before that: repair and reconfigure act on the
+# credentials the first install wrote, not on the second stack's. It ends with
+# a purge, which removes the generated overlays the compose path needs, so the
+# two are copied aside and put back once the purge has been proved.
+SHAPE_ALL_IN_ONE=0
 if grep -q '^MARULA_ALL_IN_ONE=1' "$INSTALL_DIR/marula.env" 2>/dev/null; then
-  # all-in-one runs the loops inside core-api: no worker, and the overlay that
-  # removes it and adds the in-process wiring the shape needs.
-  SHAPE_SERVICES=(core-api web)
-  SHAPE_FILES=(-f deploy/docker-compose.all-in-one.yml)
+  SHAPE_ALL_IN_ONE=1
 fi
-(cd "$ROOT" && docker compose \
-  --env-file "$INSTALL_DIR/compose.env" \
-  -f deploy/docker-compose.yml \
-  ${SHAPE_FILES[@]+"${SHAPE_FILES[@]}"} \
-  -f "$INSTALL_DIR/marula.images.yml" \
-  -f "$INSTALL_DIR/marula.restart.yml" \
-  up -d --wait "${SHAPE_SERVICES[@]}")
+for override in marula.images.yml marula.restart.yml; do
+  if [ -f "$INSTALL_DIR/$override" ]; then
+    cp "$INSTALL_DIR/$override" "$RUN_DIR/$override"
+  fi
+done
 
-say "the compose path answers on its published port"
-wait_for_readyz ' from the compose path' 'the compose path did not bring the API up'
+LIFECYCLE=${INSTALL_E2E_LIFECYCLE:-1}
 
 # The four lifecycle verbs, against the install this leg just made (#276).
 #
@@ -408,8 +387,6 @@ wait_for_readyz ' from the compose path' 'the compose path did not bring the API
 # claim is read back from the daemon or the filesystem, not from the command's
 # own summary. `INSTALL_E2E_LIFECYCLE=0` skips it for a leg that only wants the
 # install paths.
-LIFECYCLE=${INSTALL_E2E_LIFECYCLE:-1}
-
 lifecycle_state() {
   "$ROOT/marula" status --dir "$INSTALL_DIR" --json |
     sed -n 's/.*"state": "\([a-z ]*\)".*/\1/p' | head -n 1
@@ -443,7 +420,7 @@ run_lifecycle() {
   say "lifecycle: repair restores a deleted generated file"
   if [ -f "$INSTALL_DIR/marula.restart.yml" ]; then
     mv "$INSTALL_DIR/marula.restart.yml" "$RUN_DIR/marula.restart.yml.deleted"
-    "$ROOT/marula" repair --dir "$INSTALL_DIR" --profile "$SHAPE_NAME" --apply
+    "$ROOT/marula" repair --dir "$INSTALL_DIR" --allow-unfit --apply
     [ -f "$INSTALL_DIR/marula.restart.yml" ] ||
       die "repair did not restore marula.restart.yml"
     echo "  marula.restart.yml is back"
@@ -457,7 +434,7 @@ run_lifecycle() {
     --filter 'label=com.docker.compose.service=worker' --format '{{.Names}}' | head -n 1)
   if [ -n "$worker" ]; then
     docker stop "$worker" >/dev/null
-    "$ROOT/marula" repair --dir "$INSTALL_DIR" --profile "$SHAPE_NAME" --apply
+    "$ROOT/marula" repair --dir "$INSTALL_DIR" --allow-unfit --apply
     docker inspect -f '{{.State.Running}}' "$worker" | grep -qx true ||
       die "repair did not start $worker"
     echo "  $worker is running again"
@@ -469,7 +446,7 @@ run_lifecycle() {
   "$ROOT/marula" reconfigure --dir "$INSTALL_DIR" \
     --set MARULA_HTTP_PORT=8090 \
     --set WEB_BASE_URL=http://localhost:8090 \
-    --apply
+    --allow-unfit --apply
   curl -fsS --max-time 2 http://127.0.0.1:8090/readyz >/dev/null 2>&1 ||
     die "the API does not answer /readyz on the reconfigured port 8090"
   if curl -fsS --max-time 2 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then
@@ -479,7 +456,7 @@ run_lifecycle() {
   "$ROOT/marula" reconfigure --dir "$INSTALL_DIR" \
     --set MARULA_HTTP_PORT=8080 \
     --set WEB_BASE_URL=http://localhost:8080 \
-    --apply
+    --allow-unfit --apply
 
   say "lifecycle: uninstall keeps the data and removes the stack"
   local data_before
@@ -502,8 +479,9 @@ run_lifecycle() {
   assert_stack_healthy 'the adopted install'
 
   say "lifecycle: a second project's volume is created for the purge to leave alone"
-  docker volume create marula-e2e-other >/dev/null
-  LIFECYCLE_FOREIGN_VOLUME=marula-e2e-other
+  LIFECYCLE_FOREIGN_VOLUME=$(docker volume create)
+  [ -n "$LIFECYCLE_FOREIGN_VOLUME" ] ||
+    die "docker volume create returned no name, so the purge's ownership check cannot be read"
 
   say "lifecycle: a purge removes this install's volumes, files and backups"
   "$ROOT/marula" uninstall --dir "$INSTALL_DIR" --purge \
@@ -526,6 +504,57 @@ if [ "$LIFECYCLE" = 1 ]; then
 else
   say "skipping the lifecycle phase (INSTALL_E2E_LIFECYCLE=$LIFECYCLE)"
 fi
+
+if [ "$LIFECYCLE" = 1 ]; then
+  mkdir -p "$INSTALL_DIR"
+  for override in marula.images.yml marula.restart.yml; do
+    if [ -f "$RUN_DIR/$override" ]; then
+      cp "$RUN_DIR/$override" "$INSTALL_DIR/$override"
+    fi
+  done
+fi
+
+if [ -f "$INSTALL_DIR/marula.env" ]; then
+  say "tearing the first stack down before the second one takes its ports"
+  (cd "$ROOT" && docker compose --env-file "$INSTALL_DIR/marula.env" \
+    -f deploy/docker-compose.yml \
+    ${OVERLAYS[@]+"${OVERLAYS[@]}"} down -v) ||
+    say "teardown of the first stack reported a problem; continuing to the compose path"
+else
+  say "the lifecycle phase purged the first install; there is no stack to tear down"
+fi
+
+# The compose path is a different front door: no CLI plan, one generated env
+# file, and compose itself. It has to work from the bundle's own files or the
+# archive is only half a distribution.
+"$ROOT/gen-env.sh" "$INSTALL_DIR/compose.env"
+# The base file's four application services are `build:`-only and a bundle
+# carries no sources, so this leg needs the overrides the installer wrote:
+# `marula.images.yml` pins each service to the published digest and resets
+# `build:`. Without them compose tries to compile and the leg cannot pass.
+# The shape decides which services exist: all-in-one runs the loops inside
+# core-api and has no worker. Starting the base file's worker there would build a
+# service the shape never starts, from a directory with no sources.
+# The shape is recorded in the installer's env file, not in the one `gen-env.sh`
+# writes: that one carries the eight secrets and nothing about the topology.
+SHAPE_SERVICES=(core-api worker web)
+SHAPE_FILES=()
+if [ "$SHAPE_ALL_IN_ONE" = 1 ]; then
+  # all-in-one runs the loops inside core-api: no worker, and the overlay that
+  # removes it and adds the in-process wiring the shape needs.
+  SHAPE_SERVICES=(core-api web)
+  SHAPE_FILES=(-f deploy/docker-compose.all-in-one.yml)
+fi
+(cd "$ROOT" && docker compose \
+  --env-file "$INSTALL_DIR/compose.env" \
+  -f deploy/docker-compose.yml \
+  ${SHAPE_FILES[@]+"${SHAPE_FILES[@]}"} \
+  -f "$INSTALL_DIR/marula.images.yml" \
+  -f "$INSTALL_DIR/marula.restart.yml" \
+  up -d --wait "${SHAPE_SERVICES[@]}")
+
+say "the compose path answers on its published port"
+wait_for_readyz ' from the compose path' 'the compose path did not bring the API up'
 
 SUCCESS=1
 say "both paths installed a working stack"

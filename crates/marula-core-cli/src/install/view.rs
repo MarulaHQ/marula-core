@@ -586,6 +586,20 @@ impl Session {
         })
     }
 
+    /// Whether this app may change the install here, and why not.
+    ///
+    /// The app compiles a descriptor and a record schema. An install recorded by
+    /// a newer release is a shape this build cannot read, so every write path
+    /// asks this before it starts.
+    pub fn write_guard(&self) -> (bool, Option<String>) {
+        let descriptor = deploy::descriptor();
+        let installation = record::view(
+            &record::detect(&self.dir, descriptor.core_version),
+            &self.dir,
+        );
+        write_guard(descriptor.core_version, &installation)
+    }
+
     /// Executes a plan on a worker thread and tracks it in [`Session::apply`].
     ///
     /// The engine's apply blocks until compose says the healthchecks pass, so
@@ -595,6 +609,15 @@ impl Session {
         profile: &str,
         overrides: &BTreeMap<String, String>,
     ) -> Result<(), String> {
+        // The guard is enforced here, not only in `state`: a window opened
+        // before a newer installer wrote the record must not be able to submit
+        // an apply that writes this older descriptor over that install.
+        let (can_write, refusal) = self.write_guard();
+        if !can_write {
+            return Err(refusal.unwrap_or_else(|| {
+                "this installer is older than the install, so it will not change it".to_string()
+            }));
+        }
         {
             let job = self
                 .apply
@@ -1445,5 +1468,33 @@ mod tests {
         );
         assert!(!can_write);
         assert!(refusal.expect("a reason").contains("record schema 2"));
+    }
+
+    #[test]
+    fn an_older_app_refuses_to_apply_over_a_newer_install() {
+        let session = session();
+        let record = record::InstallRecord::new(
+            &session.dir,
+            "split",
+            "compose",
+            "99.0.0",
+            plan::ImageSource::Build,
+            plan::RestartPolicy::UnlessStopped,
+            &compose_file(),
+            BTreeMap::new(),
+        );
+        std::fs::write(
+            session.dir.join("install.json"),
+            record.to_json().expect("json"),
+        )
+        .expect("the record");
+        std::fs::write(session.dir.join("marula.env"), "MARULA_ALL_IN_ONE=false\n")
+            .expect("the env");
+
+        let refused = session
+            .start_apply("split", &BTreeMap::new())
+            .expect_err("the guard is enforced in the apply path");
+        assert!(refused.contains("99.0.0"), "{refused}");
+        let _ = std::fs::remove_dir_all(&session.dir);
     }
 }

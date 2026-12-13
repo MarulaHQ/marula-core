@@ -11,7 +11,7 @@ import type { Doctor, State, UpdateCheck } from "../types";
 
 export type InstanceSource = "recorded" | "adopted" | "none" | "refused";
 
-export type HealthState = "healthy" | "needs repair" | "not running" | "absent";
+export type HealthState = "healthy" | "needs repair" | "not running" | "running" | "absent";
 
 /** Whether the app should open on the install instead of the wizard. */
 export function hasInstance(state: State): boolean {
@@ -51,9 +51,13 @@ export function healthFor(
   if (state.status.services.length === 0) {
     return { state: "not running", sentence: "not running — no services are up" };
   }
+  // Without the doctor the app has not checked the recorded expected set, so a
+  // non-empty list is "something is running", not "healthy". The CLI compares
+  // that set and says `needs repair` when a service is missing; the app must
+  // not upgrade the same install to healthy on a weaker check.
   return {
-    state: "healthy",
-    sentence: `${state.status.services.length} services up; run Check again for the full check`,
+    state: "running",
+    sentence: `${state.status.services.length} services up; run Check again to compare them with the record`,
   };
 }
 

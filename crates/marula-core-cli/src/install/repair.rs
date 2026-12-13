@@ -45,6 +45,10 @@ pub struct Request {
     pub yes: bool,
     /// Refuse rather than prompt when a person is needed.
     pub no_input: bool,
+    /// Report the host floors as waived instead of failing on them. The flag
+    /// exists on install, doctor and reconfigure for the same reason: a test
+    /// host or a deliberately undersized box still gets every other check.
+    pub allow_unfit: bool,
 }
 
 /// A refusal, a failure, or a result that needs a person.
@@ -310,7 +314,13 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         // healthy: the previous run may have ended on a failing check, and a
         // second run that exits zero without looking would report success it
         // did not observe.
-        outcome.checks = diagnose(&target, &record, &descriptor, &record_dir)?;
+        outcome.checks = diagnose(
+            &target,
+            &record,
+            &descriptor,
+            &record_dir,
+            request.allow_unfit,
+        )?;
         if !request.json {
             println!("\ndoctor:");
             for check in &outcome.checks {
@@ -355,7 +365,13 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         )));
     }
 
-    let checks = diagnose(&target, &record, &descriptor, &record_dir)?;
+    let checks = diagnose(
+        &target,
+        &record,
+        &descriptor,
+        &record_dir,
+        request.allow_unfit,
+    )?;
     if !request.json {
         println!("\ndoctor:");
         for check in &checks {
@@ -422,6 +438,7 @@ fn diagnose(
     record: &InstallRecord,
     descriptor: &crate::deploy::DeployDescriptor,
     dir: &Path,
+    allow_unfit: bool,
 ) -> Result<Vec<doctor::Check>, RepairError> {
     let profile = target.recorded_profile(record)?;
     let env_path = dir.join("marula.env");
@@ -454,13 +471,11 @@ fn diagnose(
             unready.join(", ")
         )));
     }
-    Ok(doctor::run_default(
-        descriptor,
-        profile,
-        &facts,
-        &env,
-        states.is_empty(),
-    ))
+    let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if allow_unfit {
+        doctor::waive_floors(&mut checks);
+    }
+    Ok(checks)
 }
 
 /// The doctor's verdict as the run's verdict.

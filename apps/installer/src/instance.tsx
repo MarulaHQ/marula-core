@@ -43,8 +43,43 @@ const DOCS = {
   uninstall: "https://getmarula.com/docs/psa/v0.3/how-to/uninstall",
 };
 
-export function InstanceApp({ state, onReload }: { state: State; onReload: () => Promise<void> }) {
-  const [section, setSection] = useState<Section>("overview");
+/**
+ * A directory whose record this build cannot read. It is not a first-run
+ * directory: opening the wizard here would invite a fresh install over an
+ * install the app does not understand.
+ */
+export function RefusedInstall({ state }: { state: State }) {
+  return (
+    <main className="mx-auto flex h-full max-w-[720px] flex-col justify-center gap-4 p-10">
+      <Brand />
+      <Card className="border-mc-attn">
+        <CardBody className="flex flex-col gap-3">
+          <div className="flex items-start gap-3">
+            <Icon name="alert" size={16} className="mt-0.5 shrink-0 text-mc-attn-fg" />
+            <div className="flex flex-col gap-1">
+              <h1 className="m-0 text-[18px] font-semibold">This install cannot be managed from this app</h1>
+              <p className="m-0 text-[13px] leading-[1.55] text-muted-foreground">
+                {state.installation.reason ??
+                  "The install record is newer than this build understands, so the app will not plan or write."}
+              </p>
+            </div>
+          </div>
+          <p className="m-0 text-[12.5px] leading-[1.55] text-muted-foreground">
+            The directory is still readable. A newer installer can manage it, and the terminal can
+            still show what is present:
+          </p>
+          <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
+            marula status --dir {state.dir}
+          </code>
+          <span className="font-mono text-[11px] text-muted-foreground">{state.dir}</span>
+          <DocsLink href={DOCS.lifecycle}>Why the record is what a rebuild reads</DocsLink>
+        </CardBody>
+      </Card>
+    </main>
+  );
+}
+
+export function InstanceApp({ state, onReload }: { state: State; onReload: () => Promise<void> }) {  const [section, setSection] = useState<Section>("overview");
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [busy, setBusy] = useState(false);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
