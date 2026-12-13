@@ -16,7 +16,7 @@
 // fired: the money reads and the run answer 403 for that role, so asking them
 // and reporting "try reloading" tells the person to retry something the reload
 // can never fix. The run control follows the route's own gate
-// (`commercial:create` on top of financial visibility), so it is absent for a
+// (`invoicing:create` on top of financial visibility), so it is absent for a
 // role whose POST would be refused.
 //
 // Non-purpose: no editing of an issued document (the run is the only author);
@@ -93,8 +93,8 @@ const STATUSES: readonly InvoiceStatus[] = ["draft", "issued", "paid", "void"];
 const VIEW_FINANCIALS = "financial:read";
 
 /** What the run route asks for on top of financial visibility —
- *  `create_run` requires `commercial(Action::Create)` and `financial:read`. */
-const RUN_INVOICE_GATE = "commercial:create";
+ *  `create_run` requires `invoicing:create` and `financial:read`. */
+const RUN_INVOICE_GATE = "invoicing:create";
 
 const FINANCIAL_REFUSAL =
   "The invoice ledger is financial data — your role does not include financial visibility. An owner or admin can grant it.";
