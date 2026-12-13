@@ -7334,6 +7334,36 @@ mod internal_label_tests {
     }
 
     #[test]
+    fn the_matcher_reads_every_label_and_ignores_a_near_miss() {
+        // A matcher that quietly stopped matching would let the guard above
+        // pass on a document full of labels, and a scan that cannot detect is
+        // worse than no scan. Each needle is proved against the rule here.
+        for label in [
+            "the Wave-9 invoice run",
+            "a Wave9 invoice run",
+            "the lane-1 movement ledger",
+            "the BUILD-PROMPT v1 fixture",
+            "a claims-gap note",
+        ] {
+            assert!(label_in(label).is_some(), "{label} carries a label");
+        }
+        for near in [
+            // The boundary the rule names: a label glued to a word, or missing
+            // its digits, is a different string.
+            "a microWave-9 part",
+            "the Wave- run",
+            "the lane-x share",
+            "two BUILD-PROMPTS",
+            "a claim-gap note",
+            // The space form never reaches the document: strip_build_history
+            // removes it at assembly, so the rule is written without it.
+            "the Wave 9 invoice run",
+        ] {
+            assert!(label_in(near).is_none(), "{near} is not a label");
+        }
+    }
+
+    #[test]
     fn the_exception_table_names_only_live_labels() {
         let spec = document();
         let published = published_text(&spec);
