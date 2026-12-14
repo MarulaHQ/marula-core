@@ -203,6 +203,21 @@ spec:
                 # this pod still get answered; then SIGTERM starts the drain.
                 command: ["sleep", {{ .Values.coreApi.preStopSleepSeconds | quote }}]
           resources: {{- toYaml (default .Values.resources .Values.coreApi.resources) | nindent 12 }}
+          {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+          # Local object store: the PVC the chart creates (objectstore-pvc.yaml)
+          # must be consumed or it never binds, and the API would point at a
+          # directory that does not exist. Same condition as the PVC: Garage
+          # and external S3 modes need no local volume.
+          volumeMounts:
+            - name: objects
+              mountPath: {{ .Values.objectStore.localDir | quote }}
+          {{- end }}
+      {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+      volumes:
+        - name: objects
+          persistentVolumeClaim:
+            claimName: {{ include "marula.fullname" . }}-objects
+      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.coreApi.terminationGracePeriodSeconds }}
       {{- with .Values.topologySpread }}
       {{- if .enabled }}
