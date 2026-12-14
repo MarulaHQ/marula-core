@@ -1,3 +1,19 @@
+{{- /*
+Local object-store mode mounts a ReadWriteOnce PVC on core-api: the chart
+does not control placement, so a second replica scheduled on another node
+cannot attach the volume and sits Pending. Refuse a configuration that asks
+for more than one core-api replica instead of silently overriding the
+operator's value; shared storage (objectStore.mode=s3, with Garage or an
+external S3 endpoint) is what lifts the limit.
+*/ -}}
+{{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+{{- if .Values.coreApi.autoscaling.enabled }}
+{{- fail "coreApi.autoscaling.enabled=true cannot run with the local object store: objectStore.mode=local mounts a ReadWriteOnce volume on core-api, so only one replica can run. Set coreApi.autoscaling.enabled=false, or switch to shared object storage with objectStore.mode=s3 (Garage or an external S3 endpoint)." }}
+{{- end }}
+{{- if gt (int .Values.coreApi.replicaCount) 1 }}
+{{- fail (printf "coreApi.replicaCount=%v cannot run with the local object store: objectStore.mode=local mounts a ReadWriteOnce volume on core-api, so only one replica can run. Set coreApi.replicaCount=1, or switch to shared object storage with objectStore.mode=s3 (Garage or an external S3 endpoint)." .Values.coreApi.replicaCount) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

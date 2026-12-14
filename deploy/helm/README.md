@@ -183,7 +183,18 @@ Turn an HPA on with, for example:
 
 While `autoscaling.enabled` is true the Deployment omits `.spec.replicas`, so
 the HPA owns the count. While it is false, set `replicaCount` as before. CPU
-targets need a metrics server in the cluster.
+targets need a metrics server in the cluster. An HPA on core-api needs shared
+object storage, not the default local object store; see the single-replica
+rule below.
+
+**Local object-store mode is single-replica.** `objectStore.mode=local` mounts
+a ReadWriteOnce claim on core-api, and the chart does not control which node a
+pod lands on, so a second replica cannot attach the volume and does not start.
+The chart refuses to render when `coreApi.autoscaling.enabled=true` or
+`coreApi.replicaCount` is greater than 1 in that mode. Set
+`coreApi.autoscaling.enabled=false` or `coreApi.replicaCount=1`, or move to
+shared storage with `objectStore.mode=s3` (Garage or an external S3 endpoint)
+to scale core-api.
 
 **Read this before raising `coreApi.maxReplicas`.** Each core-api replica
 opens 29 client connections at the defaults (20 app + 8 reporting + 1 LISTEN,

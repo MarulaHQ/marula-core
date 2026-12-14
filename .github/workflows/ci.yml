@@ -1062,6 +1062,24 @@ jobs:
             echo "core-api does not mount the local object-store PVC at /data/objects" >&2
             exit 1
           fi
+      # The local object store is ReadWriteOnce: the chart must refuse an HPA
+      # or a higher replica count instead of rendering pods that cannot mount
+      # the volume.
+      - name: Local object-store mode refuses an HPA or a second core-api replica
+        run: |
+          for override in coreApi.autoscaling.enabled=true coreApi.replicaCount=2; do
+            if out=$(helm template tenant-acme deploy/helm/marula \
+              -f deploy/helm/test/hosted-values.yaml \
+              --set "$override" 2>&1); then
+              echo "the chart rendered --set $override with the local ReadWriteOnce object store; the single-replica guard is not working" >&2
+              exit 1
+            fi
+            if ! printf '%s' "$out" | grep -q 'ReadWriteOnce'; then
+              echo "--set $override failed, but not for the ReadWriteOnce object-store reason:" >&2
+              printf '%s\n' "$out" >&2
+              exit 1
+            fi
+          done
       - name: Render a suspended tenant
         run: |
           helm template tenant-acme deploy/helm/marula \
