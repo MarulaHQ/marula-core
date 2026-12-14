@@ -15,12 +15,16 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
       app.kubernetes.io/component: core-api
   {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
-  # The object store is a ReadWriteOnce claim. A RollingUpdate would start the
-  # replacement (possibly on another node) while the old pod still holds the
-  # volume, and the rollout would wait forever. Local mode is the
-  # single-replica evaluation shape, so replace the pod instead of surging.
+  # The object store is a ReadWriteOnce claim. The default surge would start
+  # the replacement (possibly on another node) while the old pod still holds
+  # the volume. Render the replacement shape explicitly — one pod down, no
+  # surge — so the claim is released before the new pod asks for it. Local
+  # mode is the single-replica evaluation shape.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
   {{- end }}
   template:
     metadata:
