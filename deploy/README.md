@@ -81,6 +81,17 @@ The operator runbook is
 
 ## Connections
 
+On an install, every Postgres client the stack ships verifies the server
+against the internal CA and encrypts the link: the shipped URLs end in
+`sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt`, appended from
+`MARULA_POSTGRES_TLS_PARAMS` when `MARULA_POSTGRES_SSL=on`. A checkout and the
+test stack have no CA, so the same URLs carry no parameters and connect in
+plaintext. `docs/install.md` has the certificate layout and the switch.
+
+A URL you set yourself, `MARULA_APP_DATABASE_URL` or
+`MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same
+parameters, or the connection it names stays plaintext.
+
 A single-node stack dials Postgres directly. core-api and the worker hold 54
 connections per instance, which fits inside the 100 a stock Postgres allows, so
 the default install does not start a pooler or ask anyone to read about one.
@@ -96,7 +107,10 @@ caps connections. Turn it on, then set `MARULA_APP_DATABASE_URL` and
 a service-level value beats the env file, so on those shapes the pooler starts
 and nothing dials it. In `all-in-one` the overlay pins `DATABASE_URL` and
 `MARULA_WORKER_DATABASE_URL`; in `demo` it pins `DATABASE_URL` and
-`MARULA_LISTEN_DATABASE_URL` on `core-api` and `worker`:
+`MARULA_LISTEN_DATABASE_URL` on `core-api` and `worker`. A pooled install that
+serves TLS keeps the parameters on both URLs: the application hop to the pooler
+is verified against the pooler's own leaf, and the pooler verifies Postgres on
+the hop behind it.
 
 ```sh
 docker compose -f docker-compose.yml --env-file my.env --profile pooler up -d

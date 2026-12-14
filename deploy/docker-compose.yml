@@ -162,15 +162,22 @@ x-cap-common: &cap-common
   security_opt: ["no-new-privileges"]
 
 services:
-  # Copies the Postgres leaf into a volume the server can read.
+  # Copies the internal CA, the Postgres leaf and the pooler leaf into the
+  # volumes their readers mount.
   #
-  # `marula tls init` writes the host key 0600 owned by the operator, and the
-  # server process inside the container is uid 70. PostgreSQL refuses a key
-  # that group or others can read, so the host file cannot be mounted where
-  # the server reads it. This one-shot starts as root (the image's own boot
-  # does too), copies the pair out of the mounted directory, and installs the
-  # key 0600 owned by 70. It has no network and only the capabilities the copy
-  # needs, so it cannot send anywhere what it can read.
+  # `marula tls init` writes the host keys 0600 owned by the operator, and the
+  # processes inside the containers are uid 70 (Postgres) and 65532 (PgBouncer,
+  # core-api, worker). PostgreSQL refuses a key that group or others can read,
+  # so the host file cannot be mounted where the server reads it. This one-shot
+  # starts as root (the image's own boot does too), copies each pair out of the
+  # mounted directory, and installs it with the owner and mode its reader needs.
+  # It has no network and only the capabilities the copy needs, so it cannot
+  # send anywhere what it can read.
+  #
+  # Two volumes, not one. The applications and the pooler share uid 65532, so a
+  # key in a volume both mount is a key the application can read: the pooler's
+  # pair goes in `poolertls`, which only `pgbouncer` mounts. The Postgres key is
+  # 0600 owned by 70 and unreadable from either.
   #
   # With no leaf in the directory this exits 0 and Postgres boots plaintext,
   # which is what a checkout and the test stack do. `MARULA_POSTGRES_SSL=on`
@@ -191,11 +198,12 @@ services:
     environment:
       MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
     volumes:
-      # The whole directory, because the leaf may be absent and a file bind
+      # The whole directory, because a leaf may be absent and a file bind
       # mount of a missing source becomes a directory. The copy reads only the
-      # two names below; the CA key beside them is never opened.
+      # names below; the CA key beside them is never opened.
       - ${MARULA_TLS_DIR:-./tls}:/src:ro
       - postgres-tls:/tls
+      - poolertls:/tls-pooler
     entrypoint:
       - /bin/sh
       - -c
@@ -204,6 +212,23 @@ services:
         if [ -f /src/postgres.crt ] && [ -f /src/postgres.key ]; then
           install -m 0644 -o 70 -g 70 /src/postgres.crt /tls/postgres.crt
           install -m 0600 -o 70 -g 70 /src/postgres.key /tls/postgres.key
+          # The anchor every client verifies `postgres` and `pgbouncer`
+          # against. Public material, so it keeps the volume's default owner and
+          # a world-readable mode.
+          if [ -f /src/ca.crt ]; then
+            install -m 0644 /src/ca.crt /tls/ca.crt
+          fi
+          # The pooler's own leaf, read by uid 65532 in a volume nothing else
+          # mounts. The CA goes beside it because PgBouncer loads it at start
+          # and this image refuses to run without one. Absent only on an
+          # install whose CA predates the leaf inventory; the pooler then fails
+          # to start with a certificate error rather than serving a plaintext
+          # listener.
+          if [ -f /src/pgbouncer.crt ] && [ -f /src/pgbouncer.key ] && [ -f /src/ca.crt ]; then
+            install -m 0644 /src/ca.crt /tls-pooler/ca.crt
+            install -m 0644 -o 65532 -g 65532 /src/pgbouncer.crt /tls-pooler/pgbouncer.crt
+            install -m 0600 -o 65532 -g 65532 /src/pgbouncer.key /tls-pooler/pgbouncer.key
+          fi
         elif [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
           echo "MARULA_POSTGRES_SSL is on but /src holds no postgres leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
           exit 1
@@ -350,6 +375,69 @@ services:
       timeout: 3s
       retries: 20
 
+  # Writes the pooler's effective config into a volume, with the TLS block the
+  # switch asks for.
+  #
+  # PgBouncer reads one ini and cannot expand an environment variable, so the
+  # choice has to be made before it starts. The shipped file stays the single
+  # source of truth: this copies it and, when `MARULA_POSTGRES_SSL=on`, inserts
+  # the TLS keys inside the existing `[pgbouncer]` section. A second section
+  # header would reset the values parsed above it, and appending at the end of
+  # the file would land in whichever section is last, so the keys go directly
+  # under the header.
+  #
+  # `client_tls_sslmode = allow` serves a client that asks for TLS and still
+  # serves one that does not, the same staged shape the Postgres listener
+  # ships: the server keeps accepting plaintext until the enforcement switch
+  # lands. `client_tls_ca_file` is not optional on this image, which carries no
+  # system trust store: PgBouncer loads the CA it names at start and refuses to
+  # run without one. The server side is `verify-full`, so the hop
+  # the pooler decrypts and re-encrypts cannot fall back to plaintext.
+  #
+  # EXEMPTION (root): a fresh named volume arrives root-owned, and the file has
+  # to be created in it. The rootfs is read-only; the only write anywhere is
+  # that one file, and it holds no secret.
+  pooler-config:
+    profiles: ["pooler"]
+    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+    mem_limit: 32m
+    cpus: 0.5
+    restart: "no"
+    logging: *default-logging
+    <<: *cap-common
+    read_only: true
+    network_mode: none
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    environment:
+      MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
+    command:
+      - |
+        set -eu
+        if [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
+          awk '
+            /^\[pgbouncer\]/ && !done {
+              print
+              print "client_tls_sslmode = allow"
+              print "client_tls_ca_file = /etc/marula/tls/ca.crt"
+              print "client_tls_cert_file = /etc/marula/tls/pgbouncer.crt"
+              print "client_tls_key_file = /etc/marula/tls/pgbouncer.key"
+              print "server_tls_sslmode = verify-full"
+              print "server_tls_ca_file = /etc/marula/tls/ca.crt"
+              done = 1
+              next
+            }
+            { print }
+          ' /pooler/pgbouncer.ini > /config/pgbouncer.ini.tmp
+          mv /config/pgbouncer.ini.tmp /config/pgbouncer.ini
+        else
+          cp /pooler/pgbouncer.ini /config/pgbouncer.ini
+        fi
+        chmod 0644 /config/pgbouncer.ini
+    volumes:
+      - ./pooler/pgbouncer.ini:/pooler/pgbouncer.ini:ro
+      - poolerconfig:/config
+
   # PgBouncer's auth file, rendered from the environment (F65). It used to be
   # a checked-in file holding both database passwords; a credential in git is
   # a credential anyone who has read the repository can use, and the file
@@ -427,18 +515,27 @@ services:
     image: ${MARULA_IMAGE_PGBOUNCER:-dhi.io/pgbouncer:1.26}@sha256:17157120154cd111541281b39e9ad846e567e7fc1ea2e964abdc8c4bf4547fff
     <<: *cap-common
     restart: unless-stopped
-    # DHI nonroot 65532. Config and password file are read-only bind mounts;
-    # the pidfile and unix socket are the only writes, and both are tmpfs.
+    # DHI nonroot 65532. Config and password file are read-only volumes; the
+    # pidfile and unix socket are the only writes, and both are tmpfs.
+    command: ["/config/pgbouncer.ini"]
     read_only: true
     user: "65532:65532"
     tmpfs:
       - /tmp
       - /run/pgbouncer
     volumes:
-      - ./pooler/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      # Written by `pooler-config` above: the shipped ini, plus the TLS block
+      # when the install serves TLS. Mounted as a directory so the config file
+      # is the only thing the pooler reads from it.
+      - poolerconfig:/config:ro
       # Written by `pooler-auth` above and read here; the pooler has no
       # credential of its own anywhere else.
       - poolerauth:/auth:ro
+      # The CA and the pooler's own leaf. Not `postgres-tls`: the applications
+      # mount that one and run as this same uid, so the pooler's key lives in a
+      # volume only this container mounts. Read only when the switch is on; an
+      # empty volume is harmless.
+      - poolertls:/etc/marula/tls:ro
     # Reachable from the host for SHOW POOLS / SHOW STATS during triage, and
     # only on loopback. Postgres keeps the published 15432.
     ports:
@@ -446,6 +543,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      pooler-config:
+        condition: service_completed_successfully
       pooler-auth:
         condition: service_completed_successfully
 
@@ -554,7 +653,11 @@ services:
     entrypoint: ["/usr/local/bin/marula"]
     command: ["migrate"]
     environment:
-      DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula
+      DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}
+    volumes:
+      # The CA the URL's `sslrootcert` names. Empty when the install has no
+      # TLS, and the URL carries no `sslmode`, so nothing reads it.
+      - postgres-tls:/etc/marula/tls:ro
     depends_on:
       dev-posture:
         condition: service_completed_successfully
@@ -593,8 +696,15 @@ services:
       PGDATABASE: marula
       PGPASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required - the marula owner role's password; this one-shot connects as the owner to set the app role's password}"
       MARULA_APP_PASSWORD: "${MARULA_APP_PASSWORD:?MARULA_APP_PASSWORD is required - the marula_app role's password, applied to the role on every bring-up}"
+      # The same switch the server reads. It applies to this connection too:
+      # the role password travels in the packet, and an install that serves TLS
+      # should not replay that credential in the clear one hop away.
+      MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
     command:
       - |
+        if [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
+          export PGSSLMODE=verify-full PGSSLROOTCERT=/etc/marula/tls/ca.crt
+        fi
         until pg_isready -q; do echo "waiting for postgres"; sleep 2; done
         if [ "$$(psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'marula_app'")" != 1 ]; then
           psql -v ON_ERROR_STOP=1 -c "CREATE ROLE marula_app LOGIN"
@@ -611,6 +721,9 @@ services:
         # base stack never did.
         psql -v ON_ERROR_STOP=1 -c "GRANT pg_read_all_settings TO marula_app"
         echo "applied MARULA_APP_PASSWORD to the marula_app role" >&2
+    volumes:
+      # Read only when the switch is on; an empty volume is harmless.
+      - postgres-tls:/etc/marula/tls:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -651,10 +764,15 @@ services:
       # Postgres allows 100, so a single core-api is the supported default: a
       # second replica needs the pooler profile with BOTH this URL and the
       # worker's pointed at pgbouncer:6432, or `max_connections` raised to fit.
-      DATABASE_URL: "${MARULA_APP_DATABASE_URL:-postgres://marula_app:${MARULA_APP_PASSWORD:?MARULA_APP_PASSWORD is required - the marula_app role's password, applied to the role by the app-role-password one-shot (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}@postgres:5432/marula}"
+      # `MARULA_POSTGRES_TLS_PARAMS` is `sslmode=verify-full` plus the CA path
+      # when the install serves TLS, and empty otherwise. It is appended rather
+      # than written into each URL so a checkout and the test stack keep the
+      # plaintext default with no certificate authority, and an operator's
+      # whole-URL override stays theirs.
+      DATABASE_URL: "${MARULA_APP_DATABASE_URL:-postgres://marula_app:${MARULA_APP_PASSWORD:?MARULA_APP_PASSWORD is required - the marula_app role's password, applied to the role by the app-role-password one-shot (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}"
       # The ONE LISTEN connection goes straight to Postgres: a subscription
       # cannot ride a connection the pooler hands to the next client.
-      MARULA_LISTEN_DATABASE_URL: ${MARULA_LISTEN_DATABASE_URL:-postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula}
+      MARULA_LISTEN_DATABASE_URL: ${MARULA_LISTEN_DATABASE_URL:-postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}
       REDIS_URL: redis://redis:6379/0
       BIND_ADDR: 0.0.0.0:8080
       JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required - 64 hex chars (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}"
@@ -758,6 +876,8 @@ services:
     # (MARULA_OBJECT_GC) walks the bytes this process writes.
     volumes:
       - objectdata:/data/objects
+      # The CA `MARULA_POSTGRES_TLS_PARAMS` names in both database URLs.
+      - postgres-tls:/etc/marula/tls:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -791,8 +911,8 @@ services:
       # Direct, for the same reason as core-api: the pooler is opt-in. The
       # relay's LISTEN connection is direct either way, so the wakeup it
       # subscribes to actually arrives.
-      DATABASE_URL: ${MARULA_WORKER_APP_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula}
-      MARULA_LISTEN_DATABASE_URL: ${MARULA_LISTEN_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula}
+      DATABASE_URL: ${MARULA_WORKER_APP_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}
+      MARULA_LISTEN_DATABASE_URL: ${MARULA_LISTEN_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}
       REDIS_URL: redis://redis:6379/0
       BIND_ADDR: 0.0.0.0:8082
       # Must match core-api's MARULA_SECRET_KEY or sealed webhook secrets
@@ -852,6 +972,8 @@ services:
       # Same objects core-api writes, so the integrity pass sees them. Read-write
       # because reclaiming an orphan is a delete.
       - objectdata:/data/objects
+      # The CA both database URLs name.
+      - postgres-tls:/etc/marula/tls:ro
       # The backup runner's stamp directory, read-only: the worker reads the
       # file and never writes it.
       - backupdumps:/pgdumps:ro
@@ -1371,6 +1493,14 @@ volumes:
   # is never a checked-in credential and a password change lands on the next
   # `up`.
   poolerauth:
+  # The pooler's effective config, written by `pooler-config`: the shipped ini
+  # plus the TLS block when the install serves TLS. A volume because the
+  # choice is made at start time and the release directory is read-only.
+  poolerconfig:
+  # The pooler's own certificate and key, written by `postgres-tls` and mounted
+  # only by `pgbouncer`. Separate from `postgres-tls` on purpose: core-api and
+  # the worker run as the same uid and would otherwise be able to read it.
+  poolertls:
   garagedata:
   garagemeta:
   clamavdata:

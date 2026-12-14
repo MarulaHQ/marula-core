@@ -573,6 +573,39 @@ mod pool_config_tests {
         assert_eq!(capacity_of("postgres://u:p@127.0.0.1:1/db", 64), "64");
     }
 
+    /// The shipped compose URL ends in `sslmode=verify-full` and the CA path,
+    /// and the parse has to keep both. A mode that degrades to `prefer` uses
+    /// TLS when the server offers it and falls back silently when it does not,
+    /// which is the shape a lost parameter takes with no error at all.
+    #[test]
+    fn the_tls_query_reaches_the_connect_options() {
+        use sqlx::ConnectOptions;
+
+        let options = connect_options(
+            "postgres://u:p@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+            0,
+        )
+        .expect("parse");
+        let url = options.to_url_lossy();
+        let pairs: std::collections::BTreeMap<String, String> = url
+            .query_pairs()
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        assert_eq!(
+            pairs.get("sslmode").map(String::as_str),
+            Some("verify-full")
+        );
+        // sqlx serializes a certificate path with its `file:` scheme; the
+        // parse accepts the plain path the compose URL carries.
+        let root = pairs
+            .get("sslrootcert")
+            .expect("the root certificate survives");
+        assert_eq!(
+            root.trim_start_matches("file:").trim(),
+            "/etc/marula/tls/ca.crt"
+        );
+    }
+
     /// Port 1 on loopback refuses instantly, so this is a refusal the pool will
     /// spend its whole acquire timeout retrying. The point of the assertion is
     /// that the operator is told *why*: `PoolTimedOut` alone is what made Wave

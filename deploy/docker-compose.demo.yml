@@ -51,12 +51,23 @@ services:
   # after migrations, before the API starts.
   db-grants:
     image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
-    entrypoint: ["/bin/sh", "-c", "psql -v ON_ERROR_STOP=1 -c 'GRANT pg_read_all_settings TO marula_app'"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
+          export PGSSLMODE=verify-full PGSSLROOTCERT=/etc/marula/tls/ca.crt
+        fi
+        psql -v ON_ERROR_STOP=1 -c 'GRANT pg_read_all_settings TO marula_app'
     environment:
       PGHOST: postgres
       PGUSER: marula
       PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       PGDATABASE: marula
+      # The same switch the server reads; see the base file's app-role-password.
+      MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
+    volumes:
+      - postgres-tls:/etc/marula/tls:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -69,8 +80,8 @@ services:
       # Direct Postgres, not the pooler: a demo is one host, and the extra
       # hop buys nothing a demo needs. (The pooler is no longer a reason:
       # its auth file is rendered from these same variables now, F65.)
-      DATABASE_URL: postgres://marula_app:${MARULA_APP_PASSWORD:?MARULA_APP_PASSWORD is required}@postgres:5432/marula
-      MARULA_LISTEN_DATABASE_URL: postgres://marula_app:${MARULA_APP_PASSWORD:?MARULA_APP_PASSWORD is required}@postgres:5432/marula
+      DATABASE_URL: postgres://marula_app:${MARULA_APP_PASSWORD:?MARULA_APP_PASSWORD is required}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}
+      MARULA_LISTEN_DATABASE_URL: postgres://marula_app:${MARULA_APP_PASSWORD:?MARULA_APP_PASSWORD is required}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}
       MARULA_EMBEDDING_TIER: minimal
       CORS_ORIGIN: http://localhost:${DEMO_WEB_PORT:-3000}
     # Loopback only. Do not widen this to 0.0.0.0: the dev surface is
@@ -93,8 +104,8 @@ services:
       MARULA_DEMO_MODE: "1"
       # Direct Postgres, for the same reason core-api is: one host, and the
       # pooler adds a hop a demo does not use.
-      DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/marula
-      MARULA_LISTEN_DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/marula
+      DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}
+      MARULA_LISTEN_DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}
       MARULA_EMBEDDING_TIER: minimal
     depends_on:
       object-init:
@@ -124,13 +135,14 @@ services:
     entrypoint: ["/usr/local/bin/marula"]
     command: ["seed-demo"]
     environment:
-      DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/marula
+      DATABASE_URL: postgres://marula:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}
       MARULA_SECRET_KEY: "${MARULA_SECRET_KEY:?MARULA_SECRET_KEY is required - the explicit at-rest key}"
       MARULA_DEV_TOOLS: "1"
       OBJECT_STORE: local
       OBJECT_STORE_LOCAL_DIR: /data/objects
     volumes:
       - objectdata:/data/objects
+      - postgres-tls:/etc/marula/tls:ro
     depends_on:
       object-init:
         condition: service_completed_successfully
