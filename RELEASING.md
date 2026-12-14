@@ -130,6 +130,8 @@ counter-example.
   floor the dependency graph needs, so the tag produced no artifacts; 0.7.1
   shipped the same content and is the first release whose image a pull request
   builds before the tag exists.
+- **`v0.7.3` was never tagged.** 0.8.0 superseded it before the tag was pushed,
+  so its changelog section stays for the record and carries no link.
 
 The desktop shell has no `desktop-v*` tag yet. `release-desktop.yml` takes one
 when the first desktop release is cut.

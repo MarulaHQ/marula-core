@@ -13,6 +13,56 @@ Every change lands as a reviewed pull request. Contributions follow
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
+### Added
+
+- `marula update --set NAME=value` changes one value during an update and keeps every other value the install holds.
+- Run Marula from an internal mirror: every third-party image has a MARULA_IMAGE_<SERVICE> override, so the stack can pull through a registry you control without editing the release's compose file.
+- New `marula tls` commands generate and rotate the internal certificate authority and per-service certificates for Marula's own services, and probe a live endpoint to confirm it uses post-quantum key exchange.
+- A broken install can repair itself: `marula repair --apply` restores missing generated files, starts services that are down and runs the doctor, without changing a value or deleting data. A file you edited is reported, not overwritten, unless you ask for a restore from a backup.
+- The installer opens on the running instance, with its version, health and services, an update check, and a guard that refuses to write when the app is older than the install.
+- Postgres now serves TLS 1.3 with the hybrid X25519MLKEM768 key exchange on a new install. Existing clients continue to use plaintext.
+- An installed Marula can change its values without reinstalling. `marula reconfigure` shows a diff of what changes, what restarts or is removed, and when each value takes effect, backs the environment file up, and refuses the changes that would not work: a value of the wrong kind, an owner password on an existing volume, a secret the file no longer holds, or a file that was edited while you were reading the plan. A start that fails partway is recoverable: the next `--apply` recreates the services it touched from the values on disk before it reports the install verified. A pooled install that rotates a database password reloads PgBouncer with it before the start waits on pooled clients.
+- marula status answers what is installed, what is running, and whether it is healthy, with a stable JSON object for scripts.
+- You can remove an install with `marula uninstall`. It prints the plan and keeps your data by default. `--purge` takes a database dump and a copy of your settings first unless you pass `--no-backup`, then asks you to type confirmation, and removes only the containers and volumes whose Docker labels prove they belong to that install.
+- marula update --check --channel stable reads the signed release channel, so a check needs no hand-copied manifest.
+- marula update applies a published release end to end: it reads the release's signed release.json for the new version and image digests, and `--release <unpacked release directory>` points it at the compose files and digests to run. A registry install pulls the new images instead of building them, `--check` quotes the advisories the release fixes, and a signature that does not verify stops before anything is written.
+- The signature is read from release.json.sig beside the document when --signature is not passed, so the file the release page carries is the one the check verifies.
+
+### Changed
+
+- A freshly seeded demo workspace no longer opens on empty dispatch or planning tabs, and its travel, scheduling, knowledge, project, run-history and settings surfaces are populated too.
+- uninstall --purge takes the install directory's name with --confirm, and a non-interactive run without it refuses instead of waiting.
+
+### Fixed
+
+- Accent-coloured links and icons are readable in both themes again: they use the gold text colour rather than the pale gold fill.
+- Every navigation rail item now shares one width and left edge when the rail is expanded, so Today and Settings line up with the grouped destinations.
+- The API reference no longer advertises a nullable body for `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout`. The body is optional: leave it out to use the session cookie. A literal `null` was always rejected, so a generated client that followed the old document no longer sends one.
+- Request schemas now state the rules the handlers already enforced: required names and identifiers refuse blank values, closed vocabularies publish their values (webhook transports, dedupe modes, grantable MCP capabilities, plugin source kinds, project pod surfaces), settings fields publish their bounds and length caps, and a quiet-hours window publishes its HH:MM shape.
+- Mutating endpoints that carry an idempotency key document the 409 they answer for a reused key or a stale version, and operations whose acceptance rule reads stored state, a provider list or a byte count publish that rule as a documented precondition with its status.
+- A request whose value the store refuses answers 422 instead of 500 or a misleading 409, where the database error reaches the API's error mapping: a JSON string with U+0000, a value outside a column's allowed set, and a foreign key naming a missing row. A failure the data layer turns into its own conflict still answers 409.
+- POST /api/templates documents the template it returns, not the project blueprint that shared its schema name.
+- Recording a part on a ticket no longer dead-ends when the item has no stocked cost: the dialog names the fix and offers to record the use as not billable.
+- The API reference now states the preconditions a write operation applies when it reads server state, a second field or fetched bytes, and documents the statuses those refusals answer.
+- Creating a roster template now documents the body it accepts, instead of the project-template body it shared a schema name with.
+- Endpoints that take a resource id now report `404` when that resource does not exist, and the OpenAPI document lists the status for each one.
+- Upgrades keep the shape, image source, restart policy and every value an install already holds, while the new release's digests replace the images. A pooled install keeps its pooler, restarts it after a password change, and `marula doctor` checks the shape the install records.
+- An update refuses a database password change the database would not follow, and uses image digests only from the release the signed manifest names.
+- Opening Billing as a role without financial visibility now says so, and names who can grant it, instead of asking for a reload that could never work. The New invoice run control appears only for roles that can run it.
+- Bookkeepers can now issue invoice runs. The run asks for invoicing control and financial visibility rather than commercial create, so the role that owns the money can produce a batch, and the billing page shows the run control to it.
+- Uninstall now stops the PgBouncer pooler and the demo one-shots with the rest of the stack, so a pooled install's volumes can be purged in one run.
+- The generated API reference and the SDK type descriptions now describe the accounting ledger, billing preview, marketplace registry staging and purchase-order receipt in product terms.
+- A tenant installed from the chart now starts its database, mounts its local object store, and points the console at the tenant's own address instead of localhost.
+- The demo reseed accepts the documented force flag and reports the reason when a reseed fails.
+
+### Security
+
+- TLS connections now prefer the hybrid post-quantum group X25519MLKEM768, both on the public edge and on outbound calls to external services.
+- Database connections now verify the server against the install's own certificate authority and use TLS 1.3 with the hybrid X25519MLKEM768 key exchange, including the connection through the pooler.
+- Postgres and PgBouncer now refuse plaintext connections on installs with transport TLS enabled, and the API and worker refuse to start when a database URL would connect without encryption.
+
 ## [0.7.3] - 2026-12-10
 
 ### Fixed
@@ -473,8 +523,8 @@ Stage 2, the daily driver: the open-core PSA an MSP runs on.
 - Dispatch with SLA awareness and scheduling.
 - The client portal with tickets, invoices, and the knowledge base.
 
-[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.7.3...HEAD
-[0.7.3]: https://github.com/MarulaHQ/marula-core/compare/v0.7.2...v0.7.3
+[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/MarulaHQ/marula-core/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/MarulaHQ/marula-core/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/MarulaHQ/marula-core/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/MarulaHQ/marula-core/compare/v0.6.3...v0.7.0
