@@ -86,12 +86,36 @@ function setSessionUser(userId: string | null): void {
   for (const fn of [...sessionUserListeners]) fn(userId);
 }
 
-/** Desktop shell (ADR 0005) injects the embedded API base before page scripts run. */
-export function resolveApiBaseUrl(): string {
+/** Hosts that name the machine the page is open on, not a deployment. */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+/** True when `hostname` is a loopback name or address. */
+function isLoopbackHost(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.trim().toLowerCase());
+}
+
+/** Desktop shell (ADR 0005) injects the embedded API base before page scripts run.
+ *
+ * Resolution order:
+ *   1. `window.__MARULA_API_URL__` — desktop shell, or the chart's
+ *      `/runtime-config.js` when `web.nextPublicApiUrl` is set.
+ *   2. `NEXT_PUBLIC_API_URL` — baked at build time; a published image cannot
+ *      know the hostname it is deployed at, so this is only a fallback.
+ *   3. The page's own origin — same-origin behind an ingress is the normal
+ *      hosted shape, and the default for any non-loopback host.
+ *   4. `http://localhost:8080` — only for a loopback dev host, where the API
+ *      does not share the web server's origin.
+ *
+ * `location` is injectable so the branch can be tested without moving the
+ * jsdom origin; production callers use the real one.
+ */
+export function resolveApiBaseUrl(
+  location: Pick<Location, "hostname" | "origin"> = window.location,
+): string {
+  const override = typeof window !== "undefined" ? window.__MARULA_API_URL__ : undefined;
+  const origin = isLoopbackHost(location.hostname) ? undefined : location.origin;
   const raw =
-    (typeof window !== "undefined" && window.__MARULA_API_URL__) ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    "http://localhost:8080";
+    override || process.env.NEXT_PUBLIC_API_URL || origin || "http://localhost:8080";
   // The env value can carry a trailing slash; every caller appends "/api/...",
   // so strip it or the request goes to "//api/..." and fails.
   return raw.replace(/\/+$/, "");
