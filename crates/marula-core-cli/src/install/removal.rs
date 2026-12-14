@@ -62,6 +62,9 @@ pub struct Request {
     pub remove_images: bool,
     /// Confirm a purge without the interactive prompt.
     pub yes: bool,
+    /// The install directory's basename, typed, as the scriptable form of the
+    /// destructive confirmation. `--yes` still works and is the older form.
+    pub confirm: Option<String>,
     /// Refuse rather than prompt when a person is needed.
     pub no_input: bool,
     /// Purge without a database dump and an env copy.
@@ -1274,34 +1277,62 @@ fn describe_change(confirmed: &RemovalPlan, fresh: &RemovalPlan) -> String {
 
 /// The typed confirmation a purge requires.
 fn confirm(record: &InstallRecord, request: &Request) -> Result<(), RemovalError> {
+    let expected = install_name(record);
+    // The scriptable form. It is checked here rather than trusted from the
+    // argument parser so a wrong name is the same refusal a mistyped prompt is.
+    if let Some(answer) = &request.confirm {
+        return confirm_name(record, answer);
+    }
     if request.no_input {
         return Err(RemovalError::Refused(
-            "--purge with --no-input is refused: a purge needs a typed confirmation, and --yes \
-             is the non-interactive form."
+            "--purge with --no-input is refused: a purge needs a typed confirmation. Pass \
+             --confirm <name> (or the older --yes) to confirm it in a script."
                 .to_string(),
         ));
     }
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
-        return Err(RemovalError::NeedsPerson(
-            "a purge needs a typed confirmation, and this run is not interactive. Pass --yes to \
-             confirm it in a script, or run it from a terminal."
-                .to_string(),
-        ));
+        return Err(RemovalError::Refused(format!(
+            "a purge needs a typed confirmation, and this run is not interactive. Pass \
+             --confirm {expected} (or the older --yes) to confirm it in a script, or run it from \
+             a terminal."
+        )));
     }
     eprintln!(
         "This removes {}'s volumes, owned files and backups.\n\
-         Type the install directory ({}) or `delete` to confirm:",
-        record.dir, record.dir
+         Type the install directory's name ({expected}) or `delete` to confirm:",
+        record.dir
     );
     let mut line = String::new();
     std::io::BufRead::read_line(&mut stdin.lock(), &mut line).map_err(|error| {
         RemovalError::Failed(format!("could not read the confirmation: {error}"))
     })?;
     let answer = line.trim();
+    confirm_name(record, answer)
+}
+
+/// The name a person types to confirm a purge.
+fn install_name(record: &InstallRecord) -> String {
+    Path::new(&record.dir)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(record.dir.as_str())
+        .to_string()
+}
+
+/// Whether an answer names this install.
+///
+/// The full path, its basename, and `delete` are accepted. The basename is what
+/// the prompt asks for and what `--confirm` documents, because a path is the
+/// thing a person gets wrong under pressure.
+fn confirm_name(record: &InstallRecord, answer: &str) -> Result<(), RemovalError> {
     let expected = Path::new(&record.dir);
     let typed_path = Path::new(answer);
-    if answer == "delete" || same_dir(answer, expected) || typed_path == expected {
+    if answer == "delete"
+        || answer == install_name(record)
+        || same_dir(answer, expected)
+        || typed_path == expected
+    {
         return Ok(());
     }
     Err(RemovalError::NeedsPerson(
@@ -1995,6 +2026,82 @@ mod tests {
     }
 
     #[test]
+    fn a_purge_with_the_typed_name_confirms_without_a_prompt() {
+        let dir = scratch("confirm-name");
+        let record = record(&dir);
+        let name = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a basename")
+            .to_string();
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let target = FixedTarget {
+            inner: target(&dir),
+            observed,
+        };
+        let request = Request {
+            purge: true,
+            no_backup: true,
+            apply: true,
+            confirm: Some(name),
+            ..Request::default()
+        };
+        let mut seam = Recording::default();
+        let mut outcome = Outcome::default();
+
+        converge(&record, &target, &request, &mut seam, &mut outcome)
+            .expect("the typed name confirms the purge");
+
+        assert!(!seam.taken().is_empty(), "the teardown ran");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wrong_confirmation_name_removes_nothing() {
+        let dir = scratch("confirm-wrong");
+        let record = record(&dir);
+        let observed = Observed {
+            containers: vec![container(
+                "marula-postgres-1",
+                "marula",
+                &dir,
+                "postgres",
+                true,
+            )],
+            volumes: vec![volume("marula_pgdata", "marula", &dir)],
+        };
+        let target = FixedTarget {
+            inner: target(&dir),
+            observed,
+        };
+        let request = Request {
+            purge: true,
+            no_backup: true,
+            apply: true,
+            confirm: Some("another-install".to_string()),
+            ..Request::default()
+        };
+        let mut seam = Recording::default();
+        let mut outcome = Outcome::default();
+
+        let error = converge(&record, &target, &request, &mut seam, &mut outcome)
+            .expect_err("a wrong name is not a confirmation");
+
+        assert!(matches!(error, RemovalError::NeedsPerson(_)), "{error:?}");
+        assert!(seam.taken().is_empty(), "nothing ran: {:#?}", seam.taken());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_purge_without_confirmation_removes_nothing() {
         let dir = scratch("confirm");
         let record = record(&dir);
@@ -2195,6 +2302,58 @@ mod tests {
         assert!(message.contains("docker ps -a"), "{message}");
         assert!(message.contains("docker volume ls"), "{message}");
         assert!(seam.taken().is_empty(), "nothing ran: {:#?}", seam.taken());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pooled_install_takes_the_pooler_down_with_its_project() {
+        let dir = scratch("pooled-down");
+        std::fs::write(
+            dir.join("marula.env"),
+            "POSTGRES_PASSWORD=ownerpassword\n\
+             MARULA_APP_PASSWORD=apppassword\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@pgbouncer:6432/marula\n",
+        )
+        .expect("env");
+        let record = record(&dir);
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(&record, &Request::default(), &Observed::default())
+            .expect("a plan");
+
+        let (_, args) = plan
+            .commands()
+            .into_iter()
+            .find(|(_, args)| args.iter().any(|arg| arg == "down"))
+            .expect("the teardown");
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--profile" && pair[1] == "pooler"),
+            "a pooled install's down must activate the pooler profile: {args:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_demo_install_takes_its_profile_down_too() {
+        let dir = scratch("demo-down");
+        let mut record = record(&dir);
+        record.profile = "demo".to_string();
+        let target = target(&dir);
+        let plan = target
+            .plan_removal(&record, &Request::default(), &Observed::default())
+            .expect("a plan");
+
+        let (_, args) = plan
+            .commands()
+            .into_iter()
+            .find(|(_, args)| args.iter().any(|arg| arg == "down"))
+            .expect("the teardown");
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--profile" && pair[1] == "demo"),
+            "a demo install's one-shots live in a profile: {args:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

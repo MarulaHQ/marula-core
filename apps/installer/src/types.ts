@@ -127,6 +127,12 @@ export interface State {
   embedding: string;
   retrieval: string;
   param_count: number;
+  /** The core version this installer was built from. */
+  core_version: string;
+  /** Whether this app may change the install it is open on. */
+  can_write: boolean;
+  /** Why writing is refused; null when `can_write` is true. */
+  write_refusal: string | null;
 }
 
 export interface InstallDefaults {
@@ -175,6 +181,24 @@ export interface ApplyState {
   done: string[];
   failed: string | null;
   manual: string[];
+}
+
+/** What an explicit update check found (ADR 0039). */
+export interface UpdateCheck {
+  installed: string;
+  /** `current`, `available` or `none`. */
+  availability: "current" | "available" | "none";
+  latest: string | null;
+  severity: "normal" | "high" | "security" | null;
+  revoke: boolean;
+  advisories: {
+    id: string;
+    severity: "normal" | "high" | "security";
+    summary: string;
+    fixed_in: string;
+  }[];
+  sentence: string;
+  error: string | null;
 }
 
 export interface PlanRequest {

@@ -28,6 +28,7 @@ pub mod backup;
 pub mod compose;
 pub mod doctor;
 pub mod host;
+pub mod lifecycle;
 pub mod plan;
 pub mod reconfigure;
 pub mod record;
@@ -36,6 +37,7 @@ pub mod removal;
 pub mod removal_compose;
 pub mod repair;
 pub mod server;
+pub mod status;
 pub mod target;
 pub mod view;
 

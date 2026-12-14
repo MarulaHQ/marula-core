@@ -86,6 +86,9 @@ function state(overrides: Partial<State> = {}): State {
     embedding: "",
     retrieval: "",
     param_count: 0,
+    core_version: "0.7.3",
+    can_write: true,
+    write_refusal: null,
     ...overrides,
   };
 }

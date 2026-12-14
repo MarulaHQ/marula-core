@@ -63,10 +63,10 @@ their labels are read.
 
 An interactive `--purge` prints the plan first: the steps, the notes and what
 stays manual, including the object-store warning below. Then it asks you to type
-the install directory or `delete`. `--yes` is the non-interactive form. Without
-either, the command prints the plan, removes nothing and exits `3`. A piped run
-without `--yes` does not wait for input, and `--no-input` refuses instead of
-prompting.
+the install directory's name or `delete`. `--confirm <name>` is the scriptable
+form, and `--yes` remains the older one. Without a confirmation, the command
+prints the plan, removes nothing and exits `3`; a piped run does not wait for
+input, and `--no-input` refuses instead of prompting.
 
 The daemon is read again before the first removal. If the revalidated plan has
 the same backup decision and removes the same resources, it runs. If it differs,
@@ -138,10 +138,11 @@ the same command again rebuilds the plan from what is left and finishes the work
 - `1` — a step failed.
 - `2` — refused before removing anything: no record, an unreadable record, a
   record for another target, a resource whose ownership is not proved, a missing
-  compose file, another uninstall holding the lock, or a purge that needs a dump
-  it cannot take.
-- `3` — a person is needed: a purge that was not confirmed, or one whose plan
-  changed while it waited for the confirmation.
+  compose file, another uninstall holding the lock, a purge that needs a dump
+  it cannot take, or a purge that ran non-interactively without `--confirm` or
+  `--yes`.
+- `3` — a person is needed: a purge whose typed confirmation did not match, or
+  one whose plan changed while it waited for the confirmation.
 
 ## When there is no record
 

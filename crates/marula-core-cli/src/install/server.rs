@@ -138,6 +138,7 @@ fn router(app: App) -> Router {
         .route("/api/plan", post(api_plan))
         .route("/api/apply", post(api_apply).get(api_apply_state))
         .route("/api/doctor", get(api_doctor))
+        .route("/api/update/check", get(api_update_check))
         .with_state(app)
 }
 
@@ -418,6 +419,17 @@ async fn api_apply(
     }
 }
 
+async fn api_update_check(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Some(response) = guard(&app, &headers) {
+        return response;
+    }
+    // The check leaves this machine, but only when a person pressed the button
+    // that calls this route. It installs nothing and carries the platform and
+    // the installed version, per ADR 0039.
+    let view = crate::install::lifecycle::check_update(&app.session.dir).await;
+    ok(&view)
+}
+
 async fn api_apply_state(State(app): State<App>, headers: HeaderMap) -> Response {
     if let Some(response) = guard(&app, &headers) {
         return response;
@@ -662,6 +674,37 @@ mod tests {
             .await
             .expect("a response");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    #[tokio::test]
+    async fn the_update_check_needs_the_cookie_and_the_header() {
+        let ui = ui_dir();
+        let router = router(app(&ui));
+        for (cookie, marker) in [
+            (Some("marula_installer=session-cookie"), None),
+            (None, Some("1")),
+        ] {
+            let mut builder = Request::builder()
+                .uri("/api/update/check")
+                .header(header::HOST, "127.0.0.1:9123");
+            if let Some(cookie) = cookie {
+                builder = builder.header(header::COOKIE, cookie);
+            }
+            if let Some(marker) = marker {
+                builder = builder.header("x-marula-installer", marker);
+            }
+            let response = router
+                .clone()
+                .oneshot(builder.body(Body::empty()).expect("a request"))
+                .await
+                .expect("a response");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "the check must not run without both the cookie and the header"
+            );
+        }
         let _ = std::fs::remove_dir_all(&ui);
     }
 

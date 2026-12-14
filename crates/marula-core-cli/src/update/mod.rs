@@ -15,6 +15,7 @@
 //! says so rather than implying a time machine.
 
 pub mod artifact;
+pub mod channel;
 pub mod manifest;
 
 use std::collections::BTreeMap;

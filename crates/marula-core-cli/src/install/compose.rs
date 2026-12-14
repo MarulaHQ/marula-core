@@ -277,10 +277,7 @@ impl ComposeTarget {
         profile: &Profile,
         env: &BTreeMap<String, String>,
     ) -> bool {
-        profile.name == "split"
-            && ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
-                .into_iter()
-                .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
+        profile.name == "split" && env_dials_bundled_pooler(env)
     }
 
     /// The services that have to be up for the install to be healthy.
@@ -1623,18 +1620,16 @@ impl DeploymentTarget for ComposeTarget {
         scrub_environment(&mut command);
         let output = command.args(&args).output();
         match output {
-            Ok(output) if output.status.success() => {
-                let services: Vec<String> = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .map(str::to_string)
-                    .collect();
-                Status {
-                    target: self.name(),
-                    services,
-                    error: None,
-                }
-            }
+            Ok(output) if output.status.success() => Status {
+                target: self.name(),
+                // `ps` is asked for `{{.Service}} {{.State}}`, one line per
+                // container. The state is the readiness question the doctor
+                // asks; the name is what the expected-service comparison and
+                // both hosts need. Keeping the whole line here made a healthy
+                // install read as `needs repair` in `marula status`.
+                services: running_services(&String::from_utf8_lossy(&output.stdout)),
+                error: None,
+            },
             Ok(output) => Status {
                 target: self.name(),
                 services: Vec::new(),
@@ -1647,6 +1642,25 @@ impl DeploymentTarget for ComposeTarget {
             },
         }
     }
+}
+
+/// The service names in `docker compose ps` output.
+///
+/// The format is `{{.Service}} {{.State}}`. Both hosts and the expected-service
+/// comparison want the name, but only a container in state `running` counts as
+/// up: Docker keeps `Running=true` for a paused container, and `compose ps`
+/// lists it, so an unfiltered name would let `health()` call a paused stack
+/// healthy.
+fn running_services(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let service = fields.next()?;
+            let state = fields.next()?;
+            (state == "running").then(|| service.to_string())
+        })
+        .collect()
 }
 
 /// Every name whose value is a credential: the descriptor's secrets and the
@@ -1694,6 +1708,32 @@ fn is_bundled_pooler(value: &str) -> bool {
         return false;
     };
     host.eq_ignore_ascii_case("pgbouncer") && port == "6432"
+}
+
+/// Whether a set of values names this stack's own pooler.
+///
+/// The install plan, the repair path and the uninstall all have to agree on
+/// this: the pooler pair is a Compose profile, so a verb that does not pass
+/// `--profile pooler` addresses a stack with no pooler in it — and a `down`
+/// that skips it leaves the containers and the network they hold behind.
+pub(crate) fn env_dials_bundled_pooler(env: &BTreeMap<String, String>) -> bool {
+    ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
+        .into_iter()
+        .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
+}
+
+/// Whether the env file in `dir` dials the bundled pooler.
+///
+/// A file that cannot be read answers `false`: Compose will refuse the same
+/// bytes, and the teardown reports that failure rather than guessing a shape.
+pub(crate) fn env_file_dials_bundled_pooler(dir: &Path) -> bool {
+    match crate::install::record::read_existing_env(dir) {
+        Ok(mut env) => {
+            crate::install::plan::expand(&mut env);
+            env_dials_bundled_pooler(&env)
+        }
+        Err(_) => false,
+    }
 }
 
 /// The application images a shape starts, by service name.
@@ -3878,5 +3918,16 @@ mod tests {
                 "{name} is not scrubbed"
             );
         }
+    }
+
+    #[test]
+    fn the_status_probe_names_only_running_services() {
+        // The producer asks for `{{.Service}} {{.State}}`; the consumer compares
+        // bare names. A whole line here made every recorded install look like it
+        // needed repair. Docker keeps `Running=true` for a paused container and
+        // `compose ps` lists it, so only `running` is up.
+        let output = "core-api running\nworker running\npostgres paused\ncache exited\n";
+        assert_eq!(running_services(output), vec!["core-api", "worker"]);
+        assert!(running_services("").is_empty());
     }
 }

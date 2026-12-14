@@ -28,6 +28,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Report what is installed here and whether it is healthy (lifecycle
+    /// issue #284). Read-only: it reads the record, asks Compose what runs and
+    /// compares that with the recorded shape. `--json` prints one stable
+    /// object.
+    Status {
+        /// Directory holding the install record.
+        #[arg(long, default_value = ".")]
+        dir: std::path::PathBuf,
+        /// Print one stable JSON object.
+        #[arg(long)]
+        json: bool,
+    },
     /// Apply pending database migrations, then exit.
     Migrate,
     /// Run the outbox→Redis relay worker with its /healthz endpoint.
@@ -191,9 +203,18 @@ enum Command {
         #[arg(long)]
         apply: bool,
         /// The signed release document the release publishes (`release.json`,
-        /// and its `.sig` beside it).
+        /// and its `.sig` beside it). Pass this, or `--channel`.
         #[arg(long)]
-        manifest: std::path::PathBuf,
+        manifest: Option<std::path::PathBuf>,
+        /// Fetch the signed channel document instead of reading a file. Only
+        /// with `--check`: an update still applies an unpacked `--release`
+        /// directory's compose files and images.
+        #[arg(long)]
+        channel: Option<String>,
+        /// The channel's base URL. Defaults to the project's installer channel;
+        /// a mirror or a test names its own.
+        #[arg(long = "channel-url", value_name = "URL")]
+        channel_url: Option<String>,
         /// The shape this install is. Default: the shape `install.json`
         /// records, or the one `marula.env` names. Required when a legacy
         /// install carries neither, because split and demo look alike.
@@ -325,6 +346,11 @@ enum Command {
         /// Refuse rather than prompt when a person is needed.
         #[arg(long = "no-input")]
         no_input: bool,
+        /// Report the host floors as waived instead of failing on them. The
+        /// same waiver install and doctor take, for a deliberately undersized
+        /// host whose other checks should still run.
+        #[arg(long)]
+        allow_unfit: bool,
     },
     /// Remove an install in tiers (lifecycle issue #271).
     /// The default removes the containers and network and keeps the volumes,
@@ -361,6 +387,10 @@ enum Command {
         /// Confirm a purge without the interactive prompt.
         #[arg(long)]
         yes: bool,
+        /// The install directory's basename, typed, as the scriptable form of
+        /// the destructive confirmation. `--yes` remains the older form.
+        #[arg(long, value_name = "NAME")]
+        confirm: Option<String>,
         /// Refuse rather than prompt when a person is needed.
         #[arg(long = "no-input")]
         no_input: bool,
@@ -585,6 +615,16 @@ async fn main() -> anyhow::Result<()> {
     // Held for the process lifetime; drop flushes/shuts down telemetry.
     let _telemetry = init_tracing();
     match Cli::parse().command {
+        Command::Status { dir, json } => {
+            let request = install::status::Request { json };
+            let code = tokio::task::spawn_blocking(move || install::status::run(&dir, &request))
+                .await
+                .map_err(|error| anyhow::anyhow!("the status task failed: {error}"))?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Command::Migrate => migrate().await,
         Command::ServeWorker => serve_worker().await,
         Command::Upgrade {
@@ -657,6 +697,8 @@ async fn main() -> anyhow::Result<()> {
             check,
             apply,
             manifest,
+            channel,
+            channel_url,
             profile,
             signature,
             key,
@@ -670,6 +712,8 @@ async fn main() -> anyhow::Result<()> {
                 check,
                 apply,
                 manifest,
+                channel,
+                channel_url,
                 profile,
                 signature,
                 key,
@@ -731,6 +775,7 @@ async fn main() -> anyhow::Result<()> {
             from,
             yes,
             no_input,
+            allow_unfit,
         } => {
             anyhow::ensure!(
                 !(apply && dry_run),
@@ -744,6 +789,7 @@ async fn main() -> anyhow::Result<()> {
                 from,
                 yes,
                 no_input,
+                allow_unfit,
             };
             // Repair reads the record and the Compose state synchronously. Run
             // it on a blocking worker like the install and update reads.
@@ -764,6 +810,7 @@ async fn main() -> anyhow::Result<()> {
             purge,
             remove_images,
             yes,
+            confirm,
             no_input,
             no_backup,
             receipt,
@@ -779,6 +826,7 @@ async fn main() -> anyhow::Result<()> {
                 purge,
                 remove_images,
                 yes,
+                confirm,
                 no_input,
                 no_backup,
                 receipt,
@@ -821,6 +869,52 @@ fn signature_beside(manifest: &std::path::Path) -> Option<std::path::PathBuf> {
     beside.is_file().then_some(beside)
 }
 
+/// Verifies a release document's detached signature, when there is one.
+///
+/// One rule for the whole command family: an OpenSSH signature is verified by
+/// the tool that made it, a hex signature by the ed25519 verifier. A manifest
+/// signed by the release pipeline is the former, and refusing it as "not hex"
+/// was the W60-5 gap this lane found.
+fn verify_manifest_file(
+    manifest: &std::path::Path,
+    text: &str,
+    signature: Option<&std::path::Path>,
+    keys: &[std::path::PathBuf],
+    identity: &str,
+) -> anyhow::Result<bool> {
+    let Some(path) = signature else {
+        return Ok(false);
+    };
+    let detached = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the signature at {}", path.display()))?;
+    if update::artifact::is_ssh_signature(&detached) {
+        let anchor = keys.first().ok_or_else(|| {
+            anyhow::anyhow!(
+                "an OpenSSH signature needs --key <allowed_signers>; trust is a file the operator \
+                 names"
+            )
+        })?;
+        update::artifact::verify_ssh_signature(manifest, path, anchor, identity)?;
+        println!(
+            "the signature over {} holds, against {}",
+            manifest.display(),
+            anchor.display()
+        );
+    } else {
+        let trusted = keys
+            .iter()
+            .map(|path| update::read_public_key(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        update::verify_signature(&trusted, text.as_bytes(), &detached)?;
+        println!(
+            "the signature over {} holds, against {} key(s)",
+            manifest.display(),
+            trusted.len()
+        );
+    }
+    Ok(true)
+}
+
 /// `marula update` (Wave 60 lane W60-5). Reads a signed release, says what is
 /// available, and — only with a verified signature — backs the install up,
 /// applies through the same target the installer used, verifies the result and
@@ -829,7 +923,9 @@ fn signature_beside(manifest: &std::path::Path) -> Option<std::path::PathBuf> {
 async fn update_command(
     check: bool,
     apply: bool,
-    manifest: std::path::PathBuf,
+    manifest: Option<std::path::PathBuf>,
+    channel: Option<String>,
+    channel_url: Option<String>,
     profile: Option<String>,
     signature: Option<std::path::PathBuf>,
     keys: Vec<std::path::PathBuf>,
@@ -852,51 +948,77 @@ async fn update_command(
          of them with a file from another release. Pass --release, or --compose-file, not both."
     );
 
-    let text = std::fs::read_to_string(&manifest)
-        .with_context(|| format!("reading the manifest at {}", manifest.display()))?;
-
-    // The release publishes `release.json.sig` beside the document, which is
-    // how a person downloads it. Reading it by default means the common command
-    // is the verified one, and an explicit --signature still wins.
-    let signature = signature.or_else(|| signature_beside(&manifest));
-
-    let verified = match &signature {
-        Some(path) => {
-            let detached = std::fs::read_to_string(path)
-                .with_context(|| format!("reading the signature at {}", path.display()))?;
-            // One rule for the whole command family: an OpenSSH signature is
-            // verified by the tool that made it, a hex signature by the
-            // ed25519 verifier. A manifest signed by the release pipeline is
-            // the former, and refusing it as "not hex" was the W60-5 gap this
-            // lane found.
-            if update::artifact::is_ssh_signature(&detached) {
-                let anchor = keys.first().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "an OpenSSH signature needs --key <allowed_signers>; trust is a file the \
-                         operator names"
-                    )
-                })?;
-                update::artifact::verify_ssh_signature(&manifest, path, anchor, &identity)?;
-                println!(
-                    "the signature over {} holds, against {}",
-                    manifest.display(),
-                    anchor.display()
-                );
-            } else {
-                let trusted = keys
-                    .iter()
-                    .map(|path| update::read_public_key(path))
-                    .collect::<Result<Vec<_>, _>>()?;
-                update::verify_signature(&trusted, text.as_bytes(), &detached)?;
-                println!(
-                    "the signature over {} holds, against {} key(s)",
-                    manifest.display(),
-                    trusted.len()
-                );
-            }
-            true
+    let (os, arch) = update::platform();
+    let (text, verified) = match (&manifest, &channel) {
+        (Some(_), Some(_)) => anyhow::bail!(
+            "--manifest reads a document you downloaded; --channel fetches one. Pick one."
+        ),
+        (None, None) => anyhow::bail!(
+            "pass --manifest <release.json>, or --channel <name> to fetch the signed channel \
+             document."
+        ),
+        (Some(manifest), None) => {
+            let text = std::fs::read_to_string(manifest)
+                .with_context(|| format!("reading the manifest at {}", manifest.display()))?;
+            // The release publishes `release.json.sig` beside the document, which
+            // is how a person downloads it. Reading it by default means the
+            // common command is the verified one, and an explicit --signature
+            // still wins.
+            let signature = signature.or_else(|| signature_beside(manifest));
+            let verified =
+                verify_manifest_file(manifest, &text, signature.as_deref(), &keys, &identity)?;
+            (text, verified)
         }
-        None => false,
+        (None, Some(channel)) => {
+            anyhow::ensure!(
+                signature.is_none(),
+                "--signature names a detached signature for --manifest. A channel check reads the \
+                 signature the channel serves; drop --signature."
+            );
+            anyhow::ensure!(
+                check,
+                "--channel reports what is published; --apply installs from an unpacked --release \
+                 directory. Run the check, then unpack the release and pass --manifest."
+            );
+            // Trust is `--key` if the operator names one, else a bundle's own
+            // `allowed_signers`, else the key compiled into this binary. The
+            // last is the release key this repository commits, so a check
+            // never asks a person to find a file just to read an answer.
+            let anchor = keys.first().cloned().or_else(|| {
+                let bundled = dir.join("allowed_signers");
+                bundled.is_file().then_some(bundled)
+            });
+            let request = update::channel::Request {
+                channel: channel.clone(),
+                os: os.to_string(),
+                arch: arch.to_string(),
+                installed: update::installed_version(&dir),
+                base: channel_url.unwrap_or_else(|| update::channel::DEFAULT_BASE.to_string()),
+            };
+            let Some(fetched) = update::channel::fetch(&request)
+                .await
+                .map_err(anyhow::Error::msg)?
+            else {
+                println!(
+                    "no release is published on channel {channel} for {os}-{arch} yet; nothing to \
+                     check."
+                );
+                return Ok(());
+            };
+            update::channel::verify(&fetched, anchor.as_deref(), &identity)
+                .map_err(anyhow::Error::msg)?;
+            match &anchor {
+                Some(path) => println!(
+                    "the signature over the channel document holds, against {}",
+                    path.display()
+                ),
+                None => println!(
+                    "the signature over the channel document holds, against the project's pinned \
+                     release key"
+                ),
+            }
+            (fetched.manifest, true)
+        }
     };
 
     if apply && !verified {
@@ -913,7 +1035,6 @@ async fn update_command(
     }
 
     let manifest = update::Manifest::parse(&text)?;
-    let (os, arch) = update::platform();
     let installed = update::installed_version(&dir);
     let report = update::check(&manifest, &installed, os, arch);
     println!("{}", report.sentence());
@@ -2591,6 +2712,28 @@ mod tests {
                 ..
             })
         ));
+        // The channel is the other way to name a check: no file, just the name
+        // and an optional mirror URL.
+        match parse(&[
+            "update",
+            "--check",
+            "--channel",
+            "stable",
+            "--channel-url",
+            "https://mirror.test",
+        ]) {
+            Ok(Command::Update {
+                channel,
+                channel_url,
+                manifest,
+                ..
+            }) => {
+                assert_eq!(channel.as_deref(), Some("stable"));
+                assert_eq!(channel_url.as_deref(), Some("https://mirror.test"));
+                assert!(manifest.is_none());
+            }
+            other => panic!("expected a channel update, got {other:?}"),
+        }
         assert!(matches!(
             parse(&["seed-demo"]),
             Ok(Command::SeedDemo { force: false })

@@ -6,7 +6,7 @@ Marula can install itself, update from a signed release, change a value through 
 
 `marula install` plans and applies a stack. `marula update` verifies a signed manifest, backs the files up, applies the new release, runs the doctor and rolls the files back on failure. A rollback restores the files it backed up. If one cannot be restored, it stops, reports the error and leaves the backup in place, so a partial undo is never reported as complete. `marula doctor` says whether the result is healthy.
 
-What none of them can do is answer "what is installed here, and what does it own". `marula.env`, `marula.restart.yml`, `marula.images.yml` and `VERSION` are written by different paths, and nothing records the set. So a deleted overlay, a stopped service, a changed URL or a volume left behind is a manual repair. Removal used to be a person reading Compose documentation and hoping they named the right volumes.
+What none of them could do is answer "what is installed here, and what does it own". `marula.env`, `marula.restart.yml`, `marula.images.yml` and `VERSION` were written by different paths, and nothing recorded the set. So a deleted overlay, a stopped service, a changed URL or a volume left behind was a manual repair. Removal used to be a person reading Compose documentation and hoping they named the right volumes.
 
 The cost is not one bad afternoon. It is that the installer is a front door with no exit, and every operator who needs to change a value or leave has to become a Docker operator first. [`uninstall.md`](uninstall.md) is the exit.
 
@@ -26,7 +26,7 @@ It carries no secret value, and it is owner-only (`0600` on Unix) for the same r
 
 The record is written **after** the stack starts, as the last step of the plan, so a failed apply never leaves a record claiming a healthy install. An update writes it through the same plan and includes it in the update backup.
 
-An install from an earlier release has no record. It is **adopted**: the CLI reads `marula.env` and `VERSION`, infers the profile and version, and writes the record as part of the next `install --apply`. It does not ask a separate confirmation question first. An env file with no shape marker cannot be told apart from a legacy demo, so the CLI refuses and asks for `--profile` rather than guessing. A demo marker and an all-in-one marker in the same file are refused for the same reason. An explicit adoption confirmation is planned for [#268](https://github.com/MarulaHQ/marula-core/issues/268).
+An install from an earlier release has no record. It is **adopted**: the CLI reads `marula.env` and `VERSION`, infers the profile and version, and writes the record as part of the next `install --apply`. It does not ask a separate confirmation question first. An env file with no shape marker cannot be told apart from a legacy demo, so the CLI refuses and asks for `--profile` rather than guessing. A demo marker and an all-in-one marker in the same file are refused for the same reason. The record's schema is what a rebuild reads. The adoption detection and refusal are covered by the `install::record` tests.
 
 ### Four acts
 
@@ -54,17 +54,25 @@ Plan before act. Name every resource. Refuse when ownership is not proven. Offer
 
 ### The app
 
-The installer becomes an instance-first app. When an install exists, it opens on that install rather than the first-run wizard: version, profile, directory, health, services, **Open Marula**, and four actions.
+The installer becomes an instance-first app. When an install exists, it opens on that install rather than the first-run wizard: version, profile, directory, health, services, **Open Marula**, and four rows.
 
-The four acts share one review page: summary, **What changes**, **What stays**, **After this**, backup, one specific primary button. Reconfigure is a diff with effect badges (`restart`, `recreate`, `first boot`, `signs out`), not a second install. Remove is a page with two reach levels, an itemized ledger and a typed confirmation for the destructive one.
+The shell is one window with a 232px rail and a main column capped at 960px. Installed, the rail lists **Overview**, **Update**, **Configure**, **Repair** and **Remove**. With no install it lists the existing five steps. Lifecycle sections do not show step numbers. The header is the section name at 22px, one sentence of consequence, and a status pill. The footer holds the safe action on the left and the primary on the right.
 
-The full screen contract, states, copy and references are in [#283](https://github.com/MarulaHQ/marula-core/issues/283).
+**Overview** is a status board. The identity card says `Marula 0.9.0 · split · /srv/marula`, a health pill, and the services the daemon reports. **Check again** runs the doctor and shows its result. **Open Marula** opens the product's URL. Below it, four one-line rows say what each action does and what it currently knows: for Update, `0.10.0 is available` or `current`. A small **Details** disclosure holds the record source, the Compose project and the service list. The home never writes.
+
+**Update** shows the installed version, an arrow, and the new version. Advisories come first, most urgent first, above the versions. A check happens only after **Check for updates** is pressed: it reads the signed channel once and installs nothing. **What changes**, **What stays**, **After this** and the rollback sentence are on the page before any action. Applying needs an unpacked release directory, so the page names the command. The app does not fetch an opaque archive and run it.
+
+**Configure**, **Repair** and **Remove** show the engine's own sentence, the exact command, what it will not do, and the docs link. Their diff, doctor and ledger screens follow the same review shape in the next lane. The commands are readable today, and nothing in the app pretends a write happened. **Remove** already shows its two reach levels and the typed confirmation's command.
+
+**The version guard.** The app compares its own core version and the record schema with what the install reports. When the app is older than the install, or the record schema is newer than it understands, a blocking card names the version to get and links this page. Status stays readable, Remove stays available unless the record itself cannot be parsed, and every write row says why it refuses instead of showing a disabled button with no explanation.
+
+The screens draw loading, no install, an install that is healthy, an install that is not running, the older-app guard, update current, update available, a security advisory, a check that did not answer, repair running and removal running. A secret is never printed, a version and a path are printed exactly, and every status has a word as well as a colour.
 
 ### The CLI
 
-`marula status` becomes the first command. Every mutating verb plans by default and runs on `--apply`, and `--dry-run` is an alias. Human output uses one five-section grammar, plan and result go to stdout, progress goes to stderr, and `--json` is stable. `--purge` needs the directory typed interactively or `--confirm` in a script. Exit codes are `0` success, `1` failed, `2` refused before writing and `3` needs a person.
+`marula status` is the first command. It reads the record, asks Compose what runs, and compares that with the services the recorded shape expects. It never writes and never calls the network. Human output uses one five-section grammar, plan and result go to stdout, progress goes to stderr, and `--json` is stable. Every mutating verb plans by default and runs on `--apply`, and `--dry-run` is an alias. `--purge` needs the directory's basename typed interactively or `--confirm <name>` in a script. Exit codes are `0` success, `1` failed, `2` refused before writing and `3` needs a person.
 
-The full grammar and flags are in [#284](https://github.com/MarulaHQ/marula-core/issues/284).
+[`status.md`](status.md), [`repair.md`](repair.md), [`reconfigure.md`](reconfigure.md), [`uninstall.md`](uninstall.md) and [`update.md`](update.md) carry each verb's commands and refusals, and its JSON object.
 
 ## Signing posture
 

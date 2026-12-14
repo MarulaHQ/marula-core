@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use marula_core_cli::install::lifecycle::UpdateCheckView;
 use marula_core_cli::install::view::{ApplyView, DoctorView, PlanView, Session, StateView};
 use serde::Deserialize;
 use tauri::Manager as _;
@@ -113,6 +114,16 @@ async fn installer_doctor(
     blocking(move || session.doctor(&profile))
         .await
         .and_then(|result| result)
+}
+
+/// The explicit check the Update screen calls. No timer, no launch poll: the
+/// window asks only after a person presses Check for updates.
+#[tauri::command]
+async fn installer_update_check(
+    state: tauri::State<'_, AppState>,
+) -> Result<UpdateCheckView, String> {
+    let dir = state.session.dir.clone();
+    Ok(marula_core_cli::install::lifecycle::check_update(&dir).await)
 }
 
 /// Opens the installed product. Only a web URL, and only one this file names.
@@ -217,6 +228,7 @@ fn main() {
             installer_apply,
             installer_apply_state,
             installer_doctor,
+            installer_update_check,
             installer_open,
         ])
         .setup(|app| {

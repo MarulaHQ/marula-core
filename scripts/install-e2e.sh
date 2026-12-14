@@ -86,6 +86,9 @@ MARKER_TAG=""
 SUCCESS=0
 cleanup() {
   stop_event_collector
+  if [ -n "${LIFECYCLE_FOREIGN_VOLUME:-}" ]; then
+    docker volume rm "$LIFECYCLE_FOREIGN_VOLUME" >/dev/null 2>&1 || true
+  fi
   if [ -n "${MARKER_TAG:-}" ]; then
     docker image rmi "$MARKER_TAG" >/dev/null 2>&1 || true
   fi
@@ -155,11 +158,12 @@ stop_event_collector() {
 # came up and a leg that came up wrong are different diagnoses, and the caller
 # knows which one it is running.
 wait_for_readyz() {
-  local success_suffix=$1
-  local failure=$2
+  local port=$1
+  local success_suffix=$2
+  local failure=$3
   for _ in $(seq 1 30); do
-    if curl -fsS --max-time 2 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then
-      echo "  /readyz ok${success_suffix}"
+    if curl -fsS --max-time 2 "http://127.0.0.1:$port/readyz" >/dev/null 2>&1; then
+      echo "  /readyz ok on $port${success_suffix}"
       return 0
     fi
     sleep 2
@@ -348,7 +352,7 @@ say "checking the result"
   --allow-unfit
 
 say "the API answers on its published port"
-wait_for_readyz '' 'the API did not answer /readyz on 127.0.0.1:8080; the install reported success'
+wait_for_readyz 8080 '' 'the API did not answer /readyz on 127.0.0.1:8080; the install reported success'
 
 if [ "$MODE" = offline ]; then
   # After `/readyz`, so the window the assertion reports is the whole install,
@@ -359,11 +363,167 @@ if [ "$MODE" = offline ]; then
   exit 0
 fi
 
-say "tearing the first stack down before the second one takes its ports"
-(cd "$ROOT" && docker compose --env-file "$INSTALL_DIR/marula.env" \
-  -f deploy/docker-compose.yml \
-  ${OVERLAYS[@]+"${OVERLAYS[@]}"} down -v) ||
-  say "teardown of the first stack reported a problem; continuing to the compose path"
+# The compose path below starts a stack from a fresh `compose.env`. The
+# lifecycle phase must run before that: repair and reconfigure act on the
+# credentials the first install wrote, not on the second stack's. It ends with
+# a purge, which removes the generated overlays the compose path needs, so the
+# two are copied aside and put back once the purge has been proved.
+SHAPE_ALL_IN_ONE=0
+if grep -q '^MARULA_ALL_IN_ONE=1' "$INSTALL_DIR/marula.env" 2>/dev/null; then
+  SHAPE_ALL_IN_ONE=1
+fi
+for override in marula.images.yml marula.restart.yml; do
+  if [ -f "$INSTALL_DIR/$override" ]; then
+    cp "$INSTALL_DIR/$override" "$RUN_DIR/$override"
+  fi
+done
+
+LIFECYCLE=${INSTALL_E2E_LIFECYCLE:-1}
+
+# The four lifecycle verbs, against the install this leg just made (#276).
+#
+# This phase starts from a working install and changes it the way an operator
+# does: it stops a container, deletes a generated file, moves a port, removes
+# the stack while keeping its data, brings it back, and finally purges it. Every
+# claim is read back from the daemon or the filesystem, not from the command's
+# own summary. `INSTALL_E2E_LIFECYCLE=0` skips it for a leg that only wants the
+# install paths.
+lifecycle_state() {
+  "$ROOT/marula" status --dir "$INSTALL_DIR" --json |
+    sed -n 's/.*"state": "\([a-z ]*\)".*/\1/p' | head -n 1
+}
+
+lifecycle_containers() {
+  docker ps -a --filter 'label=com.docker.compose.project=marula' --format '{{.Names}}'
+}
+
+lifecycle_volumes() {
+  docker volume ls --filter 'label=com.docker.compose.project=marula' --format '{{.Name}}'
+}
+
+assert_no_containers() {
+  local names
+  names=$(lifecycle_containers)
+  [ -z "$names" ] || die "$1: the project still has containers: $(echo "$names" | tr '\n' ' ')"
+}
+
+assert_stack_healthy() {
+  local state
+  state=$(lifecycle_state)
+  [ "$state" = "healthy" ] || die "$1: status says '$state', not healthy"
+  echo "  status: healthy"
+}
+
+run_lifecycle() {
+  say "lifecycle: status reports a healthy install"
+  assert_stack_healthy 'the installed stack'
+
+  say "lifecycle: repair restores a deleted generated file"
+  if [ -f "$INSTALL_DIR/marula.restart.yml" ]; then
+    mv "$INSTALL_DIR/marula.restart.yml" "$RUN_DIR/marula.restart.yml.deleted"
+    "$ROOT/marula" repair --dir "$INSTALL_DIR" --allow-unfit --apply
+    [ -f "$INSTALL_DIR/marula.restart.yml" ] ||
+      die "repair did not restore marula.restart.yml"
+    echo "  marula.restart.yml is back"
+  else
+    say "  no marula.restart.yml to delete; the record owns no such file in this run"
+  fi
+
+  say "lifecycle: repair starts a stopped service"
+  local worker
+  worker=$(docker ps -a --filter 'label=com.docker.compose.project=marula' \
+    --filter 'label=com.docker.compose.service=worker' --format '{{.Names}}' | head -n 1)
+  if [ -n "$worker" ]; then
+    docker stop "$worker" >/dev/null
+    "$ROOT/marula" repair --dir "$INSTALL_DIR" --allow-unfit --apply
+    docker inspect -f '{{.State.Running}}' "$worker" | grep -qx true ||
+      die "repair did not start $worker"
+    echo "  $worker is running again"
+  else
+    say "  no worker container; this shape runs its loops inside core-api"
+  fi
+
+  say "lifecycle: reconfigure moves the web port"
+  "$ROOT/marula" reconfigure --dir "$INSTALL_DIR" \
+    --set MARULA_HTTP_PORT=8090 \
+    --set WEB_BASE_URL=http://localhost:8090 \
+    --allow-unfit --apply
+  wait_for_readyz 8090 '' 'the API does not answer /readyz on the reconfigured port 8090'
+  if curl -fsS --max-time 2 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then
+    die "the old port 8080 still answers after the move"
+  fi
+  echo "  8090 answers and 8080 is closed"
+  "$ROOT/marula" reconfigure --dir "$INSTALL_DIR" \
+    --set MARULA_HTTP_PORT=8080 \
+    --set WEB_BASE_URL=http://localhost:8080 \
+    --allow-unfit --apply
+
+  say "lifecycle: uninstall keeps the data and removes the stack"
+  local data_before
+  data_before=$(lifecycle_volumes)
+  [ -n "$data_before" ] || die "the install has no volumes, so the keep-data check would prove nothing"
+  "$ROOT/marula" uninstall --dir "$INSTALL_DIR" --apply
+  assert_no_containers 'the keep-data uninstall'
+  [ -f "$INSTALL_DIR/marula.env" ] || die "the keep-data uninstall removed marula.env"
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    docker volume inspect "$volume" >/dev/null 2>&1 ||
+      die "the keep-data uninstall removed $volume"
+  done <<<"$data_before"
+  echo "  containers and network are gone; volumes, marula.env and install.json remain"
+
+  say "lifecycle: install adopts the kept data"
+  "$ROOT/marula" install --dir "$INSTALL_DIR" --profile "$SHAPE_NAME" \
+    --compose-file "$ROOT/deploy/docker-compose.yml" \
+    --allow-unfit --apply
+  wait_for_readyz 8080 '' 'the adoption install did not bring the API up'
+  assert_stack_healthy 'the adopted install'
+
+  say "lifecycle: a second project's volume is created for the purge to leave alone"
+  LIFECYCLE_FOREIGN_VOLUME=$(docker volume create)
+  [ -n "$LIFECYCLE_FOREIGN_VOLUME" ] ||
+    die "docker volume create returned no name, so the purge's ownership check cannot be read"
+
+  say "lifecycle: a purge removes this install's volumes, files and backups"
+  "$ROOT/marula" uninstall --dir "$INSTALL_DIR" --purge \
+    --confirm "$(basename "$INSTALL_DIR")" --apply
+  assert_no_containers 'the purge'
+  [ ! -f "$INSTALL_DIR/marula.env" ] || die "the purge left marula.env behind"
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    if docker volume inspect "$volume" >/dev/null 2>&1; then
+      die "the purge left $volume behind"
+    fi
+  done <<<"$data_before"
+  docker volume inspect "$LIFECYCLE_FOREIGN_VOLUME" >/dev/null 2>&1 ||
+    die "the purge removed another project's volume"
+  echo "  this install's volumes and files are gone; the other project's volume remains"
+}
+
+if [ "$LIFECYCLE" = 1 ]; then
+  run_lifecycle
+else
+  say "skipping the lifecycle phase (INSTALL_E2E_LIFECYCLE=$LIFECYCLE)"
+fi
+
+if [ "$LIFECYCLE" = 1 ]; then
+  mkdir -p "$INSTALL_DIR"
+  for override in marula.images.yml marula.restart.yml; do
+    if [ -f "$RUN_DIR/$override" ]; then
+      cp "$RUN_DIR/$override" "$INSTALL_DIR/$override"
+    fi
+  done
+fi
+
+if [ -f "$INSTALL_DIR/marula.env" ]; then
+  say "tearing the first stack down before the second one takes its ports"
+  (cd "$ROOT" && docker compose --env-file "$INSTALL_DIR/marula.env" \
+    -f deploy/docker-compose.yml \
+    ${OVERLAYS[@]+"${OVERLAYS[@]}"} down -v) ||
+    say "teardown of the first stack reported a problem; continuing to the compose path"
+else
+  say "the lifecycle phase purged the first install; there is no stack to tear down"
+fi
 
 # The compose path is a different front door: no CLI plan, one generated env
 # file, and compose itself. It has to work from the bundle's own files or the
@@ -380,7 +540,7 @@ say "tearing the first stack down before the second one takes its ports"
 # writes: that one carries the eight secrets and nothing about the topology.
 SHAPE_SERVICES=(core-api worker web)
 SHAPE_FILES=()
-if grep -q '^MARULA_ALL_IN_ONE=1' "$INSTALL_DIR/marula.env" 2>/dev/null; then
+if [ "$SHAPE_ALL_IN_ONE" = 1 ]; then
   # all-in-one runs the loops inside core-api: no worker, and the overlay that
   # removes it and adds the in-process wiring the shape needs.
   SHAPE_SERVICES=(core-api web)
@@ -395,7 +555,7 @@ fi
   up -d --wait "${SHAPE_SERVICES[@]}")
 
 say "the compose path answers on its published port"
-wait_for_readyz ' from the compose path' 'the compose path did not bring the API up'
+wait_for_readyz 8080 ' from the compose path' 'the compose path did not bring the API up'
 
 SUCCESS=1
 say "both paths installed a working stack"
