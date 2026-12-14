@@ -97,6 +97,13 @@ psql_client() {
   compose run --rm --no-deps -T --entrypoint psql postgres "$@" 2>&1
 }
 
+# A successful scalar read. Compose writes its pull/create progress to stderr;
+# that is not part of the value, and merging it into an assertion makes an
+# exact comparison impossible.
+psql_value() {
+  compose run --rm --no-deps -T --entrypoint psql postgres "$@" 2>/dev/null
+}
+
 cleanup() {
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$TLS_DIR"
@@ -163,8 +170,9 @@ echo "   ssl=off"
 # The same generated policy that reads `hostssl` with the switch on reads
 # `host` here. A checkout and the test stack must keep connecting.
 set +e
-plain="$(psql_client "postgres://marula:${PG_PASSWORD}@postgres:5432/marula" \
-  -tAc "select ssl from pg_stat_ssl where pid = pg_backend_pid()" | tr -d '[:space:]')"
+plain="$(psql_value "postgres://marula:${PG_PASSWORD}@postgres:5432/marula" \
+  -tAc "select ssl from pg_stat_ssl where pid = pg_backend_pid()" |
+  tr '\r' '\n' | tail -n 1 | tr -d '[:space:]')"
 plain_status=$?
 set -e
 [ "$plain_status" -eq 0 ] || fail "the plaintext probe failed: $plain"
