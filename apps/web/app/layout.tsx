@@ -108,7 +108,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" suppressHydrationWarning className={cn(figtree.variable, fraunces.variable, jetbrainsMono.variable)}>
       <head>
-        {/* Runtime API base (#300). A plain (non-deferred) script so the
+        {/* Runtime API base (issue 300). A plain (non-deferred) script so the
             global is assigned before the app bundle evaluates
             `resolveApiBaseUrl()`. The route reads the deployment's
             MARULA_WEB_API_URL per request; the desktop shell injects the same

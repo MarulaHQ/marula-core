@@ -1,4 +1,4 @@
-// resolveApiBaseUrl — the API origin the browser calls (#300).
+// resolveApiBaseUrl — the API origin the browser calls (issue 300).
 //
 // The hosted failure this pins: a page served from a normal hostname posted
 // sign-in to http://localhost:8080 (the visitor's own machine) because the

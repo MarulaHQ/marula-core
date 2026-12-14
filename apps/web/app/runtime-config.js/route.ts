@@ -1,4 +1,4 @@
-// Runtime API base for the served document (#300).
+// Runtime API base for the served document (issue 300).
 //
 // Purpose: an image is built once and deployed at many hostnames, so the URL
 // the BROWSER uses to reach the API cannot be a build-time inline. The root
