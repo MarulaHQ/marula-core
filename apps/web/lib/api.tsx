@@ -107,13 +107,16 @@ function isLoopbackHost(hostname: string): boolean {
  *      does not share the web server's origin.
  *
  * `location` is injectable so the branch can be tested without moving the
- * jsdom origin; production callers use the real one.
+ * jsdom origin; production callers use the real one, and a server render
+ * (where `window` does not exist) gets `undefined` rather than a throw.
  */
 export function resolveApiBaseUrl(
-  location: Pick<Location, "hostname" | "origin"> = window.location,
+  location: Pick<Location, "hostname" | "origin"> | undefined =
+    typeof window !== "undefined" ? window.location : undefined,
 ): string {
   const override = typeof window !== "undefined" ? window.__MARULA_API_URL__ : undefined;
-  const origin = isLoopbackHost(location.hostname) ? undefined : location.origin;
+  const origin =
+    location && !isLoopbackHost(location.hostname) ? location.origin : undefined;
   const raw =
     override || process.env.NEXT_PUBLIC_API_URL || origin || "http://localhost:8080";
   // The env value can carry a trailing slash; every caller appends "/api/...",
