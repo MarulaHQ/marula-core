@@ -255,7 +255,10 @@ services:
         else
           host_type=host
         fi
-        sed "s/@TYPE@/$$host_type/g" /hba/pg_hba.conf > /tls/pg_hba.conf.tmp
+        # `awk`, not `sed`: the hardened postgres image carries awk (the pooler
+        # config step already uses it) and does not ship sed.
+        awk -v type="$$host_type" '{ gsub(/@TYPE@/, type); print }' \
+          /hba/pg_hba.conf > /tls/pg_hba.conf.tmp
         mv /tls/pg_hba.conf.tmp /tls/pg_hba.conf
         chmod 0644 /tls/pg_hba.conf
     restart: "no"
