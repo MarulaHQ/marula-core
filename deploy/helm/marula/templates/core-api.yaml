@@ -14,6 +14,14 @@ spec:
       app.kubernetes.io/name: {{ include "marula.name" . }}
       app.kubernetes.io/instance: {{ .Release.Name }}
       app.kubernetes.io/component: core-api
+  {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+  # The object store is a ReadWriteOnce claim. A RollingUpdate would start the
+  # replacement (possibly on another node) while the old pod still holds the
+  # volume, and the rollout would wait forever. Local mode is the
+  # single-replica evaluation shape, so replace the pod instead of surging.
+  strategy:
+    type: Recreate
+  {{- end }}
   template:
     metadata:
       labels:
