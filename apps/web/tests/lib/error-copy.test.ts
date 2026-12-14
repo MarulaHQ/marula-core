@@ -52,6 +52,7 @@ describe("error-copy — registry coverage", () => {
       "task_dependencies_unsatisfied",
       "undo_reverts_only",
       "service_unavailable",
+      "dev_tool_failed",
       "internal_error",
     ];
     for (const reason of registry) {

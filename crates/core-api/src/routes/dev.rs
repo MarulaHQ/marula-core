@@ -130,7 +130,17 @@ pub async fn seed(
             // never on the prose.
             Err(ApiError::AlreadySeeded)
         }
-        Err(e) => Err(ApiError::Internal(anyhow::anyhow!("dev seed failed: {e}"))),
+        Err(e) => {
+            // The old mapping was a bare 500 with no log, which made a hosted
+            // failure undiagnosable from either side (the tracker's demo could
+            // never be reseeded and nobody could say why). Log the real error
+            // and hand its reason back: these routes only exist when
+            // MARULA_DEV_TOOLS=1, so there is no production client to leak to.
+            tracing::error!(error = %e, force, "dev seed failed");
+            Err(ApiError::DevToolFailed {
+                reason: format!("{e}"),
+            })
+        }
     }
 }
 
@@ -144,7 +154,12 @@ pub async fn reset_org(
     };
     let report = core_db::demo::reset(&state.pool, &seal_opts)
         .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("dev reset-org failed: {e}")))?;
+        .map_err(|e| {
+            tracing::error!(error = %e, "dev reset-org failed");
+            ApiError::DevToolFailed {
+                reason: format!("{e}"),
+            }
+        })?;
     audit_system(
         &state,
         "dev.reset_org",
@@ -199,5 +214,63 @@ pub struct EventsQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct SeedQuery {
+    /// `?force=1` / `?force=false` — the docs and the AlreadySeeded message
+    /// both spell it `1`, so both spellings are accepted (see
+    /// [`deserialize_force`]).
+    #[serde(default, deserialize_with = "deserialize_force")]
     pub force: Option<bool>,
+}
+
+/// Accepts `1`/`0` as well as serde's `true`/`false` for `force`.
+///
+/// The query extractor hands every value over as a string, so the old
+/// `Option<bool>` rejected `?force=1` — the spelling this codebase's own
+/// remediation text tells operators to use. An unknown value names the
+/// accepted spellings instead of failing as a generic malformed query.
+fn deserialize_force<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    match raw.as_deref() {
+        None => Ok(None),
+        Some("1") | Some("true") => Ok(Some(true)),
+        Some("0") | Some("false") => Ok(Some(false)),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "invalid force value `{other}`: accepted spellings are 1, 0, true and false"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SeedQuery;
+
+    fn force(query: &str) -> Option<bool> {
+        serde_urlencoded::from_str::<SeedQuery>(query)
+            .expect("query parses")
+            .force
+    }
+
+    #[test]
+    fn force_accepts_the_documented_number_and_the_bool_spellings() {
+        assert_eq!(force("force=1"), Some(true));
+        assert_eq!(force("force=true"), Some(true));
+        assert_eq!(force("force=0"), Some(false));
+        assert_eq!(force("force=false"), Some(false));
+        assert_eq!(force(""), None, "an absent force stays unset");
+    }
+
+    #[test]
+    fn an_unknown_force_value_names_the_accepted_spellings() {
+        let err =
+            serde_urlencoded::from_str::<SeedQuery>("force=yes").expect_err("must be rejected");
+        let message = err.to_string();
+        for spelling in ["1", "0", "true", "false"] {
+            assert!(
+                message.contains(spelling),
+                "rejection {message:?} does not name the {spelling} spelling"
+            );
+        }
+    }
 }
