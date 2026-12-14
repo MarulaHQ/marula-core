@@ -67,6 +67,20 @@ export function healthFor(
   };
 }
 
+/**
+ * A probe result is evidence only for the state it was taken against.
+ *
+ * Refresh this screen loads a new state, and a probe that resolves after that
+ * reload answers about a stack nobody is looking at any more. Both are dropped;
+ * the loaded state is the fallback until the next Check again.
+ */
+export function doctorFor(
+  state: State,
+  probe: { checked: State; result: Doctor } | null,
+): Doctor | null {
+  return probe?.checked === state ? probe.result : null;
+}
+
 /** The sentence the Update row shows before a check has run. */
 export function updateRowSentence(check: UpdateCheck | null): string {
   if (!check) return "check for a newer release";

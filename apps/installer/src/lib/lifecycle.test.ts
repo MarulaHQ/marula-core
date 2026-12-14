@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Doctor, State } from "../types";
 import {
+  doctorFor,
   hasInstance,
   healthFor,
   orderedAdvisories,
@@ -108,6 +109,17 @@ describe("the lifecycle home", () => {
     );
     expect(health.state).toBe("running");
     expect(health.sentence).toContain("Check again");
+  });
+
+  it("keeps a probe only for the state it was taken against", () => {
+    const checked = state();
+    const probe = { checked, result: doctor(true, 0) };
+    expect(doctorFor(checked, probe)?.ok).toBe(true);
+    // Refresh this screen loads a new state object; the old verdict is not
+    // evidence about it, and a probe that resolves late is dropped the same
+    // way, leaving the loaded state as the fallback.
+    expect(doctorFor(state(), probe)).toBeNull();
+    expect(doctorFor(checked, null)).toBeNull();
   });
 });
 

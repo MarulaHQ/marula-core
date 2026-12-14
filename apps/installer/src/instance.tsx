@@ -20,7 +20,7 @@ import {
 } from "@marula-core/ui/kit";
 
 import { errorMessage, transport } from "./api";
-import { hasInstance, healthFor, orderedAdvisories, shellArg, toneFor, updateRowSentence, writeAccess } from "./lib/lifecycle";
+import { doctorFor, hasInstance, healthFor, orderedAdvisories, shellArg, toneFor, updateRowSentence, writeAccess } from "./lib/lifecycle";
 import { effectiveValue } from "./lib/model";
 import { DocsLink } from "./ui";
 import type { Doctor, State, UpdateCheck } from "./types";
@@ -81,28 +81,37 @@ export function RefusedInstall({ state }: { state: State }) {
 
 export function InstanceApp({ state, onReload }: { state: State; onReload: () => Promise<void> }) {
   const [section, setSection] = useState<Section>("overview");
-  const [doctor, setDoctor] = useState<Doctor | null>(null);
+  // A probe answers about the stack at the moment it ran. Refresh this screen
+  // loads a new state object, so a result recorded against the old one is no
+  // longer evidence; and a probe that resolves after a reload is dropped for
+  // the same reason.
+  const [doctor, setDoctor] = useState<{ checked: State; result: Doctor } | null>(null);
   const [busy, setBusy] = useState(false);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
 
   const guard = writeAccess(state);
-  const health = healthFor(state, doctor);
+  const currentDoctor = doctorFor(state, doctor);
+  const health = healthFor(state, currentDoctor);
   // After Check again, the doctor's probe is newer than the state this screen
   // loaded with. A completed check lists the services it saw; an error did not
   // read the stack, so the loaded state is still the best answer.
-  const services = doctor && !doctor.error ? doctor.services : state.status.services;
+  const services = currentDoctor && !currentDoctor.error ? currentDoctor.services : state.status.services;
 
   async function checkAgain() {
     setBusy(true);
+    const checked = state;
     try {
       const next = await transport.doctor(
         state.installation.profile ?? state.defaults.profile ?? state.recommendation.profile ?? "",
       );
-      setDoctor(next);
+      setDoctor({ checked, result: next });
     } catch (error) {
-      setDoctor({ ok: false, checks: [], services: [], error: errorMessage(error) });
+      setDoctor({
+        checked,
+        result: { ok: false, checks: [], services: [], error: errorMessage(error) },
+      });
     } finally {
       setBusy(false);
     }
