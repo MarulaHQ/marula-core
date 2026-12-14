@@ -36,6 +36,15 @@ const ENCRYPTED_MODES: &[&str] = &["require", "verify-ca", "verify-full"];
 /// Modes that can send a row or a password in the clear.
 const PLAINTEXT_MODES: &[&str] = &["disable", "allow", "prefer"];
 
+/// The query keys sqlx maps to the SSL mode. `ssl-mode` is the same setting
+/// under its older spelling; a URL may carry either, and sqlx applies them in
+/// order.
+const SSL_MODE_KEYS: &[&str] = &["sslmode", "ssl-mode"];
+
+/// The query keys sqlx maps to the root certificate. `sslrootcert` is the
+/// libpq spelling; the others are the aliases sqlx accepts.
+const SSL_ROOT_KEYS: &[&str] = &["sslrootcert", "ssl-root-cert", "ssl-ca"];
+
 /// Refuses boot when the flag is set and any named URL can connect in plaintext.
 ///
 /// `urls` pairs the environment name with its value. An unset (`None`) or blank
@@ -99,7 +108,11 @@ fn require_one(name: &str, url: &str) -> Result<(), String> {
         return Ok(());
     }
     let target = format!("{host}:{}", options.get_port());
-    let Some(mode) = query_parameter(url, "sslmode") else {
+    // Every spelling of the mode is read, not only the first pair: sqlx applies
+    // the query pairs in order, so `sslmode=require&sslmode=disable` would pass
+    // a first-value check and connect with TLS disabled.
+    let modes = query_values(url, SSL_MODE_KEYS);
+    let Some(mode) = modes.last().copied() else {
         return Err(format!(
             "{REQUIRE_ENV} is set, but {name} ({target}) has no sslmode; sqlx's default \
              (prefer) falls back to plaintext when the server does not offer TLS. Add \
@@ -107,25 +120,33 @@ fn require_one(name: &str, url: &str) -> Result<(), String> {
              URL that already has a query takes &, not a second ?), or unset {REQUIRE_ENV}"
         ));
     };
-    if PLAINTEXT_MODES.contains(&mode) {
+    if let Some(bad) = modes
+        .iter()
+        .copied()
+        .find(|mode| PLAINTEXT_MODES.contains(mode))
+    {
         return Err(format!(
-            "{REQUIRE_ENV} is set, but {name} ({target}) has sslmode={mode}, which can send \
+            "{REQUIRE_ENV} is set, but {name} ({target}) has sslmode={bad}, which can send \
              tenant data in plaintext. Use sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt, \
              or unset {REQUIRE_ENV}"
         ));
     }
-    if !ENCRYPTED_MODES.contains(&mode) {
+    if let Some(bad) = modes
+        .iter()
+        .copied()
+        .find(|mode| !ENCRYPTED_MODES.contains(mode))
+    {
         return Err(format!(
-            "{REQUIRE_ENV} is set, but {name} ({target}) has an sslmode this service does not \
-             recognise. Use sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt, or unset \
-             {REQUIRE_ENV}"
+            "{REQUIRE_ENV} is set, but {name} ({target}) has sslmode={bad}, which this service \
+             does not recognise. Use sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt, or \
+             unset {REQUIRE_ENV}"
         ));
     }
     if matches!(mode, "verify-ca" | "verify-full") {
-        let root = query_parameter(url, "sslrootcert");
-        // `system` is libpq's spelling for the platform store. sqlx verifies
-        // against its compiled-in public roots, so it would read that as a
-        // relative file path and fail at handshake time instead of at boot.
+        // The last value is the one sqlx applies. A `system` value is libpq's
+        // spelling for the platform store; sqlx reads it as a relative file
+        // path and fails at handshake time instead of at boot.
+        let root = query_values(url, SSL_ROOT_KEYS).last().copied();
         if root.is_none_or(|root| root == "system") {
             return Err(format!(
                 "{REQUIRE_ENV} is set, but {name} ({target}) uses sslmode={mode} without a \
@@ -145,12 +166,27 @@ fn require_one(name: &str, url: &str) -> Result<(), String> {
 /// `PGSSLMODE`/`PGSSLROOTCERT` from the process environment, and a check that
 /// accepted a value from the shell would pass on a URL that names neither.
 fn query_parameter<'a>(url: &'a str, key: &str) -> Option<&'a str> {
-    let query = url.split_once('?')?.1;
+    query_values(url, &[key]).into_iter().next()
+}
+
+/// Every value for `keys`, in URL order and with blanks dropped.
+///
+/// sqlx applies repeated pairs in order, so the caller that needs the effective
+/// value takes the last one; the caller that only needs "is any value bad"
+/// reads them all.
+fn query_values<'a>(url: &'a str, keys: &[&str]) -> Vec<&'a str> {
+    let Some(query) = url.split_once('?').map(|(_, query)| query) else {
+        return Vec::new();
+    };
     let query = query.split('#').next().unwrap_or(query);
-    query.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (name == key && !value.trim().is_empty()).then_some(value.trim())
-    })
+    query
+        .split('&')
+        .filter_map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value = value.trim();
+            (keys.contains(&name) && !value.is_empty()).then_some(value)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -228,6 +264,53 @@ mod tests {
             assert!(error.contains("sslrootcert"), "{error}");
             assert!(error.contains("compiled-in public roots"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_repeated_mode_cannot_hide_a_plaintext_value() {
+        for url in [
+            "postgres://u:p@postgres:5432/marula?sslmode=require&sslmode=disable",
+            "postgres://u:p@postgres:5432/marula?sslmode=require&ssl-mode=disable",
+        ] {
+            let error = refused("1", url);
+            assert!(error.contains("sslmode=disable"), "{error}");
+            assert!(error.contains("plaintext"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_ssl_mode_and_root_aliases_are_read() {
+        check(
+            Some("1"),
+            [(
+                "DATABASE_URL",
+                Some(
+                    "postgres://u:p@postgres:5432/marula?ssl-mode=verify-full&ssl-ca=/etc/marula/tls/ca.crt",
+                ),
+            )],
+        )
+        .expect("the aliases are the same settings");
+        let error = refused("1", "postgres://u:p@postgres:5432/marula?ssl-mode=disable");
+        assert!(error.contains("plaintext"), "{error}");
+    }
+
+    #[test]
+    fn the_last_root_is_the_effective_one() {
+        let error = refused(
+            "1",
+            "postgres://u:p@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt&sslrootcert=system",
+        );
+        assert!(error.contains("sslrootcert"), "{error}");
+        check(
+            Some("1"),
+            [(
+                "DATABASE_URL",
+                Some(
+                    "postgres://u:p@postgres:5432/marula?sslmode=verify-full&sslrootcert=system&sslrootcert=/etc/marula/tls/ca.crt",
+                ),
+            )],
+        )
+        .expect("the last root is the one sqlx reads");
     }
 
     #[test]
