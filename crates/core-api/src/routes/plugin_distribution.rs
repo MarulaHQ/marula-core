@@ -876,9 +876,9 @@ async fn stage_bundle(
 }
 
 /// POST /api/plugins/distribution/staged/registry — a public marketplace
-/// registry entry (static JSON, git-tag pinned, code-signature/digest
-/// shape: the BUILD-PROMPT v1 fixture). The SERVER fetches and the
-/// adapter validates BEFORE anything registers.
+/// registry entry (static JSON, git-tag pinned, carrying a code signature
+/// and digest). The SERVER fetches and the adapter validates BEFORE
+/// anything registers.
 #[utoipa::path(operation_id = "plugin_distribution_stage_registry", post, path = "/api/plugins/distribution/staged/registry", tag = "plugins", security(("bearer" = [])),
     request_body = StageFromRegistryRequest,
     responses((status = 201, body = StagedItemView), (status = 404), (status = 422)))]
