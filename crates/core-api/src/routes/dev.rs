@@ -131,10 +131,9 @@ pub async fn seed(
             Err(ApiError::AlreadySeeded)
         }
         Err(e) => {
-            // The old mapping was a bare 500 with no log, which made a hosted
-            // failure undiagnosable from either side (the tracker's demo could
-            // never be reseeded and nobody could say why). Log the real error
-            // and hand its reason back: these routes only exist when
+            // The old mapping was a bare 500 with no log, which left the
+            // failure undiagnosable from either side. Log the real error and
+            // hand its reason back: these routes only exist when
             // MARULA_DEV_TOOLS=1, so there is no production client to leak to.
             tracing::error!(error = %e, force, "dev seed failed");
             Err(ApiError::DevToolFailed {
