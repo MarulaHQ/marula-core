@@ -33,6 +33,12 @@ export function healthFor(
     return { state: "absent", sentence: "no install here" };
   }
   if (doctor) {
+    // The engine could not run the checks at all (a missing marula.env, say).
+    // There is no count to report, and `0 checks failed` would hide the reason
+    // the person needs: the line is the error, not a tally.
+    if (doctor.error) {
+      return { state: "needs repair", sentence: `needs repair — ${doctor.error}` };
+    }
     if (doctor.ok) {
       return {
         state: "healthy",
@@ -116,4 +122,16 @@ export function writeAccess(state: State): {
 export function orderedAdvisories(check: UpdateCheck): UpdateCheck["advisories"] {
   const rank = { security: 0, high: 1, normal: 2 } as const;
   return [...check.advisories].sort((left, right) => rank[left.severity] - rank[right.severity]);
+}
+
+/**
+ * A directory as one shell argument.
+ *
+ * The screens show commands a person copies into a terminal. A path with a
+ * space (`/srv/Marula Data`) split into two arguments and the CLI read the
+ * wrong directory, so every generated `--dir` is single-quoted and an embedded
+ * quote is escaped the POSIX way.
+ */
+export function shellArg(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
 }

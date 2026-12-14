@@ -20,7 +20,7 @@ import {
 } from "@marula-core/ui/kit";
 
 import { errorMessage, transport } from "./api";
-import { hasInstance, healthFor, orderedAdvisories, toneFor, updateRowSentence, writeAccess } from "./lib/lifecycle";
+import { hasInstance, healthFor, orderedAdvisories, shellArg, toneFor, updateRowSentence, writeAccess } from "./lib/lifecycle";
 import { effectiveValue } from "./lib/model";
 import { DocsLink } from "./ui";
 import type { Doctor, State, UpdateCheck } from "./types";
@@ -69,7 +69,7 @@ export function RefusedInstall({ state }: { state: State }) {
             still show what is present:
           </p>
           <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
-            marula status --dir {state.dir}
+            marula status --dir {shellArg(state.dir)}
           </code>
           <span className="font-mono text-[11px] text-muted-foreground">{state.dir}</span>
           <DocsLink href={DOCS.lifecycle}>Why the record is what a rebuild reads</DocsLink>
@@ -79,7 +79,8 @@ export function RefusedInstall({ state }: { state: State }) {
   );
 }
 
-export function InstanceApp({ state, onReload }: { state: State; onReload: () => Promise<void> }) {  const [section, setSection] = useState<Section>("overview");
+export function InstanceApp({ state, onReload }: { state: State; onReload: () => Promise<void> }) {
+  const [section, setSection] = useState<Section>("overview");
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [busy, setBusy] = useState(false);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
@@ -88,6 +89,10 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
 
   const guard = writeAccess(state);
   const health = healthFor(state, doctor);
+  // After Check again, the doctor's probe is newer than the state this screen
+  // loaded with. A completed check lists the services it saw; an error did not
+  // read the stack, so the loaded state is still the best answer.
+  const services = doctor && !doctor.error ? doctor.services : state.status.services;
 
   async function checkAgain() {
     setBusy(true);
@@ -198,6 +203,7 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
         {section === "overview" ? (
           <Overview
             state={state}
+            services={services}
             health={health}
             check={check}
             busy={busy}
@@ -209,6 +215,7 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
 
         {section === "update" ? (
           <Update
+            dir={state.dir}
             check={check}
             checking={checking}
             error={checkError}
@@ -223,7 +230,7 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
           <Command
             title="Configure"
             sentence="Review a diff of one or more values, apply it, and run the doctor."
-            command={`marula reconfigure --dir ${state.dir} --set NAME=value`}
+            command={`marula reconfigure --dir ${shellArg(state.dir)} --set NAME=value`}
             guard={guard.canWrite ? null : guard.refusal}
             docs={DOCS.reconfigure}
             safe="Change a value without reinstalling."
@@ -234,7 +241,7 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
           <Command
             title="Repair"
             sentence="Restore the generated files the record can rebuild, start stopped services, and check the result."
-            command={`marula repair --dir ${state.dir}`}
+            command={`marula repair --dir ${shellArg(state.dir)}`}
             guard={guard.canWrite ? null : guard.refusal}
             docs={DOCS.repair}
             safe="It does not change a value, rotate a secret, change the version, or delete data."
@@ -255,6 +262,7 @@ function Brand() {
 
 function Overview({
   state,
+  services,
   health,
   check,
   busy,
@@ -263,6 +271,7 @@ function Overview({
   onSection,
 }: {
   state: State;
+  services: string[];
   health: { state: string; sentence: string };
   check: UpdateCheck | null;
   busy: boolean;
@@ -270,7 +279,6 @@ function Overview({
   onOpen: () => void;
   onSection: (section: Section) => void;
 }) {
-  const services = state.status.services;
   const rows: { id: Section; label: string; sentence: string }[] = [
     { id: "update", label: "Update", sentence: updateRowSentence(check) },
     { id: "configure", label: "Configure", sentence: "change a value without reinstalling" },
@@ -359,6 +367,7 @@ function Overview({
 }
 
 function Update({
+  dir,
   check,
   checking,
   error,
@@ -367,6 +376,7 @@ function Update({
   onCheck,
   onReload,
 }: {
+  dir: string;
   check: UpdateCheck | null;
   checking: boolean;
   error: string | null;
@@ -480,7 +490,7 @@ function Update({
               on disk before anything runs. The check above installs nothing.
             </p>
             <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
-              marula update --apply --manifest release.json --release ./marula-&lt;version&gt;
+              marula update --dir {shellArg(dir)} --apply --manifest release.json --release ./marula-&lt;version&gt;
             </code>
             <DocsLink href={DOCS.update}>How an update applies and rolls back</DocsLink>
           </CardBody>
@@ -556,10 +566,10 @@ function Remove({ rail, canRemove, refusal }: { rail: string; canRemove: boolean
             </span>
           </label>
           <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
-            marula uninstall --dir {rail}
+            marula uninstall --dir {shellArg(rail)}
           </code>
           <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
-            marula uninstall --dir {rail} --purge --confirm &lt;name&gt;
+            marula uninstall --dir {shellArg(rail)} --purge --confirm &lt;name&gt;
           </code>
           {!canRemove && refusal ? (
             <p className="m-0 text-[12px] leading-[1.5] text-mc-attn-fg">{refusal}</p>

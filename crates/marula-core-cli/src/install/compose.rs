@@ -1551,12 +1551,19 @@ impl DeploymentTarget for ComposeTarget {
 /// The service names in `docker compose ps` output.
 ///
 /// The format is `{{.Service}} {{.State}}`. Both hosts and the expected-service
-/// comparison want the name; the state belongs to the readiness probe.
+/// comparison want the name, but only a container in state `running` counts as
+/// up: Docker keeps `Running=true` for a paused container, and `compose ps`
+/// lists it, so an unfiltered name would let `health()` call a paused stack
+/// healthy.
 fn running_services(stdout: &str) -> Vec<String> {
     stdout
         .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_string)
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let service = fields.next()?;
+            let state = fields.next()?;
+            (state == "running").then(|| service.to_string())
+        })
         .collect()
 }
 
@@ -3569,15 +3576,13 @@ mod tests {
     }
 
     #[test]
-    fn the_status_probe_names_the_service_not_its_state() {
+    fn the_status_probe_names_only_running_services() {
         // The producer asks for `{{.Service}} {{.State}}`; the consumer compares
         // bare names. A whole line here made every recorded install look like it
-        // needed repair.
-        let output = "core-api running\nworker healthy\npostgres exited\n";
-        assert_eq!(
-            running_services(output),
-            vec!["core-api", "worker", "postgres"]
-        );
+        // needed repair. Docker keeps `Running=true` for a paused container and
+        // `compose ps` lists it, so only `running` is up.
+        let output = "core-api running\nworker running\npostgres paused\ncache exited\n";
+        assert_eq!(running_services(output), vec!["core-api", "worker"]);
         assert!(running_services("").is_empty());
     }
 }

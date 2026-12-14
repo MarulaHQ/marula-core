@@ -5,6 +5,7 @@ import {
   hasInstance,
   healthFor,
   orderedAdvisories,
+  shellArg,
   toneFor,
   updateRowSentence,
   writeAccess,
@@ -76,6 +77,20 @@ describe("the lifecycle home", () => {
     expect(failed.sentence).toContain("2 checks failed");
   });
 
+  it("shows the doctor's error instead of a zero-count tally", () => {
+    // A missing marula.env means the engine never ran the checks. `0 checks
+    // failed` would be true and useless; the line is the explanation.
+    const health = healthFor(state(), {
+      ok: false,
+      checks: [],
+      services: [],
+      error: "marula.env is missing",
+    });
+    expect(health.state).toBe("needs repair");
+    expect(health.sentence).toContain("marula.env is missing");
+    expect(health.sentence).not.toContain("0 checks");
+  });
+
   it("does not call an install healthy before anything is up", () => {
     const health = healthFor(
       state({ status: { target: "compose", services: [], error: null } }),
@@ -123,6 +138,30 @@ describe("the update row", () => {
         error: null,
       }),
     ).toBe("0.10.0 is available");
+    expect(
+      updateRowSentence({
+        installed: "0.9.0",
+        availability: "none",
+        latest: null,
+        severity: null,
+        revoke: false,
+        advisories: [],
+        sentence: "",
+        error: null,
+      }),
+    ).toBe("no release on this channel yet");
+    expect(
+      updateRowSentence({
+        installed: "0.9.0",
+        availability: "available",
+        latest: "0.10.0",
+        severity: null,
+        revoke: false,
+        advisories: [],
+        sentence: "",
+        error: "the channel did not answer",
+      }),
+    ).toBe("the check did not answer");
   });
 
   it("orders security advisories before ordinary ones", () => {
@@ -141,6 +180,28 @@ describe("the update row", () => {
       error: null,
     });
     expect(ordered.map((advisory) => advisory.id)).toEqual(["M-1", "M-3", "M-2"]);
+  });
+
+  it("has nothing to order when the check carried no advisories", () => {
+    const ordered = orderedAdvisories({
+      installed: "0.9.0",
+      availability: "available",
+      latest: "0.10.0",
+      severity: null,
+      revoke: false,
+      advisories: [],
+      sentence: "",
+      error: null,
+    });
+    expect(ordered).toEqual([]);
+  });
+});
+
+describe("the commands a person copies", () => {
+  it("keeps a directory containing spaces and quotes as one argument", () => {
+    expect(shellArg("/srv/marula")).toBe("'/srv/marula'");
+    expect(shellArg("/srv/Marula Data")).toBe("'/srv/Marula Data'");
+    expect(shellArg("/srv/it's here")).toBe("'/srv/it'\\''s here'");
   });
 });
 

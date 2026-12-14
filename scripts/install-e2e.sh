@@ -158,11 +158,12 @@ stop_event_collector() {
 # came up and a leg that came up wrong are different diagnoses, and the caller
 # knows which one it is running.
 wait_for_readyz() {
-  local success_suffix=$1
-  local failure=$2
+  local port=$1
+  local success_suffix=$2
+  local failure=$3
   for _ in $(seq 1 30); do
-    if curl -fsS --max-time 2 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then
-      echo "  /readyz ok${success_suffix}"
+    if curl -fsS --max-time 2 "http://127.0.0.1:$port/readyz" >/dev/null 2>&1; then
+      echo "  /readyz ok on $port${success_suffix}"
       return 0
     fi
     sleep 2
@@ -351,7 +352,7 @@ say "checking the result"
   --allow-unfit
 
 say "the API answers on its published port"
-wait_for_readyz '' 'the API did not answer /readyz on 127.0.0.1:8080; the install reported success'
+wait_for_readyz 8080 '' 'the API did not answer /readyz on 127.0.0.1:8080; the install reported success'
 
 if [ "$MODE" = offline ]; then
   # After `/readyz`, so the window the assertion reports is the whole install,
@@ -447,8 +448,7 @@ run_lifecycle() {
     --set MARULA_HTTP_PORT=8090 \
     --set WEB_BASE_URL=http://localhost:8090 \
     --allow-unfit --apply
-  curl -fsS --max-time 2 http://127.0.0.1:8090/readyz >/dev/null 2>&1 ||
-    die "the API does not answer /readyz on the reconfigured port 8090"
+  wait_for_readyz 8090 '' 'the API does not answer /readyz on the reconfigured port 8090'
   if curl -fsS --max-time 2 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then
     die "the old port 8080 still answers after the move"
   fi
@@ -474,8 +474,9 @@ run_lifecycle() {
 
   say "lifecycle: install adopts the kept data"
   "$ROOT/marula" install --dir "$INSTALL_DIR" --profile "$SHAPE_NAME" \
+    --compose-file "$ROOT/deploy/docker-compose.yml" \
     --allow-unfit --apply
-  wait_for_readyz '' 'the adoption install did not bring the API up'
+  wait_for_readyz 8080 '' 'the adoption install did not bring the API up'
   assert_stack_healthy 'the adopted install'
 
   say "lifecycle: a second project's volume is created for the purge to leave alone"
@@ -554,7 +555,7 @@ fi
   up -d --wait "${SHAPE_SERVICES[@]}")
 
 say "the compose path answers on its published port"
-wait_for_readyz ' from the compose path' 'the compose path did not bring the API up'
+wait_for_readyz 8080 ' from the compose path' 'the compose path did not bring the API up'
 
 SUCCESS=1
 say "both paths installed a working stack"
