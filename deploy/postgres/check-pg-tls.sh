@@ -1,23 +1,31 @@
 #!/usr/bin/env bash
 # Proves the shipped compose file serves Postgres over TLS, that the clients it
-# ships verify the server against the internal CA, and that the plaintext
-# default still boots without a certificate authority.
+# ships verify the server against the internal CA, that the server and the pooler
+# refuse a plaintext client, and that the plaintext default still boots without a
+# certificate authority.
 #
-# Six checks, each from a clean volume:
+# Six boot checks from a clean volume, plus one merged-config check:
 #
-#   1. no leaf, no switch      -> the server starts and `show ssl` is off.
+#   1. no leaf, no switch      -> the server starts, `show ssl` is off, and the
+#                                 generated policy still admits a plaintext
+#                                 client.
 #   2. a CA and a leaf         -> TLS 1.3, X25519MLKEM768 negotiated, X25519
-#                                 still connects, and pg_stat_ssl agrees.
+#                                 still connects, pg_stat_ssl agrees, and the
+#                                 policy the server loaded is all `hostssl`.
 #   3. a rotated leaf          -> `up -d postgres` re-copies the pair and a
 #                                 reload makes the server serve the new one.
 #   4. the client path         -> the URL the compose file renders verifies the
-#                                 server, a wrong name is refused, and a
-#                                 plaintext client is still served.
+#                                 server, a wrong name is refused, a plaintext
+#                                 client is refused, and the leaf verifies as
+#                                 `localhost` for a host-side client.
 #   5. the pooler              -> the application hop negotiates TLS, the hop
-#                                 behind it is encrypted, and a rotated leaf
+#                                 behind it is encrypted, the pooler requires
+#                                 TLS from its clients, and a rotated leaf
 #                                 reaches the pooler too.
 #   6. switch on, no leaf      -> the copy step fails before the server starts
 #                                 and names the command that mints a leaf.
+#   7. the WAL-G override      -> the PITR example still carries the TLS and
+#                                 `hba_file` keys when it replaces `command`.
 #
 # Check 1 is the promise `scripts/e2e-stack.sh`, `scripts/gate-db.sh` and a
 # checkout depend on: no CA, no change. The certificates are throwaway, made in
@@ -89,6 +97,13 @@ psql_client() {
   compose run --rm --no-deps -T --entrypoint psql postgres "$@" 2>&1
 }
 
+# A successful scalar read. Compose writes its pull/create progress to stderr;
+# that is not part of the value, and merging it into an assertion makes an
+# exact comparison impossible.
+psql_value() {
+  compose run --rm --no-deps -T --entrypoint psql postgres "$@" 2>/dev/null
+}
+
 cleanup() {
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$TLS_DIR"
@@ -152,6 +167,18 @@ compose down -v --remove-orphans >/dev/null 2>&1 || true
 compose up -d --wait postgres
 [ "$(show_ssl)" = "off" ] || fail "a stack with no CA must report ssl=off, got '$(show_ssl)'"
 echo "   ssl=off"
+# The same generated policy that reads `hostssl` with the switch on reads
+# `host` here. A checkout and the test stack must keep connecting.
+set +e
+plain="$(psql_value "postgres://marula:${PG_PASSWORD}@postgres:5432/marula" \
+  -tAc "select ssl from pg_stat_ssl where pid = pg_backend_pid()" |
+  tr '\r' '\n' | tail -n 1 | tr -d '[:space:]')"
+plain_status=$?
+set -e
+[ "$plain_status" -eq 0 ] || fail "the plaintext probe failed: $plain"
+[ "$plain" = "f" ] ||
+  fail "the generated policy must admit a plaintext client, got '$plain'"
+echo "   the generated policy admits a plaintext client"
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 
 echo "== 2. a CA and a leaf: TLS 1.3 with the hybrid group"
@@ -170,6 +197,23 @@ export MARULA_POSTGRES_SSL=on
 export MARULA_POSTGRES_TLS_PARAMS="$TLS_PARAMS"
 compose up -d --wait postgres
 [ "$(show_ssl)" = "on" ] || fail "the server must report ssl=on, got '$(show_ssl)'"
+# The policy is generated, not the image's default: prove the server read the
+# file the one-shot wrote and that every TCP rule requires TLS.
+hba_path="$(compose exec -T postgres psql -U marula -d marula -tAc 'show hba_file' | tr -d '[:space:]')"
+[ "$hba_path" = "/etc/marula/tls/pg_hba.conf" ] ||
+  fail "the server read '$hba_path', not the generated policy"
+rules="$(compose exec -T postgres psql -U marula -d marula -tAc \
+  "select type || ' ' || count(*) from pg_hba_file_rules group by type order by type")"
+assert_contains "$rules" "hostssl "
+case "$rules" in
+  *"host "* | *"hostnossl "*)
+    fail "an encryption-off rule survived the switch:"$'\n'"$rules"
+    ;;
+esac
+broken="$(compose exec -T postgres psql -U marula -d marula -tAc \
+  'select count(*) from pg_hba_file_rules where error is not null' | tr -d '[:space:]')"
+[ "$broken" = "0" ] || fail "the generated policy has $broken unparsable rules"
+echo "   the loaded policy is hostssl-only over TCP"
 
 handshake="$(brief)"
 assert_contains "$handshake" "Protocol version: TLSv1.3"
@@ -234,12 +278,30 @@ set -e
 assert_contains "$refusal" "does not match"
 echo "   a certificate that does not name the host is refused"
 
-# The server still accepts plaintext in this release, which is the staged
-# shape: clients encrypt, and `hostssl` is the step that closes it.
+# `hostssl` is the enforcement: a client that asks for no TLS has no matching
+# rule, so the refusal names the policy rather than timing out.
+set +e
 plain="$(psql_client "${owner_url/sslmode=verify-full/sslmode=disable}" \
-  -tAc "select ssl from pg_stat_ssl where pid = pg_backend_pid()")"
-assert_contains "$plain" "f"
-echo "   a plaintext client still connects"
+  -tAc 'select 1')"
+plain_status=$?
+set -e
+[ "$plain_status" -ne 0 ] || fail "a plaintext client must be refused by hostssl"
+assert_contains "$plain" "no pg_hba.conf entry"
+echo "   a plaintext client is refused"
+
+# The published port is reached as `localhost` from the host, and verify-full
+# checks the name. The gate's leaf covers it; core-tls's inventory test keeps
+# the shipped leaf doing the same.
+set +e
+local_leaf="$(compose exec -T postgres openssl s_client -starttls postgres \
+  -connect 127.0.0.1:5432 -verify_hostname localhost \
+  -CAfile /etc/marula/tls/ca.crt -verify_return_error -brief </dev/null 2>&1)"
+local_status=$?
+set -e
+[ "$local_status" -eq 0 ] ||
+  fail "the leaf must verify as localhost for a host-side client:"$'\n'"$local_leaf"
+assert_contains "$local_leaf" "Negotiated TLS1.3 group: X25519MLKEM768"
+echo "   the leaf verifies as localhost for a host-side client"
 
 echo "== 5. the pooler: TLS on both hops"
 compose --profile pooler up -d --wait postgres pgbouncer
@@ -265,7 +327,7 @@ echo "   the pooler's own listener negotiates the hybrid group"
 
 admin_url="postgres://marula:${PG_PASSWORD}@pgbouncer:6432/pgbouncer${TLS_PARAMS}"
 config="$(psql_client "$admin_url" -tAc 'show config')"
-assert_contains "$config" "client_tls_sslmode|allow"
+assert_contains "$config" "client_tls_sslmode|require"
 assert_contains "$config" "server_tls_sslmode|verify-full"
 servers="$(psql_client "$admin_url" -tAc 'show servers')"
 assert_contains "$servers" "TLSv1.3"
@@ -291,11 +353,18 @@ assert_contains "$app_mounts" "core-api:postgres-tls"
 assert_contains "$app_mounts" "worker:postgres-tls"
 echo "   the applications mount the CA, not the pooler's key"
 
-# A client that does not ask for TLS is still served, matching the database's
-# staged posture.
+# The pooler is the second enforcement point: an application that does not ask
+# for TLS is refused instead of served, so a hand-set pooled URL fails loudly.
+set +e
 plain_pooled="$(psql_client "${pooled_url/sslmode=verify-full/sslmode=disable}" -tAc 'select 1')"
-assert_contains "$plain_pooled" "1"
-echo "   a plaintext client is still served through the pooler"
+plain_pooled_status=$?
+set -e
+[ "$plain_pooled_status" -ne 0 ] || fail "a plaintext client must be refused by the pooler"
+case "$plain_pooled" in
+  *[Ss][Ss][Ll]* | *[Tt][Ll][Ss]*) ;;
+  *) fail "the pooler's refusal must name TLS:"$'\n'"$plain_pooled" ;;
+esac
+echo "   a plaintext client is refused through the pooler"
 
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 unset MARULA_POSTGRES_SSL MARULA_POSTGRES_TLS_PARAMS
@@ -313,5 +382,36 @@ logs="$(compose logs postgres-tls 2>&1 || true)"
 assert_contains "$logs" "holds no postgres leaf"
 assert_contains "$logs" "marula tls init"
 echo "   the failure names the command that mints a leaf"
+
+echo "== 7. the WAL-G override keeps the TLS and hba keys it replaces"
+# Compose replaces a `command` list rather than appending. The PITR example
+# repeats the base list for that reason, and this check is what keeps a later
+# edit from quietly dropping the server's TLS settings on an install that uses
+# continuous archiving.
+MARULA_POSTGRES_SSL=on docker compose \
+  --project-name "$PROJECT" \
+  --env-file deploy/dev.env \
+  -f deploy/docker-compose.yml \
+  -f "$PORT_OVERRIDE" \
+  -f deploy/backup/compose.walg.example.yml \
+  config --format json >"$OUT"
+python3 - "$OUT" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as handle:
+    services = json.load(handle)["services"]
+joined = " ".join(services["postgres"]["command"])
+for required in (
+    "ssl=on",
+    "hba_file=/etc/marula/tls/pg_hba.conf",
+    "archive_mode=on",
+    "archive_timeout=60",
+    "shared_preload_libraries=pg_stat_statements,auto_explain",
+):
+    if required not in joined:
+        raise SystemExit(f"the WAL-G override dropped {required}: {joined}")
+PY
+echo "   the override keeps TLS, hba_file and the base instrumentation"
 
 echo "postgres TLS gate: ok"

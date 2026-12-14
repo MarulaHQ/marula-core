@@ -84,13 +84,22 @@ The operator runbook is
 On an install, every Postgres client the stack ships verifies the server
 against the internal CA and encrypts the link: the shipped URLs end in
 `sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt`, appended from
-`MARULA_POSTGRES_TLS_PARAMS` when `MARULA_POSTGRES_SSL=on`. A checkout and the
-test stack have no CA, so the same URLs carry no parameters and connect in
-plaintext. `docs/install.md` has the certificate layout and the switch.
+`MARULA_POSTGRES_TLS_PARAMS` when `MARULA_POSTGRES_SSL=on`. Postgres refuses a
+TCP client that does not negotiate TLS (`hostssl` in the policy generated from
+`deploy/postgres/pg_hba.conf.template`), and core-api and the worker refuse to
+start when `MARULA_REQUIRE_TRANSPORT_TLS=1` and a URL would connect without it.
+A checkout and the test stack have no CA, so the same URLs carry no parameters,
+the policy reads `host`, and the stack connects in plaintext. `docs/install.md`
+has the certificate layout and the switch.
 
 A URL you set yourself, `MARULA_APP_DATABASE_URL` or
 `MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same
-parameters, or the connection it names stays plaintext.
+parameters. With the switch on, a connection it names without them still
+negotiates TLS (the client default is `prefer`) but does not verify the server,
+and the boot check refuses it when `MARULA_REQUIRE_TRANSPORT_TLS=1`. A
+connection that sets `sslmode=disable` is refused by the server. The same is
+true of the pooler when that profile is on: PgBouncer requires TLS from its
+clients and verifies Postgres on its own hop.
 
 A single-node stack dials Postgres directly. core-api and the worker hold 54
 connections per instance, which fits inside the 100 a stock Postgres allows, so

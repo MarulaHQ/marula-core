@@ -1,0 +1,24 @@
+# Marula's Postgres host-based authentication policy.
+#
+# The `postgres-tls` one-shot substitutes the transport marker below before the
+# server starts: `hostssl` when the install serves TLS, `host` when it does not.
+# Postgres reads the result through `hba_file=/etc/marula/tls/pg_hba.conf`. One
+# template means the plaintext and encrypted stacks authenticate identically;
+# only the transport requirement changes, and turning the switch off cannot
+# leave a `hostssl` rule behind that refuses every client.
+#
+# `local` is the unix socket inside the container. The healthcheck and
+# `docker compose exec postgres psql` use it, it never leaves the container, and
+# the image's own initdb default is `local all all trust`. Every TCP client is
+# password-authenticated below.
+local       all             all                                     trust
+
+@TYPE@      all             all             0.0.0.0/0               scram-sha-256
+@TYPE@      all             all             ::/0                    scram-sha-256
+
+# A streaming replica and `wal-g backup-push` authenticate against the
+# `replication` pseudo-database. This rule grants no privilege of its own: only
+# a role holding REPLICATION can use it. It replaces the hand-appended line the
+# backup documentation used to ask for, which a generated file cannot keep.
+@TYPE@      replication     all             0.0.0.0/0               scram-sha-256
+@TYPE@      replication     all             ::/0                    scram-sha-256

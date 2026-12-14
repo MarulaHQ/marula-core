@@ -817,13 +817,17 @@ pub const POSTGRES_TLS_PARAMS: &str = "?sslmode=verify-full&sslrootcert=/etc/mar
 /// The env name that carries [`POSTGRES_TLS_PARAMS`].
 pub const POSTGRES_TLS_PARAMS_NAME: &str = "MARULA_POSTGRES_TLS_PARAMS";
 
+/// The env name that arms the boot-time transport check.
+pub const REQUIRE_TRANSPORT_TLS_NAME: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
+
 /// The values the compose file interpolates for Postgres transport TLS.
 ///
-/// Install state, not application configuration: no process reads these names,
-/// and the descriptor does not describe them, so they belong beside the
-/// compose contract rather than in the parameter catalogue. The plan uses the
-/// same values to decide whether it has to mint a CA before the start that
-/// reads it, so the file and the step cannot disagree.
+/// Install state, not application configuration: the descriptor does not
+/// describe these names, so they belong beside the compose contract rather than
+/// in the parameter catalogue. Two are derived for the compose file;
+/// `MARULA_REQUIRE_TRANSPORT_TLS` is also read by core-api and the worker at
+/// boot, which is why the plan writes it beside the switch instead of letting a
+/// process infer the posture from a URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposeState {
     /// Where the internal CA and the Postgres leaf live on the host.
@@ -835,12 +839,14 @@ pub struct ComposeState {
 }
 
 impl ComposeState {
-    /// Resolves the two values against what this plan already holds.
+    /// Resolves the values against what this plan already holds.
     ///
     /// Precedence is the operator's `--set`, then the previous install, then
     /// the default: TLS on for a new install, and the CA in `<dir>/tls` rather
     /// than inside the unpacked release, so an update that replaces the
-    /// release cannot replace the trust anchor with it.
+    /// release cannot replace the trust anchor with it. The client parameters
+    /// and the boot-time posture are derived from the switch, never carried
+    /// independently: a plaintext install must not keep either.
     #[must_use]
     pub fn resolve(
         dir: &Path,
@@ -883,7 +889,18 @@ impl ComposeState {
         // than one that names a certificate file nobody wrote.
         if postgres_tls {
             values.insert(POSTGRES_TLS_PARAMS_NAME, POSTGRES_TLS_PARAMS.to_string());
+            // The posture follows the switch, so an install that turns TLS off
+            // does not keep a check that would refuse its own plaintext URLs.
+            // A new install starts with Postgres already refusing `host`
+            // connections; the clients had a release to migrate, and a
+            // hand-set URL is the operator's step.
+            values.insert(REQUIRE_TRANSPORT_TLS_NAME, "1".to_string());
         }
+        // No entry when `postgres_tls` is false. `render_env_for` writes a new
+        // file and skips every `is_regenerated` name in the carried map, so a
+        // line an earlier apply wrote cannot survive; the
+        // `turning_the_switch_off_drops_the_client_parameters_and_boot_check_an_earlier_apply_wrote`
+        // test asserts that for both derived values.
         Self {
             tls_dir,
             postgres_tls,
@@ -901,7 +918,10 @@ impl ComposeState {
     pub fn is_regenerated(name: &str) -> bool {
         matches!(
             name,
-            "MARULA_TLS_DIR" | "MARULA_POSTGRES_SSL" | POSTGRES_TLS_PARAMS_NAME
+            "MARULA_TLS_DIR"
+                | "MARULA_POSTGRES_SSL"
+                | POSTGRES_TLS_PARAMS_NAME
+                | REQUIRE_TRANSPORT_TLS_NAME
         )
     }
 }
@@ -953,10 +973,13 @@ fn compose_state_reason(name: &str) -> &'static str {
             "the internal CA and the Postgres leaf. Outside the unpacked release on purpose: an update replaces that directory, and the trust anchor must outlive it."
         }
         "MARULA_POSTGRES_SSL" => {
-            "makes Postgres serve TLS on 5432 while pg_hba still accepts plaintext. Every client in this stack verifies the server against the internal CA when it is on; set it to off to keep the link unencrypted."
+            "makes Postgres serve TLS on 5432 and requires it from every TCP client. Every client in this stack verifies the server against the internal CA when it is on; set it to off to keep the link unencrypted."
         }
         POSTGRES_TLS_PARAMS_NAME => {
             "appended to each Postgres URL: verify the server's certificate against the internal CA and refuse a plaintext connection. Derived from MARULA_POSTGRES_SSL and the in-container CA path."
+        }
+        REQUIRE_TRANSPORT_TLS_NAME => {
+            "refuses to start core-api or the worker when one of its Postgres URLs would connect without TLS. Derived from MARULA_POSTGRES_SSL; a plaintext install does not carry it."
         }
         _ => "read by the compose file.",
     }

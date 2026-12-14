@@ -186,5 +186,7 @@ session-scoped bindings; this codebase binds per transaction.
   server to the applications and a client to Postgres. It verifies the
   database's leaf and presents its own, so both hops have to name the internal
   CA and the pooler's URLs carry the same `sslmode=verify-full` parameters the
-  direct ones do. A pooler that terminated TLS and reconnected in plaintext
-  would leave the hop holding tenant data in the clear.
+  direct ones do. Both are enforced, not offered: `client_tls_sslmode = require`
+  refuses an application that does not use TLS, and Postgres's `hostssl` policy
+  refuses a pooler that tried to fall back. A pooler that terminated TLS and
+  reconnected in plaintext would leave the hop holding tenant data in the clear.

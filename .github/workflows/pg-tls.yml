@@ -2,11 +2,13 @@ name: Postgres transport TLS
 
 # The database offers TLS 1.3 with the hybrid X25519MLKEM768 group, the
 # clients the stack ships verify it against the internal CA, both pooler hops
-# are encrypted, and the plaintext default still boots without a certificate
-# authority. All of that is a property of the shipped compose file, the pooler
-# config and the images' OpenSSL builds, so an image bump or a command edit can
-# take any of it away without a unit test noticing. This job boots the deployed
-# file six ways and checks the peer each time.
+# are encrypted, the server and the pooler refuse plaintext, and the plaintext
+# default still boots without a certificate authority. All of that is a property
+# of the shipped compose file, the pooler config and the images' OpenSSL builds,
+# so an image bump or a command edit can take any of it away without a unit test
+# noticing. This job boots the deployed file six ways and checks the merged
+# WAL-G override once. It also runs when the boot-time transport check in
+# `crates/core-db` changes: the policy and the check have to agree.
 #
 # Throwaway certificates are made by the script: this needs no `marula` binary
 # and no Rust build, so it stays cheap enough for every change to `deploy/`.
@@ -19,6 +21,8 @@ on:
       - "deploy/dev.env"
       - "deploy/postgres/**"
       - "deploy/pooler/**"
+      - "deploy/backup/compose.walg.example.yml"
+      - "crates/core-db/src/transport_tls.rs"
       - ".github/workflows/pg-tls.yml"
   workflow_dispatch:
 

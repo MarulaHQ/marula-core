@@ -8,12 +8,14 @@
 # while core-api connects as `marula_app` (RLS-constrained; the role and
 # its grants are provisioned by migration 0001 itself).
 #
-# Non-purpose: no TLS, no secrets management, no volume backup jobs — this
-# file targets local development and demo stacks, not production. The
-# production front door is an overlay, not a fork: deploy/edge/ adds the
-# Caddy proxy that terminates TLS (Direct mode, or Cloudflare Edge mode with
-# an Origin CA certificate or a DNS-01 token) and pulls the raw ports back
-# off the network. See deploy/edge/README.md.
+# Non-purpose: no public TLS termination, no secrets management, no volume
+# backup jobs — this file targets local development and demo stacks, not
+# production. The internal service links do run TLS when the install's switch
+# is on (docs/install.md § Transport TLS); the production front door is an
+# overlay, not a fork: deploy/edge/ adds the Caddy proxy that terminates TLS
+# (Direct mode, or Cloudflare Edge mode with an Origin CA certificate or a
+# DNS-01 token) and pulls the raw ports back off the network. See
+# deploy/edge/README.md.
 #
 # Usage — a laptop stack, which is what the dev marker is for:
 #   docker compose -f deploy/docker-compose.yml \
@@ -163,7 +165,7 @@ x-cap-common: &cap-common
 
 services:
   # Copies the internal CA, the Postgres leaf and the pooler leaf into the
-  # volumes their readers mount.
+  # volumes their readers mount, and writes the `pg_hba.conf` Postgres loads.
   #
   # `marula tls init` writes the host keys 0600 owned by the operator, and the
   # processes inside the containers are uid 70 (Postgres) and 65532 (PgBouncer,
@@ -178,6 +180,14 @@ services:
   # key in a volume both mount is a key the application can read: the pooler's
   # pair goes in `poolertls`, which only `pgbouncer` mounts. The Postgres key is
   # 0600 owned by 70 and unreadable from either.
+  #
+  # The authentication policy is `deploy/postgres/pg_hba.conf.template`: this step
+  # substitutes `hostssl` when the switch is on and `host` when it is off, and
+  # Postgres reads the result through `-c hba_file=…`. That is the enforcement
+  # step: the clients shipped with their verification parameters a release
+  # earlier, and this one closes the plaintext door. Doing it here, rather than
+  # editing the file initdb writes inside PGDATA, keeps the policy reviewable in
+  # git and identical on a fresh volume and an upgraded one.
   #
   # With no leaf in the directory this exits 0 and Postgres boots plaintext,
   # which is what a checkout and the test stack do. `MARULA_POSTGRES_SSL=on`
@@ -204,6 +214,9 @@ services:
       - ${MARULA_TLS_DIR:-./tls}:/src:ro
       - postgres-tls:/tls
       - poolertls:/tls-pooler
+      # The one authentication policy, shipped in the repository. The copy
+      # below substitutes its transport column and lands in the server's volume.
+      - ./postgres/pg_hba.conf.template:/hba/pg_hba.conf:ro
     entrypoint:
       - /bin/sh
       - -c
@@ -233,6 +246,21 @@ services:
           echo "MARULA_POSTGRES_SSL is on but /src holds no postgres leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
           exit 1
         fi
+        # `hostssl` is the enforcement: with the switch on, a TCP client that
+        # does not use TLS has no matching rule and is refused with "no
+        # pg_hba.conf entry". With it off the same policy reads `host`, so a
+        # checkout and the test stack keep connecting.
+        if [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
+          host_type=hostssl
+        else
+          host_type=host
+        fi
+        # `awk`, not `sed`: the hardened postgres image carries awk (the pooler
+        # config step already uses it) and does not ship sed.
+        awk -v type="$$host_type" '{ gsub(/@TYPE@/, type); print }' \
+          /hba/pg_hba.conf > /tls/pg_hba.conf.tmp
+        mv /tls/pg_hba.conf.tmp /tls/pg_hba.conf
+        chmod 0644 /tls/pg_hba.conf
     restart: "no"
 
   postgres:
@@ -303,12 +331,12 @@ services:
       - auto_explain.log_format=json
       - -c
       - io_method=worker
-      # Server TLS. The server offers TLS and keeps accepting plaintext, so no
-      # client changes in the release that starts this. `MARULA_POSTGRES_SSL`
-      # is install state written by `marula install`; a checkout and the test
-      # stack leave it unset, which is `off`, and read none of the files below
-      # (verified against this image: a missing certificate path with `ssl=off`
-      # is not opened).
+      # Server TLS. The server offers TLS and refuses a client that does not
+      # use it: `pg_hba.conf` is generated with `hostssl` when the switch is on,
+      # so a plaintext TCP client is refused instead of served. A checkout and
+      # the test stack leave the switch unset, which is `off`, read none of the
+      # files below (verified against this image: a missing certificate path
+      # with `ssl=off` is not opened), and get the same policy with `host`.
       #
       # `ssl_groups` pins the hybrid group first. OpenSSL 3.5 already prefers
       # X25519MLKEM768, and naming it keeps a future default from reordering
@@ -324,6 +352,11 @@ services:
       - ssl_min_protocol_version=TLSv1.3
       - -c
       - ssl_groups=X25519MLKEM768:X25519:prime256v1
+      # The policy `postgres-tls` writes beside the leaves. Passing the path
+      # here (rather than editing PGDATA) keeps the file in git and gives a
+      # fresh volume and an upgraded one the same rules.
+      - -c
+      - hba_file=/etc/marula/tls/pg_hba.conf
     depends_on:
       postgres-tls:
         condition: service_completed_successfully
@@ -386,13 +419,15 @@ services:
   # the file would land in whichever section is last, so the keys go directly
   # under the header.
   #
-  # `client_tls_sslmode = allow` serves a client that asks for TLS and still
-  # serves one that does not, the same staged shape the Postgres listener
-  # ships: the server keeps accepting plaintext until the enforcement switch
-  # lands. `client_tls_ca_file` is not optional on this image, which carries no
-  # system trust store: PgBouncer loads the CA it names at start and refuses to
-  # run without one. The server side is `verify-full`, so the hop
-  # the pooler decrypts and re-encrypts cannot fall back to plaintext.
+  # `client_tls_sslmode = require` refuses an application connection that does
+  # not use TLS. The clients shipped with their verification parameters a
+  # release earlier; this one closes the plaintext door. A hand-set pooled URL
+  # with `sslmode=disable` now fails with an SSL refusal; one with no mode still
+  # negotiates TLS but verifies nothing, and the boot check refuses it when the
+  # flag is on. `client_tls_ca_file` is not optional on this image, which
+  # carries no system trust store: PgBouncer loads the CA it names at start and
+  # refuses to run without one. The server side is `verify-full`, so the hop the
+  # pooler decrypts and re-encrypts cannot fall back to plaintext.
   #
   # EXEMPTION (root): a fresh named volume arrives root-owned, and the file has
   # to be created in it. The rootfs is read-only; the only write anywhere is
@@ -418,7 +453,7 @@ services:
           awk '
             /^\[pgbouncer\]/ && !done {
               print
-              print "client_tls_sslmode = allow"
+              print "client_tls_sslmode = require"
               print "client_tls_ca_file = /etc/marula/tls/ca.crt"
               print "client_tls_cert_file = /etc/marula/tls/pgbouncer.crt"
               print "client_tls_key_file = /etc/marula/tls/pgbouncer.key"
@@ -773,6 +808,12 @@ services:
       # The ONE LISTEN connection goes straight to Postgres: a subscription
       # cannot ride a connection the pooler hands to the next client.
       MARULA_LISTEN_DATABASE_URL: ${MARULA_LISTEN_DATABASE_URL:-postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}
+      # The boot-time posture `marula install` writes with the switch. Unset for
+      # a checkout, the test stack and an install that keeps plaintext. With it
+      # set, the process refuses to start when one of its URLs would connect
+      # without TLS, instead of reading "we enabled TLS" from a file while the
+      # pool falls back silently.
+      MARULA_REQUIRE_TRANSPORT_TLS: ${MARULA_REQUIRE_TRANSPORT_TLS:-}
       REDIS_URL: redis://redis:6379/0
       BIND_ADDR: 0.0.0.0:8080
       JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required - 64 hex chars (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}"
@@ -913,6 +954,10 @@ services:
       # subscribes to actually arrives.
       DATABASE_URL: ${MARULA_WORKER_APP_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}
       MARULA_LISTEN_DATABASE_URL: ${MARULA_LISTEN_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}
+      # Same posture as core-api's, from the same env file. The relay's pool and
+      # its LISTEN connection are both Postgres clients, and either one would
+      # otherwise fall back to plaintext when the parameter is lost.
+      MARULA_REQUIRE_TRANSPORT_TLS: ${MARULA_REQUIRE_TRANSPORT_TLS:-}
       REDIS_URL: redis://redis:6379/0
       BIND_ADDR: 0.0.0.0:8082
       # Must match core-api's MARULA_SECRET_KEY or sealed webhook secrets
@@ -1457,6 +1502,11 @@ services:
       PGDATABASE: marula
       PGDUMPS_DIR: /pgdumps
       BACKUP_SCRIPTS_DIR: /opt/backup
+      # The server's switch. When it is on, backupd.sh exports
+      # PGSSLMODE=verify-full and PGSSLROOTCERT for pg_dump, psql and wal-g;
+      # when it is off the same tools connect in plaintext, which is what a
+      # checkout and the test stack need.
+      MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
       # Restore drill (lane R6): every seventh pass, restore the dump just
       # written into a scratch database and assert it carries data. 0 turns it
       # off; the ledger row it writes is the record either way.
@@ -1476,6 +1526,9 @@ services:
       - backupdumps:/pgdumps
       # Read-only: the runner snapshots the object store, it never writes it.
       - objectdata:/data/objects:ro
+      # The CA `PGSSLROOTCERT` names when the install serves TLS. The server's
+      # key in the same volume is 0600 owned by uid 70, unreadable here.
+      - postgres-tls:/etc/marula/tls:ro
     command: ["/bin/sh", "/opt/backup/backupd.sh"]
 
 volumes:
