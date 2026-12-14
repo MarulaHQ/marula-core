@@ -93,7 +93,18 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 function isLoopbackHost(hostname: string): boolean {
   // A URL keeps the brackets on an IPv6 literal (`[::1]`).
   const host = hostname.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
-  return LOOPBACK_HOSTS.has(host);
+  // RFC 1122 reserves all of 127.0.0.0/8 for loopback, not just 127.0.0.1.
+  return LOOPBACK_HOSTS.has(host) || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+/** True when an absolute URL points at this machine. */
+function isLoopbackUrl(raw: string): boolean {
+  try {
+    return isLoopbackHost(new URL(raw).hostname);
+  } catch {
+    // Not an absolute URL: treat it as a value the operator meant to use.
+    return false;
+  }
 }
 
 /** Desktop shell (ADR 0005) injects the embedded API base before page scripts run.
@@ -102,7 +113,10 @@ function isLoopbackHost(hostname: string): boolean {
  *   1. `window.__MARULA_API_URL__` — desktop shell, or the chart's
  *      `/runtime-config.js` when `web.nextPublicApiUrl` is set.
  *   2. `NEXT_PUBLIC_API_URL` — baked at build time; a published image cannot
- *      know the hostname it is deployed at, so this is only a fallback.
+ *      know the hostname it is deployed at, so this is only a fallback. A
+ *      loopback value is ignored on a non-loopback page, because the image
+ *      build defaults it to http://localhost:8080 and that would send a
+ *      hosted visitor to their own machine.
  *   3. The page's own origin — same-origin behind an ingress is the normal
  *      hosted shape, and the default for any non-loopback host.
  *   4. `http://localhost:8080` — only for a loopback dev host, where the API
@@ -117,10 +131,16 @@ export function resolveApiBaseUrl(
     typeof window !== "undefined" ? window.location : undefined,
 ): string {
   const override = typeof window !== "undefined" ? window.__MARULA_API_URL__ : undefined;
-  const origin =
-    location && !isLoopbackHost(location.hostname) ? location.origin : undefined;
-  const raw =
-    override || process.env.NEXT_PUBLIC_API_URL || origin || "http://localhost:8080";
+  const pageOnLoopback = location === undefined || isLoopbackHost(location.hostname);
+  const origin = pageOnLoopback ? undefined : location?.origin;
+  // The image build bakes NEXT_PUBLIC_API_URL (the Dockerfile defaults it to
+  // http://localhost:8080), and a loopback value is always wrong for a page
+  // opened on a real hostname: it would send the visitor to their own
+  // machine. Keep the env value on a dev host, where it is the API's address;
+  // on any other host only a non-loopback value is believable.
+  const configured = process.env.NEXT_PUBLIC_API_URL;
+  const env = configured && (pageOnLoopback || !isLoopbackUrl(configured)) ? configured : undefined;
+  const raw = override || env || origin || "http://localhost:8080";
   // The env value can carry a trailing slash; every caller appends "/api/...",
   // so strip it or the request goes to "//api/..." and fails.
   return raw.replace(/\/+$/, "");

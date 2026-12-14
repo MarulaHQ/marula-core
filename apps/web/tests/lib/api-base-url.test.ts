@@ -28,6 +28,12 @@ describe("resolveApiBaseUrl", () => {
     expect(resolveApiBaseUrl(hosted)).toBe("https://acme.marula.example");
   });
 
+  it("ignores the image's baked localhost env on a hosted page", () => {
+    // deploy/Dockerfile.web defaults the build arg to http://localhost:8080.
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "http://localhost:8080");
+    expect(resolveApiBaseUrl(hosted)).toBe("https://acme.marula.example");
+  });
+
   it("keeps the localhost API port on a loopback dev host", () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "");
     expect(resolveApiBaseUrl(loopback)).toBe("http://localhost:8080");
@@ -36,6 +42,11 @@ describe("resolveApiBaseUrl", () => {
   it("recognises the bracketed IPv6 loopback host", () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "");
     expect(resolveApiBaseUrl(new URL("http://[::1]:3000"))).toBe("http://localhost:8080");
+  });
+
+  it("recognises the whole 127.0.0.0/8 loopback range", () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "");
+    expect(resolveApiBaseUrl(new URL("http://127.0.0.2:3000"))).toBe("http://localhost:8080");
   });
 
   it("still honours the build-time env between the two fallbacks", () => {
