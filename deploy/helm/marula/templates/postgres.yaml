@@ -56,13 +56,22 @@ spec:
       containers:
         - name: postgres
           image: {{ include "marula.pinnedImage" (dict "ctx" . "image" .Values.postgresql.image "digest" .Values.postgresql.imageDigest) | quote }}
-          # EXEMPTION: the official postgres entrypoint runs chown/init as
-          # root before re-execing as postgres, so this container runs as
-          # root deliberately (podSecurityContext's runAsNonRoot: true is
-          # satisfied only when postgresql.runAsUserByComponent.postgres
-          # is overridden to a nonzero uid together with an init'd volume).
+          # EXEMPTION: the official postgres entrypoint runs chown/chmod and
+          # then re-execs as postgres before the server starts, so this
+          # container runs as root deliberately (podSecurityContext's
+          # runAsNonRoot: true is satisfied only when
+          # postgresql.runAsUserByComponent.postgres is overridden to a
+          # nonzero uid together with an init'd volume).
+          #
+          # Root alone is not enough: the cluster SecurityContext defaults
+          # drop every capability, and a root process without CHOWN, FOWNER
+          # and DAC_OVERRIDE cannot change ownership of the mounted data
+          # directory (hosted tenants crash-looped on exactly that). SETUID
+          # and SETGID are what the entrypoint needs to become postgres. The
+          # container still drops ALL first, keeps no privilege escalation
+          # and runs under RuntimeDefault seccomp.
           securityContext:
-            {{- include "marula.containerSecurityContext" (dict "readOnly" false) | nindent 12 }}
+            {{- include "marula.containerSecurityContext" (dict "readOnly" false "addCapabilities" (list "CHOWN" "FOWNER" "DAC_OVERRIDE" "SETUID" "SETGID")) | nindent 12 }}
           env:
             - name: POSTGRES_USER
               value: {{ .Values.postgresql.ownerUser | quote }}
