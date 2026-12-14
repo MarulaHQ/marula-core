@@ -1045,6 +1045,41 @@ jobs:
         run: helm package deploy/helm/marula --destination dist
       - name: Render a hosted tenant
         run: helm template tenant-acme deploy/helm/marula -f deploy/helm/test/hosted-values.yaml > /dev/null
+      # Two hosted-path regressions that shipped together in 0.7.3: the tenant
+      # postgres crash-looped because root init ran with every capability
+      # dropped (issue #294), and local object-store mode created a PVC that
+      # no pod consumed (issue #302). Both are invisible without rendering.
+      - name: The hosted render keeps postgres initialisable and mounts the object store
+        run: |
+          helm template tenant-acme deploy/helm/marula \
+            -f deploy/helm/test/hosted-values.yaml > /tmp/tenant.yaml
+          if ! grep -q 'add: \["CHOWN","FOWNER","DAC_OVERRIDE","SETUID","SETGID"\]' /tmp/tenant.yaml; then
+            echo "the postgres container lost the capabilities its root init needs" >&2
+            exit 1
+          fi
+          if ! grep -q 'mountPath: "/data/objects"' /tmp/tenant.yaml \
+             || ! grep -q 'claimName: marula-objects' /tmp/tenant.yaml; then
+            echo "core-api does not mount the local object-store PVC at /data/objects" >&2
+            exit 1
+          fi
+      # The local object store is ReadWriteOnce: the chart must refuse an HPA
+      # or a higher replica count instead of rendering pods that cannot mount
+      # the volume.
+      - name: Local object-store mode refuses an HPA or a second core-api replica
+        run: |
+          for override in coreApi.autoscaling.enabled=true coreApi.replicaCount=2; do
+            if out=$(helm template tenant-acme deploy/helm/marula \
+              -f deploy/helm/test/hosted-values.yaml \
+              --set "$override" 2>&1); then
+              echo "the chart rendered --set $override with the local ReadWriteOnce object store; the single-replica guard is not working" >&2
+              exit 1
+            fi
+            if ! printf '%s' "$out" | grep -q 'ReadWriteOnce'; then
+              echo "--set $override failed, but not for the ReadWriteOnce object-store reason:" >&2
+              printf '%s\n' "$out" >&2
+              exit 1
+            fi
+          done
       - name: Render a suspended tenant
         run: |
           helm template tenant-acme deploy/helm/marula \

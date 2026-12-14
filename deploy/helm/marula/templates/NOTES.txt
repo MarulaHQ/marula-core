@@ -28,8 +28,9 @@ IMPORTANT before installing beyond an evaluation:
   secrets) before real use.{{ end }}
 - Images are digest-pinned per release policy: set images.*.digest from the
   release's published SBOM/provenance attestations (digestPinningEnforced).
-- Set images.web.nextPublicApiUrl (web.nextPublicApiUrl) to the URL your
-  BROWSER uses to reach the API; it is baked into the client bundle.
+- Set web.nextPublicApiUrl to the URL your BROWSER uses to reach the API.
+  It is served to the browser at runtime (/runtime-config.js); leave it empty
+  to use the page's own origin behind an ingress.
 - Behind an edge proxy or CDN, set coreApi.trustedProxies to the edge's
   published ranges AND the ingress controller's, so the real-client walk can
   skip both hops (docs/site/reference/reverse-proxy-tls.md).

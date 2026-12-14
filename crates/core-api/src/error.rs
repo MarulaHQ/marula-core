@@ -25,7 +25,7 @@
 //! `task_dependencies_unsatisfied`, `undo_reverts_only`,
 //! `time_entry_locked`,
 //! `run_retry_refused`,
-//! `service_unavailable`, `unsupported_media_type`, `internal_error`, `upload_quarantined`,
+//! `service_unavailable`, `unsupported_media_type`, `internal_error`, `dev_tool_failed`, `upload_quarantined`,
 //! `upload_refused`.
 //!
 //! The vocabulary above IS the machine-readable reason-code registry
@@ -423,6 +423,15 @@ pub enum ApiError {
     /// session successfully.
     #[error("unsupported media type: {0}")]
     UnsupportedMediaType(String),
+    /// A dev-tools action failed. The `/api/dev/*` routes are mounted only
+    /// when `MARULA_DEV_TOOLS=1`, so there is no production client for the
+    /// underlying reason to leak to — and without it the failure is a bare
+    /// 500 nobody can diagnose (the hosted demo reset was exactly that).
+    #[error("dev tool failed: {reason}")]
+    DevToolFailed {
+        /// The underlying error, as the seeder reported it.
+        reason: String,
+    },
     #[error("internal error")]
     Internal(#[from] anyhow::Error),
 }
@@ -1135,6 +1144,12 @@ impl IntoResponse for ApiError {
                 "time_entry_locked",
                 "time entry is locked by invoicing; nothing may change it".to_string(),
                 Some(json!({ "entry_id": entry_id })),
+            ),
+            ApiError::DevToolFailed { reason } => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dev_tool_failed",
+                reason.clone(),
+                None,
             ),
             ApiError::Internal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,

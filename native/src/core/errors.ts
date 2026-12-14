@@ -83,6 +83,8 @@ export const REASON_COPY: Readonly<Record<string, string>> = {
     "The archive couldn't be read as a valid zip (traversal-unsafe entries or a missing manifest.json).",
   service_unavailable:
     "This capability is temporarily unavailable. Try again in a moment.",
+  dev_tool_failed:
+    "The dev tool refused — the server log and the result panel carry its reason.",
   internal_error:
     "Something went wrong on our side — your change wasn't saved. Try again.",
   upload_quarantined:

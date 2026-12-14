@@ -263,9 +263,12 @@ worker:
 web:
   enabled: true
   replicaCount: 1
-  # Baked into the browser bundle at build time — must be the URL the
-  # USER'S BROWSER uses to reach the API. Same-origin behind an ingress it
-  # is https://<ingress.host>; the app appends /api itself.
+  # The URL the USER'S BROWSER uses to reach the API. Same-origin behind an
+  # ingress it is https://<ingress.host>; the app appends /api itself. Empty
+  # falls back to the page origin (or http://localhost:8080 on a loopback
+  # dev host), which is the right answer for an ingress-fronted install.
+  # Served at runtime via /runtime-config.js — the image is not rebuilt per
+  # hostname and NEXT_PUBLIC_API_URL is only a build-time fallback.
   nextPublicApiUrl: ""
   # Real per-service envelope (Wave 49 lane R2); compose cpus 1.0 / mem 512m.
   # Next.js SSR/static — small CPU request, memory for the Node runtime.

@@ -1,3 +1,19 @@
+{{- /*
+Local object-store mode mounts a ReadWriteOnce PVC on core-api: the chart
+does not control placement, so a second replica scheduled on another node
+cannot attach the volume and sits Pending. Refuse a configuration that asks
+for more than one core-api replica instead of silently overriding the
+operator's value; shared storage (objectStore.mode=s3, with Garage or an
+external S3 endpoint) is what lifts the limit.
+*/ -}}
+{{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+{{- if .Values.coreApi.autoscaling.enabled }}
+{{- fail "coreApi.autoscaling.enabled=true cannot run with the local object store: objectStore.mode=local mounts a ReadWriteOnce volume on core-api, so only one replica can run. Set coreApi.autoscaling.enabled=false, or switch to shared object storage with objectStore.mode=s3 (Garage or an external S3 endpoint)." }}
+{{- end }}
+{{- if gt (int .Values.coreApi.replicaCount) 1 }}
+{{- fail (printf "coreApi.replicaCount=%v cannot run with the local object store: objectStore.mode=local mounts a ReadWriteOnce volume on core-api, so only one replica can run. Set coreApi.replicaCount=1, or switch to shared object storage with objectStore.mode=s3 (Garage or an external S3 endpoint)." .Values.coreApi.replicaCount) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,6 +30,18 @@ spec:
       app.kubernetes.io/name: {{ include "marula.name" . }}
       app.kubernetes.io/instance: {{ .Release.Name }}
       app.kubernetes.io/component: core-api
+  {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+  # The object store is a ReadWriteOnce claim. The default surge would start
+  # the replacement (possibly on another node) while the old pod still holds
+  # the volume. Render the replacement shape explicitly — one pod down, no
+  # surge — so the claim is released before the new pod asks for it. Local
+  # mode is the single-replica evaluation shape.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  {{- end }}
   template:
     metadata:
       labels:
@@ -203,6 +231,21 @@ spec:
                 # this pod still get answered; then SIGTERM starts the drain.
                 command: ["sleep", {{ .Values.coreApi.preStopSleepSeconds | quote }}]
           resources: {{- toYaml (default .Values.resources .Values.coreApi.resources) | nindent 12 }}
+          {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+          # Local object store: the PVC the chart creates (objectstore-pvc.yaml)
+          # must be consumed or it never binds, and the API would point at a
+          # directory that does not exist. Same condition as the PVC: Garage
+          # and external S3 modes need no local volume.
+          volumeMounts:
+            - name: objects
+              mountPath: {{ .Values.objectStore.localDir | quote }}
+          {{- end }}
+      {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+      volumes:
+        - name: objects
+          persistentVolumeClaim:
+            claimName: {{ include "marula.fullname" . }}-objects
+      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.coreApi.terminationGracePeriodSeconds }}
       {{- with .Values.topologySpread }}
       {{- if .enabled }}

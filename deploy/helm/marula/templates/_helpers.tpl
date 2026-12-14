@@ -39,12 +39,21 @@ companion imageDigest value — the final reference is tag@digest. */ -}}
 {{- /* Container-level least privilege (p38-container-hardening): no
 privilege escalation, all capabilities dropped, seccomp RuntimeDefault.
 readOnlyRootFilesystem is opt-in per workload via `readOnly` since only
-some components tolerate it. */ -}}
+some components tolerate it.
+
+`addCapabilities` is the narrow exception, for a container whose documented
+entrypoint needs one capability (the postgres image chowns its data dir as
+root before re-execing as postgres). Kubernetes evaluates `add` and `drop`
+independently, so `drop: ["ALL"]` still applies and the container keeps
+nothing but the named capabilities. */ -}}
 {{- define "marula.containerSecurityContext" -}}
 {{- $readOnly := default false .readOnly -}}
 allowPrivilegeEscalation: false
 capabilities:
   drop: ["ALL"]
+{{- with .addCapabilities }}
+  add: {{ . | toJson }}
+{{- end }}
 seccompProfile:
   type: RuntimeDefault
 readOnlyRootFilesystem: {{ $readOnly }}
