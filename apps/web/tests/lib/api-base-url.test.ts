@@ -33,6 +33,11 @@ describe("resolveApiBaseUrl", () => {
     expect(resolveApiBaseUrl(loopback)).toBe("http://localhost:8080");
   });
 
+  it("recognises the bracketed IPv6 loopback host", () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "");
+    expect(resolveApiBaseUrl(new URL("http://[::1]:3000"))).toBe("http://localhost:8080");
+  });
+
   it("still honours the build-time env between the two fallbacks", () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "https://env.example/");
     expect(resolveApiBaseUrl(hosted)).toBe("https://env.example");

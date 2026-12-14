@@ -9,6 +9,10 @@
 // Non-purpose: no secrets and no other config. The value is a public origin
 // the browser already has to be able to reach; `Cache-Control: no-store`
 // keeps a rolling deployment from serving the previous tenant's URL.
+//
+// The desktop app ships this app as a Next standalone *server*
+// (scripts/build-desktop.sh), not a static export, so `force-dynamic` cannot
+// block that build.
 export const dynamic = "force-dynamic";
 
 export function GET(): Response {

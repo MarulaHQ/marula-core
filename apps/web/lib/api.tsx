@@ -91,7 +91,9 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 /** True when `hostname` is a loopback name or address. */
 function isLoopbackHost(hostname: string): boolean {
-  return LOOPBACK_HOSTS.has(hostname.trim().toLowerCase());
+  // A URL keeps the brackets on an IPv6 literal (`[::1]`).
+  const host = hostname.trim().toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  return LOOPBACK_HOSTS.has(host);
 }
 
 /** Desktop shell (ADR 0005) injects the embedded API base before page scripts run.
