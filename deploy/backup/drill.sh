@@ -32,10 +32,13 @@
 set -eu
 
 # Run by `backupd.sh`, this inherits PGSSLMODE/PGSSLROOTCERT from the nightly
-# pass. Run by hand against a TLS install, export them first (the leaf names
-# `localhost`, so a host run against the published 15432 verifies):
+# pass. Run by hand against a TLS install, export them first and point the
+# script at the checkout's own restore tool and the dump to rehearse (the
+# defaults are the container paths):
 #   PGSSLMODE=verify-full PGSSLROOTCERT=$INSTALL/tls/ca.crt \
-#     PGHOST=localhost PGPORT=15432 sh deploy/backup/drill.sh
+#     PGHOST=localhost PGPORT=15432 \
+#     BACKUP_SCRIPTS_DIR="$PWD/deploy/backup" DRILL_DUMP=/path/to/marula.dump \
+#     sh deploy/backup/drill.sh
 PGHOST="${PGHOST:-postgres}"
 PGPORT="${PGPORT:-5432}"
 PGUSER="${PGUSER:-marula}"
