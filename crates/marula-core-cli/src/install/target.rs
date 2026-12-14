@@ -23,7 +23,7 @@ pub struct Applied {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub target: &'static str,
-    /// One line per service the target reports.
+    /// The services that are up, by name.
     pub services: Vec<String>,
     /// The sentence to print when the target cannot answer.
     pub error: Option<String>,

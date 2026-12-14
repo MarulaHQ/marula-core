@@ -277,10 +277,7 @@ impl ComposeTarget {
         profile: &Profile,
         env: &BTreeMap<String, String>,
     ) -> bool {
-        profile.name == "split"
-            && ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
-                .into_iter()
-                .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
+        profile.name == "split" && env_dials_bundled_pooler(env)
     }
 
     /// The services that have to be up for the install to be healthy.
@@ -862,6 +859,75 @@ impl ComposeTarget {
         Ok(self.pooler_auth_step_at(&dir.join("marula.env"), profile, pooled))
     }
 
+    /// The step that copies the CA and leaves into the pooler's volume.
+    ///
+    /// A switch change can be the first run with a key, and the restart that
+    /// reads it comes before `up` starts the copy one-shot. Run the copy here so
+    /// the restart has something to load.
+    fn tls_copy_step_at(&self, env_path: &Path, profile: &Profile, pooled: bool) -> Step {
+        let mut args = self.compose_prefix(env_path, profile, pooled);
+        args.extend([
+            "run".to_string(),
+            "--rm".to_string(),
+            "postgres-tls".to_string(),
+        ]);
+        Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "copies the CA and leaves into the volumes the pooler reads before it restarts"
+                .to_string(),
+            source: "deploy/docker-compose.yml#postgres-tls".to_string(),
+        }
+    }
+
+    /// The config-render step for a caller that has the record but no env path.
+    pub(crate) fn pooler_config_render_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Step, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
+        let dir = Path::new(&record.dir);
+        Ok(self.pooler_config_step_at(&dir.join("marula.env"), profile, pooled))
+    }
+
+    /// The copy step for a caller that has the record but no env path.
+    pub(crate) fn tls_copy_step(
+        &self,
+        record: &record::InstallRecord,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Step, PlanError> {
+        let profile = self.recorded_profile(record)?;
+        let pooled = self.recorded_pooled(profile, env);
+        let dir = Path::new(&record.dir);
+        Ok(self.tls_copy_step_at(&dir.join("marula.env"), profile, pooled))
+    }
+
+    /// The step that renders PgBouncer's ini for the current TLS switch.
+    ///
+    /// The shipped file is copied through the same one-shot `up` starts, run
+    /// early so a switch change reaches the pooler before its restart.
+    fn pooler_config_step_at(&self, env_path: &Path, profile: &Profile, pooled: bool) -> Step {
+        let mut args = self.compose_prefix(env_path, profile, pooled);
+        args.extend([
+            "run".to_string(),
+            "--rm".to_string(),
+            "pooler-config".to_string(),
+        ]);
+        Step {
+            kind: StepKind::Run {
+                program: "docker".to_string(),
+                args,
+            },
+            reason: "renders the pooler's config from the switch in marula.env before the restart that reads it"
+                .to_string(),
+            source: POOLER_ROTATION_SOURCE.to_string(),
+        }
+    }
+
     /// The auth-render step for a caller that has the files but no record yet.
     fn pooler_auth_step_at(&self, env_path: &Path, profile: &Profile, pooled: bool) -> Step {
         let mut args = self.compose_prefix(env_path, profile, pooled);
@@ -929,7 +995,8 @@ impl ComposeTarget {
     }
 }
 
-/// The marker's contents for the credentials in `env`, when both are present.
+/// The marker's contents for the credentials and transport-TLS settings in
+/// `env`, when both passwords are present.
 ///
 /// The file is a statement about the running pooler, so a plan writes it only
 /// after the restart that makes the statement true. `None` means the env does
@@ -942,10 +1009,30 @@ pub(crate) fn pooler_fingerprint(env: &BTreeMap<String, String>) -> Option<Strin
     let app = env
         .get("MARULA_APP_PASSWORD")
         .filter(|value| !value.trim().is_empty())?;
+    let tls = env
+        .get("MARULA_POSTGRES_SSL")
+        .is_some_and(|value| value.trim() == "on");
     Some(format!(
         "{}\n",
-        record::sha256_hex(format!("{owner}\n{app}\n").as_bytes())
+        pooler_fingerprint_of(
+            owner,
+            app,
+            tls,
+            env.get(crate::install::plan::POSTGRES_TLS_PARAMS_NAME)
+                .map(String::as_str)
+                .unwrap_or(""),
+        )
     ))
+}
+
+/// The bare hash for one set of credentials and one transport-TLS setting.
+///
+/// The plan has the switch and the parameters in its own state rather than in
+/// the env map, so it calls this directly; both writers have to agree or an
+/// apply and a repair would disagree about whether the running pooler is
+/// current. The plan compares it against the trimmed marker.
+fn pooler_fingerprint_of(owner: &str, app: &str, tls: bool, params: &str) -> String {
+    record::sha256_hex(format!("{owner}\n{app}\n{tls}\n{params}\n").as_bytes())
 }
 
 impl DeploymentTarget for ComposeTarget {
@@ -1286,32 +1373,36 @@ impl DeploymentTarget for ComposeTarget {
             });
         }
 
-        // `pooler-auth` re-renders the auth file, but a running PgBouncer keeps
-        // the credentials it loaded at start. The repository's rotation
-        // procedure (`deploy/README.md`) is render, then an explicit restart,
-        // and both happen *before* the start: a healthcheck that dials the
-        // pooler with the new password would otherwise wait on a pooler that
-        // still holds the old one, and the start would fail before the restart
-        // ran.
+        // `pooler-auth` re-renders the auth file and `pooler-config` rewrites
+        // the ini, but a running PgBouncer keeps both as it loaded them at
+        // start. The repository's rotation procedure (`deploy/README.md`) is
+        // render, then an explicit restart, and both happen *before* the
+        // start: a healthcheck that dials the pooler with the new password or
+        // the new TLS posture would otherwise wait on a pooler that still holds
+        // the old one, and the start would fail before the restart ran.
         //
-        // The fingerprint file is what makes a failed restart retryable: it is
+        // The fingerprint covers what those two one-shots write: the
+        // credentials and the transport-TLS switch (whose value is in the
+        // generated ini). It is what makes a failed restart retryable: it is
         // written only after the restart step succeeds, so an apply that dies at
         // the restart leaves the old fingerprint behind and the next plan still
         // sees work to do. An ordinary re-apply matches the fingerprint and adds
         // no step.
-        let credential_fingerprint = crate::install::record::sha256_hex(
-            format!(
-                "{}\n{}\n",
-                effective
-                    .get("POSTGRES_PASSWORD")
-                    .map(String::as_str)
-                    .unwrap_or(""),
-                effective
-                    .get("MARULA_APP_PASSWORD")
-                    .map(String::as_str)
-                    .unwrap_or(""),
-            )
-            .as_bytes(),
+        let credential_fingerprint = pooler_fingerprint_of(
+            effective
+                .get("POSTGRES_PASSWORD")
+                .map(String::as_str)
+                .unwrap_or(""),
+            effective
+                .get("MARULA_APP_PASSWORD")
+                .map(String::as_str)
+                .unwrap_or(""),
+            compose_state.postgres_tls,
+            compose_state
+                .values
+                .get(crate::install::plan::POSTGRES_TLS_PARAMS_NAME)
+                .map(String::as_str)
+                .unwrap_or(""),
         );
         let marker_path = selection.dir.join(super::POOLER_MARKER);
         let recorded_fingerprint = std::fs::read_to_string(&marker_path)
@@ -1324,6 +1415,8 @@ impl DeploymentTarget for ComposeTarget {
             && existing_install
             && recorded_fingerprint.as_deref() != Some(credential_fingerprint.as_str());
         if reload_pooler {
+            steps.push(self.tls_copy_step_at(&env_path, profile, pooled));
+            steps.push(self.pooler_config_step_at(&env_path, profile, pooled));
             steps.push(self.pooler_auth_step_at(&env_path, profile, pooled));
             steps.push(self.pooler_restart_step_at(&env_path, profile, pooled));
         }
@@ -1353,7 +1446,7 @@ impl DeploymentTarget for ComposeTarget {
                     path: marker_path,
                     contents: format!("{credential_fingerprint}\n"),
                 },
-                reason: "records the credentials PgBouncer has loaded, so a failed restart is retried and an ordinary re-apply is not"
+                reason: "records the credentials and transport TLS PgBouncer has loaded, so a failed restart is retried and an ordinary re-apply is not"
                     .to_string(),
                 source: "the pooler's rendered auth file".to_string(),
             });
@@ -1527,18 +1620,16 @@ impl DeploymentTarget for ComposeTarget {
         scrub_environment(&mut command);
         let output = command.args(&args).output();
         match output {
-            Ok(output) if output.status.success() => {
-                let services: Vec<String> = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .map(str::to_string)
-                    .collect();
-                Status {
-                    target: self.name(),
-                    services,
-                    error: None,
-                }
-            }
+            Ok(output) if output.status.success() => Status {
+                target: self.name(),
+                // `ps` is asked for `{{.Service}} {{.State}}`, one line per
+                // container. The state is the readiness question the doctor
+                // asks; the name is what the expected-service comparison and
+                // both hosts need. Keeping the whole line here made a healthy
+                // install read as `needs repair` in `marula status`.
+                services: running_services(&String::from_utf8_lossy(&output.stdout)),
+                error: None,
+            },
             Ok(output) => Status {
                 target: self.name(),
                 services: Vec::new(),
@@ -1551,6 +1642,25 @@ impl DeploymentTarget for ComposeTarget {
             },
         }
     }
+}
+
+/// The service names in `docker compose ps` output.
+///
+/// The format is `{{.Service}} {{.State}}`. Both hosts and the expected-service
+/// comparison want the name, but only a container in state `running` counts as
+/// up: Docker keeps `Running=true` for a paused container, and `compose ps`
+/// lists it, so an unfiltered name would let `health()` call a paused stack
+/// healthy.
+fn running_services(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let service = fields.next()?;
+            let state = fields.next()?;
+            (state == "running").then(|| service.to_string())
+        })
+        .collect()
 }
 
 /// Every name whose value is a credential: the descriptor's secrets and the
@@ -1598,6 +1708,32 @@ fn is_bundled_pooler(value: &str) -> bool {
         return false;
     };
     host.eq_ignore_ascii_case("pgbouncer") && port == "6432"
+}
+
+/// Whether a set of values names this stack's own pooler.
+///
+/// The install plan, the repair path and the uninstall all have to agree on
+/// this: the pooler pair is a Compose profile, so a verb that does not pass
+/// `--profile pooler` addresses a stack with no pooler in it — and a `down`
+/// that skips it leaves the containers and the network they hold behind.
+pub(crate) fn env_dials_bundled_pooler(env: &BTreeMap<String, String>) -> bool {
+    ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
+        .into_iter()
+        .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
+}
+
+/// Whether the env file in `dir` dials the bundled pooler.
+///
+/// A file that cannot be read answers `false`: Compose will refuse the same
+/// bytes, and the teardown reports that failure rather than guessing a shape.
+pub(crate) fn env_file_dials_bundled_pooler(dir: &Path) -> bool {
+    match crate::install::record::read_existing_env(dir) {
+        Ok(mut env) => {
+            crate::install::plan::expand(&mut env);
+            env_dials_bundled_pooler(&env)
+        }
+        Err(_) => false,
+    }
 }
 
 /// The application images a shape starts, by service name.
@@ -1967,6 +2103,21 @@ mod tests {
         std::env::temp_dir().join(format!("marula-{name}-{}", uuid::Uuid::now_v7()))
     }
 
+    /// The marker a finished apply writes for a pooled install that carries
+    /// these two passwords and the default transport setting (TLS on).
+    fn pooler_marker(owner: &str, app: &str) -> String {
+        let env = BTreeMap::from([
+            ("POSTGRES_PASSWORD".to_string(), owner.to_string()),
+            ("MARULA_APP_PASSWORD".to_string(), app.to_string()),
+            ("MARULA_POSTGRES_SSL".to_string(), "on".to_string()),
+            (
+                crate::install::plan::POSTGRES_TLS_PARAMS_NAME.to_string(),
+                crate::install::plan::POSTGRES_TLS_PARAMS.to_string(),
+            ),
+        ]);
+        pooler_fingerprint(&env).expect("the marker a finished apply writes")
+    }
+
     /// Whether a plan runs `marula tls init`.
     fn mints_a_ca(plan: &Plan) -> bool {
         plan.steps.iter().any(|step| {
@@ -1997,12 +2148,99 @@ mod tests {
             env.contains("MARULA_POSTGRES_SSL=on"),
             "a new install offers TLS by default: {env}"
         );
+        assert!(
+            env.contains(
+                "MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
+            ),
+            "the clients verify the server and the peer it names: {env}"
+        );
+        assert!(
+            env.contains("MARULA_REQUIRE_TRANSPORT_TLS=1"),
+            "a new install's processes refuse a URL that would connect in plaintext: {env}"
+        );
         assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
         assert!(
             plan.steps
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "the TLS directory is created as the operator before Docker can make it root-owned"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_listen_preset_carries_the_parameters_the_switch_writes() {
+        // The split profile writes `MARULA_LISTEN_DATABASE_URL`, and that name
+        // is also the value Compose interpolates, so the preset reaches the
+        // container whole and the compose default's suffix never runs. Without
+        // the suffix the one LISTEN connection stays plaintext while the pool
+        // is verified.
+        let dir = temp("pg-tls-listen");
+        let target = target(&dir);
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        let listen = env
+            .lines()
+            .find(|line| line.starts_with("MARULA_LISTEN_DATABASE_URL="))
+            .expect("the preset");
+        assert!(
+            listen.ends_with("?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"),
+            "the preset names the CA: {listen}"
+        );
+        assert!(
+            !listen.contains("MARULA_POSTGRES_TLS_PARAMS"),
+            "the suffix is written, not the variable: {listen}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_listen_preset_follows_the_switch_on_an_apply_over_an_install() {
+        // An install that predates the client parameters carries the plaintext
+        // preset, and the switch off has to take them back off again. Only a
+        // value equal to the preset is rewritten: a URL that names another
+        // host is the operator's.
+        let dir = temp("pg-tls-listen-upgrade");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=appsecret\n\
+             MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains(
+                "MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
+            ),
+            "the carried preset takes the suffix: {env}"
+        );
+
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=appsecret\n\
+             MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=off\n\
+             MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n",
+        )
+        .expect("an env after the switch turned off");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains(
+                "MARULA_LISTEN_DATABASE_URL=postgres://marula_app:appsecret@postgres:5432/marula\n"
+            ),
+            "the switch off strips the suffix: {env}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2074,6 +2312,47 @@ mod tests {
     }
 
     #[test]
+    fn a_re_apply_regenerates_the_client_parameters_without_calling_them_lost() {
+        // The env a previous apply wrote carries the derived value. An upgrade
+        // must rewrite it, not report that this release stopped describing a
+        // lever the operator never set.
+        let dir = temp("pg-tls-reapply");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        assert!(
+            !plan.notes.iter().any(|note| {
+                note.contains("MARULA_POSTGRES_TLS_PARAMS")
+                    || note.contains("MARULA_REQUIRE_TRANSPORT_TLS")
+            }),
+            "the plan derives both values, so neither is an unknown lever: {:?}",
+            plan.notes
+        );
+        let env = env_contents(&plan);
+        assert_eq!(
+            env.matches("MARULA_POSTGRES_TLS_PARAMS=").count(),
+            1,
+            "written once, by the state block: {env}"
+        );
+        assert_eq!(
+            env.matches("MARULA_REQUIRE_TRANSPORT_TLS=").count(),
+            1,
+            "written once, by the state block: {env}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn turning_postgres_tls_off_skips_the_ca_and_writes_the_switch() {
         let dir = temp("pg-tls-off");
         let target = target(&dir);
@@ -2084,13 +2363,56 @@ mod tests {
             .plan(&facts(8, 16384, 100, true), &selection)
             .expect("a plan");
         assert!(!mints_a_ca(&plan), "nothing would read the leaf");
-        assert!(env_contents(&plan).contains("MARULA_POSTGRES_SSL=off"));
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_POSTGRES_SSL=off"));
+        assert!(
+            !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
+            "a plaintext install names no certificate file: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "a plaintext install does not arm the boot check: {env}"
+        );
         assert!(
             plan.steps
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "a TLS-off install still creates the directory as the operator"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_the_switch_off_drops_the_client_parameters_and_boot_check_an_earlier_apply_wrote() {
+        // The plan writes both values from the switch. Leaving the parameters
+        // behind would make every client verify a server that no longer serves
+        // TLS, which is a boot failure with an env file that looks deliberate.
+        let dir = temp("pg-tls-turn-off");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
+        )
+        .expect("an existing env");
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_POSTGRES_SSL=off").expect("a boolean");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
+            "the derived parameters go with the switch: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "a plaintext install must not carry a check that refuses its own URLs: {env}"
+        );
+        assert!(env.contains("MARULA_POSTGRES_SSL=off"), "{env}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2348,6 +2670,94 @@ mod tests {
     }
 
     #[test]
+    fn a_pooled_install_restarts_the_pooler_when_the_tls_switch_changes() {
+        // `pooler-config` rewrites the ini with the TLS block when the switch
+        // changes, and a running PgBouncer keeps the config it loaded at start.
+        // The credentials do not change here, so only a fingerprint that covers
+        // the switch makes the plan restart it.
+        let dir = temp("pooled-tls-toggle");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "POSTGRES_PASSWORD=ownersecret\n\
+             MARULA_APP_PASSWORD=appsecret\n\
+             MARULA_POSTGRES_SSL=off\n\
+             MARULA_APP_DATABASE_URL=postgres://marula_app:appsecret@pgbouncer:6432/marula\n",
+        )
+        .expect("an existing env");
+        let old: BTreeMap<String, String> = [
+            ("POSTGRES_PASSWORD", "ownersecret"),
+            ("MARULA_APP_PASSWORD", "appsecret"),
+            ("MARULA_POSTGRES_SSL", "off"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        std::fs::write(
+            dir.join(crate::install::POOLER_MARKER),
+            pooler_fingerprint(&old).expect("the marker the last apply wrote"),
+        )
+        .expect("the marker");
+
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_POSTGRES_SSL=on").expect("a boolean");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+
+        let copied = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "--rm"
+                            && args[args.len() - 1] == "postgres-tls"
+                )
+            })
+            .expect("the leaves are copied before the pooler reads them");
+        let render = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "--rm"
+                            && args[args.len() - 1] == "pooler-config"
+                )
+            })
+            .expect("the config is rendered with the new switch");
+        let restart = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.last().map(String::as_str) == Some("pgbouncer")
+                            && args.iter().any(|arg| arg == "restart")
+                )
+            })
+            .expect("the switch change restarts the pooler");
+        let started = plan
+            .steps
+            .iter()
+            .position(|step| matches!(&step.kind, StepKind::Run { args, .. } if args.contains(&"up".to_string())))
+            .expect("an up step");
+        assert!(
+            copied < render && render < restart && restart < started,
+            "the leaves are copied, the config is rendered, the pooler reloads it, and only then \
+             does the start wait on clients: copy {copied}, render {render}, restart {restart}, up \
+             {started}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_ordinary_pooled_reapply_does_not_restart_the_pooler() {
         let dir = temp("pooled-no-rotation");
         let target = target(&dir);
@@ -2362,10 +2772,7 @@ mod tests {
         // previous apply finished, so an ordinary re-apply has nothing to do.
         std::fs::write(
             dir.join("marula.pooler-auth"),
-            format!(
-                "{}\n",
-                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
-            ),
+            format!("{}\n", pooler_marker("ownerpassword", "oldpassword")),
         )
         .expect("the fingerprint");
 
@@ -2396,10 +2803,7 @@ mod tests {
         .expect("an existing env");
         std::fs::write(
             dir.join("marula.pooler-auth"),
-            format!(
-                "{}\n",
-                crate::install::record::sha256_hex(b"ownerpassword\noldpassword\n")
-            ),
+            format!("{}\n", pooler_marker("ownerpassword", "oldpassword")),
         )
         .expect("the fingerprint");
         let plan = target
@@ -3533,5 +3937,16 @@ mod tests {
                 "{name} is not scrubbed"
             );
         }
+    }
+
+    #[test]
+    fn the_status_probe_names_only_running_services() {
+        // The producer asks for `{{.Service}} {{.State}}`; the consumer compares
+        // bare names. A whole line here made every recorded install look like it
+        // needed repair. Docker keeps `Running=true` for a paused container and
+        // `compose ps` lists it, so only `running` is up.
+        let output = "core-api running\nworker running\npostgres paused\ncache exited\n";
+        assert_eq!(running_services(output), vec!["core-api", "worker"]);
+        assert!(running_services("").is_empty());
     }
 }

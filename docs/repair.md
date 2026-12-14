@@ -133,6 +133,11 @@ bytes during a restore, the live file otherwise.
 
 `--plan` prints the numbered steps without the surrounding prose.
 
+`--allow-unfit` reports the host floors as waived instead of failing on them.
+It is the same waiver `install` and `doctor` take, for a deliberately
+undersized host whose other checks should still run; it does not suppress a
+failed file, service or readiness check.
+
 `--json` prints exactly one object, after the outcome is known. It carries
 `schema`, `installed`, `target`, `plan`, `changes`, `keeps`, `manual`,
 `applied`, `doctor` and `error`. A refusal or a failure prints the same object

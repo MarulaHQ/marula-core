@@ -84,23 +84,23 @@ Notes the runbook enforces:
    `docker compose --profile backup build --build-arg INSTALL_WAL_G=1 backup`.
    The template also takes the database connection — `PGHOST`, `PGPORT`,
    `PGUSER`, `PGDATABASE`, and a `PGPASSWORD` or `PGPASSFILE`. Those are
-   libpq's own names, so pg_dump, psql and wal-g all read the same values.
+   libpq's own names, so pg_dump, psql and wal-g all read the same values. On an
+   install with `MARULA_POSTGRES_SSL=on`, the compose backup service passes the
+   switch and `backupd.sh` exports `PGSSLMODE=verify-full` and
+   `PGSSLROOTCERT=/etc/marula/tls/ca.crt` for the whole pass; do not set either
+   name in the env file, where a plaintext install would fail to verify.
 2. The `PGUSER` role needs `REPLICATION` in addition to read access. A
    `backup-push` with no data directory streams the base backup over the
    `BASE_BACKUP` protocol, which Postgres accepts only from a role holding
-   that attribute, and the replication connection also needs a `pg_hba.conf`
-   line — `initdb` writes `host replication` for loopback only, so a backup
-   container on another address is refused until the rule exists:
+   that attribute. The shipped `deploy/postgres/pg_hba.conf.template` already
+   carries a `replication` rule for every address (as `hostssl` when the
+   install serves TLS), and the rule grants no privilege of its own: only a role
+   holding REPLICATION can use it, so there is no file to append.
 
    ```sql
    CREATE ROLE marula_backup LOGIN PASSWORD '<generated>' REPLICATION;
    GRANT CONNECT ON DATABASE marula TO marula_backup;
    GRANT pg_read_all_data TO marula_backup;
-   ```
-
-   ```conf
-   # /var/lib/postgresql/data/pg_hba.conf, then SELECT pg_reload_conf();
-   host replication marula_backup all scram-sha-256
    ```
 
    The compose `marula` role is the cluster superuser and holds both, so a

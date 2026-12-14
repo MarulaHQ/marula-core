@@ -8,7 +8,7 @@ is the reasoning and the measurements; this file is how to run it.
 
 | File | What |
 |---|---|
-| `pgbouncer.ini` | The shipped config. Transaction pooling, `DISCARD ALL` after every transaction, no prepared-statement caching. Every line is load-bearing and carries its own note. |
+| `pgbouncer.ini` | The shipped config. Transaction pooling, `DISCARD ALL` after every transaction, no prepared-statement caching. Every line is load-bearing and carries its own note. The compose stack copies it through the `pooler-config` one-shot, which adds the TLS block when the install serves TLS. |
 | `render-userlist.sh` | Writes PgBouncer's auth file (`"role" "password"`, one pair per line) from `POSTGRES_PASSWORD` and `MARULA_APP_PASSWORD`. The compose stack runs it in the `pooler-auth` one-shot and mounts the result at `/auth/userlist.txt`. |
 
 **No credential is checked in.** The auth file is generated, in a volume, by
@@ -59,8 +59,26 @@ the compose file, not inside an env file, so an expression here would reach the
 pooler as text.
 
 ```sh
-MARULA_APP_DATABASE_URL=postgres://marula_app:<MARULA_APP_PASSWORD>@pgbouncer:6432/marula
-MARULA_WORKER_APP_DATABASE_URL=postgres://marula:<POSTGRES_PASSWORD>@pgbouncer:6432/marula
+MARULA_APP_DATABASE_URL=postgres://marula_app:<MARULA_APP_PASSWORD>@pgbouncer:6432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt
+MARULA_WORKER_APP_DATABASE_URL=postgres://marula:<POSTGRES_PASSWORD>@pgbouncer:6432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt
+```
+
+Those are the TLS form. The applications verify the pooler's leaf against the
+same CA, and the pooler requires TLS from its clients: a URL with
+`sslmode=disable` is refused. A URL with no `sslmode` still negotiates TLS
+(libpq defaults to `prefer`) but verifies nothing, and the API's boot check
+refuses it when `MARULA_REQUIRE_TRANSPORT_TLS=1`. `MARULA_POSTGRES_SSL=off` is
+an install without a CA, where the same two lines carry no query string. Here
+the URLs are written by hand, so they do not inherit
+`MARULA_POSTGRES_TLS_PARAMS` — the compose defaults do, and these override them.
+
+To read the admin console from the host, use the same CA and a verifying URL.
+The pooler's leaf names `localhost` for the published port (a leaf issued before
+this release needs one `marula tls rotate`):
+
+```sh
+psql "host=localhost port=6432 dbname=pgbouncer user=marula \
+  sslmode=verify-full sslrootcert=$INSTALL/tls/ca.crt" -c 'show pools'
 ```
 
 Then start the pooler and the application services through the helper the
@@ -72,7 +90,7 @@ are pinned in `marula.images.yml`, and without it Compose tries to build from
 sources a bundle does not ship.
 
 ```sh
-marula_compose --profile pooler up -d pgbouncer pooler-auth core-api worker
+marula_compose --profile pooler up -d pgbouncer pooler-config pooler-auth core-api worker
 ```
 
 Naming `core-api` and `worker` in the same run is what recreates them against the

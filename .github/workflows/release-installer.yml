@@ -1077,3 +1077,42 @@ jobs:
           gh release upload "$TAG" "${assets[@]}" --clobber
           echo "attached ${#assets[@]} file(s) to $TAG"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort
+
+  # The installer's explicit check reads one signed pointer per platform
+  # (ADR 0039). It is published after the assets exist, because a pointer to a
+  # file that is not there is a broken update. A run without Cloudflare
+  # credentials says so and leaves the previous pointer in place.
+  channel:
+    name: Publish the installer update channel
+    needs: [version, verify-tag, publish, attach]
+    if: ${{ needs.version.outputs.tagged == 'true' && needs.attach.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHANNEL: stable
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the release set
+        uses: actions/download-artifact@v8
+        with:
+          name: marula-${{ needs.version.outputs.version }}-release
+          path: dist/release
+
+      - name: Publish the channel pointer
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          npm install --global wrangler@4
+          node scripts/release/channel.mjs \
+            --dir dist/release \
+            --version "${{ needs.version.outputs.version }}" \
+            --channel "$CHANNEL"
+
+      - name: Say why the channel did not publish
+        if: ${{ env.CLOUDFLARE_API_TOKEN == '' }}
+        run: |
+          echo "::warning::CLOUDFLARE_API_TOKEN is not set, so the installer channel still points at the previous release. The released files are on the release page; \`marula update --manifest\` works."

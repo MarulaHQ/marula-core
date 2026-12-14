@@ -20,6 +20,8 @@ import {
 } from "@marula-core/ui/kit";
 
 import { Brand } from "./brand";
+import { InstanceApp, RefusedInstall } from "./instance";
+import { hasInstance } from "./lib/lifecycle";
 import { Welcome } from "./welcome";
 
 import { errorMessage, transport } from "./api";
@@ -157,7 +159,13 @@ export function App() {
         if (cancelled) return;
         setApply(next);
         if (next.running) window.setTimeout(poll, 900);
-        else if (next.failed === null) await runDoctor();
+        else if (next.failed === null) {
+          await runDoctor();
+          // A successful apply wrote the record. Reloading the state is what
+          // turns the wizard into the instance home, with the version that now
+          // runs rather than the one the screen started from.
+          await load();
+        }
       } catch (error) {
         if (cancelled) return;
         setApply((current) =>
@@ -172,7 +180,7 @@ export function App() {
       cancelled = true;
       window.clearTimeout(first);
     };
-  }, [apply?.running, runDoctor]);
+  }, [apply?.running, runDoctor, load]);
 
   useEffect(() => {
     if (typeof localStorage !== "undefined") localStorage.setItem(THEME_KEY, theme);
@@ -229,7 +237,12 @@ export function App() {
     [state, step, profile, mode],
   );
 
+  const instance = state !== null && hasInstance(state);
+
   const advance = useCallback(() => {
+    // The keyboard shortcut is a wizard shortcut. On the instance home the same
+    // key must not start another apply that the screen does not offer.
+    if (state && hasInstance(state)) return;
     if (step === STEPS.length - 1) {
       void applyPlan();
       return;
@@ -239,9 +252,10 @@ export function App() {
       return;
     }
     goTo(step + 1);
-  }, [step, goTo, applyPlan]);
+  }, [state, step, goTo, applyPlan]);
 
   useEffect(() => {
+    if (instance) return;
     const onKey = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.key.toLowerCase() === "k") {
@@ -257,7 +271,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [advance]);
+  }, [advance, instance]);
 
   if (loadError) {
     return (
@@ -294,6 +308,14 @@ export function App() {
         <span>reading this machine…</span>
       </main>
     );
+  }
+
+  if (state.installation.source === "refused") {
+    return <RefusedInstall state={state} />;
+  }
+
+  if (hasInstance(state)) {
+    return <InstanceApp state={state} onReload={load} />;
   }
 
   if (!started) {

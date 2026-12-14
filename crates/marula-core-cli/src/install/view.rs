@@ -27,6 +27,7 @@ use crate::install::host::HostFacts;
 use crate::install::plan::{self, Plan, Selection, StepKind};
 use crate::install::record;
 use crate::install::target::DeploymentTarget as _;
+use crate::update;
 
 /// What a masked value reads as: the engine's own mark, so the terminal's dry
 /// run and the wizard's config panel cannot disagree about what a secret looks
@@ -185,6 +186,13 @@ pub struct StateView {
     pub retrieval: String,
     /// How many parameters the catalogue publishes, for the "all N" control.
     pub param_count: usize,
+    /// The core version this binary was built from. An app older than the
+    /// install it opens refuses to write (issue #280).
+    pub core_version: String,
+    /// Whether this app may repair, reconfigure or update the install here.
+    pub can_write: bool,
+    /// Why writing is refused. `None` when `can_write` is true.
+    pub write_refusal: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -476,6 +484,9 @@ impl Session {
             restart: baseline.restart.map(plan::RestartPolicy::as_compose),
             image_base: baseline.image_base.clone(),
         };
+        // An app built for an older core does not know this install's levers or
+        // record schema. It can still show status; it must not write.
+        let write_guard = write_guard(descriptor.core_version, &installation);
 
         StateView {
             host: HostView::from(&facts),
@@ -506,6 +517,9 @@ impl Session {
             dir: self.dir.display().to_string(),
             embedding: embedding_sentence(&descriptor, &recommendation),
             retrieval: retrieval_sentence(&descriptor),
+            core_version: descriptor.core_version.to_string(),
+            can_write: write_guard.0,
+            write_refusal: write_guard.1,
         }
     }
 
@@ -572,6 +586,20 @@ impl Session {
         })
     }
 
+    /// Whether this app may change the install here, and why not.
+    ///
+    /// The app compiles a descriptor and a record schema. An install recorded by
+    /// a newer release is a shape this build cannot read, so every write path
+    /// asks this before it starts.
+    pub fn write_guard(&self) -> (bool, Option<String>) {
+        let descriptor = deploy::descriptor();
+        let installation = record::view(
+            &record::detect(&self.dir, descriptor.core_version),
+            &self.dir,
+        );
+        write_guard(descriptor.core_version, &installation)
+    }
+
     /// Executes a plan on a worker thread and tracks it in [`Session::apply`].
     ///
     /// The engine's apply blocks until compose says the healthchecks pass, so
@@ -581,6 +609,15 @@ impl Session {
         profile: &str,
         overrides: &BTreeMap<String, String>,
     ) -> Result<(), String> {
+        // The guard is enforced here, not only in `state`: a window opened
+        // before a newer installer wrote the record must not be able to submit
+        // an apply that writes this older descriptor over that install.
+        let (can_write, refusal) = self.write_guard();
+        if !can_write {
+            return Err(refusal.unwrap_or_else(|| {
+                "this installer is older than the install, so it will not change it".to_string()
+            }));
+        }
         {
             let job = self
                 .apply
@@ -1058,10 +1095,48 @@ fn retrieval_sentence(descriptor: &DeployDescriptor) -> String {
     }
 }
 
+/// Whether this app may change the install, and why not when it may not.
+///
+/// The app compiles the descriptor and the record schema it understands. An
+/// app older than the install records a version it does not know, so a write
+/// would be a guess at a shape it cannot read. The guard is a refusal with a
+/// reason, not a disabled button: status stays readable, and remove stays
+/// available when this build understands the record schema.
+fn write_guard(
+    core_version: &str,
+    installation: &record::InstallationView,
+) -> (bool, Option<String>) {
+    if installation.source == "refused" {
+        return (
+            false,
+            Some(format!(
+                "this directory holds a record this installer cannot read. {}",
+                installation
+                    .reason
+                    .as_deref()
+                    .unwrap_or("No reason was given.")
+            )),
+        );
+    }
+    let Some(installed) = installation.version.as_deref() else {
+        return (true, None);
+    };
+    if update::compare_versions(core_version, installed).is_lt() {
+        return (
+            false,
+            Some(format!(
+                "this installer is {core_version}, and the install records {installed}. Get \
+                 {installed} or newer to change it; this screen can still show status, and the \
+                 terminal can still run `marula reconfigure`."
+            )),
+        );
+    }
+    (true, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     /// The repository's own compose file: `available()` refuses a target whose
     /// file is missing, and a test that invents one would prove nothing.
     fn compose_file() -> std::path::PathBuf {
@@ -1344,6 +1419,82 @@ mod tests {
         overrides.insert("NOT_A_LEVER".to_string(), "1".to_string());
         let refused = session.plan("all-in-one", &overrides).unwrap_err();
         assert!(refused.contains("NOT_A_LEVER"), "{refused}");
+        let _ = std::fs::remove_dir_all(&session.dir);
+    }
+
+    fn installation(
+        version: &str,
+        source: &'static str,
+        reason: Option<&str>,
+    ) -> record::InstallationView {
+        record::InstallationView {
+            source,
+            profile: Some("split".to_string()),
+            version: Some(version.to_string()),
+            dir: "/srv/marula".to_string(),
+            target: Some("compose".to_string()),
+            compose_project: Some("marula".to_string()),
+            owned_files: Vec::new(),
+            reason: reason.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn an_app_older_than_the_install_refuses_to_write() {
+        let (can_write, refusal) = write_guard("0.7.3", &installation("0.9.0", "recorded", None));
+        assert!(!can_write);
+        let refusal = refusal.expect("a reason");
+        assert!(refusal.contains("0.7.3"), "{refusal}");
+        assert!(refusal.contains("0.9.0"), "{refusal}");
+    }
+
+    #[test]
+    fn an_app_at_or_after_the_install_may_write() {
+        assert_eq!(
+            write_guard("0.9.0", &installation("0.9.0", "recorded", None)),
+            (true, None)
+        );
+        assert_eq!(
+            write_guard("0.10.0", &installation("0.9.0", "recorded", None)),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn an_unreadable_record_refuses_every_write() {
+        let (can_write, refusal) = write_guard(
+            "0.9.0",
+            &installation("0.9.0", "refused", Some("written by record schema 2")),
+        );
+        assert!(!can_write);
+        assert!(refusal.expect("a reason").contains("record schema 2"));
+    }
+
+    #[test]
+    fn an_older_app_refuses_to_apply_over_a_newer_install() {
+        let session = session();
+        let record = record::InstallRecord::new(
+            &session.dir,
+            "split",
+            "compose",
+            "99.0.0",
+            plan::ImageSource::Build,
+            plan::RestartPolicy::UnlessStopped,
+            &compose_file(),
+            BTreeMap::new(),
+        );
+        std::fs::write(
+            session.dir.join("install.json"),
+            record.to_json().expect("json"),
+        )
+        .expect("the record");
+        std::fs::write(session.dir.join("marula.env"), "MARULA_ALL_IN_ONE=false\n")
+            .expect("the env");
+
+        let refused = session
+            .start_apply("split", &BTreeMap::new())
+            .expect_err("the guard is enforced in the apply path");
+        assert!(refused.contains("99.0.0"), "{refused}");
         let _ = std::fs::remove_dir_all(&session.dir);
     }
 }

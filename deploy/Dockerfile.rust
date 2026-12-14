@@ -61,6 +61,10 @@ COPY installer/build.rs /src/installer/build.rs
 COPY installer/src /src/installer/src
 # sqlx offline query cache (macros resolve without a database at build).
 COPY .sqlx /src/.sqlx
+
+# The release trust anchor is compiled into the CLI (`update/channel.rs`), so
+# the builder needs the same committed file the release job verifies against.
+COPY release-keys/allowed_signers /src/release-keys/allowed_signers
 # core-api includes two generated artifacts from packages/sdk at compile time:
 # the OpenAPI pins (chat_runner) and the MCP catalog (mcp_catalog). Both must be
 # present or the build fails on include_str!, so they are copied together.

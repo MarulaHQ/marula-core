@@ -507,42 +507,104 @@ an argument error rather than a setting that does nothing.
 
 ## Transport TLS between the stack's own services
 
-On an install, Postgres serves TLS 1.3 on 5432, with the hybrid
-`X25519MLKEM768` key exchange first. A new install turns it on and keeps the CA
-outside the unpacked release, so updating the release cannot replace the trust
-anchor with it. `MARULA_TLS_DIR` in `marula.env` names that directory; a new
-install sets it to `$INSTALL/tls`, the paths below.
+On an install, Postgres serves TLS 1.3 on 5432 with the hybrid
+`X25519MLKEM768` key exchange first, and every client the stack ships verifies
+the server against the internal CA before it sends a row or a password. A new
+install turns this on and keeps the CA outside the unpacked release, so
+updating the release cannot replace the trust anchor with it. `MARULA_TLS_DIR`
+in `marula.env` names that directory; a new install sets it to `$INSTALL/tls`,
+the paths below.
 
 | What | Where |
 |---|---|
 | Root CA and its key | `$INSTALL/tls/ca.crt`, `ca.key` (mode `0600`) |
 | Postgres leaf | `$INSTALL/tls/postgres.crt`, `postgres.key` |
-| Trust bundle for clients | `$INSTALL/tls/bundle.crt` |
+| PgBouncer leaf | `$INSTALL/tls/pgbouncer.crt`, `pgbouncer.key` |
+| Trust bundle for the other links | `$INSTALL/tls/bundle.crt` |
 | Switch | `MARULA_POSTGRES_SSL=on` in `marula.env` |
+| Client parameters | `MARULA_POSTGRES_TLS_PARAMS` in `marula.env` |
+| Boot-time check | `MARULA_REQUIRE_TRANSPORT_TLS=1` in `marula.env` |
 
-The host key stays `0600` and owned by the installing user. The `postgres-tls`
-one-shot copies it into a volume as `0600` owned by the server's uid 70,
-because PostgreSQL refuses a key that group or others can read and the server
-does not run as the operator.
+The host keys stay `0600` and owned by the installing user. The `postgres-tls`
+one-shot copies the CA and each leaf into the volumes their readers mount, with
+the owner and mode each reader needs. The Postgres key is `0600` owned by uid
+70, because PostgreSQL refuses a key that group or others can read. The
+pooler's key is `0600` owned by uid 65532 and sits in a volume of its own, since
+core-api and the worker run as that same uid: a key in a volume they mount is a
+key they can read. The CA key never leaves the host.
 
-The server also keeps accepting plaintext in this release; the clients the
-stack ships do not use TLS yet. That is the staged shape: offer first, switch
-clients next, and move `pg_hba.conf` to `hostssl` after both.
+`MARULA_POSTGRES_TLS_PARAMS` is derived from the switch, not edited by hand. It
+holds `?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt`, and the
+compose defaults append it to `DATABASE_URL`, `MARULA_LISTEN_DATABASE_URL`, the
+worker's two URLs, the migrate job and the demo seeder. `verify-full` rather
+than `require`: the certificate has to name `postgres`, so a plaintext listener
+or an impostor with another name is refused instead of encrypted to. A URL you
+set yourself, `MARULA_APP_DATABASE_URL` or `MARULA_WORKER_APP_DATABASE_URL`, is
+yours whole: carry the same parameters in its query string, replacing any
+`sslmode`/`sslrootcert` it already has. With the switch on, a URL without them
+still negotiates TLS (libpq and sqlx default to `prefer`) but does not verify
+the server; with `MARULA_REQUIRE_TRANSPORT_TLS=1` the process refuses to start
+until it does. A connection that sets `sslmode=disable` is refused by the
+server itself.
 
-Verify from the compose function you defined above:
+The server refuses plaintext. `pg_hba.conf` is the shipped policy
+(`deploy/postgres/pg_hba.conf.template`), which the `postgres-tls` one-shot
+generates with `hostssl` when the switch is on and `host` when it is off. A TCP
+connection that does not negotiate TLS has no matching rule and fails with `no
+pg_hba.conf entry ... no encryption`. PgBouncer takes the same posture when the
+`pooler` profile is on: `client_tls_sslmode = require` on the application hop
+and `verify-full` on the server hop, so neither one can fall back.
+
+The processes carry the same claim. `MARULA_REQUIRE_TRANSPORT_TLS=1` in
+`marula.env` (written by the installer beside the switch) makes core-api and
+the worker refuse to start when one of their Postgres URLs would connect
+without TLS: no `sslmode`, or `disable`, `allow` or `prefer`. The refusal names
+the variable and the host, never the credential. `verify-full` and `verify-ca`
+also need `sslrootcert`, because sqlx verifies against its compiled-in public
+roots and cannot see the internal CA otherwise.
+
+Verify the client path, not only the listener:
 
 ```sh
 marula_compose exec postgres psql -U marula -d marula -tAc 'show ssl'
+marula_compose exec postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql \
+  "host=postgres sslmode=verify-full sslrootcert=/etc/marula/tls/ca.crt" \
+  -U marula -d marula -tAc \
+  "select ssl, version from pg_stat_ssl where pid = pg_backend_pid()"'
 marula_compose exec postgres openssl s_client -starttls postgres \
   -connect 127.0.0.1:5432 -brief
 ```
 
-The first prints `on`. The second prints `Protocol version: TLSv1.3` and
+The first prints `on`. The second prints `t | TLSv1.3` for the connection it
+made, which verifies the same trust root the API uses. The third prints
 `Negotiated TLS1.3 group: X25519MLKEM768`; adding `-groups X25519` proves the
 classical fallback still connects.
 
+A connection that asks for no TLS is refused, which is the enforcement:
+
+```sh
+marula_compose exec postgres sh -c 'psql "host=postgres sslmode=disable" \
+  -U marula -d marula -c "select 1"'
+# FATAL: no pg_hba.conf entry for host ..., no encryption
+```
+
+From a host with `psql`, the published port is reached as `localhost` and
+verified against the host copy of the CA:
+
+```sh
+psql "host=localhost port=15432 dbname=marula user=marula \
+  sslmode=verify-full sslrootcert=$INSTALL/tls/ca.crt" -c 'select 1'
+```
+
+The Postgres and PgBouncer leaves name `localhost` for this.
+
+The pooler is a client of Postgres and a server to the applications. With the
+switch on, its own hop to Postgres is `verify-full` against the same CA, and its
+application hop requires TLS, so neither side can fall back. A pooled URL that
+asks for no TLS is refused the same way the direct one is.
+
 To rotate, read the directory the install configured, rotate it from the
-release directory, re-copy the pair, and reload the server:
+release directory, re-copy the leaves, and reload the server:
 
 ```sh
 TLS_DIR="$(sed -n 's/^MARULA_TLS_DIR=//p' "$INSTALL/marula.env")"
@@ -551,11 +613,38 @@ marula_compose up -d postgres
 marula_compose exec postgres psql -U marula -d marula -c 'select pg_reload_conf()'
 ```
 
-Set `MARULA_POSTGRES_SSL=off`, or pass
-`--set MARULA_POSTGRES_SSL=off` to an install or update, to keep the link
-plaintext; the switch is a server argument, so changing it in `marula.env`
-takes effect on `marula_compose up -d postgres`. A stack with the switch on and
-no leaf refuses to start and names `marula tls init`.
+A rotation replaces only the leaves; the root stays, so every client keeps its
+trust anchor. A leaf issued before this release does not name `localhost`; one
+rotation after the update gives every leaf the current inventory, which is what
+a host-side `verify-full` needs. The pooler reads its certificate at start, so
+an install that runs it restarts it after the copy to load the new leaf:
+
+```sh
+marula_compose restart pgbouncer
+```
+
+Do not add `pgbouncer` to the `up` line instead. Naming a service starts it even
+when its profile is off, so that line would run the pooler on an install that
+does not use one.
+
+To keep the link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an install,
+`marula update`, or `marula reconfigure --apply`. That rewrites the switch,
+removes the client parameters and `MARULA_REQUIRE_TRANSPORT_TLS`, and strips the
+parameters back out of the direct URL the shape writes, so the apply recreates
+Postgres and the application services against a plaintext server, with the
+generated policy reading `host` instead of `hostssl`. A pooled install restarts
+the pooler too, because its generated config carries the switch. Editing only the
+switch in `marula.env` is not the same thing: the clients keep the parameters
+that were written with it and refuse to connect to a server that no longer serves
+TLS. A stack with the switch on and no leaf refuses to start and names `marula
+tls init`.
+
+A pooled install that set `MARULA_APP_DATABASE_URL` and
+`MARULA_WORKER_APP_DATABASE_URL` by hand needs one step first. Those two are
+yours whole, so the plan does not edit them: remove their `sslmode` and
+`sslrootcert` parameters before the switch-off apply, or the applications keep
+verifying a pooler that now serves plaintext and every connection fails.
+`deploy/pooler/README.md` has the two lines to edit.
 
 ## Shapes
 

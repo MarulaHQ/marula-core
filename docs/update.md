@@ -5,10 +5,27 @@ called done until the doctor agrees.
 
 ```sh
 marula update --check --manifest release.json --signature release.json.sig --key release-keys/allowed_signers
+marula update --check --channel stable --key /srv/marula/allowed_signers
 marula update --apply --manifest release.json --release ./marula-0.4.0-linux-x64 --dir /srv/marula --key release-keys/allowed_signers
 marula artifact verify --sums SHA256SUMS --signature SHA256SUMS.sig --key release-keys/allowed_signers --root .
 marula artifact checksum marula
 ```
+
+## `--channel` asks the project, without a hand-copied manifest
+
+`marula update --check --channel stable` sends one request to
+`https://updates.getmarula.com/installer/stable`, carrying the platform and the
+installed version and nothing else. The answer is a signed release document, or
+`204` when the channel has nothing for this platform. Trust is the release key
+compiled into `marula` (`release-keys/allowed_signers`); `--key` or a bundle's
+own `allowed_signers` beside the install overrides it. A signature that does not
+hold is a refusal.
+
+The check installs nothing. Applying still needs an unpacked `--release`
+directory, because the compose files and image digests have to be on disk.
+`--channel-url` points the check at a mirror or a test endpoint. No request is
+made until the command runs; nothing polls in the background. ADR 0039 records
+the distinction from the installer's old "no phone home" rule.
 
 ## `--check` says what kind of update it is
 
@@ -102,6 +119,17 @@ too. When the env file carries no shape marker, split and a legacy demo cannot
 be told apart, so the update refuses and asks for `--profile` rather than
 guessing. A value the new release dropped is kept in `marula.env` and named in
 the update's output, not removed.
+
+The transport check is the other value an update can arm. When the install has
+`MARULA_POSTGRES_SSL=on`, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1`
+beside it, and core-api and the worker refuse to start when a Postgres URL would
+connect without TLS. The preset URLs are rewritten in the same apply. A
+hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
+`MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
+`sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
+replacing any `sslmode` or `sslrootcert` it already has. A URL that already has
+a query takes `&`, not a second `?`. Without both parameters the API refuses
+boot and names the variable.
 
 `--set NAME=value` changes one value during the update and nothing else.
 `POSTGRES_PASSWORD` is refused on an existing install: Postgres applies it when

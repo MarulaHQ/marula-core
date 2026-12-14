@@ -270,7 +270,7 @@ jobs:
           key: sqlx-cli-0.8.6-bins-${{ runner.os }}-${{ runner.arch }}
       - name: Install sqlx-cli (gate-db applies the migrations)
         if: steps.sqlx-cli-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: sqlx-cli@0.8.6
       # core-billing's integration tests read MARULA_TEST_DATABASE_URL or

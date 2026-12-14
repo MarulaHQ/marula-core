@@ -45,6 +45,10 @@ pub struct Request {
     pub yes: bool,
     /// Refuse rather than prompt when a person is needed.
     pub no_input: bool,
+    /// Report the host floors as waived instead of failing on them. The flag
+    /// exists on install, doctor and reconfigure for the same reason: a test
+    /// host or a deliberately undersized box still gets every other check.
+    pub allow_unfit: bool,
 }
 
 /// A refusal, a failure, or a result that needs a person.
@@ -310,7 +314,13 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         // healthy: the previous run may have ended on a failing check, and a
         // second run that exits zero without looking would report success it
         // did not observe.
-        outcome.checks = diagnose(&target, &record, &descriptor, &record_dir)?;
+        outcome.checks = diagnose(
+            &target,
+            &record,
+            &descriptor,
+            &record_dir,
+            request.allow_unfit,
+        )?;
         if !request.json {
             println!("\ndoctor:");
             for check in &outcome.checks {
@@ -355,7 +365,13 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         )));
     }
 
-    let checks = diagnose(&target, &record, &descriptor, &record_dir)?;
+    let checks = diagnose(
+        &target,
+        &record,
+        &descriptor,
+        &record_dir,
+        request.allow_unfit,
+    )?;
     if !request.json {
         println!("\ndoctor:");
         for check in &checks {
@@ -422,6 +438,7 @@ fn diagnose(
     record: &InstallRecord,
     descriptor: &crate::deploy::DeployDescriptor,
     dir: &Path,
+    allow_unfit: bool,
 ) -> Result<Vec<doctor::Check>, RepairError> {
     let profile = target.recorded_profile(record)?;
     let env_path = dir.join("marula.env");
@@ -454,13 +471,11 @@ fn diagnose(
             unready.join(", ")
         )));
     }
-    Ok(doctor::run_default(
-        descriptor,
-        profile,
-        &facts,
-        &env,
-        states.is_empty(),
-    ))
+    let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if allow_unfit {
+        doctor::waive_floors(&mut checks);
+    }
+    Ok(checks)
 }
 
 /// The doctor's verdict as the run's verdict.
@@ -707,11 +722,45 @@ pub fn plan(
             .collect()
     };
 
+    // A deleted TLS directory is how a run leaves a root-owned bind source:
+    // Compose creates a missing host path as root, and the next certificate
+    // write by the non-root operator cannot use it. Repair can take the one
+    // step that does not need a secret, creating the directory as the operator;
+    // the CA inside it is `marula tls init`'s to restore.
+    //
+    // This precedes every run step, the pooler's copy included: running the
+    // copy first would let Compose create the source as root and fail on the
+    // missing leaf, and the apply would stop before the directory existed.
+    //
+    // An env with no switch reads as off here, unlike an install: repair acts
+    // on the install that exists, and one that predates TLS has no directory or
+    // leaf to create.
+    let starts = from.is_some() || !down.is_empty() || reload_pooler || pending_restore;
+    if starts {
+        let mut installed = env.clone();
+        installed
+            .entry("MARULA_POSTGRES_SSL".to_string())
+            .or_insert_with(|| "off".to_string());
+        let tls = plan::ComposeState::resolve(&dir, &BTreeMap::new(), &installed);
+        if tls.postgres_tls && !tls.tls_dir.exists() {
+            steps.push(Step {
+                kind: StepKind::CreateDir {
+                    path: tls.tls_dir.clone(),
+                },
+                reason: "creates the TLS directory as the installing user, so the start cannot leave it owned by root and unusable for a certificate"
+                    .to_string(),
+                source: "MARULA_TLS_DIR".to_string(),
+            });
+        }
+    }
+
     if reload_pooler {
-        // Render and restart before the start: a healthcheck that dials the
-        // pooler with the new password would otherwise wait on a pooler that
-        // still holds the old one, and the start would fail before the restart
-        // that loads them ever ran.
+        // Copy, render and restart before the start: a healthcheck that dials
+        // the pooler with the new password or TLS posture would otherwise wait
+        // on a pooler that still holds the old one, and the start would fail
+        // before the restart that loads them ever ran.
+        steps.push(target.tls_copy_step(record, &env)?);
+        steps.push(target.pooler_config_render_step(record, &env)?);
         steps.push(target.pooler_render_step(record, &env)?);
         steps.push(target.repair_pooler_restart_step(record, &env)?);
     }
@@ -723,7 +772,7 @@ pub fn plan(
         ));
         steps.push(target.repair_restart_step(record, &env, &unhealthy)?);
     }
-    if from.is_some() || !down.is_empty() || reload_pooler || pending_restore {
+    if starts {
         steps.push(target.repair_up_step(record, &env, &planned)?);
         if !down.is_empty() {
             notes.push(format!(
@@ -1380,6 +1429,87 @@ mod tests {
                 StepKind::Run { args, .. } if args.iter().any(|arg| arg == "up")
             )),
             "a stopped service is started: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_tls_directory_is_created_before_the_start() {
+        let dir = scratch("tls-dir-gone");
+        std::fs::write(
+            dir.join("marula.env"),
+            format!("{ENV}MARULA_POSTGRES_SSL=on\n"),
+        )
+        .expect("env");
+        let record = record(&dir);
+        let target = target(&dir);
+        let mut states = running(&target, &record);
+        states.insert("core-api".to_string(), "exited".to_string());
+
+        let plan = plan(&target, &record, &request(), &states, false).expect("a plan");
+
+        let tls_dir = crate::install::record::absolute_dir(&dir).join("tls");
+        let created = plan.steps.iter().position(
+            |step| matches!(&step.kind, StepKind::CreateDir { path } if path == &tls_dir),
+        );
+        let started = plan.steps.iter().position(|step| {
+            matches!(&step.kind, StepKind::Run { args, .. } if args.iter().any(|arg| arg == "up"))
+        });
+        let created = created.expect("the directory is created as the operator");
+        let started = started.expect("the stack is started");
+        assert!(
+            created < started,
+            "the directory is created before the start that reads it: {:?}",
+            plan.steps
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_tls_directory_is_created_before_the_pooler_copy() {
+        let dir = scratch("tls-dir-gone-pooled");
+        std::fs::write(
+            dir.join("marula.env"),
+            format!(
+                "{ENV}MARULA_POSTGRES_SSL=on\n\
+                 MARULA_APP_DATABASE_URL=postgres://marula_app:apppassword@pgbouncer:6432/marula\n"
+            ),
+        )
+        .expect("env");
+        let mut record = record(&dir);
+        record
+            .files
+            .insert(super::super::POOLER_MARKER.to_string(), "0".repeat(64));
+        std::fs::write(dir.join(super::super::POOLER_MARKER), "stale\n").expect("the marker");
+        let target = target(&dir);
+        let mut states = running(&target, &record);
+        states.insert("core-api".to_string(), "exited".to_string());
+
+        let plan = plan(&target, &record, &request(), &states, false).expect("a plan");
+
+        let tls_dir = crate::install::record::absolute_dir(&dir).join("tls");
+        let created = plan
+            .steps
+            .iter()
+            .position(|step| matches!(&step.kind, StepKind::CreateDir { path } if path == &tls_dir))
+            .expect("the directory is created as the operator");
+        let copied = plan
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    &step.kind,
+                    StepKind::Run { args, .. }
+                        if args.len() >= 2
+                            && args[args.len() - 2] == "--rm"
+                            && args[args.len() - 1] == "postgres-tls"
+                )
+            })
+            .expect("the leaves are copied for the pooler");
+        assert!(
+            created < copied,
+            "the directory exists before a run can create it as root: {:?}",
             plan.steps
         );
         let _ = std::fs::remove_dir_all(&dir);

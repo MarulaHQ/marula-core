@@ -67,6 +67,12 @@ const NOT_BEFORE_SKEW_HOURS: i64 = 1;
 /// Helm service name the chart renders from its default `marula.fullname`; a
 /// namespaced `.svc.cluster.local` FQDN depends on the release namespace and
 /// is not something a certificate generated before the install can know.
+///
+/// The Postgres and PgBouncer leaves also name `localhost`. Their published
+/// ports are how an operator runs `psql`, a restore drill or `openssl s_client`
+/// on the host, and `verify-full` refuses a leaf that names only the compose
+/// service. It is not a network name: nothing on the Compose network reaches
+/// either service as `localhost`.
 pub struct ServiceIdentity {
     /// Leaf file stem (`<name>.crt`, `<name>.key`) and certificate CN.
     pub name: &'static str,
@@ -80,11 +86,11 @@ pub struct ServiceIdentity {
 pub const SERVICES: &[ServiceIdentity] = &[
     ServiceIdentity {
         name: "postgres",
-        dns_names: &["postgres", "marula-postgres"],
+        dns_names: &["postgres", "marula-postgres", "localhost"],
     },
     ServiceIdentity {
         name: "pgbouncer",
-        dns_names: &["pgbouncer", "marula-pgbouncer"],
+        dns_names: &["pgbouncer", "marula-pgbouncer", "localhost"],
     },
     ServiceIdentity {
         name: "redis",
@@ -544,6 +550,20 @@ mod tests {
             "marula-otel-collector",
         ] {
             assert!(all_names.contains(required), "missing Helm SAN {required}");
+        }
+        // The published ports are reached as `localhost` from the host, and
+        // `verify-full` checks the leaf, not only the encrypted session.
+        for service in ["postgres", "pgbouncer"] {
+            let names: BTreeSet<&str> = generation
+                .leaves
+                .iter()
+                .filter(|leaf| leaf.service == service)
+                .flat_map(|leaf| leaf.dns_names.iter().map(String::as_str))
+                .collect();
+            assert!(
+                names.contains("localhost"),
+                "{service} leaf must name localhost for host-side clients: {names:?}"
+            );
         }
     }
 
