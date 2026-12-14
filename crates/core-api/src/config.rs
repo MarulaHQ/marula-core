@@ -690,6 +690,30 @@ impl Config {
             .unwrap_or(&self.database_url)
     }
 
+    /// The transport posture: with `MARULA_REQUIRE_TRANSPORT_TLS` set, refuse
+    /// to start when a Postgres URL this process will dial can connect in
+    /// plaintext.
+    ///
+    /// The check lives in `core_db::transport_tls` so the worker reads the same
+    /// rules. `MARULA_WORKER_DATABASE_URL` is included only in all-in-one
+    /// mode, where this process hosts the worker loops; in a split install the
+    /// worker checks its own URL when it boots.
+    pub fn validate_transport_tls(&self) -> Result<(), String> {
+        let worker_url = if self.all_in_one {
+            self.worker_database_url.as_deref()
+        } else {
+            None
+        };
+        core_db::transport_tls::require_postgres_tls([
+            ("DATABASE_URL", Some(self.database_url.as_str())),
+            (
+                "MARULA_LISTEN_DATABASE_URL",
+                self.listen_database_url.as_deref(),
+            ),
+            ("MARULA_WORKER_DATABASE_URL", worker_url),
+        ])
+    }
+
     /// The machine-seam precondition (Wave 54 lane S3d, both token halves from
     /// Wave 55). Runs at boot from `from_env`; a no-op for a profile that does
     /// not serve the seam.
@@ -1108,6 +1132,7 @@ impl Config {
         // preconditions.
         cfg.validate_machine_seam()?;
         cfg.validate_all_in_one()?;
+        cfg.validate_transport_tls()?;
         Ok(cfg)
     }
 }
@@ -1534,6 +1559,15 @@ mod hardening_tests {
                 // The machine seam refuses boot without this, so a value from
                 // the developer's shell must not decide a test's outcome.
                 "EMAIL_INTERNAL_TOKEN",
+                // The transport gate reads these at boot. A value exported in
+                // the developer's shell must not decide whether a boot test
+                // expects a plaintext URL to be refused.
+                "DATABASE_URL",
+                "MARULA_LISTEN_DATABASE_URL",
+                "MARULA_WORKER_DATABASE_URL",
+                "MARULA_REQUIRE_TRANSPORT_TLS",
+                "MARULA_INTERNAL_TOKEN",
+                "MARULA_ALL_IN_ONE",
             ] {
                 state.push((key.to_string(), std::env::var(key).ok()));
             }
@@ -1595,6 +1629,33 @@ mod hardening_tests {
         assert!(
             err.contains("MARULA_SECRET_KEY"),
             "operator copy names the variable: {err}"
+        );
+    }
+
+    #[test]
+    fn the_transport_flag_refuses_a_plaintext_database_url_at_boot() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:sup3rsecret@postgres:5432/marula",
+        );
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+
+        let error = Config::from_env().expect_err("a plaintext URL must refuse boot");
+        assert!(error.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{error}");
+        assert!(error.contains("DATABASE_URL"), "{error}");
+        assert!(error.contains("postgres:5432"), "{error}");
+        assert!(
+            !error.contains("sup3rsecret"),
+            "the refusal must not carry the credential: {error}"
         );
     }
 

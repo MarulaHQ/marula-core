@@ -103,6 +103,17 @@ be told apart, so the update refuses and asks for `--profile` rather than
 guessing. A value the new release dropped is kept in `marula.env` and named in
 the update's output, not removed.
 
+The transport check is the other value an update can arm. When the install has
+`MARULA_POSTGRES_SSL=on`, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1`
+beside it, and core-api and the worker refuse to start when a Postgres URL would
+connect without TLS. The preset URLs are rewritten in the same apply. A
+hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
+`MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
+`sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
+replacing any `sslmode` or `sslrootcert` it already has. A URL that already has
+a query takes `&`, not a second `?`. Without both parameters the API refuses
+boot and names the variable.
+
 `--set NAME=value` changes one value during the update and nothing else.
 `POSTGRES_PASSWORD` is refused on an existing install: Postgres applies it when
 the data volume is first initialised and never again, so changing it would reach

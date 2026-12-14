@@ -119,6 +119,17 @@ pub async fn run(
     config: config::WorkerConfig,
     shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
+    // Transport posture before anything connects: the relay's pool and its ONE
+    // LISTEN connection are both Postgres clients, and a URL that still says
+    // `prefer` (or names no mode at all) falls back to plaintext silently.
+    core_db::transport_tls::require_postgres_tls([
+        ("DATABASE_URL", Some(config.database_url.as_str())),
+        (
+            "MARULA_LISTEN_DATABASE_URL",
+            config.listen_database_url.as_deref(),
+        ),
+    ])
+    .map_err(anyhow::Error::msg)?;
     install_retry(&config);
     // The embedding model is an instance choice (Wave 52 lane R14). Resolving it
     // here is not the worker's job — core-api embeds — but both processes read

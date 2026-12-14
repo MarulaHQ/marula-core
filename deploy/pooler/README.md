@@ -64,10 +64,22 @@ MARULA_WORKER_APP_DATABASE_URL=postgres://marula:<POSTGRES_PASSWORD>@pgbouncer:6
 ```
 
 Those are the TLS form. The applications verify the pooler's leaf against the
-same CA, and the pooler serves a client that asks for TLS; `MARULA_POSTGRES_SSL=off`
-is an install without a CA, where the same two lines carry no query string. Here the URLs are
-written by hand, so they do not inherit `MARULA_POSTGRES_TLS_PARAMS` — the
-compose defaults do, and these override them.
+same CA, and the pooler requires TLS from its clients: a URL with
+`sslmode=disable` is refused. A URL with no `sslmode` still negotiates TLS
+(libpq defaults to `prefer`) but verifies nothing, and the API's boot check
+refuses it when `MARULA_REQUIRE_TRANSPORT_TLS=1`. `MARULA_POSTGRES_SSL=off` is
+an install without a CA, where the same two lines carry no query string. Here
+the URLs are written by hand, so they do not inherit
+`MARULA_POSTGRES_TLS_PARAMS` — the compose defaults do, and these override them.
+
+To read the admin console from the host, use the same CA and a verifying URL.
+The pooler's leaf names `localhost` for the published port (a leaf issued before
+this release needs one `marula tls rotate`):
+
+```sh
+psql "host=localhost port=6432 dbname=pgbouncer user=marula \
+  sslmode=verify-full sslrootcert=$INSTALL/tls/ca.crt" -c 'show pools'
+```
 
 Then start the pooler and the application services through the helper the
 install defines, which

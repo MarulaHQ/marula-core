@@ -4,10 +4,49 @@
 #     -f deploy/backup/compose.walg.example.yml up -d --build backup
 # Requires wal-g.env (copy .example) with WALG_S3_PREFIX + credentials, and
 # the backup image built with --build-arg INSTALL_WAL_G=1.
+#
+# Two things this file cannot do for you:
+#
+#   * Compose REPLACES a `command` list; it does not append to one. So the list
+#     below repeats deploy/docker-compose.yml's postgres command and adds the
+#     four archiving keys. Keep it in step with the base: the TLS keys and the
+#     `hba_file` are not optional on an install that serves transport TLS, and
+#     an override that dropped them would start a plaintext server that every
+#     client verifies against a certificate it no longer presents.
+#   * `archive_command` runs inside the POSTGRES container. The DHI pgvector
+#     pin on that service carries no `wal-g` binary, so continuous archiving
+#     needs a postgres image with WAL-G on PATH (or a sidecar design). Until
+#     then the nightly `wal-g backup-push` in the backup container is the part
+#     that works; this override is the PITR half.
 services:
   postgres:
     command:
-      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements,auto_explain
+      - -c
+      - pg_stat_statements.max=10000
+      - -c
+      - auto_explain.log_min_duration=200ms
+      - -c
+      - auto_explain.log_analyze=on
+      - -c
+      - auto_explain.log_buffers=on
+      - -c
+      - auto_explain.log_format=json
+      - -c
+      - io_method=worker
+      - -c
+      - ssl=${MARULA_POSTGRES_SSL:-off}
+      - -c
+      - ssl_cert_file=/etc/marula/tls/postgres.crt
+      - -c
+      - ssl_key_file=/etc/marula/tls/postgres.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.3
+      - -c
+      - ssl_groups=X25519MLKEM768:X25519:prime256v1
+      - -c
+      - hba_file=/etc/marula/tls/pg_hba.conf
       - -c
       - wal_level=replica
       - -c

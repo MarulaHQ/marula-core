@@ -2114,6 +2114,10 @@ mod tests {
             ),
             "the clients verify the server and the peer it names: {env}"
         );
+        assert!(
+            env.contains("MARULA_REQUIRE_TRANSPORT_TLS=1"),
+            "a new install's processes refuse a URL that would connect in plaintext: {env}"
+        );
         assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
         assert!(
             plan.steps
@@ -2278,7 +2282,8 @@ mod tests {
             dir.join("marula.env"),
             "MARULA_TLS_DIR=/srv/marula/tls\n\
              MARULA_POSTGRES_SSL=on\n\
-             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n",
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
         )
         .expect("an existing env");
 
@@ -2286,16 +2291,21 @@ mod tests {
             .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
             .expect("a plan");
         assert!(
-            !plan
-                .notes
-                .iter()
-                .any(|note| note.contains("MARULA_POSTGRES_TLS_PARAMS")),
-            "the plan derives the value, so it is not an unknown lever: {:?}",
+            !plan.notes.iter().any(|note| {
+                note.contains("MARULA_POSTGRES_TLS_PARAMS")
+                    || note.contains("MARULA_REQUIRE_TRANSPORT_TLS")
+            }),
+            "the plan derives both values, so neither is an unknown lever: {:?}",
             plan.notes
         );
         let env = env_contents(&plan);
         assert_eq!(
             env.matches("MARULA_POSTGRES_TLS_PARAMS=").count(),
+            1,
+            "written once, by the state block: {env}"
+        );
+        assert_eq!(
+            env.matches("MARULA_REQUIRE_TRANSPORT_TLS=").count(),
             1,
             "written once, by the state block: {env}"
         );
@@ -2320,6 +2330,10 @@ mod tests {
             "a plaintext install names no certificate file: {env}"
         );
         assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "a plaintext install does not arm the boot check: {env}"
+        );
+        assert!(
             plan.steps
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
@@ -2329,7 +2343,7 @@ mod tests {
     }
 
     #[test]
-    fn turning_the_switch_off_drops_the_client_parameters_an_earlier_apply_wrote() {
+    fn turning_the_switch_off_drops_the_client_parameters_and_boot_check_an_earlier_apply_wrote() {
         // The plan writes both values from the switch. Leaving the parameters
         // behind would make every client verify a server that no longer serves
         // TLS, which is a boot failure with an env file that looks deliberate.
@@ -2339,7 +2353,8 @@ mod tests {
             dir.join("marula.env"),
             "MARULA_TLS_DIR=/srv/marula/tls\n\
              MARULA_POSTGRES_SSL=on\n\
-             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n",
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
         )
         .expect("an existing env");
         let mut selection = Selection::new("split", &dir);
@@ -2352,6 +2367,10 @@ mod tests {
         assert!(
             !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
             "the derived parameters go with the switch: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "a plaintext install must not carry a check that refuses its own URLs: {env}"
         );
         assert!(env.contains("MARULA_POSTGRES_SSL=off"), "{env}");
         let _ = std::fs::remove_dir_all(&dir);

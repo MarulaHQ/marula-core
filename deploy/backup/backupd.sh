@@ -13,7 +13,9 @@
 # this script exports the defaults once rather than keeping a private copy that
 # can drift. That is exactly how the old PG_USER spelling failed: wal-g read
 # PGUSER, this runner set PG_USER, and the two halves of one pass could address
-# different roles.
+# different roles. Transport TLS is the same contract: `MARULA_POSTGRES_SSL=on`
+# exports PGSSLMODE and PGSSLROOTCERT once, and every tool in the pass inherits
+# them.
 #
 # Every layer records its own outcome instead of continuing quietly, and a pass
 # with any failed layer does not advance the stamp the worker's backup-age gauge
@@ -43,6 +45,17 @@ PGHOST="${PGHOST:-postgres}"; export PGHOST
 PGPORT="${PGPORT:-5432}"; export PGPORT
 PGUSER="${PGUSER:-marula}"; export PGUSER
 PGDATABASE="${PGDATABASE:-marula}"; export PGDATABASE
+# Transport TLS follows the server's switch. Forced, not defaulted: a stale
+# PGSSLMODE=prefer in the operator's env file would otherwise let a TLS install
+# fall back to plaintext on the one client that runs unattended, and the pass
+# would still report success. With the switch off these stay unset and the same
+# tools connect as before. The CA is the volume mounted by the compose backup
+# service; the leaf names `postgres` on the network and `localhost` on the
+# published port.
+if [ "${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
+  PGSSLMODE=verify-full; export PGSSLMODE
+  PGSSLROOTCERT=/etc/marula/tls/ca.crt; export PGSSLROOTCERT
+fi
 PGDUMPS_DIR="${PGDUMPS_DIR:-/pgdumps}"
 
 until_next_run() {

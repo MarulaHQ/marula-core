@@ -139,6 +139,7 @@ pub mod time_audit;
 pub mod time_categories;
 pub mod timers;
 pub mod tools;
+pub mod transport_tls;
 pub mod undo;
 pub mod users;
 pub mod vault_scale;
