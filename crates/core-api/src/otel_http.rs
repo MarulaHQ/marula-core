@@ -457,10 +457,29 @@ mod compression_tests {
     use axum::http::{header, Request, StatusCode};
     use axum::routing::get;
     use axum::Router;
+    use bytes::Bytes;
+    use futures_util::stream;
     use http_body_util::BodyExt;
     use std::io::Read as _;
+    use std::time::{Duration, Instant};
     use tower::ServiceExt;
     use tower_http::compression::CompressionLayer;
+
+    /// Two SSE frames with a pause between them. The pause is what makes a
+    /// buffering encoder visible: a compressor holds both frames until the
+    /// stream ends, so the first frame arrives late.
+    fn live_stream() -> impl stream::Stream<Item = Result<Bytes, std::io::Error>> {
+        stream::unfold(0u8, |state| async move {
+            match state {
+                0 => Some((Ok(Bytes::from_static(b"data: one\n\n")), 1)),
+                1 => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    Some((Ok(Bytes::from_static(b"data: two\n\n")), 2))
+                }
+                _ => None,
+            }
+        })
+    }
 
     fn app() -> Router {
         Router::new()
@@ -479,6 +498,15 @@ mod compression_tests {
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
                         "data: x\n\n".to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/sse-stream",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        Body::from_stream(live_stream()),
                     )
                 }),
             )
@@ -525,6 +553,14 @@ mod compression_tests {
             .read_to_string(&mut decoded)
             .expect("gzip body decodes");
         assert_eq!(decoded.len(), 4096);
+        // The same route can answer encoded or identity, so a cache must key
+        // on the request's offer.
+        let varies_on_encoding = headers
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.to_ascii_lowercase().contains("accept-encoding"));
+        assert!(varies_on_encoding, "missing Vary: Accept-Encoding");
     }
 
     /// The live stream is never encoded, whatever the client offers. A
@@ -535,5 +571,46 @@ mod compression_tests {
         assert_eq!(status, StatusCode::OK);
         assert!(headers.get(header::CONTENT_ENCODING).is_none());
         assert_eq!(body, b"data: x\n\n");
+    }
+
+    /// The streamed shape, not just the buffered one: the first frame must
+    /// leave before the second one is produced. A compressor that buffered
+    /// the stream would fail the first assertion, which is the failure the
+    /// content-type exclusion exists to prevent.
+    #[tokio::test]
+    async fn streams_live_frames_without_waiting_for_the_encoder() {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/sse-stream")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+
+        let started = Instant::now();
+        let mut body = response.into_body();
+        body.frame()
+            .await
+            .expect("first frame")
+            .expect("first frame is not an error");
+        let first_at = started.elapsed();
+        assert!(
+            first_at < Duration::from_millis(300),
+            "first SSE frame waited {first_at:?}"
+        );
+
+        body.frame()
+            .await
+            .expect("second frame")
+            .expect("second frame is not an error");
+        assert!(
+            started.elapsed() >= Duration::from_millis(450),
+            "second frame arrived before the stream paused"
+        );
     }
 }
