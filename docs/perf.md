@@ -456,15 +456,33 @@ Both are `Experimental` in the observability contract until a release of history
 
 ### Baseline
 
-Recorded against the 50k fixture on a release build, with `perf-harness bytes`. The representation and wire columns agree because no response is compressed yet, and the run negotiates identity by default. Once compression ships, `perf-harness bytes --accept-encoding 'zstd, gzip'` records the encoded half of the same table.
+Recorded against the 50k fixture on a release build, with `perf-harness bytes`. Identity is the default; the encoded columns use the same command with one flag, on the same build, so the before and after differ only by content encoding.
 
-| Route | Representation bytes | Wire bytes | Encoding |
-|---|---|---|---|
-| `GET /api/v1/tickets?limit=50` | 59,772 | 59,772 | identity |
-| `GET /api/v1/tickets/{id}` | 1,195 | 1,195 | identity |
-| `GET /api/v1/search?q=network&limit=20` | 5,668 | 5,668 | identity |
-| `GET /api/v1/boards/nav` | 193 | 193 | identity |
-| `GET /api/v1/clients` | 236,894 | 236,894 | identity |
-| `GET /openapi.json` | 1,827,065 | 1,827,065 | identity |
+```
+perf-harness bytes --base-url http://127.0.0.1:18080
+perf-harness bytes --base-url http://127.0.0.1:18080 --accept-encoding 'zstd, gzip'
+perf-harness bytes --base-url http://127.0.0.1:18080 --accept-encoding gzip
+```
 
-The client directory is the number to watch. It is fetched whole to name the clients on a ticket page, and it is larger than everything else a workspace surface reads put together. The list and the detail rows are already close to their field count, so the payload work is mostly about the directory and the documents.
+| Route | Identity (before) | zstd wire | gzip wire | Change (zstd) |
+|---|---|---|---|---|
+| `GET /api/v1/tickets?limit=50` | 59,772 | 6,966 | 7,625 | -88.3% |
+| `GET /api/v1/tickets/{id}` | 1,195 | 650 | 646 | -45.6% |
+| `GET /api/v1/search?q=network&limit=20` | 5,668 | 1,439 | 1,462 | -74.6% |
+| `GET /api/v1/boards/nav` | 193 | 163 | 169 | -15.5% |
+| `GET /api/v1/clients` | 236,894 | 24,531 | 25,886 | -89.6% |
+| `GET /openapi.json` | 1,906,590 | 330,648 | 336,181 | -82.7% |
+
+The wave target was 5× smaller on JSON bodies over 4 KB. The ticket list (8.6×), client directory (9.7×) and OpenAPI document (5.8×) clear it. Search lands at 3.9×: its rows are short and repetitive enough that the encoder does less with them. The two routes under 4 KB save little because the frame overhead is a larger share of the body.
+
+The client directory is still the number to watch. It is fetched whole to name the clients on a ticket page, and it is larger than everything else a workspace surface reads put together. Compression makes that cost smaller on the wire; it does not make the read smaller, which is what the Wave 2 and Wave 3 work is for.
+
+### The index no query read
+
+`0265_drop_unused_tickets_title_fts--breaking.sql` drops a GIN index that migration 0004 created over `to_tsvector(title || body)`. Search reads `search_index.tsv`, so the index served no query and paid maintenance on every ticket write.
+
+On the 50k fixture the index had `idx_scan = 0` and occupied 11 MB. Two thousand body updates, after 200 warmup updates, ran in 80.1 ms with the index and 60.6 ms without it, a 24% reduction. Page-1's plan is unchanged either way: a sequential scan, a top-N sort, and a limit. The change is write amplification and storage, not read latency.
+
+### Guardrail
+
+`perf-harness journey --users 16 --think-ms 500 --duration 30s` ran three times: p95 55.9 ms cold, then 50.7 ms and 50.3 ms warm, with zero errors and a 150 ms budget. The §7 reference at the same concurrency is 47.2 ms p95, so the warm figure is 6.6% above a baseline measured on a contended box on 2026-10-17. The session client does not send `Accept-Encoding`, so the encoder is not in that path; the gap is host and version drift, not compression. Follow-up: re-run the §7 sweep on a quiet box before treating its number as the guardrail baseline.
