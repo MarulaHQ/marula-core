@@ -463,7 +463,6 @@ mod compression_tests {
     use std::io::Read as _;
     use std::time::{Duration, Instant};
     use tower::ServiceExt;
-    use tower_http::compression::CompressionLayer;
 
     /// Two SSE frames with a pause between them. The pause is what makes a
     /// buffering encoder visible: a compressor holds both frames until the
@@ -510,7 +509,25 @@ mod compression_tests {
                     )
                 }),
             )
-            .layer(CompressionLayer::new())
+            .route(
+                // Answers with the content type the caller asked for, so one
+                // route can stand in for the attachment and export download
+                // doors without a fixture per file family.
+                "/download",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let content_type =
+                        headers
+                            .get("x-test-content-type")
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                axum::http::HeaderValue::from_static("application/octet-stream")
+                            });
+                    ([(header::CONTENT_TYPE, content_type)], "x".repeat(4096))
+                }),
+            )
+            // The production predicate, so these tests fail if the layer in
+            // `build_router` stops excluding what they cover.
+            .layer(crate::routes::compression_layer())
     }
 
     async fn get_with(path: &str, accept: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
@@ -519,6 +536,34 @@ mod compression_tests {
                 Request::builder()
                     .uri(path)
                     .header(header::ACCEPT_ENCODING, accept)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    /// The download door with a caller-chosen content type, offering gzip.
+    async fn get_typed(
+        path: &str,
+        content_type: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .header("x-test-content-type", content_type)
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -561,6 +606,45 @@ mod compression_tests {
             .filter_map(|value| value.to_str().ok())
             .any(|value| value.to_ascii_lowercase().contains("accept-encoding"));
         assert!(varies_on_encoding, "missing Vary: Accept-Encoding");
+    }
+
+    /// Downloads carry bytes that are already compressed, or of unknown
+    /// density. Encoding one spends CPU for no size win and drops the
+    /// `content-length` a client renders progress from, so the predicate has
+    /// to refuse them — without losing the text case that does pay.
+    #[tokio::test]
+    async fn leaves_downloads_unencoded_and_still_compresses_text() {
+        for content_type in [
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/pdf",
+            "application/octet-stream",
+        ] {
+            let (status, headers, body) = get_typed("/download", content_type).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                headers.get(header::CONTENT_ENCODING).is_none(),
+                "{content_type} was encoded"
+            );
+            assert_eq!(
+                headers
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok()),
+                Some("4096"),
+                "{content_type} lost its content-length"
+            );
+            assert_eq!(body.len(), 4096, "{content_type} body was rewritten");
+        }
+
+        let (_, headers, _) = get_typed("/download", "text/csv").await;
+        assert_eq!(
+            headers
+                .get(header::CONTENT_ENCODING)
+                .and_then(|value| value.to_str().ok()),
+            Some("gzip"),
+            "a text attachment still compresses"
+        );
     }
 
     /// The live stream is never encoded, whatever the client offers. A

@@ -185,6 +185,7 @@ use axum::{
     Router,
 };
 use serde::Deserialize;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
 
 /// Which URL base a router build targets.
@@ -240,6 +241,34 @@ where
     T: serde::Deserialize<'de>,
 {
     Option::<T>::deserialize(de).map(Some)
+}
+
+/// Which responses an encoder is allowed to touch (efficiency #311).
+///
+/// [`DefaultPredicate`] already refuses SSE, `image/*`, gRPC and bodies under
+/// 32 bytes. That is not enough for this router: attachment and export
+/// downloads carry bytes that are already compressed (`application/zip` and
+/// the OOXML office formats, `application/pdf`) or of unknown density
+/// (`application/octet-stream`). Encoding those spends CPU for no meaningful
+/// size win, and it drops the `content-length` a download client shows
+/// progress from. Caddy applies the same rule at the edge: its default
+/// `encode` matcher is a text-content-type allowlist, so a download this
+/// function refuses is not compressed there either.
+fn compression_predicate() -> impl Predicate {
+    DefaultPredicate::new()
+        .and(NotForContentType::const_new("application/zip"))
+        .and(NotForContentType::const_new("application/x-zip-compressed"))
+        .and(NotForContentType::const_new(
+            "application/vnd.openxmlformats-officedocument.",
+        ))
+        .and(NotForContentType::const_new("application/pdf"))
+        .and(NotForContentType::const_new("application/octet-stream"))
+}
+
+/// The compression layer `build_router` mounts, exposed so the tests drive the
+/// predicate production uses instead of the library default.
+pub(crate) fn compression_layer() -> CompressionLayer<impl Predicate> {
+    CompressionLayer::new().compress_when(compression_predicate())
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -316,10 +345,10 @@ pub fn build_router(state: AppState) -> Router {
         // produced rather than what the encoder made of it.
         .layer(middleware::from_fn(crate::otel_http::response_bytes))
         // Compression (efficiency #311): gzip and zstd, negotiated from
-        // `Accept-Encoding`. The default predicate already refuses
-        // `text/event-stream`, images and bodies that carry a
-        // `content-encoding`, which is what keeps the live stream a stream.
-        .layer(CompressionLayer::new())
+        // `Accept-Encoding`. The predicate keeps `text/event-stream` (a
+        // compressor would hold frames), images, and the already-compressed
+        // download types out of the encoder — see `compression_predicate`.
+        .layer(compression_layer())
         .layer(middleware::from_fn(crate::otel_http::track))
         // Response size, wire figure: outside compression, so the two series
         // answer "did the payload shrink?" and "did the encoding help?"
