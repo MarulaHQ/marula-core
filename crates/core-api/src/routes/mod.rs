@@ -321,10 +321,12 @@ pub fn build_router(state: AppState) -> Router {
     // text/plain framework rejection (raw serde/query text) is rewritten
     // onto the IF3 envelope before it leaves the process.
     //
-    // Correlation ids (Wave 13 lane 2) sit just inside those: every request
-    // gets a `correlation_id` span field + an echoed `x-correlation-id`
-    // response header, so a client-reported failure pairs with exactly one
-    // grep-able server log line.
+    // Correlation ids (Wave 13 lane 2) sit outside every layer that can answer
+    // on its own and inside telemetry: every request — including a 406 the
+    // encoding guard answers before a handler runs — gets a `correlation_id`
+    // span field + an echoed `x-correlation-id` response header, so a
+    // client-reported failure pairs with exactly one grep-able server log
+    // line. It stays inside `track` because it stamps that span.
     //
     // Real-client-IP resolution (Wave 47 lane A10) sits just inside those
     // and outside EVERY route: one resolver walks the trusted-proxy chain
@@ -338,7 +340,6 @@ pub fn build_router(state: AppState) -> Router {
         .merge(internal)
         .merge(docs)
         .merge(dev)
-        .layer(middleware::from_fn(crate::otel_http::correlate))
         .layer(middleware::from_fn(crate::error::typed_rejections))
         // Response size, representation figure (efficiency #310): outside the
         // handlers and inside compression, so the number is what the handler
@@ -352,6 +353,7 @@ pub fn build_router(state: AppState) -> Router {
         // An `Accept-Encoding` no coding satisfies is refused here, before a
         // handler can write and be told 406 afterwards (see `accept_encoding`).
         .layer(middleware::from_fn(crate::accept_encoding::guard))
+        .layer(middleware::from_fn(crate::otel_http::correlate))
         .layer(middleware::from_fn(crate::otel_http::track))
         // Response size, wire figure: outside compression, so the two series
         // answer "did the payload shrink?" and "did the encoding help?"
