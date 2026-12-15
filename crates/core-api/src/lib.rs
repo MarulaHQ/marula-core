@@ -1,5 +1,6 @@
 //! core-api — the ONLY database writer (§4.1). Axum HTTP API surface.
 
+pub mod accept_encoding;
 pub mod ai;
 pub mod all_in_one;
 pub mod api_scopes;

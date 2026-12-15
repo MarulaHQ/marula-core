@@ -349,6 +349,9 @@ pub fn build_router(state: AppState) -> Router {
         // compressor would hold frames), images, and the already-compressed
         // download types out of the encoder — see `compression_predicate`.
         .layer(compression_layer())
+        // An `Accept-Encoding` no coding satisfies is refused here, before a
+        // handler can write and be told 406 afterwards (see `accept_encoding`).
+        .layer(middleware::from_fn(crate::accept_encoding::guard))
         .layer(middleware::from_fn(crate::otel_http::track))
         // Response size, wire figure: outside compression, so the two series
         // answer "did the payload shrink?" and "did the encoding help?"
