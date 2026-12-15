@@ -15,8 +15,14 @@
 -- to re-run that line if an install needs the index back.
 --
 -- Locking: the drop is a catalog change, but PostgreSQL takes an
--- `ACCESS EXCLUSIVE` lock on `tickets` for the statement. On this schema that
--- is milliseconds, and it queues behind any transaction already holding the
--- table, so an upgrade should run it outside a bulk import rather than
--- alongside one. This is the same shape as the index drops in 0017 and 0146.
+-- `ACCESS EXCLUSIVE` lock on `tickets` for the statement. The statement itself
+-- is milliseconds; the risk is the wait before it. A request for that lock
+-- queues behind any open transaction on the table and, while it waits, every
+-- later reader and writer queues behind the request — so an unbounded wait
+-- turns one long transaction into an outage. `lock_timeout` bounds it: if the
+-- lock is not granted within five seconds the migration fails, the version is
+-- not recorded, and the upgrade is retried (the drop is idempotent). The
+-- setting is transaction-scoped, so it does not outlive the migration. This is
+-- the same shape as the index drops in 0017 and 0146, with the wait bounded.
+SET lock_timeout = '5s';
 DROP INDEX IF EXISTS idx_tickets_title_fts;
