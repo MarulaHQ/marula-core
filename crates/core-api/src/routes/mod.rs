@@ -243,17 +243,19 @@ where
     Option::<T>::deserialize(de).map(Some)
 }
 
-/// Which responses an encoder is allowed to touch (efficiency #311).
+/// Which responses an encoder is allowed to touch.
 ///
 /// [`DefaultPredicate`] already refuses SSE, `image/*`, gRPC and bodies under
 /// 32 bytes. That is not enough for this router: attachment and export
 /// downloads carry bytes that are already compressed (`application/zip` and
-/// the OOXML office formats, `application/pdf`) or of unknown density
-/// (`application/octet-stream`). Encoding those spends CPU for no meaningful
-/// size win, and it drops the `content-length` a download client shows
-/// progress from. Caddy applies the same rule at the edge: its default
-/// `encode` matcher is a text-content-type allowlist, so a download this
-/// function refuses is not compressed there either.
+/// the OOXML office formats, `application/pdf`, the archive containers) or of
+/// unknown density (`application/octet-stream`), and attachments can be audio
+/// or video, which are compressed codecs in every format worth storing.
+/// Encoding those spends CPU for no meaningful size win, and it drops the
+/// `content-length` a download client shows progress from. Caddy applies the
+/// same rule at the edge: its default `encode` matcher is a text-content-type
+/// allowlist, so a download this function refuses is not compressed there
+/// either.
 fn compression_predicate() -> impl Predicate {
     DefaultPredicate::new()
         .and(NotForContentType::const_new("application/zip"))
@@ -263,6 +265,13 @@ fn compression_predicate() -> impl Predicate {
         ))
         .and(NotForContentType::const_new("application/pdf"))
         .and(NotForContentType::const_new("application/octet-stream"))
+        .and(NotForContentType::const_new("application/gzip"))
+        .and(NotForContentType::const_new("application/x-tar"))
+        .and(NotForContentType::const_new("application/x-7z-compressed"))
+        .and(NotForContentType::const_new("application/vnd.rar"))
+        .and(NotForContentType::const_new("application/x-rar-compressed"))
+        .and(NotForContentType::const_new("audio/"))
+        .and(NotForContentType::const_new("video/"))
 }
 
 /// The compression layer `build_router` mounts, exposed so the tests drive the
@@ -341,14 +350,14 @@ pub fn build_router(state: AppState) -> Router {
         .merge(docs)
         .merge(dev)
         .layer(middleware::from_fn(crate::error::typed_rejections))
-        // Response size, representation figure (efficiency #310): outside the
-        // handlers and inside compression, so the number is what the handler
-        // produced rather than what the encoder made of it.
+        // Response size, representation figure: outside the handlers and
+        // inside compression, so the number is what the handler produced
+        // rather than what the encoder made of it.
         .layer(middleware::from_fn(crate::otel_http::response_bytes))
-        // Compression (efficiency #311): gzip and zstd, negotiated from
-        // `Accept-Encoding`. The predicate keeps `text/event-stream` (a
-        // compressor would hold frames), images, and the already-compressed
-        // download types out of the encoder — see `compression_predicate`.
+        // Compression: gzip and zstd, negotiated from `Accept-Encoding`. The
+        // predicate keeps `text/event-stream` (a compressor would hold
+        // frames), images, and the already-compressed download types out of
+        // the encoder — see `compression_predicate`.
         .layer(compression_layer())
         // An `Accept-Encoding` no coding satisfies is refused here, before a
         // handler can write and be told 406 afterwards (see `accept_encoding`).

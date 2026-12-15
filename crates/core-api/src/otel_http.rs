@@ -626,6 +626,12 @@ mod compression_tests {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/pdf",
             "application/octet-stream",
+            "application/gzip",
+            "application/x-tar",
+            "application/x-7z-compressed",
+            "application/vnd.rar",
+            "audio/mpeg",
+            "video/mp4",
         ] {
             let (status, headers, body) = get_typed("/download", content_type).await;
             assert_eq!(status, StatusCode::OK);

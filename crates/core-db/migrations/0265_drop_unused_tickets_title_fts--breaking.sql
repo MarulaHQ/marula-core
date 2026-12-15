@@ -21,8 +21,9 @@
 -- later reader and writer queues behind the request — so an unbounded wait
 -- turns one long transaction into an outage. `lock_timeout` bounds it: if the
 -- lock is not granted within five seconds the migration fails, the version is
--- not recorded, and the upgrade is retried (the drop is idempotent). The
--- setting is transaction-scoped, so it does not outlive the migration. This is
--- the same shape as the index drops in 0017 and 0146, with the wait bounded.
-SET lock_timeout = '5s';
+-- not recorded, and the upgrade is retried (the drop is idempotent).
+-- `SET LOCAL` is transaction-scoped, so the timeout ends with the migration and
+-- cannot leak onto the pooled connection. This is the same shape as the index
+-- drops in 0017 and 0146, with the wait bounded.
+SET LOCAL lock_timeout = '5s';
 DROP INDEX IF EXISTS idx_tickets_title_fts;

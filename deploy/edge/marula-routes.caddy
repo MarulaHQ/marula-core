@@ -43,11 +43,17 @@ request_body {
 }
 
 # Compression. zstd when the client asks for it, gzip otherwise, and both only
-# where a body is worth compressing. The SSE stream is excluded by path: a
-# compressor in front of a live feed can hold frames until its buffer fills,
-# which turns a push channel into a slow poll. The API's own layer excludes the
-# same stream by content type, so direct-to-API deployments behave the same.
-@not_sse not path /api/events/stream /api/v1/events/stream
+# where a body is worth compressing. Every route that streams SSE is excluded by
+# path — the live event feed, a chat turn and an automation draft summary, each
+# under the canonical and the legacy mount — because a compressor in front of a
+# live feed can hold frames until its buffer fills, which turns a push channel
+# into a slow poll. The list is by path because `encode` accepts only response
+# matchers in its `match` block and `not` is not one of them (the adapter
+# rejects `match not header Content-Type text/event-stream` at load), so a new
+# streaming route needs its path added here. The API's own layer excludes every
+# `text/event-stream` response by content type, so a direct-to-API deployment
+# needs no list.
+@not_sse not path /api/events/stream /api/v1/events/stream /api/ai/chat/sessions/*/turns /api/v1/ai/chat/sessions/*/turns /api/automation-rules/draft-summary /api/v1/automation-rules/draft-summary
 encode @not_sse zstd gzip
 
 # The public liveness route. It rewrites onto core-api's real health route
