@@ -473,9 +473,9 @@ perf-harness bytes --base-url http://127.0.0.1:18080 --accept-encoding gzip
 | `GET /api/v1/clients` | 236,894 | 24,531 | 25,886 | -89.6% |
 | `GET /openapi.json` | 1,906,590 | 330,648 | 336,181 | -82.7% |
 
-The wave target was 5× smaller on JSON bodies over 4 KB. The ticket list (8.6×), client directory (9.7×) and OpenAPI document (5.8×) clear it. Search lands at 3.9×: its rows are short and repetitive enough that the encoder does less with them. The two routes under 4 KB save little because the frame overhead is a larger share of the body.
+The target was 5× smaller on JSON bodies over 4 KB. The ticket list (8.6×), client directory (9.7×) and OpenAPI document (5.8×) clear it. Search lands at 3.9×: its rows are short and repetitive enough that the encoder does less with them. The two routes under 4 KB save little because the frame overhead is a larger share of the body.
 
-The client directory is still the number to watch. It is fetched whole to name the clients on a ticket page, and it is larger than everything else a workspace surface reads put together. Compression makes that cost smaller on the wire; it does not make the read smaller, which is what the Wave 2 and Wave 3 work is for.
+The client directory is still the number to watch. It is fetched whole to name the clients on a ticket page, and it is larger than everything else a workspace surface reads put together. Compression makes that cost smaller on the wire; it does not make the read smaller, which is a query-shape question rather than a transport one.
 
 ### The index no query read
 
