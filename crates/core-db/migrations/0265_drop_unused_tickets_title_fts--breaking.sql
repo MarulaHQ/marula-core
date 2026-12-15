@@ -13,4 +13,10 @@
 -- Destructive only by the migration lint's definition: dropping an index
 -- changes no row. The recreate statement is still in 0004, so the down path is
 -- to re-run that line if an install needs the index back.
+--
+-- Locking: the drop is a catalog change, but PostgreSQL takes an
+-- `ACCESS EXCLUSIVE` lock on `tickets` for the statement. On this schema that
+-- is milliseconds, and it queues behind any transaction already holding the
+-- table, so an upgrade should run it outside a bulk import rather than
+-- alongside one. This is the same shape as the index drops in 0017 and 0146.
 DROP INDEX IF EXISTS idx_tickets_title_fts;
