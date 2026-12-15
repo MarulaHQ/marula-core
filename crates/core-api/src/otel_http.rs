@@ -525,6 +525,12 @@ mod compression_tests {
                     ([(header::CONTENT_TYPE, content_type)], "x".repeat(4096))
                 }),
             )
+            .route(
+                // A bodyless conditional answer, the shape `tickets_get_one`
+                // returns when the validator matches.
+                "/not-modified",
+                get(|| async { (StatusCode::NOT_MODIFIED, [(header::ETAG, "\"rev-7\"")]) }),
+            )
             // The production predicate, so these tests fail if the layer in
             // `build_router` stops excluding what they cover.
             .layer(crate::routes::compression_layer())
@@ -645,6 +651,23 @@ mod compression_tests {
             Some("gzip"),
             "a text attachment still compresses"
         );
+    }
+
+    /// A bodyless `304` is never encoded, and the validator reaches the client
+    /// unchanged: the next conditional read depends on reading the same tag
+    /// back, and an encoder has no representation to work on.
+    #[tokio::test]
+    async fn leaves_the_not_modified_short_circuit_alone() {
+        let (status, headers, body) = get_with("/not-modified", "gzip").await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(
+            headers
+                .get(header::ETAG)
+                .and_then(|value| value.to_str().ok()),
+            Some("\"rev-7\"")
+        );
+        assert!(body.is_empty(), "a 304 carried a body");
     }
 
     /// The live stream is never encoded, whatever the client offers. A
