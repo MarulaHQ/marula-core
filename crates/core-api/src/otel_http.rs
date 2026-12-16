@@ -127,6 +127,7 @@ struct ByteCount {
     route: String,
     method: String,
     status: u16,
+    direction: &'static str,
 }
 
 impl ByteCount {
@@ -138,7 +139,7 @@ impl ByteCount {
             &self.route,
             &self.method,
             self.status,
-            "representation",
+            self.direction,
             self.bytes.load(Ordering::Relaxed),
         );
     }
@@ -195,6 +196,19 @@ impl HttpBody for CountedBody {
 /// A body with an exact size hint (the JSON path) is recorded without being
 /// wrapped, so the common response pays one metric record and no allocation.
 pub async fn response_bytes(request: Request, next: Next) -> Response {
+    count_bytes(request, next, "representation").await
+}
+
+/// The same count, taken outside the compression layer.
+///
+/// Two readings are what separate "the payload shrank" (representation) from
+/// "the encoding helped" (wire). The wire layer sits outermost, so what it
+/// sees is the body after content encoding.
+pub async fn response_bytes_wire(request: Request, next: Next) -> Response {
+    count_bytes(request, next, "wire").await
+}
+
+async fn count_bytes(request: Request, next: Next, direction: &'static str) -> Response {
     let method = request.method().as_str().to_string();
     let route = core_otel::redact::route_template(
         request
@@ -209,7 +223,7 @@ pub async fn response_bytes(request: Request, next: Next) -> Response {
     let (parts, body) = response.into_parts();
 
     if let Some(exact) = HttpBody::size_hint(&body).exact() {
-        core_otel::metrics::http_response_bytes(&route, &method, status, "representation", exact);
+        core_otel::metrics::http_response_bytes(&route, &method, status, direction, exact);
         return Response::from_parts(parts, body);
     }
 
@@ -219,6 +233,7 @@ pub async fn response_bytes(request: Request, next: Next) -> Response {
         route,
         method,
         status,
+        direction,
     });
     let counted = CountedBody { inner: body, state };
     Response::from_parts(parts, axum::body::Body::new(counted))
@@ -246,6 +261,7 @@ mod response_bytes_tests {
             route: "/test".to_string(),
             method: "GET".to_string(),
             status: 200,
+            direction: "representation",
         });
         let counted = CountedBody {
             inner: body,
@@ -432,5 +448,282 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .expect("scrubbed request still gets an id");
         assert!(uuid::Uuid::parse_str(id).is_ok(), "{id} not a fresh UUID");
+    }
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use axum::body::Body;
+    use axum::http::{header, Request, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use bytes::Bytes;
+    use futures_util::stream;
+    use http_body_util::BodyExt;
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+    use tower::ServiceExt;
+
+    /// Two SSE frames with a pause between them. The pause is what makes a
+    /// buffering encoder visible: a compressor holds both frames until the
+    /// stream ends, so the first frame arrives late.
+    fn live_stream() -> impl stream::Stream<Item = Result<Bytes, std::io::Error>> {
+        stream::unfold(0u8, |state| async move {
+            match state {
+                0 => Some((Ok(Bytes::from_static(b"data: one\n\n")), 1)),
+                1 => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    Some((Ok(Bytes::from_static(b"data: two\n\n")), 2))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    fn app() -> Router {
+        Router::new()
+            .route(
+                "/json",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        "x".repeat(4096),
+                    )
+                }),
+            )
+            .route(
+                "/sse",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: x\n\n".to_string(),
+                    )
+                }),
+            )
+            .route(
+                "/sse-stream",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        Body::from_stream(live_stream()),
+                    )
+                }),
+            )
+            .route(
+                // Answers with the content type the caller asked for, so one
+                // route can stand in for the attachment and export download
+                // doors without a fixture per file family.
+                "/download",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let content_type =
+                        headers
+                            .get("x-test-content-type")
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                axum::http::HeaderValue::from_static("application/octet-stream")
+                            });
+                    ([(header::CONTENT_TYPE, content_type)], "x".repeat(4096))
+                }),
+            )
+            .route(
+                // A bodyless conditional answer, the shape `tickets_get_one`
+                // returns when the validator matches.
+                "/not-modified",
+                get(|| async { (StatusCode::NOT_MODIFIED, [(header::ETAG, "\"rev-7\"")]) }),
+            )
+            // The production predicate, so these tests fail if the layer in
+            // `build_router` stops excluding what they cover.
+            .layer(crate::routes::compression_layer())
+    }
+
+    async fn get_with(path: &str, accept: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::ACCEPT_ENCODING, accept)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    /// The download door with a caller-chosen content type, offering gzip.
+    async fn get_typed(
+        path: &str,
+        content_type: &str,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .header("x-test-content-type", content_type)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    /// A JSON body with an `Accept-Encoding` offer leaves encoded and
+    /// round-trips: the encoder is in the stack, not only in the proxy.
+    #[tokio::test]
+    async fn compresses_json_when_the_client_asks() {
+        let (status, headers, body) = get_with("/json", "gzip").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(header::CONTENT_ENCODING)
+                .and_then(|value| value.to_str().ok()),
+            Some("gzip")
+        );
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&body[..])
+            .read_to_string(&mut decoded)
+            .expect("gzip body decodes");
+        assert_eq!(decoded.len(), 4096);
+        // The same route can answer encoded or identity, so a cache must key
+        // on the request's offer.
+        let varies_on_encoding = headers
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.to_ascii_lowercase().contains("accept-encoding"));
+        assert!(varies_on_encoding, "missing Vary: Accept-Encoding");
+    }
+
+    /// Downloads carry bytes that are already compressed, or of unknown
+    /// density. Encoding one spends CPU for no size win and drops the
+    /// `content-length` a client renders progress from, so the predicate has
+    /// to refuse them — without losing the text case that does pay.
+    #[tokio::test]
+    async fn leaves_downloads_unencoded_and_still_compresses_text() {
+        for content_type in [
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/pdf",
+            "application/octet-stream",
+            "application/gzip",
+            "application/x-tar",
+            "application/x-7z-compressed",
+            "application/vnd.rar",
+            "audio/mpeg",
+            "video/mp4",
+        ] {
+            let (status, headers, body) = get_typed("/download", content_type).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                headers.get(header::CONTENT_ENCODING).is_none(),
+                "{content_type} was encoded"
+            );
+            assert_eq!(
+                headers
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok()),
+                Some("4096"),
+                "{content_type} lost its content-length"
+            );
+            assert_eq!(body.len(), 4096, "{content_type} body was rewritten");
+        }
+
+        let (_, headers, _) = get_typed("/download", "text/csv").await;
+        assert_eq!(
+            headers
+                .get(header::CONTENT_ENCODING)
+                .and_then(|value| value.to_str().ok()),
+            Some("gzip"),
+            "a text attachment still compresses"
+        );
+    }
+
+    /// A bodyless `304` is never encoded, and the validator reaches the client
+    /// unchanged: the next conditional read depends on reading the same tag
+    /// back, and an encoder has no representation to work on.
+    #[tokio::test]
+    async fn leaves_the_not_modified_short_circuit_alone() {
+        let (status, headers, body) = get_with("/not-modified", "gzip").await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(
+            headers
+                .get(header::ETAG)
+                .and_then(|value| value.to_str().ok()),
+            Some("\"rev-7\"")
+        );
+        assert!(body.is_empty(), "a 304 carried a body");
+    }
+
+    /// The live stream is never encoded, whatever the client offers. A
+    /// compressor here would hold frames until its buffer filled.
+    #[tokio::test]
+    async fn leaves_the_live_stream_unencoded() {
+        let (status, headers, body) = get_with("/sse", "gzip").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(body, b"data: x\n\n");
+    }
+
+    /// The streamed shape, not just the buffered one: the first frame must
+    /// leave before the second one is produced. A compressor that buffered
+    /// the stream would fail the first assertion, which is the failure the
+    /// content-type exclusion exists to prevent.
+    #[tokio::test]
+    async fn streams_live_frames_without_waiting_for_the_encoder() {
+        let response = app()
+            .oneshot(
+                Request::builder()
+                    .uri("/sse-stream")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+
+        let started = Instant::now();
+        let mut body = response.into_body();
+        body.frame()
+            .await
+            .expect("first frame")
+            .expect("first frame is not an error");
+        let first_at = started.elapsed();
+        assert!(
+            first_at < Duration::from_millis(300),
+            "first SSE frame waited {first_at:?}"
+        );
+
+        body.frame()
+            .await
+            .expect("second frame")
+            .expect("second frame is not an error");
+        assert!(
+            started.elapsed() >= Duration::from_millis(450),
+            "second frame arrived before the stream paused"
+        );
     }
 }

@@ -185,6 +185,8 @@ use axum::{
     Router,
 };
 use serde::Deserialize;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
+use tower_http::compression::CompressionLayer;
 
 /// Which URL base a router build targets.
 ///
@@ -241,6 +243,43 @@ where
     Option::<T>::deserialize(de).map(Some)
 }
 
+/// Which responses an encoder is allowed to touch.
+///
+/// [`DefaultPredicate`] already refuses SSE, `image/*`, gRPC and bodies under
+/// 32 bytes. That is not enough for this router: attachment and export
+/// downloads carry bytes that are already compressed (`application/zip` and
+/// the OOXML office formats, `application/pdf`, the archive containers) or of
+/// unknown density (`application/octet-stream`), and attachments can be audio
+/// or video, which are compressed codecs in every format worth storing.
+/// Encoding those spends CPU for no meaningful size win, and it drops the
+/// `content-length` a download client shows progress from. Caddy applies the
+/// same rule at the edge: its default `encode` matcher is a text-content-type
+/// allowlist, so a download this function refuses is not compressed there
+/// either.
+fn compression_predicate() -> impl Predicate {
+    DefaultPredicate::new()
+        .and(NotForContentType::const_new("application/zip"))
+        .and(NotForContentType::const_new("application/x-zip-compressed"))
+        .and(NotForContentType::const_new(
+            "application/vnd.openxmlformats-officedocument.",
+        ))
+        .and(NotForContentType::const_new("application/pdf"))
+        .and(NotForContentType::const_new("application/octet-stream"))
+        .and(NotForContentType::const_new("application/gzip"))
+        .and(NotForContentType::const_new("application/x-tar"))
+        .and(NotForContentType::const_new("application/x-7z-compressed"))
+        .and(NotForContentType::const_new("application/vnd.rar"))
+        .and(NotForContentType::const_new("application/x-rar-compressed"))
+        .and(NotForContentType::const_new("audio/"))
+        .and(NotForContentType::const_new("video/"))
+}
+
+/// The compression layer `build_router` mounts, exposed so the tests drive the
+/// predicate production uses instead of the library default.
+pub(crate) fn compression_layer() -> CompressionLayer<impl Predicate> {
+    CompressionLayer::new().compress_when(compression_predicate())
+}
+
 pub fn build_router(state: AppState) -> Router {
     // Canonical + alias share one builder; prefixes are disjoint so merge
     // order cannot shadow either mount.
@@ -291,10 +330,12 @@ pub fn build_router(state: AppState) -> Router {
     // text/plain framework rejection (raw serde/query text) is rewritten
     // onto the IF3 envelope before it leaves the process.
     //
-    // Correlation ids (Wave 13 lane 2) sit just inside those: every request
-    // gets a `correlation_id` span field + an echoed `x-correlation-id`
-    // response header, so a client-reported failure pairs with exactly one
-    // grep-able server log line.
+    // Correlation ids (Wave 13 lane 2) sit outside every layer that can answer
+    // on its own and inside telemetry: every request — including a 406 the
+    // encoding guard answers before a handler runs — gets a `correlation_id`
+    // span field + an echoed `x-correlation-id` response header, so a
+    // client-reported failure pairs with exactly one grep-able server log
+    // line. It stays inside `track` because it stamps that span.
     //
     // Real-client-IP resolution (Wave 47 lane A10) sits just inside those
     // and outside EVERY route: one resolver walks the trusted-proxy chain
@@ -308,14 +349,25 @@ pub fn build_router(state: AppState) -> Router {
         .merge(internal)
         .merge(docs)
         .merge(dev)
-        .layer(middleware::from_fn(crate::otel_http::correlate))
         .layer(middleware::from_fn(crate::error::typed_rejections))
-        // Response size (efficiency #310): inside `track` and outside the
-        // handlers, so the bytes recorded are the representation the handler
-        // produced. Compression, when it lands, wraps this layer and adds the
-        // `wire` figure from outside it.
+        // Response size, representation figure: outside the handlers and
+        // inside compression, so the number is what the handler produced
+        // rather than what the encoder made of it.
         .layer(middleware::from_fn(crate::otel_http::response_bytes))
+        // Compression: gzip and zstd, negotiated from `Accept-Encoding`. The
+        // predicate keeps `text/event-stream` (a compressor would hold
+        // frames), images, and the already-compressed download types out of
+        // the encoder — see `compression_predicate`.
+        .layer(compression_layer())
+        // An `Accept-Encoding` no coding satisfies is refused here, before a
+        // handler can write and be told 406 afterwards (see `accept_encoding`).
+        .layer(middleware::from_fn(crate::accept_encoding::guard))
+        .layer(middleware::from_fn(crate::otel_http::correlate))
         .layer(middleware::from_fn(crate::otel_http::track))
+        // Response size, wire figure: outside compression, so the two series
+        // answer "did the payload shrink?" and "did the encoding help?"
+        // separately.
+        .layer(middleware::from_fn(crate::otel_http::response_bytes_wire))
         .layer(middleware::from_fn_with_state(
             state.config.trusted_proxies.clone(),
             crate::client_ip::stash,

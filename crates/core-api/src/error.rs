@@ -25,7 +25,7 @@
 //! `task_dependencies_unsatisfied`, `undo_reverts_only`,
 //! `time_entry_locked`,
 //! `run_retry_refused`,
-//! `service_unavailable`, `unsupported_media_type`, `internal_error`, `dev_tool_failed`, `upload_quarantined`,
+//! `service_unavailable`, `unsupported_media_type`, `not_acceptable`, `internal_error`, `dev_tool_failed`, `upload_quarantined`,
 //! `upload_refused`.
 //!
 //! The vocabulary above IS the machine-readable reason-code registry
@@ -423,6 +423,12 @@ pub enum ApiError {
     /// session successfully.
     #[error("unsupported media type: {0}")]
     UnsupportedMediaType(String),
+    /// No content coding the request allowed can be produced (RFC 9110
+    /// §12.5.3). Refused before the handler runs: the compression layer's own
+    /// 406 arrives after the inner service has answered, so a client would be
+    /// told its `POST` failed while the row exists.
+    #[error("no acceptable content encoding: {0}")]
+    NotAcceptable(String),
     /// A dev-tools action failed. The `/api/dev/*` routes are mounted only
     /// when `MARULA_DEV_TOOLS=1`, so there is no production client for the
     /// underlying reason to leak to — and without it the failure is a bare
@@ -1071,6 +1077,12 @@ impl IntoResponse for ApiError {
                 m.clone(),
                 None,
             ),
+            ApiError::NotAcceptable(m) => (
+                StatusCode::NOT_ACCEPTABLE,
+                "not_acceptable",
+                m.clone(),
+                None,
+            ),
             ApiError::Unavailable(m) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "service_unavailable",
@@ -1304,6 +1316,7 @@ mod tests {
                 ApiError::UnsupportedMediaType("x".into()),
                 "unsupported_media_type",
             ),
+            (ApiError::NotAcceptable("x".into()), "not_acceptable"),
             (ApiError::Validation("x".into()), "validation_failed"),
             (ApiError::Conflict("x".into()), "conflict"),
             (

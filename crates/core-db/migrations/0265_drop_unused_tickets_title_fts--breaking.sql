@@ -1,0 +1,29 @@
+-- Drop the unused full-text index on tickets.
+--
+-- `idx_tickets_title_fts` was created in 0004 as a GIN over
+-- `to_tsvector('english', title || ' ' || coalesce(body, ''))`. No query reads
+-- it: search reads `search_index.tsv` (0023), which the indexer maintains, and
+-- `idx_search_fts` is the GIN that serves it.
+--
+-- The cost was not theoretical. Every ticket insert or update computed a second
+-- tsvector and maintained a second GIN, on the table every agent writes to.
+-- Measured on the 50k fixture: `idx_scan = 0` and the index held a second copy
+-- of the full-text data for the whole table.
+--
+-- Destructive only by the migration lint's definition: dropping an index
+-- changes no row. The recreate statement is still in 0004, so the down path is
+-- to re-run that line if an install needs the index back.
+--
+-- Locking: the drop is a catalog change, but PostgreSQL takes an
+-- `ACCESS EXCLUSIVE` lock on `tickets` for the statement. The statement itself
+-- is milliseconds; the risk is the wait before it. A request for that lock
+-- queues behind any open transaction on the table and, while it waits, every
+-- later reader and writer queues behind the request — so an unbounded wait
+-- turns one long transaction into an outage. `lock_timeout` bounds it: if the
+-- lock is not granted within five seconds the migration fails, the version is
+-- not recorded, and the upgrade is retried (the drop is idempotent).
+-- `SET LOCAL` is transaction-scoped, so the timeout ends with the migration and
+-- cannot leak onto the pooled connection. This is the same shape as the index
+-- drops in 0017 and 0146, with the wait bounded.
+SET LOCAL lock_timeout = '5s';
+DROP INDEX IF EXISTS idx_tickets_title_fts;

@@ -10,6 +10,8 @@ http-body-util = "0.1"
 # The `?force=1` unit tests parse real query strings through the same
 # extractor serde config the route uses, not a hand-built struct.
 serde_urlencoded = { workspace = true }
+# The compression tests decode a gzip body to prove it round-trips.
+flate2 = "1"
 tokio = { workspace = true }
 async-trait = { workspace = true }
 testcontainers = { version = "0.28", features = ["reusable-containers"] }
