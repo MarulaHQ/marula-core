@@ -77,10 +77,20 @@ const MERGED = ticket({
 
 const TICKETS = [AT_RISK, UNDATED, MERGED];
 
-function setupApi(rows: unknown[] = TICKETS): MockApi {
+function setupApi(
+  rows: unknown[] = TICKETS,
+  ledger?: (ctx: { query: Record<string, string> }) => {
+    json: unknown;
+    headers?: Record<string, string>;
+  },
+): MockApi {
   const mock = new MockApi();
   mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
-  mock.on("GET", "/api/v1/tickets", () => ({ json: rows, headers: { "x-total-count": "12" } }));
+  mock.on(
+    "GET",
+    "/api/v1/tickets",
+    ledger ?? (() => ({ json: rows, headers: { "x-total-count": "12" } })),
+  );
   mock.on("GET", "/api/v1/settings/user", () => ({ json: [] }));
   mock.on("PUT", "/api/v1/settings/user", () => ({ json: { key: "appearance.data_surfaces", value: "{}" } }));
   mock.on("GET", "/api/v1/org/users", () => ({ json: { users: [] } }));
@@ -288,6 +298,69 @@ describe("/tickets ledger", () => {
     expect(
       await screen.findByText("Nothing is assigned to you right now.", {}, { timeout: 5000 }),
     ).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("asks the server for each view instead of filtering one shared page", async () => {
+    const unassignedRow = ticket({
+      id: "00000000-0000-4000-8000-0000000000b1",
+      number: "MAR-200",
+      title: "Nobody owns this yet",
+      assignee_id: null,
+    });
+    const archivedRow = ticket({
+      id: "00000000-0000-4000-8000-0000000000b2",
+      number: "MAR-201",
+      title: "Filed away last month",
+      assignee_id: null,
+      archived_at: iso(-HOUR),
+    });
+    const mock = setupApi(TICKETS, ({ query }) => {
+      if (query.unassigned === "true") {
+        return { json: [unassignedRow], headers: { "x-total-count": "1" } };
+      }
+      if (query.archived_only === "true") {
+        return { json: [archivedRow], headers: { "x-total-count": "1" } };
+      }
+      return { json: TICKETS, headers: { "x-total-count": "3" } };
+    });
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Switch uplink flapping", {}, { timeout: 5000 });
+    const first = mock.callsTo("GET", "/api/v1/tickets")[0];
+    expect(first?.query).toMatchObject({
+      limit: "50",
+      offset: "0",
+      assignee_id: ME_FIXTURE.user_id,
+    });
+    // The archive half is asked for by the view that wants it, not by every
+    // page — the old request sent `include_archived: true` everywhere.
+    expect(first?.query.archived_only).toBeUndefined();
+    expect(first?.query.unassigned).toBeUndefined();
+
+    fireEvent.click(screen.getByRole("radio", { name: /^Unassigned/ }));
+    await screen.findByText("Nobody owns this yet", {}, { timeout: 5000 });
+    const second = mock.callsTo("GET", "/api/v1/tickets").at(-1);
+    expect(second?.query).toMatchObject({ offset: "0", unassigned: "true" });
+    expect(second?.query.assignee_id).toBeUndefined();
+
+    fireEvent.click(screen.getByRole("radio", { name: /^Archived/ }));
+    await screen.findByText("Filed away last month", {}, { timeout: 5000 });
+    const third = mock.callsTo("GET", "/api/v1/tickets").at(-1);
+    expect(third?.query).toMatchObject({ offset: "0", archived_only: "true" });
+    expect(third?.query.assignee_id).toBeUndefined();
+
+    // "All tickets" asks for neither end of the assignee axis, and the page
+    // still carries its view filter: the server, not the browser, narrows.
+    fireEvent.click(screen.getByRole("radio", { name: /^All tickets/ }));
+    await waitFor(() => {
+      const last = mock.callsTo("GET", "/api/v1/tickets").at(-1);
+      expect(last?.query).toEqual({ limit: "50", offset: "0" });
+    });
     cleanup();
   });
 

@@ -236,6 +236,10 @@ export default function TicketsListPage() {
    *  prints "N tickets" rather than a guessed denominator. */
   const [serverTotal, setServerTotal] = useState<number | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  /** Bumped on every refresh so a response from a previous view or filter is
+   *  dropped instead of painting into the new one. A server filter means the
+   *  rows in flight belong to a query the reader has already left. */
+  const fetchEpoch = useRef(0);
   /** The builder's popover, shared by the chips' `+ Add filter` chip and the
    *  toolbar's Filter button — the template draws both, and both open this. */
   const [filterOpen, setFilterOpen] = useState(false);
@@ -299,13 +303,16 @@ export default function TicketsListPage() {
     [visible],
   );
 
+  const myId = auth.status === "authed" ? auth.me?.user_id ?? null : null;
+
   // --- data ---------------------------------------------------------------
-  // One fetch per page; the view (mine / unassigned / all) and the attention
-  // shortcut are applied to the loaded rows, so switching a view does not
-  // refetch. Older rows are reached by walking the list a page at a time, which
-  // is what the footer's "Load 50 more" does — before this, the surface stopped
-  // at the first page and told the reader to narrow the view instead, which left
-  // every older ticket unreachable.
+  // One fetch per page, and the VIEW IS A SERVER FILTER: "mine" asks for the
+  // caller's rows, "unassigned" for the queue's, "archived" for the archived
+  // half. Filtering a page of everybody's rows in the browser made the view a
+  // guess about the first page rather than the organisation, so a busy org's
+  // "My queue" could read empty while its owner had fifty open tickets. The
+  // render pass below still drops a row that contradicts the view — it is a
+  // guard against a stale response, not the source of the view.
   //
   // The page is asked for by `offset`, not by the keyset cursor the endpoint also
   // offers: the cursor arrives in an `x-next-cursor` response header, and a page
@@ -315,12 +322,26 @@ export default function TicketsListPage() {
   // the same way.
   const fetchPage = useCallback(
     async (offset: number): Promise<{ rows: TicketRow[]; full: boolean; total: number | null } | null> => {
+      const query: {
+        limit: number;
+        offset: number;
+        assignee_id?: string;
+        unassigned?: boolean;
+        archived_only?: boolean;
+      } = { limit: PAGE_LIMIT, offset };
+      if (view === "mine") {
+        // The server rejects `assignee_id` and `unassigned` together, so the
+        // view picks exactly one end of that axis.
+        if (myId === null) return null;
+        query.assignee_id = myId;
+      } else if (view === "unassigned") {
+        query.unassigned = true;
+      } else if (view === "archived") {
+        query.archived_only = true;
+      }
       try {
         const result = await api.api.GET("/api/v1/tickets", {
-          // Archived rows ride the same pages and are split by the view
-          // filters below, so the archived view is a real list rather than a
-          // client-side guess over active rows.
-          params: { query: { limit: PAGE_LIMIT, offset, include_archived: true } },
+          params: { query },
         });
         if (result.error !== undefined || result.data === undefined) return null;
         const rows = result.data as TicketRow[];
@@ -339,7 +360,7 @@ export default function TicketsListPage() {
         return null;
       }
     },
-    [],
+    [myId, view],
   );
 
   /** Append the next page. Selection survives, because a bulk act has to be
@@ -347,10 +368,12 @@ export default function TicketsListPage() {
    *  by id so an offset page that overlaps cannot double a row. */
   const loadMore = useCallback(async () => {
     if (!hasMore) return;
+    const epoch = fetchEpoch.current;
     const offset = rows?.length ?? 0;
     setLoadingMore(true);
     const page = await fetchPage(offset);
     setLoadingMore(false);
+    if (epoch !== fetchEpoch.current) return;
     if (page === null) {
       setNotice("The next page of tickets did not load. Try again.");
       return;
@@ -365,9 +388,12 @@ export default function TicketsListPage() {
 
   const refresh = useCallback(
     async () => {
+      const epoch = ++fetchEpoch.current;
       setRows(null);
+      setServerTotal(null);
       setError(null);
       const page = await fetchPage(0);
+      if (epoch !== fetchEpoch.current) return;
       if (page === null) {
         setError("The ticket list did not load. Check your connection and retry.");
         setRows([]);
@@ -383,8 +409,11 @@ export default function TicketsListPage() {
   );
 
   useEffect(() => {
-    if (auth.status === "authed") void refresh();
-  }, [auth.status, refresh, reloadKey]);
+    // The "mine" view is the caller's own rows, so it waits for the principal:
+    // firing before `auth.me` lands would send a page without `assignee_id`
+    // and paint everyone's queue under the caller's name.
+    if (auth.status === "authed" && (view !== "mine" || myId !== null)) void refresh();
+  }, [auth.status, myId, refresh, reloadKey, view]);
 
   // The SLA clock the customer is promised, per row. The read itself is shared
   // and cached by ticket id (lib/ticket-sla), so this page pays one capped
@@ -433,7 +462,6 @@ export default function TicketsListPage() {
   }, [auth.status]);
 
   // --- derived rows -------------------------------------------------------
-  const myId = auth.status === "authed" ? auth.me?.user_id ?? null : null;
 
   // The optional columns, read only while shown. Board and Type names are
   // one org-scoped read each; a Contact needs its client's directory, which
@@ -509,16 +537,11 @@ export default function TicketsListPage() {
     };
   }, [auth.status, showsOptional.contact, rows]);
 
-  // Counts for the view switch, computed from the loaded rows.
-  const viewCounts = useMemo(() => {
-    const all = rows ?? [];
-    return {
-      mine: all.filter((r) => r.assignee_id === myId && r.archived_at == null).length,
-      unassigned: all.filter((r) => !r.assignee_id && r.archived_at == null).length,
-      all: all.filter((r) => r.archived_at == null).length,
-      archived: all.filter((r) => r.archived_at != null).length,
-    };
-  }, [rows, myId]);
+  // The active view's denominator, from the endpoint's `x-total-count`. The
+  // inactive tabs print no number: since the view is a server filter, one
+  // loaded page cannot speak for the other views, and a count of the rows on
+  // screen would read as an organisation total.
+  const viewTotal = serverTotal;
 
 
   // The three attention shortcuts the mockup puts in the title row. The
@@ -555,6 +578,10 @@ export default function TicketsListPage() {
     setVisitKnown(true);
   }, [rows, visitKnown, error]);
 
+  // A render guard, not the source of the view: the request already carried
+  // the view's filter, so a row that contradicts it means the response belongs
+  // to an earlier view. Dropping it keeps a stale page from painting under the
+  // new tab while the refetch is in flight.
   const filtered = useMemo(() => {
     if (rows === null) return null;
     let base =
@@ -994,12 +1021,12 @@ export default function TicketsListPage() {
   const surfaceFooter = (
     <SurfaceFooter
       shown={shown.length}
-      /* The endpoint's denominator from `x-total-count`: the set the list
-         query answers, before pagination. A narrowed view still reads
-         against it — "3 of 12 tickets" is my queue of the org's tickets,
-         which is how the pack draws the sentence. When the header is absent
-         (an older server builds: the walk was capped at the first page until
-         Wave 48), the footer prints N tickets rather than a guess. */
+      /* The endpoint's denominator from `x-total-count`: the set THIS view's
+         query answers, before pagination. Since the view is a server filter,
+         the number is the view's own total — "3 of 47 tickets" under "My
+         queue" is the caller's queue, not the organisation's. When the header
+         is absent (an older server build), the footer prints N tickets rather
+         than a guess. */
       total={serverTotal ?? undefined}
       noun="ticket"
       onLoadMore={hasMore ? () => void loadMore() : undefined}
@@ -1106,7 +1133,9 @@ export default function TicketsListPage() {
             {VIEWS.map((v) => (
               <SegmentedItem key={v.id} value={v.id}>
                 {v.label}
-                <SegmentedCount>{viewCounts[v.id as keyof typeof viewCounts]}</SegmentedCount>
+                {v.id === view && viewTotal !== null ? (
+                  <SegmentedCount>{viewTotal}</SegmentedCount>
+                ) : null}
               </SegmentedItem>
             ))}
           </Segmented>
@@ -1216,13 +1245,13 @@ export default function TicketsListPage() {
                 }
                 illustration={<SparklesMark />}
                 action={
-                  view === "mine" && viewCounts.unassigned > 0 ? (
+                  view === "mine" ? (
                     <Button
                       size="sm"
                       variant="secondary"
                       onClick={() => onView("unassigned")}
                     >
-                      See unassigned ({viewCounts.unassigned})
+                      See unassigned
                     </Button>
                   ) : undefined
                 }

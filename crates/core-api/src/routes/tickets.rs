@@ -251,6 +251,16 @@ pub struct TicketListQuery {
     /// them. Every other surface leaves this false.
     #[serde(default)]
     pub include_archived: bool,
+    /// Only tickets with no assignee — the ledger's "Unassigned" view. This
+    /// is the opposite end of the same axis as `assignee_id`; sending both is
+    /// rejected rather than resolved silently.
+    #[serde(default)]
+    pub unassigned: bool,
+    /// Only archived tickets — the ledger's "Archive" view.
+    /// `include_archived` widens the page to archived and live rows; this
+    /// narrows it to the archived half.
+    #[serde(default)]
+    pub archived_only: bool,
 }
 
 /// Instant-first mutation response (IF2): the enriched ticket fields at the
@@ -430,6 +440,14 @@ pub async fn list(
         tickets(core_domain::policy::Action::View),
     )?;
     let org_id = authed.principal.user.org_id;
+    // Two query parameters that name opposite ends of one predicate cannot
+    // both be honoured: answering one would silently ignore the other.
+    if q.unassigned && q.assignee_id.is_some() {
+        return Err(ApiError::Validation(
+            "assignee_id and unassigned select opposite ends of the assignee filter; send one"
+                .into(),
+        ));
+    }
     let limit = q.limit.clamp(1, 200);
     let anchor = q.cursor.as_deref().and_then(decode_cursor);
     // RLS-scoped read (pool carries no app.org_id GUC).
@@ -452,6 +470,8 @@ pub async fn list(
             ids.ok()
         }),
         include_archived: q.include_archived,
+        unassigned: q.unassigned,
+        archived_only: q.archived_only,
         limit,
         // Keyset and offset are different callers' mechanisms: a
         // cursor walk resumes on its own anchor, so offset zeroes.

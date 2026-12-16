@@ -127,6 +127,8 @@ pub fn page1_filter() -> TicketFilter {
         priority: None,
         tag_ids: None,
         include_archived: false,
+        unassigned: false,
+        archived_only: false,
         limit: PAGE1_LIMIT,
         offset: 0,
         cursor: None,

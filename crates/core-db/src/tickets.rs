@@ -229,6 +229,15 @@ pub struct TicketFilter {
     /// Archived tickets are hidden by default; a staff list may ask for
     /// them (the archive view). Every other surface leaves this false.
     pub include_archived: bool,
+    /// Only tickets with no assignee — the ledger's "Unassigned" view.
+    /// `assignee_id` and this are the two ends of one axis: a caller that
+    /// sets both is a mistake the route rejects, and the SQL treats `$3` as
+    /// the requested assignee either way.
+    pub unassigned: bool,
+    /// Only archived tickets — the ledger's "Archive" view. `include_archived`
+    /// widens the page to both halves; this narrows it to the archived one, so
+    /// the two are not contradictory when both arrive.
+    pub archived_only: bool,
     pub limit: i64,
     pub offset: i64,
     /// Keyset anchor; when set, `offset` is ignored (the two mechanisms
@@ -239,6 +248,32 @@ pub struct TicketFilter {
 
 const PRIORITY_RANK: &str =
     "(CASE priority WHEN 'p1' THEN 0 WHEN 'p2' THEN 1 WHEN 'p3' THEN 2 ELSE 3 END)";
+
+/// The assignee predicate, as one of two literal shapes.
+///
+/// The ledger's "Unassigned" view is a server filter rather than a pass over a
+/// page of everybody's rows, and `IS NOT DISTINCT FROM $3` is what keeps `$3`
+/// referenced in that shape too: one bind list serves every filter combination,
+/// so the page and count statements never renumber.
+fn assignee_clause(f: &TicketFilter) -> &'static str {
+    if f.unassigned {
+        "AND assignee_id IS NOT DISTINCT FROM $3"
+    } else {
+        "AND ($3::uuid IS NULL OR assignee_id = $3)"
+    }
+}
+
+/// The archive predicate. `archived_only` is the ledger's "Archive" view;
+/// `include_archived` widens the page to both halves; the default hides them.
+fn archive_clause(f: &TicketFilter) -> &'static str {
+    if f.archived_only {
+        "AND archived_at IS NOT NULL"
+    } else if f.include_archived {
+        ""
+    } else {
+        "AND archived_at IS NULL"
+    }
+}
 
 pub async fn list_tickets<'e, E>(
     executor: E,
@@ -312,14 +347,11 @@ fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> S
     } else {
         String::new()
     };
-    // Archive visibility (0228): a link may name an archived ticket, a staff
-    // list hides it until the archive view asks for it. Literal, not a bind,
-    // because `capacity` hands this same text to EXPLAIN with literals.
-    let archived_clause = if f.include_archived {
-        ""
-    } else {
-        "AND archived_at IS NULL"
-    };
+    // Archive and assignee visibility (0228, and the ledger's view filters):
+    // literals, not binds, because `capacity` hands this same text to EXPLAIN
+    // with literals.
+    let archived_clause = archive_clause(f);
+    let assignee_clause = assignee_clause(f);
     // Keyset resume (Wave 15 lane 3): strictly-after predicate over the
     // full sort tuple. `due_at` sorts NULLS LAST, which row-value
     // comparison cannot express, so the same-rank case is written
@@ -354,7 +386,7 @@ fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> S
         r#"SELECT {TICKET_COLS} FROM tickets
            WHERE org_id = $1
              AND ($2::uuid IS NULL OR board_id = $2)
-             AND ($3::uuid IS NULL OR assignee_id = $3)
+             {assignee_clause}
              AND ($4::uuid IS NULL OR client_id = $4)
              AND ($5::text IS NULL OR category = $5)
              AND ($6::text IS NULL OR priority = $6)
@@ -392,37 +424,8 @@ pub async fn count_tickets_visible<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    // Count numbers its own binds: the tag array is `$7`, so visibility takes
-    // `$8`/`$9` here rather than the page statement's `$14`/`$15`.
-    let tag_clause = if f.tag_ids.as_ref().is_some_and(|v| !v.is_empty()) {
-        // The count binds the tag array seventh; its clause must say so, or
-        // the statement asks for a parameter the bind list never supplies.
-        crate::tags::tag_filter_sql(7)
-    } else {
-        String::new()
-    };
-    let archived_clause = if f.include_archived {
-        ""
-    } else {
-        "AND archived_at IS NULL"
-    };
-    let visibility_clause = visibility
-        .map(|_| owner_visible_clause(8, 9, "tickets"))
-        .unwrap_or_default();
-    let sql = format!(
-        r#"SELECT count(*) FROM tickets
-           WHERE org_id = $1
-             AND ($2::uuid IS NULL OR board_id = $2)
-             AND ($3::uuid IS NULL OR assignee_id = $3)
-             AND ($4::uuid IS NULL OR client_id = $4)
-             AND ($5::text IS NULL OR category = $5)
-             AND ($6::text IS NULL OR priority = $6)
-             {tag_clause}
-             {archived_clause}
-             {visibility_clause}"#
-    );
-    let sql = sql.as_str();
-    let mut query = sqlx::query_as::<_, (i64,)>(sql)
+    let sql = count_sql(f, visibility);
+    let mut query = sqlx::query_as::<_, (i64,)>(&sql)
         .bind(org_id)
         .bind(f.board_id)
         .bind(f.assignee_id)
@@ -437,6 +440,42 @@ where
     }
     let row = query.fetch_one(executor).await?;
     Ok(row.0)
+}
+
+/// The count statement for a filter, with its own bind numbering.
+///
+/// Split out so the page and the footer cannot drift apart: a test asserts
+/// both statements carry the same assignee and archive predicate, and the
+/// count's numbering is checked by construction rather than by reading.
+pub(crate) fn count_sql(f: &TicketFilter, visibility: Option<ClientVisibility>) -> String {
+    // Count numbers its own binds: the tag array is `$7`, so visibility takes
+    // `$8`/`$9` here rather than the page statement's `$14`/`$15`.
+    let tag_clause = if f.tag_ids.as_ref().is_some_and(|v| !v.is_empty()) {
+        // The count binds the tag array seventh; its clause must say so, or
+        // the statement asks for a parameter the bind list never supplies.
+        crate::tags::tag_filter_sql(7)
+    } else {
+        String::new()
+    };
+    let archived_clause = archive_clause(f);
+    // Same two shapes as the page statement, so the footer's denominator
+    // answers the same set the rows came from.
+    let assignee_clause = assignee_clause(f);
+    let visibility_clause = visibility
+        .map(|_| owner_visible_clause(8, 9, "tickets"))
+        .unwrap_or_default();
+    format!(
+        r#"SELECT count(*) FROM tickets
+           WHERE org_id = $1
+             AND ($2::uuid IS NULL OR board_id = $2)
+             {assignee_clause}
+             AND ($4::uuid IS NULL OR client_id = $4)
+             AND ($5::text IS NULL OR category = $5)
+             AND ($6::text IS NULL OR priority = $6)
+             {tag_clause}
+             {archived_clause}
+             {visibility_clause}"#
+    )
 }
 
 /// Tickets for a user's my-work view: assigned to them, not closed, across
@@ -1078,6 +1117,8 @@ mod archive_tests {
             priority: None,
             tag_ids: None,
             include_archived,
+            unassigned: false,
+            archived_only: false,
             limit: 50,
             offset: 0,
             cursor: None,
@@ -1088,5 +1129,47 @@ mod archive_tests {
     fn ticket_page_hides_archived_unless_asked() {
         assert!(page_sql(&filter(false)).contains("AND archived_at IS NULL"));
         assert!(!page_sql(&filter(true)).contains("archived_at IS NULL"));
+    }
+
+    #[test]
+    fn ticket_page_narrows_to_the_archived_half_for_the_archive_view() {
+        let archived_view = TicketFilter {
+            archived_only: true,
+            ..filter(false)
+        };
+        let sql = page_sql(&archived_view);
+        assert!(sql.contains("AND archived_at IS NOT NULL"));
+        assert!(!sql.contains("AND archived_at IS NULL"));
+    }
+
+    #[test]
+    fn ticket_page_filters_an_unassignee_in_sql_not_in_the_client() {
+        let unassigned = TicketFilter {
+            unassigned: true,
+            ..filter(false)
+        };
+        let sql = page_sql(&unassigned);
+        assert!(sql.contains("AND assignee_id IS NOT DISTINCT FROM $3"));
+        // The two shapes are exclusive, so a page cannot ask for one person
+        // AND the unassigned queue at the same time.
+        assert!(!sql.contains("OR assignee_id = $3"));
+    }
+
+    #[test]
+    fn the_count_answers_the_same_assignee_and_archive_predicates() {
+        let view = TicketFilter {
+            unassigned: true,
+            archived_only: true,
+            ..filter(false)
+        };
+        let page = page_sql(&view);
+        let count = super::count_sql(&view, None);
+        for clause in [
+            "AND assignee_id IS NOT DISTINCT FROM $3",
+            "AND archived_at IS NOT NULL",
+        ] {
+            assert!(page.contains(clause), "page lost {clause}");
+            assert!(count.contains(clause), "count lost {clause}");
+        }
     }
 }
