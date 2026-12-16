@@ -364,6 +364,28 @@ describe("/tickets ledger", () => {
     cleanup();
   });
 
+  it("prints a capped total with a plus instead of claiming the queue ends at the cap", async () => {
+    setupApi(TICKETS, () => ({
+      json: TICKETS,
+      headers: { "x-total-count": "1000", "x-total-capped": "true" },
+    }));
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Switch uplink flapping", {}, { timeout: 5000 });
+    expect(
+      screen.getByText(
+        (_content, element) =>
+          element?.classList.contains("m-surface-footer-count") === true &&
+          /^3 of 1,000\+ tickets$/.test(element.textContent ?? ""),
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+  });
+
   // Wave 47 lane A21. A page that never stops re-rendering starves the App
   // Router's `startTransition`, so `router.push` never commits and never calls
   // `history.pushState` — so client-side navigation dies on this route and

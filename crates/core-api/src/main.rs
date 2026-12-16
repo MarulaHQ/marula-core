@@ -245,6 +245,7 @@ async fn main() -> anyhow::Result<()> {
                 .expose_headers([
                     header::HeaderName::from_static("x-next-cursor"),
                     header::HeaderName::from_static("x-total-count"),
+                    header::HeaderName::from_static("x-total-capped"),
                 ])
                 // httpOnly refresh cookies ride cross-origin app→API
                 // calls (same-site), so responses must be credentialed.

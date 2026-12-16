@@ -401,16 +401,43 @@ fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> S
     )
 }
 
+/// How far the default denominator scans before it reports "at least this
+/// many". The footer only needs to know which order of magnitude a queue is
+/// in; counting the rest of a large org's tickets is a second full scan for a
+/// number nobody reads past the first comma.
+pub const TICKET_COUNT_CAP: i64 = 1_000;
+
+/// A possibly-capped ticket count. `capped` says the real number is at least
+/// `total`; it is false only when the whole predicate was counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketCount {
+    pub total: i64,
+    pub capped: bool,
+}
+
+fn ticket_count_from(n: i64, cap: i64) -> TicketCount {
+    TicketCount {
+        total: n.min(cap),
+        capped: n > cap,
+    }
+}
+
 /// The filter's whole denominator, the `x-total-count` the list footer reads
 /// ("shown N of M"). The predicate matches [`page_sql`]'s WHERE exactly, minus
 /// the keyset resume and the page's own LIMIT/OFFSET, so page and total agree.
-/// One indexed count per list call, on the same transaction the rows were read
-/// under. String fragments are literals only — the values stay bound.
-pub async fn count_tickets<'e, E>(executor: E, org_id: Uuid, f: &TicketFilter) -> DbResult<i64>
+/// The count stops at [`TICKET_COUNT_CAP`] unless `exact` is asked for: a
+/// capped count is one index pass, not a second scan of the whole result.
+/// String fragments are literals only — the values stay bound.
+pub async fn count_tickets<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    f: &TicketFilter,
+    exact: bool,
+) -> DbResult<TicketCount>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    count_tickets_visible(executor, org_id, f, None).await
+    count_tickets_visible(executor, org_id, f, None, exact).await
 }
 
 /// [`count_tickets`] with the same client-visibility gate the page applies, so
@@ -420,11 +447,12 @@ pub async fn count_tickets_visible<'e, E>(
     org_id: Uuid,
     f: &TicketFilter,
     visibility: Option<ClientVisibility>,
-) -> DbResult<i64>
+    exact: bool,
+) -> DbResult<TicketCount>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let sql = count_sql(f, visibility);
+    let sql = count_sql(f, visibility, exact);
     let mut query = sqlx::query_as::<_, (i64,)>(&sql)
         .bind(org_id)
         .bind(f.board_id)
@@ -439,7 +467,14 @@ where
             .bind(visibility.is_admin);
     }
     let row = query.fetch_one(executor).await?;
-    Ok(row.0)
+    Ok(if exact {
+        TicketCount {
+            total: row.0,
+            capped: false,
+        }
+    } else {
+        ticket_count_from(row.0, TICKET_COUNT_CAP)
+    })
 }
 
 /// The count statement for a filter, with its own bind numbering.
@@ -447,7 +482,11 @@ where
 /// Split out so the page and the footer cannot drift apart: a test asserts
 /// both statements carry the same assignee and archive predicate, and the
 /// count's numbering is checked by construction rather than by reading.
-pub(crate) fn count_sql(f: &TicketFilter, visibility: Option<ClientVisibility>) -> String {
+pub(crate) fn count_sql(
+    f: &TicketFilter,
+    visibility: Option<ClientVisibility>,
+    exact: bool,
+) -> String {
     // Count numbers its own binds: the tag array is `$7`, so visibility takes
     // `$8`/`$9` here rather than the page statement's `$14`/`$15`.
     let tag_clause = if f.tag_ids.as_ref().is_some_and(|v| !v.is_empty()) {
@@ -464,9 +503,8 @@ pub(crate) fn count_sql(f: &TicketFilter, visibility: Option<ClientVisibility>) 
     let visibility_clause = visibility
         .map(|_| owner_visible_clause(8, 9, "tickets"))
         .unwrap_or_default();
-    format!(
-        r#"SELECT count(*) FROM tickets
-           WHERE org_id = $1
+    let predicate = format!(
+        r#"WHERE org_id = $1
              AND ($2::uuid IS NULL OR board_id = $2)
              {assignee_clause}
              AND ($4::uuid IS NULL OR client_id = $4)
@@ -475,7 +513,17 @@ pub(crate) fn count_sql(f: &TicketFilter, visibility: Option<ClientVisibility>) 
              {tag_clause}
              {archived_clause}
              {visibility_clause}"#
-    )
+    );
+    if exact {
+        format!("SELECT count(*) FROM tickets {predicate}")
+    } else {
+        // `cap + 1` distinguishes "exactly cap" from "more than cap" without
+        // counting the rest of the predicate.
+        format!(
+            "SELECT count(*) FROM (SELECT 1 FROM tickets {predicate} LIMIT {}) capped",
+            TICKET_COUNT_CAP + 1
+        )
+    }
 }
 
 /// Tickets for a user's my-work view: assigned to them, not closed, across
@@ -1163,7 +1211,7 @@ mod archive_tests {
             ..filter(false)
         };
         let page = page_sql(&view);
-        let count = super::count_sql(&view, None);
+        let count = super::count_sql(&view, None, false);
         for clause in [
             "AND assignee_id IS NOT DISTINCT FROM $3",
             "AND archived_at IS NOT NULL",
@@ -1171,5 +1219,33 @@ mod archive_tests {
             assert!(page.contains(clause), "page lost {clause}");
             assert!(count.contains(clause), "count lost {clause}");
         }
+    }
+
+    #[test]
+    fn the_default_count_is_bounded_and_exact_is_not() {
+        let f = filter(false);
+        let bounded = super::count_sql(&f, None, false);
+        assert!(bounded.contains("LIMIT 1001"));
+        let exact = super::count_sql(&f, None, true);
+        assert!(!exact.contains("LIMIT"));
+        assert!(exact.contains("SELECT count(*) FROM tickets"));
+    }
+
+    #[test]
+    fn a_count_past_the_cap_reports_capped_at_the_cap() {
+        assert_eq!(
+            super::ticket_count_from(super::TICKET_COUNT_CAP, super::TICKET_COUNT_CAP),
+            TicketCount {
+                total: super::TICKET_COUNT_CAP,
+                capped: false,
+            }
+        );
+        assert_eq!(
+            super::ticket_count_from(super::TICKET_COUNT_CAP + 1, super::TICKET_COUNT_CAP),
+            TicketCount {
+                total: super::TICKET_COUNT_CAP,
+                capped: true,
+            }
+        );
     }
 }

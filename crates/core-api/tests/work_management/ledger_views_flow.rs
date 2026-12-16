@@ -12,7 +12,7 @@
 //! assert those fragments) and the page's render guard (its vitest suite
 //! asserts the query each view sends).
 
-use crate::common::{body_json, register_org, send, test_state};
+use crate::common::{body_json, connect, register_org, send, test_state};
 use axum::http::Method;
 use axum::Router;
 use serde_json::{json, Value};
@@ -230,4 +230,77 @@ async fn a_ledger_view_narrows_the_request_and_the_total() {
     .await;
     assert_eq!(status, 400, "the pair is refused");
     assert_eq!(body["error"]["reason"], "validation_failed");
+}
+
+/// GET a ledger page returning the pagination headers verbatim.
+async fn ledger_headers(
+    app: &Router,
+    token: &str,
+    query: &str,
+) -> (u16, Option<String>, Option<String>, Value) {
+    let response = send(
+        app,
+        Method::GET,
+        &format!("/api/v1/tickets?{query}"),
+        Some(token),
+        None,
+    )
+    .await;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let status = response.status().as_u16();
+    let total = header("x-total-count");
+    let capped = header("x-total-capped");
+    (status, total, capped, body_json(response).await)
+}
+
+#[tokio::test]
+async fn a_total_past_the_cap_is_bounded_unless_exact_is_requested() {
+    let (_state, app) = test_state().await;
+    let token = an_org(&app).await;
+    let (board_id, status_id) = board_and_status(&app, &token).await;
+    let seed = create_ticket(&app, &token, &board_id, &status_id, "Seed", "p3", None).await;
+
+    let pool = connect(
+        &std::env::var("MARULA_TEST_DATABASE_URL")
+            .or_else(|_| std::env::var("DATABASE_URL"))
+            .expect("test database url"),
+    )
+    .await
+    .expect("connect");
+    let org_id: Uuid = sqlx::query_scalar("SELECT org_id FROM tickets WHERE id = $1::uuid")
+        .bind(&seed)
+        .fetch_one(&pool)
+        .await
+        .expect("org id");
+    sqlx::query(
+        "INSERT INTO tickets (id, org_id, number, board_id, status_id, title, priority, category) \
+         SELECT gen_random_uuid(), $1, 'CAP-' || g, $2::uuid, $3::uuid, 'Capped ' || g, 'p3', 'open' \
+         FROM generate_series(1, 1005) g",
+    )
+    .bind(org_id)
+    .bind(&board_id)
+    .bind(&status_id)
+    .execute(&pool)
+    .await
+    .expect("seed capped rows");
+
+    // The default count stops at the cap and says so.
+    let (status, total, capped, body) = ledger_headers(&app, &token, "limit=50").await;
+    assert_eq!(status, 200);
+    assert_eq!(total.as_deref(), Some("1000"));
+    assert_eq!(capped.as_deref(), Some("true"));
+    assert_eq!(rows(&body).len(), 50);
+
+    // An exact count pays for the whole predicate and drops the cap marker.
+    let (status, total, capped, _body) =
+        ledger_headers(&app, &token, "limit=50&exact_total=1").await;
+    assert_eq!(status, 200);
+    assert_eq!(total.as_deref(), Some("1006"));
+    assert_eq!(capped, None);
 }

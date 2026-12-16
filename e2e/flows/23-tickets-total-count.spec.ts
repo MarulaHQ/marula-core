@@ -35,5 +35,16 @@ test.describe("tickets list x-total-count", { tag: "@surface:tickets" }, () => {
     // -Headers names it.
     const exposed = response.headers()["access-control-expose-headers"] ?? "";
     expect(exposed.toLowerCase()).toContain("x-total-count");
+    expect(exposed.toLowerCase()).toContain("x-total-capped");
+
+    // Under the 1,000-row cap the total is exact and no cap marker is sent;
+    // asking for exact_total returns the same denominator.
+    expect(response.headers()["x-total-capped"]).toBeUndefined();
+    const exact = await request.get(`${API_URL}/api/v1/tickets?limit=1&offset=0&exact_total=1`, {
+      headers: { authorization: `Bearer ${ownerTokens.access_token}` },
+    });
+    expect(exact.status()).toBe(200);
+    expect(exact.headers()["x-total-count"]).toBe(total);
+    expect(exact.headers()["x-total-capped"]).toBeUndefined();
   });
 });

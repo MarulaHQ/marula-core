@@ -261,6 +261,11 @@ pub struct TicketListQuery {
     /// narrows it to the archived half.
     #[serde(default)]
     pub archived_only: bool,
+    /// Ask for the exact denominator instead of the bounded one. Default
+    /// counts stop at 1,000 rows and mark `x-total-capped: true`; exports and
+    /// pagination that must agree with a full walk ask for the exact number.
+    #[serde(default)]
+    pub exact_total: bool,
 }
 
 /// Instant-first mutation response (IF2): the enriched ticket fields at the
@@ -426,7 +431,9 @@ where
          headers(("x-next-cursor" = String,
                   description = "Opaque keyset cursor for the next page; present when this page is full and the walk may continue"),
                  ("x-total-count" = i64,
-                  description = "Total tickets matching this call's filter, before pagination — the list footer's N-of-M denominator")))
+                  description = "Total tickets matching this call's filter, before pagination — the list footer's N-of-M denominator; bounded at 1,000 unless exact_total=1"),
+                 ("x-total-capped" = bool,
+                  description = "Present as `true` when `x-total-count` stopped at the 1,000-row cap and the real total is higher")))
     )
 )]
 pub async fn list(
@@ -488,12 +495,14 @@ pub async fn list(
     let enriched = TicketWithFields::load_many(&mut tx, org_id, rows).await?;
     // The denominator rides the SAME transaction, so the page and its total
     // answer the same database state. `count_tickets` matches this call's
-    // filter; the cursor/offset/limit scrolls the window, not the set.
+    // filter; the cursor/offset/limit scrolls the window, not the set. The
+    // count is bounded unless the caller asks for the exact number.
     let total = core_db::tickets::count_tickets_visible(
         &mut *tx,
         org_id,
         &filter,
         Some(visibility_of(&authed.principal)),
+        q.exact_total,
     )
     .await?;
     tx.commit().await.map_err(ApiError::from)?;
@@ -513,8 +522,14 @@ pub async fn list(
     // Header, not body: the response envelope stays the plain array, and the
     // footer's denominator rides the same header the cursor does (CORS exposes
     // both, so the app reads them cross-origin).
-    if let Ok(value) = axum::http::HeaderValue::from_str(&total.to_string()) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(&total.total.to_string()) {
         response.headers_mut().insert("x-total-count", value);
+    }
+    if total.capped {
+        response.headers_mut().insert(
+            "x-total-capped",
+            axum::http::HeaderValue::from_static("true"),
+        );
     }
     if let Some(cursor) = next_cursor {
         // Header, not body: the response envelope stays the plain array.

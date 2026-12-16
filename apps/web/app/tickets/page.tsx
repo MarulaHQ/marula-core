@@ -235,6 +235,9 @@ export default function TicketsListPage() {
    *  unknown (an older API, or a header a proxy stripped) — the footer then
    *  prints "N tickets" rather than a guessed denominator. */
   const [serverTotal, setServerTotal] = useState<number | null>(null);
+  /** True when `x-total-count` stopped at the endpoint's cap, so the footer
+   *  prints "1,000+" rather than an exact count it does not have. */
+  const [serverTotalCapped, setServerTotalCapped] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   /** Bumped on every refresh so a response from a previous view or filter is
    *  dropped instead of painting into the new one. A server filter means the
@@ -321,7 +324,9 @@ export default function TicketsListPage() {
   // (crates/core-api/src/routes/tickets.rs:427) and the app's other ledgers page
   // the same way.
   const fetchPage = useCallback(
-    async (offset: number): Promise<{ rows: TicketRow[]; full: boolean; total: number | null } | null> => {
+    async (
+      offset: number,
+    ): Promise<{ rows: TicketRow[]; full: boolean; total: number | null; totalCapped: boolean } | null> => {
       const query: {
         limit: number;
         offset: number;
@@ -352,7 +357,14 @@ export default function TicketsListPage() {
         // SDK node, the suites' mock api) reading as "unknown".
         const header = result.response?.headers?.get?.("x-total-count") ?? null;
         const total = header === null ? null : Number(header);
-        return { rows, full: rows.length === PAGE_LIMIT, total: total !== null && Number.isFinite(total) ? total : null };
+        const totalCapped =
+          result.response?.headers?.get?.("x-total-capped")?.toLowerCase() === "true";
+        return {
+          rows,
+          full: rows.length === PAGE_LIMIT,
+          total: total !== null && Number.isFinite(total) ? total : null,
+          totalCapped,
+        };
       } catch {
         // A transport failure (an aborted request, a dropped connection) rejects
         // rather than returning an error field. Without this the surface stayed
@@ -384,6 +396,7 @@ export default function TicketsListPage() {
     });
     setHasMore(page.full);
     if (page.total !== null) setServerTotal(page.total);
+    setServerTotalCapped(page.totalCapped);
   }, [fetchPage, hasMore, rows]);
 
   const refresh = useCallback(
@@ -391,6 +404,7 @@ export default function TicketsListPage() {
       const epoch = ++fetchEpoch.current;
       setRows(null);
       setServerTotal(null);
+      setServerTotalCapped(false);
       setError(null);
       const page = await fetchPage(0);
       if (epoch !== fetchEpoch.current) return;
@@ -404,6 +418,7 @@ export default function TicketsListPage() {
       setRows(next);
       setHasMore(page.full);
       setServerTotal(page.total);
+      setServerTotalCapped(page.totalCapped);
     },
     [fetchPage],
   );
@@ -1028,6 +1043,7 @@ export default function TicketsListPage() {
          is absent (an older server build), the footer prints N tickets rather
          than a guess. */
       total={serverTotal ?? undefined}
+      totalCapped={serverTotalCapped}
       noun="ticket"
       onLoadMore={hasMore ? () => void loadMore() : undefined}
       loadMoreCount={PAGE_LIMIT}
