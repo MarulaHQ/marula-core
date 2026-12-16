@@ -34,6 +34,14 @@ async fn get_ticket(
     app.clone().oneshot(request).await.unwrap()
 }
 
+/// Whether the response's `Vary` names the content encoding, in any casing.
+fn varies_on_encoding(response: &axum::response::Response) -> bool {
+    header(response, "vary")
+        .unwrap_or_default()
+        .split(',')
+        .any(|field| field.trim().eq_ignore_ascii_case("accept-encoding"))
+}
+
 #[tokio::test]
 async fn ticket_detail_revalidates_with_a_weak_etag() {
     let (_state, app) = test_state().await;
@@ -88,20 +96,29 @@ async fn ticket_detail_revalidates_with_a_weak_etag() {
         etag.ends_with(expected_suffix.as_str()),
         "a freshly created entity sits at seq 1: {etag}"
     );
+    assert!(
+        varies_on_encoding(&first),
+        "the compressible 200 varies on the content encoding"
+    );
     let body = body_json(first).await;
     assert_eq!(
         body["id"].as_str().unwrap(),
         ticket_id.as_str(),
         "the 200 body is the ticket representation, unchanged in shape"
     );
-
-    // Second read with the same validator: no body, just a 304.
+    // Second read with the same validator: no body, just a 304. It repeats the
+    // 200's `Vary`, because a cache that keys the pair differently would serve
+    // one encoding for the other.
     let second = get_ticket(&app, &ticket_id, &bearer, Some(&etag)).await;
     assert_eq!(second.status(), axum::http::StatusCode::NOT_MODIFIED);
     assert_eq!(
         header(&second, "etag").as_deref(),
         Some(etag.as_str()),
         "the 304 echoes the validator that matched"
+    );
+    assert!(
+        varies_on_encoding(&second),
+        "the bodyless 304 repeats the 200's Vary"
     );
     assert!(
         body_bytes(second).await.is_empty(),

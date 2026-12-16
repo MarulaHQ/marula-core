@@ -919,6 +919,16 @@ fn not_modified(etag: &str) -> Response {
     if let Ok(value) = axum::http::HeaderValue::from_str(etag) {
         response.headers_mut().insert(header::ETAG, value);
     }
+    // RFC 9110 §15.4.5: a 304 repeats the header fields the 200 would carry.
+    // This route's 200 is JSON, so the compression layer gives it
+    // `Vary: Accept-Encoding`; a 304 has no body for that layer's size test to
+    // see, so without this line the pair disagree about the cache key.
+    if !response.headers().contains_key(header::VARY) {
+        response.headers_mut().insert(
+            header::VARY,
+            axum::http::HeaderValue::from_static("Accept-Encoding"),
+        );
+    }
     response
 }
 
