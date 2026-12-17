@@ -1343,6 +1343,8 @@ use utoipa::OpenApi;
         crate::routes::tickets::RefineNoteRequest,
         crate::routes::tickets::RefineNoteResponse,
         crate::routes::tickets::TicketListQuery,
+        crate::routes::tickets::TicketSummary,
+        crate::routes::tickets::TicketListRow,
         crate::routes::tickets::CommentListQuery,
         crate::routes::tickets::TicketChecklistView,
         crate::routes::tickets::MyWorkItem,

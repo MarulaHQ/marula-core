@@ -204,8 +204,10 @@ export default function TicketsListPage() {
   const [view, setView] = useSavedChoice(prefs.ready, saved.view, TICKET_VIEW_IDS, "mine");
   const [rows, setRows] = useState<TicketRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [people, setPeople] = useState<Record<string, string>>({});
-  const [clients, setClients] = useState<Record<string, string>>({});
+  // The staff directory is read only when a selection opens the bulk assign
+  // picker; row names ride the summary payload itself.
+  const [directoryPeople, setDirectoryPeople] = useState<Record<string, string>>({});
+  const peopleRequested = useRef(false);
   // The optional columns' name maps. Each loads only while its column is
   // shown, so a column nobody turned on costs nothing.
   const [contacts, setContacts] = useState<Record<string, string>>({});
@@ -330,10 +332,11 @@ export default function TicketsListPage() {
       const query: {
         limit: number;
         offset: number;
+        fields: "summary";
         assignee_id?: string;
         unassigned?: boolean;
         archived_only?: boolean;
-      } = { limit: PAGE_LIMIT, offset };
+      } = { limit: PAGE_LIMIT, offset, fields: "summary" };
       if (view === "mine") {
         // The server rejects `assignee_id` and `unassigned` together, so the
         // view picks exactly one end of that axis.
@@ -445,36 +448,43 @@ export default function TicketsListPage() {
   }, [rows]);
   const { clocks: sla } = useTicketSlaMap(slaIds);
 
-  // Assignee names. The staff directory is manager-scoped, so its absence
-  // degrades the column to "You" / "Assigned" rather than breaking the surface.
+  // Assignee and client names ride the summary rows themselves; the derived
+  // maps only fill gaps (a page that arrived before a name, the filter guard)
+  // and never need the whole client directory. The staff directory is read
+  // lazily when the bulk bar opens, because only its picker lists everyone.
+  const people = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of rows ?? []) {
+      if (row.assignee_id && row.assignee_name) map[row.assignee_id] = row.assignee_name;
+    }
+    return { ...map, ...directoryPeople };
+  }, [rows, directoryPeople]);
+  const clients = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of rows ?? []) {
+      if (row.client_id && row.client_name) map[row.client_id] = row.client_name;
+    }
+    return map;
+  }, [rows]);
+
   useEffect(() => {
-    if (auth.status !== "authed") return;
-    let cancelled = false;
+    if (auth.status !== "authed" || selected.size === 0 || peopleRequested.current) return;
+    peopleRequested.current = true;
     void (async () => {
       try {
-        const [res, clientRes] = await Promise.all([
-          api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } }),
-          api.api.GET("/api/v1/clients"),
-        ]);
-        if (cancelled) return;
-        if (res.data !== undefined) {
-          const map: Record<string, string> = {};
-          for (const user of res.data.users) map[user.id] = user.display_name;
-          setPeople(map);
-        }
-        if (clientRes.data !== undefined) {
-          const cmap: Record<string, string> = {};
-          for (const client of clientRes.data) cmap[client.id] = client.name;
-          setClients(cmap);
-        }
+        const res = await api.api.GET("/api/v1/org/users", {
+          params: { query: { limit: 200 } },
+        });
+        if (res.data === undefined) return;
+        const map: Record<string, string> = {};
+        for (const user of res.data.users) map[user.id] = user.display_name;
+        setDirectoryPeople((prev) => ({ ...map, ...prev }));
       } catch {
-        if (!cancelled) setPeople({});
+        // The picker still lists names embedded on the rows; rows without a
+        // name degrade to "You"/"Assigned" rather than breaking the surface.
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status]);
+  }, [auth.status, selected.size]);
 
   // --- derived rows -------------------------------------------------------
 
@@ -1521,7 +1531,11 @@ function exportValue(
       return row.priority.toUpperCase();
     case "assignee":
       if (!row.assignee_id) return "Unassigned";
-      return people[row.assignee_id] ?? (row.assignee_id === myId ? "You" : "Assigned");
+      return (
+        row.assignee_name ?? people[row.assignee_id] ?? (row.assignee_id === myId ? "You" : "Assigned")
+      );
+    case "client":
+      return row.client_name ?? "";
     case "sla":
       return slaReading(row, sla[row.id] ?? null)?.label ?? "";
     case "contact":

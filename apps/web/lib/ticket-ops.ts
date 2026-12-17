@@ -14,7 +14,10 @@ import type { components } from "@marula-core/sdk";
 import type { BadgePriority, BadgeTone } from "@marula-core/ui";
 import type { FilterClause, FilterOperator } from "@marula-core/ui";
 
-export type TicketRow = components["schemas"]["TicketWithFields"];
+/** The ledger projection: `fields=summary` rows carry the columns the board
+ *  and list render, with client and assignee display names embedded. Detail
+ *  reads keep `TicketWithFields`. */
+export type TicketRow = components["schemas"]["TicketSummary"];
 export type TicketCategory = components["schemas"]["TicketStatusCategory"];
 
 /** The semantic categories, in the order the status stepper walks them. */
@@ -84,11 +87,16 @@ export interface SlaReading {
  * because "0m left" is a breach claim and this is not one.
  */
 export function slaReading(
-  row: { due_at?: string | null; resolved_at?: string | null },
+  row: {
+    due_at?: string | null;
+    resolved_at?: string | null;
+    category?: string;
+  },
   sla?: components["schemas"]["TicketSlaStatus"] | null,
   now: number = Date.now(),
 ): SlaReading | null {
-  const closed = Boolean(row.resolved_at);
+  // Summary rows omit `resolved_at`; their semantic category says closed.
+  const closed = Boolean(row.resolved_at) || row.category === "closed";
   if (sla?.applied === true && sla.state?.resolution_due) {
     const remaining = Date.parse(sla.state.resolution_due) - now;
     return {

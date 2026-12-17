@@ -304,3 +304,122 @@ async fn a_total_past_the_cap_is_bounded_unless_exact_is_requested() {
     assert_eq!(total.as_deref(), Some("1006"));
     assert_eq!(capped, None);
 }
+
+#[tokio::test]
+async fn the_summary_projection_omits_body_and_embeds_the_names() {
+    let (_state, app) = test_state().await;
+    let token = an_org(&app).await;
+    let me_response = send(&app, Method::GET, "/api/v1/me", Some(&token), None).await;
+    assert_eq!(me_response.status(), 200);
+    let me_body = body_json(me_response).await;
+    let user_id = me_body["user_id"].as_str().unwrap().to_string();
+    let display_name = me_body["display_name"].as_str().unwrap().to_string();
+    let (board_id, status_id) = board_and_status(&app, &token).await;
+
+    let client = body_json(
+        send(
+            &app,
+            Method::POST,
+            "/api/v1/clients",
+            Some(&token),
+            Some(json!({ "name": "Summary Client" })),
+        )
+        .await,
+    )
+    .await;
+    let client_id = client["id"].as_str().expect("client id").to_string();
+
+    let def = body_json(
+        send(
+            &app,
+            Method::POST,
+            &format!("/api/v1/boards/{board_id}/fields"),
+            Some(&token),
+            Some(json!({ "name": "Tier", "kind": "text" })),
+        )
+        .await,
+    )
+    .await;
+    let field_id = def["id"].as_str().expect("field def id").to_string();
+
+    let created = body_json(
+        send(
+            &app,
+            Method::POST,
+            "/api/v1/tickets",
+            Some(&token),
+            Some(json!({
+                "board_id": board_id,
+                "status_id": status_id,
+                "title": "Summary row",
+                "body": "a long inbound mail thread the ledger never renders",
+                "priority": "p2",
+                "client_id": client_id,
+                "assignee_id": user_id,
+                "custom_fields": [{ "field_id": field_id, "value": "Gold" }],
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(created["title"], "Summary row");
+
+    // Summary: no body, embedded names, and no custom_field values unless
+    // asked for.
+    let (status, total, body) = ledger(
+        &app,
+        &token,
+        &format!("limit=50&assignee_id={user_id}&fields=summary"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(total, Some(1));
+    let page_rows = rows(&body);
+    assert_eq!(page_rows.len(), 1);
+    let row = &page_rows[0];
+    assert!(row.get("body").is_none(), "summary must not ship body");
+    assert!(
+        row.get("custom_fields").is_none(),
+        "custom-field values are opt-in on summary"
+    );
+    assert_eq!(row["client_name"], "Summary Client");
+    assert_eq!(row["assignee_name"], display_name);
+
+    // `include=fields` restores the custom-field values on the projection.
+    let (status, _total, body) = ledger(
+        &app,
+        &token,
+        &format!("limit=50&assignee_id={user_id}&fields=summary&include=fields"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let row = &rows(&body)[0];
+    assert!(row.get("body").is_none());
+    let fields = row["custom_fields"]
+        .as_array()
+        .expect("custom fields array");
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0]["name"], "Tier");
+
+    // Default list remains the full detail entity: body and values present.
+    let (status, _total, body) =
+        ledger(&app, &token, &format!("limit=50&assignee_id={user_id}")).await;
+    assert_eq!(status, 200);
+    let row = &rows(&body)[0];
+    assert_eq!(
+        row["body"],
+        "a long inbound mail thread the ledger never renders"
+    );
+    assert_eq!(row["custom_fields"].as_array().map(Vec::len), Some(1));
+
+    // Unknown projection or include members are typed errors, not silent
+    // fallbacks to the full payload.
+    for query in [
+        "limit=50&fields=compact",
+        "limit=50&fields=summary&include=secrets",
+    ] {
+        let (status, _total, body) = ledger(&app, &token, query).await;
+        assert_eq!(status, 400, "query {query} must be refused");
+        assert_eq!(body["error"]["reason"], "validation_failed");
+    }
+}

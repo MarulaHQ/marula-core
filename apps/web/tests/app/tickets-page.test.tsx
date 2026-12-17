@@ -359,8 +359,37 @@ describe("/tickets ledger", () => {
     fireEvent.click(screen.getByRole("radio", { name: /^All tickets/ }));
     await waitFor(() => {
       const last = mock.callsTo("GET", "/api/v1/tickets").at(-1);
-      expect(last?.query).toEqual({ limit: "50", offset: "0" });
+      expect(last?.query).toEqual({ limit: "50", offset: "0", fields: "summary" });
     });
+    cleanup();
+  });
+
+  it("reads the summary projection and renders embedded names without directory reads", async () => {
+    const named = ticket({
+      id: "00000000-0000-4000-8000-0000000000b3",
+      number: "MAR-210",
+      title: "Named client row",
+      client_id: "00000000-0000-4000-8000-0000000000c1",
+      client_name: "Acme Corporation",
+      assignee_id: ME_FIXTURE.user_id,
+      assignee_name: "Ada Lovelace",
+    });
+    const mock = setupApi([named], () => ({
+      json: [named],
+      headers: { "x-total-count": "1" },
+    }));
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Named client row", {}, { timeout: 5000 });
+    expect(screen.getByText("Acme Corporation")).toBeInTheDocument();
+    expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/tickets")[0]?.query.fields).toBe("summary");
+    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(0);
     cleanup();
   });
 

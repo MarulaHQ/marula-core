@@ -438,7 +438,8 @@ export function TicketCell({
           </div>
         );
       }
-      const name = people[row.assignee_id] ?? (row.assignee_id === myId ? "You" : "Assigned");
+      const name =
+        row.assignee_name ?? people[row.assignee_id] ?? (row.assignee_id === myId ? "You" : "Assigned");
       return (
         <span className="flex min-w-0 items-center gap-2">
           <Avatar initials={initialsOf(name)} />
@@ -447,7 +448,7 @@ export function TicketCell({
       );
     }
     case "client": {
-      const name = row.client_id ? clients[row.client_id] : undefined;
+      const name = row.client_name ?? (row.client_id ? clients[row.client_id] : undefined);
       return (
         <span className="truncate text-[13px]" style={{ color: name ? "var(--m-text)" : "var(--m-text-muted)" }}>
           {name ?? "\u2014"}

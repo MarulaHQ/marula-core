@@ -24,7 +24,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::board_access::authorize_board_op;
-use super::custom_fields::{TicketFieldInput, TicketWithFields};
+use super::custom_fields::{TicketCustomFieldValue, TicketFieldInput, TicketWithFields};
 use core_domain::policy::BoardOp;
 
 pub(crate) fn tickets(action: core_domain::policy::Action) -> Permission {
@@ -266,6 +266,80 @@ pub struct TicketListQuery {
     /// pagination that must agree with a full walk ask for the exact number.
     #[serde(default)]
     pub exact_total: bool,
+    /// Opt-in row projection. `summary` returns [`TicketSummary`] rows (no
+    /// `body`, no custom-field values, with `client_name` and `assignee_name`
+    /// embedded); absent keeps the full [`TicketWithFields`] row.
+    #[serde(default)]
+    pub fields: Option<String>,
+    /// Comma-separated additive members for a projection. `fields` returns
+    /// custom-field values on `fields=summary`.
+    #[serde(default)]
+    pub include: Option<String>,
+}
+
+/// The ledger row: the summary projection `fields=summary` returns. It
+/// carries the fields a list renders plus the client and assignee display
+/// names resolved in the list query, and omits `body`, the resolution
+/// timestamp and (unless `include=fields`) custom-field values.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TicketSummary {
+    pub id: Uuid,
+    pub number: String,
+    pub title: String,
+    pub board_id: Uuid,
+    pub category: TicketStatusCategory,
+    pub priority: Priority,
+    pub client_id: Option<Uuid>,
+    pub client_name: Option<String>,
+    pub contact_id: Option<Uuid>,
+    pub assignee_id: Option<Uuid>,
+    pub assignee_name: Option<String>,
+    pub type_id: Option<Uuid>,
+    pub due_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub merged_into_ticket_id: Option<Uuid>,
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Present only when `include=fields` asked for custom-field values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_fields: Option<Vec<TicketCustomFieldValue>>,
+}
+
+impl TicketSummary {
+    fn from_row(
+        row: core_db::tickets::TicketSummary,
+        custom_fields: Option<Vec<TicketCustomFieldValue>>,
+    ) -> Self {
+        TicketSummary {
+            id: row.id,
+            number: row.number,
+            title: row.title,
+            board_id: row.board_id,
+            category: row.category,
+            priority: row.priority,
+            client_id: row.client_id,
+            client_name: row.client_name,
+            contact_id: row.contact_id,
+            assignee_id: row.assignee_id,
+            assignee_name: row.assignee_name,
+            type_id: row.type_id,
+            due_at: row.due_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            merged_into_ticket_id: row.merged_into_ticket_id,
+            archived_at: row.archived_at,
+            custom_fields,
+        }
+    }
+}
+
+/// One row of the list response: the full [`TicketWithFields`] by default,
+/// or [`TicketSummary`] when the caller passed `fields=summary`.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum TicketListRow {
+    Full(TicketWithFields),
+    Summary(TicketSummary),
 }
 
 /// Instant-first mutation response (IF2): the enriched ticket fields at the
@@ -418,8 +492,57 @@ where
     Ok(Some(Option::<Uuid>::deserialize(deserializer)?))
 }
 
-/// GET /api/tickets — filtered, priority-ordered list; each row carries its
-/// custom-field values fetched in one batched query.
+/// Parses the list's opt-in `include` members. Unknown names are a typed 400
+/// instead of a silently ignored typo.
+fn parse_include(raw: Option<&str>) -> ApiResult<bool> {
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    let mut fields = false;
+    for token in raw.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        match token {
+            "fields" => fields = true,
+            other => {
+                return Err(ApiError::Validation(format!(
+                    "include={other} is not supported; supported: fields"
+                )))
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// The keyset anchor for a full page's last row, or `None` when the page is
+/// short. Shared by both projections so the cursor contract cannot drift.
+fn page_next_cursor(
+    returned: usize,
+    limit: i64,
+    last: Option<(
+        Priority,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+        Uuid,
+    )>,
+) -> Option<core_db::tickets::TicketCursor> {
+    if (returned as i64) < limit {
+        return None;
+    }
+    last.map(
+        |(priority, due_at, created_at, id)| core_db::tickets::TicketCursor {
+            priority_rank: priority_rank(priority),
+            due_at,
+            created_at,
+            id,
+        },
+    )
+}
+
+/// GET /api/tickets — filtered, priority-ordered list. By default each row is
+/// the full [`TicketWithFields`] with its custom-field values fetched in one
+/// batched query; `fields=summary` opts into [`TicketSummary`] rows (no body,
+/// no custom-field values, embedded client and assignee names), and
+/// `include=fields` adds custom-field values to that projection. Unknown
+/// `fields` or `include` values are a typed 400 (`validation_failed`).
 /// Pagination is envelope-compatible: the body stays the plain ticket
 /// array; deep-page walks pass the opaque `cursor` query param (from the
 /// previous page's `x-next-cursor` response header) and the server resumes
@@ -427,7 +550,7 @@ where
 #[utoipa::path(operation_id = "tickets_list", get, path = "/api/tickets", tag = "tickets", security(("bearer" = [])),
     params(TicketListQuery),
     responses(
-        (status = 200, body = [TicketWithFields],
+        (status = 200, body = [TicketListRow],
          headers(("x-next-cursor" = String,
                   description = "Opaque keyset cursor for the next page; present when this page is full and the walk may continue"),
                  ("x-total-count" = i64,
@@ -455,6 +578,16 @@ pub async fn list(
                 .into(),
         ));
     }
+    let summary = match q.fields.as_deref().map(str::trim) {
+        None | Some("") => false,
+        Some("summary") => true,
+        Some(other) => {
+            return Err(ApiError::Validation(format!(
+                "fields={other} is not a projection; supported: summary"
+            )))
+        }
+    };
+    let include_fields = parse_include(q.include.as_deref())?;
     let limit = q.limit.clamp(1, 200);
     let anchor = q.cursor.as_deref().and_then(decode_cursor);
     // RLS-scoped read (pool carries no app.org_id GUC).
@@ -485,14 +618,62 @@ pub async fn list(
         offset: if anchor.is_some() { 0 } else { q.offset.max(0) },
         cursor: anchor,
     };
-    let rows = core_db::tickets::list_tickets_visible(
-        &mut *tx,
-        org_id,
-        filter.clone(),
-        Some(visibility_of(&authed.principal)),
-    )
-    .await?;
-    let enriched = TicketWithFields::load_many(&mut tx, org_id, rows).await?;
+    let visibility = Some(visibility_of(&authed.principal));
+    let (rows, next_cursor) = if summary {
+        let summaries = core_db::tickets::list_ticket_summaries_visible(
+            &mut *tx,
+            org_id,
+            filter.clone(),
+            visibility,
+        )
+        .await?;
+        let next_cursor = page_next_cursor(
+            summaries.len(),
+            limit,
+            summaries
+                .last()
+                .map(|r| (r.priority, r.due_at, r.created_at, r.id)),
+        );
+        // `include=fields` batches the values exactly as the default list
+        // does, so a projection never pays a per-row read.
+        let mut grouped = if include_fields {
+            let ids: Vec<Uuid> = summaries.iter().map(|r| r.id).collect();
+            Some(
+                core_db::custom_fields::list_values_many(&mut *tx, org_id, &ids)
+                    .await
+                    .map_err(ApiError::from)?,
+            )
+        } else {
+            None
+        };
+        let mut rows = Vec::with_capacity(summaries.len());
+        for row in summaries {
+            let values = match grouped.as_mut() {
+                Some(map) => Some(super::custom_fields::project_values(
+                    map.remove(&row.id).unwrap_or_default(),
+                )?),
+                None => None,
+            };
+            rows.push(TicketListRow::Summary(TicketSummary::from_row(row, values)));
+        }
+        (rows, next_cursor)
+    } else {
+        let tickets =
+            core_db::tickets::list_tickets_visible(&mut *tx, org_id, filter.clone(), visibility)
+                .await?;
+        let next_cursor = page_next_cursor(
+            tickets.len(),
+            limit,
+            tickets
+                .last()
+                .map(|t| (t.priority, t.due_at, t.created_at, t.id)),
+        );
+        let enriched = TicketWithFields::load_many(&mut tx, org_id, tickets).await?;
+        (
+            enriched.into_iter().map(TicketListRow::Full).collect(),
+            next_cursor,
+        )
+    };
     // The denominator rides the SAME transaction, so the page and its total
     // answer the same database state. `count_tickets` matches this call's
     // filter; the cursor/offset/limit scrolls the window, not the set. The
@@ -501,24 +682,12 @@ pub async fn list(
         &mut *tx,
         org_id,
         &filter,
-        Some(visibility_of(&authed.principal)),
+        visibility,
         q.exact_total,
     )
     .await?;
     tx.commit().await.map_err(ApiError::from)?;
-    // A full page hints another exists; anchor it to the LAST row (the
-    // sort order is global + id-tiebroken, so this anchor is exact).
-    let next_cursor = if enriched.len() as i64 >= limit {
-        enriched.last().map(|t| core_db::tickets::TicketCursor {
-            priority_rank: priority_rank(t.ticket.priority),
-            due_at: t.ticket.due_at,
-            created_at: t.ticket.created_at,
-            id: t.ticket.id,
-        })
-    } else {
-        None
-    };
-    let mut response = Json(enriched).into_response();
+    let mut response = Json(rows).into_response();
     // Header, not body: the response envelope stays the plain array, and the
     // footer's denominator rides the same header the cursor does (CORS exposes
     // both, so the app reads them cross-origin).

@@ -62,6 +62,73 @@ const TICKET_COLS: &str = "id, org_id, number, board_id, status_id, title, body,
      resolved_at, created_at, updated_at, merged_into_ticket_id, type_id, category_id, \
      archived_at";
 
+/// The ledger's lean row: an explicit column list without the body, the
+/// requester, the resolution time or the custom-field values, plus the two
+/// display names the ledger otherwise fetched as whole directories.
+const TICKET_SUMMARY_COLS: &str = "id, number, title, board_id, category, priority, \
+     client_id, contact_id, assignee_id, type_id, due_at, created_at, updated_at, \
+     merged_into_ticket_id, archived_at, \
+     (SELECT c.name FROM clients c \
+       WHERE c.id = tickets.client_id AND c.org_id = tickets.org_id) AS client_name, \
+     (SELECT u.display_name FROM users u \
+       WHERE u.id = tickets.assignee_id AND u.org_id = tickets.org_id) AS assignee_name";
+
+/// One row of the summary projection: [`Ticket`]'s ledger-visible fields and
+/// no body, with the client and assignee names resolved in the same statement.
+#[derive(Debug, Clone)]
+pub struct TicketSummary {
+    pub id: Uuid,
+    pub number: String,
+    pub title: String,
+    pub board_id: Uuid,
+    pub category: TicketStatusCategory,
+    pub priority: Priority,
+    pub client_id: Option<Uuid>,
+    pub client_name: Option<String>,
+    pub contact_id: Option<Uuid>,
+    pub assignee_id: Option<Uuid>,
+    pub assignee_name: Option<String>,
+    pub type_id: Option<Uuid>,
+    pub due_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub merged_into_ticket_id: Option<Uuid>,
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn row_to_ticket_summary(row: sqlx::postgres::PgRow) -> Result<TicketSummary, sqlx::Error> {
+    use sqlx::Row;
+    Ok(TicketSummary {
+        id: row.get("id"),
+        number: row.get("number"),
+        title: row.get("title"),
+        board_id: row.get("board_id"),
+        priority: row.get::<String, _>("priority").parse().map_err(
+            |e: core_domain::DomainError| sqlx::Error::ColumnDecode {
+                index: "priority".into(),
+                source: Box::new(e),
+            },
+        )?,
+        category: row.get::<String, _>("category").parse().map_err(
+            |e: core_domain::DomainError| sqlx::Error::ColumnDecode {
+                index: "category".into(),
+                source: Box::new(e),
+            },
+        )?,
+        client_id: row.get("client_id"),
+        client_name: row.get("client_name"),
+        contact_id: row.get("contact_id"),
+        assignee_id: row.get("assignee_id"),
+        assignee_name: row.get("assignee_name"),
+        type_id: row.get("type_id"),
+        due_at: row.get("due_at"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        merged_into_ticket_id: row.get("merged_into_ticket_id"),
+        archived_at: row.get("archived_at"),
+    })
+}
+
 pub struct NewTicket<'a> {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -299,7 +366,46 @@ where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
     let sql = page_sql_visible(&f, visibility);
-    let mut query = sqlx::query(&sql)
+    let rows = bind_page(&sql, org_id, &f, visibility)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(row_to_ticket)
+        .collect::<Result<_, _>>()?)
+}
+
+/// [`list_tickets_visible`] for the opt-in summary projection: the same
+/// WHERE, ordering, bind list and visibility gate, selecting
+/// [`TICKET_SUMMARY_COLS`] instead of the whole row.
+pub async fn list_ticket_summaries_visible<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    f: TicketFilter,
+    visibility: Option<ClientVisibility>,
+) -> DbResult<Vec<TicketSummary>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let sql = page_sql_select(TICKET_SUMMARY_COLS, &f, visibility);
+    let rows = bind_page(&sql, org_id, &f, visibility)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(row_to_ticket_summary)
+        .collect::<Result<_, _>>()?)
+}
+
+/// The page binds, shared by the full and summary projections so the two
+/// statements cannot drift in parameter order.
+fn bind_page<'q>(
+    sql: &'q str,
+    org_id: Uuid,
+    f: &TicketFilter,
+    visibility: Option<ClientVisibility>,
+) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
+    let mut query = sqlx::query(sql)
         .bind(org_id)
         .bind(f.board_id)
         .bind(f.assignee_id)
@@ -318,11 +424,7 @@ where
             .bind(visibility.user_id.to_string())
             .bind(visibility.is_admin);
     }
-    let rows = query.fetch_all(executor).await?;
-    Ok(rows
-        .into_iter()
-        .map(row_to_ticket)
-        .collect::<Result<_, _>>()?)
+    query
 }
 
 /// The page statement for a filter, with `$1..$13` binds.
@@ -339,6 +441,14 @@ pub(crate) fn page_sql(f: &TicketFilter) -> String {
 /// [`page_sql`] plus the optional client-visibility clause, which takes binds
 /// `$14`/`$15`. `None` leaves the statement byte-identical to the plan probe's.
 fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> String {
+    page_sql_select(TICKET_COLS, f, visibility)
+}
+
+/// The page statement over a chosen select list: the full row for
+/// [`page_sql_visible`], or [`TICKET_SUMMARY_COLS`] for the summary
+/// projection. Everything from `FROM` onward is shared so the two shapes
+/// cannot disagree on predicates, ordering or binds.
+fn page_sql_select(select: &str, f: &TicketFilter, visibility: Option<ClientVisibility>) -> String {
     // Tag clause (lane 9): semi-join against ticket_tags, $9. Built as a
     // literal fragment + bound array — no value interpolation, so the
     // injection surface stays exactly the bind parameter.
@@ -383,7 +493,7 @@ fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> S
     // The `id` tiebreaker makes the total order deterministic so the
     // cursor resume is exact even on (due_at, created_at) collisions.
     format!(
-        r#"SELECT {TICKET_COLS} FROM tickets
+        r#"SELECT {select} FROM tickets
            WHERE org_id = $1
              AND ($2::uuid IS NULL OR board_id = $2)
              {assignee_clause}
@@ -1246,6 +1356,25 @@ mod archive_tests {
                 total: super::TICKET_COUNT_CAP,
                 capped: true,
             }
+        );
+    }
+
+    #[test]
+    fn the_summary_projection_omits_body_and_embeds_names() {
+        let f = filter(false);
+        let full = page_sql(&f);
+        let summary = page_sql_select(super::TICKET_SUMMARY_COLS, &f, None);
+        assert!(!summary.contains("body"));
+        assert!(!summary.contains("requester_id"));
+        assert!(summary.contains("AS client_name"));
+        assert!(summary.contains("AS assignee_name"));
+        // The predicate, ordering and limit are shared verbatim, so a
+        // summary page can never be a different set of rows than a full one.
+        let marker = " FROM tickets";
+        assert_eq!(
+            full.split(marker).nth(1),
+            summary.split(marker).nth(1),
+            "summary changed the predicate or ordering"
         );
     }
 }
