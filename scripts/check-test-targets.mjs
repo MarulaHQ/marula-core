@@ -55,8 +55,14 @@ function isDeclared(dir, stem, seen = new Set()) {
     }
     if (!entry.name.endsWith(".rs")) continue;
     const body = readFileSync(path, "utf8");
-    if (new RegExp(`\\bmod\\s+${stem}\\b`).test(body)) return true;
-    if (new RegExp(`#\\[path\\s*=\\s*"[^"]*${stem}\\.rs"\\]`).test(body)) return true;
+    // Constant patterns: a filename stem from a caller-supplied directory must
+    // never be spliced into a RegExp.
+    for (const match of body.matchAll(/\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      if (match[1] === stem) return true;
+    }
+    for (const match of body.matchAll(/#\[path\s*=\s*"([^"]+)"\]/g)) {
+      if (match[1].endsWith(`${stem}.rs`)) return true;
+    }
   }
   return false;
 }
