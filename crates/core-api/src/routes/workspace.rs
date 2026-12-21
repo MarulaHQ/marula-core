@@ -170,11 +170,26 @@ pub async fn bootstrap(
         .map_err(ApiError::from)?;
 
     let version = core_db::workspace::bootstrap_version(&mut *tx, org_id).await?;
-    // The body is caller-scoped: include the user in the opaque tag so two
-    // members of one org cannot revalidate each other's snapshot.
+    // The body is caller-scoped: include the user, credential kind and
+    // effective access in the opaque tag so two members (or two credentials
+    // with different permissions) cannot revalidate each other's snapshot.
+    let roles = role_keys(&principal.roles);
+    let mut access_keys: Vec<String> = principal.permissions.iter().map(|p| p.key()).collect();
+    access_keys.sort();
+    let mut tag_roles = roles.clone();
+    tag_roles.sort();
+    let credential = if authed.via_api_key {
+        "machine"
+    } else {
+        "user"
+    };
     let etag = crate::http_version::weak_etag(
         "workspace",
-        &format!("{org_id}:{user_id}:{clients_offset}:{clients_limit}"),
+        &format!(
+            "{org_id}:{user_id}:{credential}:{}:{}:{clients_offset}:{clients_limit}",
+            access_keys.join("+"),
+            tag_roles.join("+")
+        ),
         version,
     );
     let if_none_match = headers
@@ -199,7 +214,7 @@ pub async fn bootstrap(
         permissions: principal.permissions.iter().map(|p| p.key()).collect(),
         subject: if authed.via_api_key { "agent" } else { "user" }.to_string(),
         mcp_capabilities,
-        roles: role_keys(&principal.roles),
+        roles,
     };
 
     let org = core_db::orgs::get_org(&mut *tx, org_id).await?;
@@ -253,14 +268,21 @@ pub async fn bootstrap(
         user_id,
         is_admin: principal.is_owner_or_admin(),
     };
-    let (client_items, next_offset) = core_db::workspace::list_visible_client_page(
-        &mut *tx,
-        org_id,
-        visibility,
-        clients_limit,
-        clients_offset,
-    )
-    .await?;
+    let (client_items, next_offset) =
+        if has_permission(principal, super::clients::client_view_permission()) {
+            core_db::workspace::list_visible_client_page(
+                &mut *tx,
+                org_id,
+                visibility,
+                clients_limit,
+                clients_offset,
+            )
+            .await?
+        } else {
+            // Same gate as `GET /api/clients`: a caller without Clients:View
+            // receives an empty directory rather than names they cannot open.
+            (Vec::new(), None)
+        };
 
     let open_tickets = if has_permission(
         principal,

@@ -36,12 +36,12 @@ CREATE POLICY org_bootstrap_versions_org ON org_bootstrap_versions
 -- written from every mutation path), and the counter must not depend on that
 -- bind being present.
 CREATE FUNCTION org_bootstrap_version_bump() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  INSERT INTO org_bootstrap_versions (org_id, version, updated_at)
+  INSERT INTO public.org_bootstrap_versions (org_id, version, updated_at)
   VALUES (NEW.org_id, 1, now())
   ON CONFLICT (org_id) DO UPDATE
-    SET version = org_bootstrap_versions.version + 1,
+    SET version = public.org_bootstrap_versions.version + 1,
         updated_at = now();
   RETURN NEW;
 END;
