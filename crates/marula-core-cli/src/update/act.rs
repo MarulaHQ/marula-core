@@ -167,7 +167,7 @@ pub fn prepare(request: &LocalRequest) -> Result<Prepared, String> {
         }
         (Some(asked), _) => asked,
         (None, Some(found)) => found,
-        (None, None) if baseline.source.as_deref() == Some("adopted") => {
+        (None, None) if baseline.source == Some("adopted") => {
             return Err(format!(
                 "{} holds an install this build cannot name: marula.env carries no shape \
                  marker, so split and demo cannot be told apart. Install with a profile named \
