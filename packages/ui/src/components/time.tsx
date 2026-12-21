@@ -109,7 +109,7 @@ export const DualTime = forwardRef<HTMLTimeElement, DualTimeProps>(function Dual
     secondaryKind(value, kind, viewerZone, zone),
     locale,
   );
-  const abbreviation = showZone ? zoneAbbreviation(zone, date ?? new Date()) : "";
+  const abbreviation = showZone && date ? zoneAbbreviation(zone, date) : "";
   const secondaryText = abbreviation === "" ? secondary : `${secondary} ${abbreviation}`;
 
   return (
