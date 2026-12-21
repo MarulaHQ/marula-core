@@ -98,6 +98,14 @@ impl Fixture {
     }
 }
 
+/// Builds the certificate fixture off the async runtime: it writes files and
+/// generates keys, which is blocking work.
+async fn fixture(sans: &'static [&'static str]) -> Fixture {
+    tokio::task::spawn_blocking(move || Fixture::new(sans))
+        .await
+        .expect("fixture task")
+}
+
 fn message() -> OutboundEmail {
     OutboundEmail {
         from_address: "support@acme.test".into(),
@@ -238,7 +246,7 @@ fn contains_line(seen: &[String], prefix: &str) -> bool {
 
 #[tokio::test]
 async fn starttls_negotiates_then_sends_auth_and_mail_over_tls() {
-    let fixture = Fixture::new(&["127.0.0.1"]);
+    let fixture = fixture(&["127.0.0.1"]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let plain_seen = Arc::new(Mutex::new(Vec::new()));
@@ -293,7 +301,7 @@ async fn starttls_negotiates_then_sends_auth_and_mail_over_tls() {
 
 #[tokio::test]
 async fn starttls_refuses_a_server_without_starttls_and_sends_no_auth() {
-    let fixture = Fixture::new(&["127.0.0.1"]);
+    let fixture = fixture(&["127.0.0.1"]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -352,7 +360,7 @@ async fn starttls_refuses_a_server_without_starttls_and_sends_no_auth() {
 
 #[tokio::test]
 async fn implicit_tls_handshakes_before_the_greeting_and_sends_mail() {
-    let fixture = Fixture::new(&["127.0.0.1"]);
+    let fixture = fixture(&["127.0.0.1"]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -390,8 +398,8 @@ async fn implicit_tls_handshakes_before_the_greeting_and_sends_mail() {
 
 #[tokio::test]
 async fn starttls_rejects_an_untrusted_ca_without_sending_credentials() {
-    let server_fixture = Fixture::new(&["127.0.0.1"]);
-    let other_fixture = Fixture::new(&["127.0.0.1"]);
+    let server_fixture = fixture(&["127.0.0.1"]).await;
+    let other_fixture = fixture(&["127.0.0.1"]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let plain_seen = Arc::new(Mutex::new(Vec::new()));
@@ -429,7 +437,7 @@ async fn starttls_rejects_an_untrusted_ca_without_sending_credentials() {
 
 #[tokio::test]
 async fn a_hostname_the_leaf_lacks_is_refused() {
-    let fixture = Fixture::new(&["smtp.internal.test"]);
+    let fixture = fixture(&["smtp.internal.test"]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -499,7 +507,7 @@ async fn an_unrecognised_mode_fails_closed() {
 
 #[tokio::test]
 async fn malformed_ehlo_reply_is_unavailable_and_sends_no_auth() {
-    let fixture = Fixture::new(&["127.0.0.1"]);
+    let fixture = fixture(&["127.0.0.1"]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -541,7 +549,7 @@ async fn malformed_ehlo_reply_is_unavailable_and_sends_no_auth() {
 
 #[tokio::test]
 async fn a_starttls_command_refusal_keeps_its_reply_class() {
-    let fixture = Fixture::new(&["127.0.0.1"]);
+    let fixture = fixture(&["127.0.0.1"]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let server = tokio::spawn(async move {
@@ -576,6 +584,47 @@ async fn a_starttls_command_refusal_keeps_its_reply_class() {
         "4yz is transient, got {error:?}"
     );
     assert!(error.to_string().contains("STARTTLS"), "{}", error);
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn an_oversized_ehlo_reply_is_refused() {
+    let fixture = fixture(&["127.0.0.1"]).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.expect("accept");
+        let (r, mut w) = tokio::io::split(sock);
+        let mut r = BufReader::new(r);
+        w.write_all(b"220 test ESMTP\r\n").await.expect("greeting");
+        let mut line = String::new();
+        r.read_line(&mut line).await.expect("EHLO");
+        for _ in 0..70 {
+            w.write_all(b"250-continuation\r\n").await.expect("line");
+        }
+        w.write_all(b"250 done\r\n").await.expect("final");
+        w.flush().await.expect("flush");
+    });
+
+    let t = transport(
+        addr,
+        tls_config(SmtpTlsMode::StartTls, Some(fixture.ca_path())),
+        true,
+    );
+    let error = t
+        .send(&message())
+        .await
+        .expect_err("an unbounded continuation reply must be refused");
+    let text = error.to_string();
+    assert!(matches!(error, TransportError::Unavailable(_)), "{text}");
+    assert!(
+        text.contains("more than 64 lines") || text.contains("reply line exceeds"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("sup3rsecret"),
+        "refusal must not leak the password: {text}"
+    );
     server.await.expect("server task");
 }
 

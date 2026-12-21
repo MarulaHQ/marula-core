@@ -181,9 +181,6 @@ pub fn check_smtp(
     tls_mode: Option<&str>,
     host: Option<&str>,
 ) -> Result<(), String> {
-    if !flag_is_on(flag)? {
-        return Ok(());
-    }
     if !transport.trim().eq_ignore_ascii_case("smtp") {
         return Ok(());
     }
@@ -196,18 +193,26 @@ pub fn check_smtp(
         .map(str::trim)
         .filter(|mode| !mode.is_empty())
         .map(str::to_ascii_lowercase);
+    if let Some(other) = mode
+        .as_deref()
+        .filter(|mode| !matches!(*mode, "none" | "starttls" | "implicit"))
+    {
+        return Err(format!(
+            "EMAIL_TRANSPORT=smtp{target} has SMTP_TLS_MODE={other}, which is not a recognised \
+             mode (use none, starttls or implicit); a value the gate cannot read must not be \
+             treated as encryption"
+        ));
+    }
+    if !flag_is_on(flag)? {
+        return Ok(());
+    }
     match mode.as_deref() {
         Some("starttls" | "implicit") => Ok(()),
-        Some("none") | None => Err(format!(
+        _ => Err(format!(
             "{REQUIRE_ENV} is set, but EMAIL_TRANSPORT=smtp{target} uses SMTP_TLS_MODE=none, \
              which sends credentials and message bodies in plaintext. Set SMTP_TLS_MODE=starttls \
              (port 587) or SMTP_TLS_MODE=implicit (port 465) with \
              SMTP_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
-        )),
-        Some(other) => Err(format!(
-            "{REQUIRE_ENV} is set, but EMAIL_TRANSPORT=smtp{target} has \
-             SMTP_TLS_MODE={other}, which is not a recognised mode (use none, starttls or \
-             implicit); a value the gate cannot read must not be treated as encryption"
         )),
     }
 }
@@ -596,6 +601,12 @@ mod tests {
         let error = smtp_refused("smtp", Some("startls"), Some("smtp"));
         assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
         assert!(error.contains("not a recognised mode"), "{error}");
+        // A typo is refused even when the optional flag is off, so the
+        // process fails at boot instead of failing every later send.
+        let error = check_smtp(None, "smtp", Some("startls"), Some("smtp"))
+            .expect_err("an invalid mode must fail closed regardless of the flag");
+        assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
+        assert!(!error.contains(REQUIRE_ENV), "{error}");
     }
 
     #[test]

@@ -12,11 +12,11 @@
 //!
 //! Certificates are verified against the PEM trust bundle named by
 //! `SMTP_TLS_CA` (default `/etc/marula/tls/ca.crt`, the internal CA the
-//! shipped stack mounts), with hostname verification against `SMTP_HOST`.
-//! Public relays use a bundle that carries their public roots, such as the
-//! generated `bundle.crt`. Verification is never disabled: an untrusted
-//! chain, a name the leaf does not carry or a missing trust file fails the
-//! send.
+//! shipped stack mounts), with hostname verification against the configured
+//! relay host. Public relays use a bundle that carries their public roots,
+//! such as the generated `bundle.crt`. Verification is never disabled: an
+//! untrusted chain, a name the leaf does not carry or a missing trust file
+//! fails the send.
 //!
 //! None-mode note: this adapter has no implicit none mode; configure
 //! `EMAIL_TRANSPORT=none` to keep mail queued without sending.
@@ -27,11 +27,21 @@ use base64::Engine;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf,
 };
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+
+/// How long a TLS handshake may take before the send fails as retryable.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Upper bounds on one server reply line, the number of continuation lines
+/// in one reply, and the text retained from an EHLO capability reply.
+const MAX_SMTP_LINE_BYTES: usize = 4096;
+const MAX_SMTP_REPLY_LINES: usize = 64;
+const MAX_SMTP_REPLY_TEXT_BYTES: usize = 16 * 1024;
 
 /// Environment variable choosing the SMTP transport security: `none`,
 /// `starttls` or `implicit`.
@@ -264,17 +274,25 @@ impl SmtpTransport {
         server_name: ServerName<'static>,
     ) -> Result<tokio_rustls::client::TlsStream<S>, TransportError>
     where
-        S: AsyncRead + AsyncWrite + Unpin,
+        S: AsyncRead + AsyncWrite + Unpin + Send,
     {
-        TlsConnector::from(config)
-            .connect(server_name, stream)
-            .await
-            .map_err(|e| {
-                TransportError::Unavailable(format!(
-                    "{}: SMTP TLS handshake failed: {e}",
-                    self.endpoint()
-                ))
-            })
+        match tokio::time::timeout(
+            TLS_HANDSHAKE_TIMEOUT,
+            TlsConnector::from(config).connect(server_name, stream),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => Ok(stream),
+            Ok(Err(e)) => Err(TransportError::Unavailable(format!(
+                "{}: SMTP TLS handshake failed: {e}",
+                self.endpoint()
+            ))),
+            Err(_) => Err(TransportError::Unavailable(format!(
+                "{}: SMTP TLS handshake timed out after {}s",
+                self.endpoint(),
+                TLS_HANDSHAKE_TIMEOUT.as_secs()
+            ))),
+        }
     }
 
     async fn ehlo<S>(&self, conn: &mut SmtpConn<S>) -> Result<(), TransportError>
@@ -487,19 +505,67 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> SmtpConn<S> {
             .map_err(|e| TransportError::Unavailable(format!("flush: {e}")))
     }
 
-    /// Reads a (possibly multiline) reply, returning its code and collected
-    /// text lines. A malformed reply is the server misbehaving, not the
-    /// message being refused, so it takes the unavailable path and retries.
-    async fn read_reply(&mut self, step: &str) -> Result<(u16, String), TransportError> {
-        let mut text = String::new();
+    /// Reads one CRLF- or LF-terminated reply line without growing past
+    /// `limit` bytes. Returns an empty string when the peer closed before any
+    /// byte of the line.
+    async fn read_reply_line(
+        &mut self,
+        step: &str,
+        limit: usize,
+    ) -> Result<String, TransportError> {
+        let mut line = Vec::new();
         loop {
-            let mut line = String::new();
-            let read = self
-                .reader
-                .read_line(&mut line)
-                .await
-                .map_err(|e| TransportError::Unavailable(format!("read {step}: {e}")))?;
-            if read == 0 {
+            let (take, done) = {
+                let available = self
+                    .reader
+                    .fill_buf()
+                    .await
+                    .map_err(|e| TransportError::Unavailable(format!("read {step}: {e}")))?;
+                if available.is_empty() {
+                    if line.is_empty() {
+                        return Ok(String::new());
+                    }
+                    break;
+                }
+                let newline = available.iter().position(|&byte| byte == b'\n');
+                let take = newline.map_or(available.len(), |index| index + 1);
+                if line.len() + take > limit {
+                    return Err(TransportError::Unavailable(format!(
+                        "{step}: reply line exceeds {limit} bytes"
+                    )));
+                }
+                line.extend_from_slice(&available[..take]);
+                (take, newline.is_some())
+            };
+            self.reader.consume(take);
+            if done {
+                break;
+            }
+        }
+        String::from_utf8(line)
+            .map_err(|_| TransportError::Unavailable(format!("{step}: reply line is not UTF-8")))
+    }
+
+    /// Reads a (possibly multiline) reply, returning its code and optionally
+    /// the collected text lines (EHLO capabilities). A malformed or oversized
+    /// reply is the server misbehaving, not the message being refused, so it
+    /// takes the unavailable path and retries.
+    async fn read_reply(
+        &mut self,
+        step: &str,
+        collect_text: bool,
+    ) -> Result<(u16, String), TransportError> {
+        let mut text = String::new();
+        let mut lines = 0usize;
+        loop {
+            lines += 1;
+            if lines > MAX_SMTP_REPLY_LINES {
+                return Err(TransportError::Unavailable(format!(
+                    "{step}: reply has more than {MAX_SMTP_REPLY_LINES} lines"
+                )));
+            }
+            let line = self.read_reply_line(step, MAX_SMTP_LINE_BYTES).await?;
+            if line.is_empty() {
                 return Err(TransportError::Unavailable(format!(
                     "{step}: connection closed before a reply"
                 )));
@@ -521,10 +587,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> SmtpConn<S> {
             } else {
                 3
             };
-            if let Some(body) = line.get(body_start..) {
-                if !body.is_empty() {
-                    text.push_str(body);
-                    text.push('\n');
+            if collect_text {
+                if let Some(body) = line.get(body_start..) {
+                    if !body.is_empty() {
+                        if text.len() + body.len() + 1 > MAX_SMTP_REPLY_TEXT_BYTES {
+                            return Err(TransportError::Unavailable(format!(
+                                "{step}: reply text exceeds {MAX_SMTP_REPLY_TEXT_BYTES} bytes"
+                            )));
+                        }
+                        text.push_str(body);
+                        text.push('\n');
+                    }
                 }
             }
             if !continues {
@@ -542,7 +615,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> SmtpConn<S> {
     /// request" — so the classification is written here, beside the protocol
     /// that defines it, rather than borrowed from the HTTP helper.
     async fn expect_code(&mut self, want: u16, step: &str) -> Result<(), TransportError> {
-        let (code, _) = self.read_reply(step).await?;
+        let (code, _) = self.read_reply(step, false).await?;
         if code == want {
             return Ok(());
         }
@@ -552,7 +625,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> SmtpConn<S> {
     /// Like [`Self::expect_code`], returning the reply text (the EHLO
     /// capability lines).
     async fn expect_code_text(&mut self, want: u16, step: &str) -> Result<String, TransportError> {
-        let (code, text) = self.read_reply(step).await?;
+        let (code, text) = self.read_reply(step, true).await?;
         if code == want {
             return Ok(text);
         }
