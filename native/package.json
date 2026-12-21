@@ -62,7 +62,7 @@
     "babel-preset-expo": "~58.0.31",
     "eslint": "^10.17.0",
     "eslint-config-expo": "~58.0.4",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
