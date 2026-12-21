@@ -120,16 +120,28 @@ be told apart, so the update refuses and asks for `--profile` rather than
 guessing. A value the new release dropped is kept in `marula.env` and named in
 the update's output, not removed.
 
-The transport check is the other value an update can arm. When the install has
-`MARULA_POSTGRES_SSL=on`, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1`
-beside it, and core-api and the worker refuse to start when a Postgres URL would
-connect without TLS. The preset URLs are rewritten in the same apply. A
+The transport check is the other value an update can arm. When both transport
+switches are on, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1` beside
+them, and core-api and the worker refuse to start when a Postgres URL would
+connect without TLS or a Valkey URL uses a plaintext scheme. The preset URLs
+are rewritten in the same apply. A
 hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
 `MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
 `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
 replacing any `sslmode` or `sslrootcert` it already has. A URL that already has
 a query takes `&`, not a second `?`. Without both parameters the API refuses
 boot and names the variable.
+
+The update also turns Valkey TLS on: the plan writes `MARULA_REDIS_SSL=on`,
+removes the derived plaintext URL and writes
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0`, and the boot check now refuses a
+`REDIS_URL` that uses `redis://` or `valkey://` (or a `#insecure` fragment). A
+hand-set `REDIS_URL` is yours whole: change it to `rediss://` and point
+`MARULA_REDIS_TLS_CA` at the CA before the update. Because the Valkey leaf now
+names `localhost` for host-side clients, run `marula tls rotate` once after the
+update and re-copy and restart Valkey as described in `docs/install.md`. A
+stack whose `.env` predates the switch keeps Valkey plaintext until its update
+runs.
 
 `--set NAME=value` changes one value during the update and nothing else.
 `POSTGRES_PASSWORD` is refused on an existing install: Postgres applies it when
