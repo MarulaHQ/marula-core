@@ -15,6 +15,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from "react";
 import { broadcastSession, onBusMessage } from "./popout/window-bus";
 import {
+  bootstrapCacheGeneration,
   clearBootstrapCache,
   fetchWorkspaceBootstrap,
   patchCachedBootstrapPrincipal,
@@ -299,8 +300,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
       }
-      const { data, error, status: responseStatus } = await fetchWorkspaceBootstrap(api);
-      if (cancelled) return;
+      const {
+        data,
+        error,
+        status: responseStatus,
+        generation,
+      } = await fetchWorkspaceBootstrap(api);
+      if (cancelled || generation !== bootstrapCacheGeneration()) return;
       // openapi-fetch reports neither data nor error for a body-less reply
       // (content-length: 0). A 401/403 there is still a sign-out: clear the
       // tokens and the outbox binding for this user, as a typed error does.
@@ -365,6 +371,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshBootstrap = useCallback(async (): Promise<WorkspaceBootstrap | null> => {
     const result = await fetchWorkspaceBootstrap(api);
+    if (result.generation !== bootstrapCacheGeneration()) return null;
     if (result.status === 401 || result.status === 403) {
       clearTokens();
       clearBootstrapCache();

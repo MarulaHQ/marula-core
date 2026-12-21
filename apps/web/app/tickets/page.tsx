@@ -211,7 +211,8 @@ export default function TicketsListPage() {
   // carries the bounded staff names, and a truncated snapshot falls back to
   // the directory read so the picker keeps the previous staff window.
   const [directoryPeople, setDirectoryPeople] = useState<Record<string, string>>({});
-  const peopleRequested = useRef(false);
+  const directoryLoaded = useRef(false);
+  const directoryInFlight = useRef(false);
   // The optional columns' name maps. Each loads only while its column is
   // shown, so a column nobody turned on costs nothing.
   const [contacts, setContacts] = useState<Record<string, string>>({});
@@ -492,7 +493,8 @@ export default function TicketsListPage() {
   }, [rows]);
 
   useEffect(() => {
-    peopleRequested.current = false;
+    directoryLoaded.current = false;
+    directoryInFlight.current = false;
     setDirectoryPeople((prev) => (Object.keys(prev).length === 0 ? prev : {}));
   }, [viewerId]);
 
@@ -501,12 +503,13 @@ export default function TicketsListPage() {
     if (
       auth.status !== "authed" ||
       !hasSelection ||
-      peopleRequested.current ||
+      directoryLoaded.current ||
+      directoryInFlight.current ||
       (bootstrap !== null && !bootstrap.staff.truncated)
     ) {
       return;
     }
-    peopleRequested.current = true;
+    directoryInFlight.current = true;
     let cancelled = false;
     void (async () => {
       try {
@@ -514,16 +517,20 @@ export default function TicketsListPage() {
           params: { query: { limit: 200 } },
         });
         if (cancelled || res.data === undefined) return;
+        directoryLoaded.current = true;
         const map: Record<string, string> = {};
         for (const user of res.data.users) map[user.id] = user.display_name;
         if (!cancelled) setDirectoryPeople((prev) => ({ ...map, ...prev }));
       } catch {
         // The picker still lists names embedded on the rows; rows without a
         // name degrade to "You"/"Assigned" rather than breaking the surface.
+      } finally {
+        directoryInFlight.current = false;
       }
     })();
     return () => {
       cancelled = true;
+      directoryInFlight.current = false;
     };
   }, [auth.status, hasSelection, bootstrap, viewerId]);
 
@@ -1206,7 +1213,10 @@ export default function TicketsListPage() {
               <SegmentedItem key={v.id} value={v.id}>
                 {v.label}
                 {v.id === view && viewTotal !== null ? (
-                  <SegmentedCount>{viewTotal}</SegmentedCount>
+                  <SegmentedCount>
+                    {viewTotal}
+                    {serverTotalCapped ? "+" : ""}
+                  </SegmentedCount>
                 ) : null}
               </SegmentedItem>
             ))}

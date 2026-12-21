@@ -153,7 +153,6 @@ export function clearTicketSlaCache(): void {
   pendingIds = [];
   flushScheduled = false;
   batchQueue.length = 0;
-  activeBatches = 0;
   for (const waiter of waiters) waiter.resolve(null);
 }
 

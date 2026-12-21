@@ -177,6 +177,42 @@ describe("fetchWorkspaceBootstrap", () => {
     expect(mock.callsTo("GET", "/api/v1/workspace/bootstrap")[1]?.headers["if-none-match"]).toBeUndefined();
   });
 
+  it("drops an in-flight answer that completes after the session cache cleared", async () => {
+    let release: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let calls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => {
+      calls += 1;
+      if (calls === 1) {
+        markStarted?.();
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      return { json: snapshot(2), headers: { etag: 'W/"bootstrap-2"' } };
+    });
+    mock.install();
+
+    const pending = fetchWorkspaceBootstrap(api);
+    await started;
+    clearBootstrapCache();
+    release?.({ json: snapshot(1), headers: { etag: 'W/"bootstrap-1"' } });
+    const result = await pending;
+    expect(result.data?.version).toBe(1);
+
+    // The cleared session must not have been refilled by the completion:
+    // the next read is unconditional and returns the new answer.
+    const next = await fetchWorkspaceBootstrap(api);
+    expect(next.data?.version).toBe(2);
+    expect(
+      mock.callsTo("GET", "/api/v1/workspace/bootstrap")[1]?.headers["if-none-match"],
+    ).toBeUndefined();
+  });
+
   it("does not cache an error answer", async () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/workspace/bootstrap", () => ({

@@ -65,6 +65,7 @@ export function useNotifications() {
   // the unread badge from the bootstrap snapshot and keeps the inbox read
   // lazy until the dock opens; event refetches then keep both current.
   const inboxLoaded = useRef(false);
+  const inboxInFlight = useRef(false);
 
   const refreshUnread = useCallback(async () => {
     try {
@@ -76,20 +77,24 @@ export function useNotifications() {
   }, []);
 
   const refreshInbox = useCallback(async () => {
-    inboxLoaded.current = true;
+    inboxInFlight.current = true;
     setLoading(true);
     try {
       const page = await api.api.GET("/api/v1/notifications", {
         params: { query: { limit: 50 } },
       });
       if (page.data) {
+        inboxLoaded.current = true;
         // The inbox read model resolves asynchronously; a malformed/null
         // payload never becomes a non-array here — the dock guards before
         // map/filter, this hook guarantees the invariant at the source.
         setItems(Array.isArray(page.data.items) ? (page.data.items as NotificationItem[]) : []);
         setNextCursor(page.data.next_cursor ?? null);
       }
+    } catch {
+      // Leave the page unloaded so reopening the dock can retry.
     } finally {
+      inboxInFlight.current = false;
       setLoading(false);
     }
   }, []);
@@ -100,7 +105,7 @@ export function useNotifications() {
 
   /** Load the inbox page on first dock open (no-op after it has loaded). */
   const loadInbox = useCallback(async () => {
-    if (inboxLoaded.current) return;
+    if (inboxLoaded.current || inboxInFlight.current) return;
     await refreshInbox();
   }, [refreshInbox]);
 

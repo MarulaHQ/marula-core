@@ -114,6 +114,7 @@ function settingFrom(
 export function useToursState(enabled: boolean): ToursState {
   const auth = useAuth();
   const bootstrap = auth.bootstrap;
+  const refreshBootstrap = auth.refreshBootstrap;
   const [loaded, setLoaded] = useState(false);
   const [disabled, setDisabledState] = useState(false);
   const [orgDisabled, setOrgDisabled] = useState(false);
@@ -186,7 +187,13 @@ export function useToursState(enabled: boolean): ToursState {
     }
   }, []);
 
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const reload = useCallback(() => {
+    if (bootstrap !== null) {
+      void refreshBootstrap();
+      return;
+    }
+    setNonce((n) => n + 1);
+  }, [bootstrap, refreshBootstrap]);
 
   return { loaded, disabled, orgDisabled, completed, setDisabled, markCompleted, reload };
 }

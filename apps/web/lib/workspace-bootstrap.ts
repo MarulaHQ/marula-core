@@ -25,11 +25,19 @@ export interface BootstrapResult {
   error: unknown;
   response: Response;
   status: number;
+  /** Session generation the request started under; stale results are ignored. */
+  generation: number;
 }
 
 let cachedEtag: string | null = null;
 let cachedBody: WorkspaceBootstrap | null = null;
 let cachedKey: string | null = null;
+let cacheGeneration = 0;
+
+/** Monotonic session generation for bootstrap requests. */
+export function bootstrapCacheGeneration(): number {
+  return cacheGeneration;
+}
 
 function queryKey(query: BootstrapQuery): string {
   return `${query.clients_offset ?? 0}:${query.clients_limit ?? ""}`;
@@ -53,6 +61,7 @@ export async function fetchWorkspaceBootstrap(
   if (options.clients_limit !== undefined) query.clients_limit = options.clients_limit;
   if (options.clients_offset !== undefined) query.clients_offset = options.clients_offset;
   const key = queryKey(query);
+  const generation = cacheGeneration;
   const conditional =
     options.force !== true &&
     cachedEtag !== null &&
@@ -67,12 +76,22 @@ export async function fetchWorkspaceBootstrap(
     const status = result.response?.status ?? 0;
 
     if (status === 304) {
+      if (generation !== cacheGeneration) {
+        return {
+          data: undefined,
+          error: result.error,
+          response: result.response,
+          status,
+          generation,
+        };
+      }
       if (cachedBody !== null && cachedKey === key) {
         return {
           data: cachedBody,
           error: undefined,
           response: result.response,
           status,
+          generation,
         };
       }
       if (options.force !== true) {
@@ -83,11 +102,12 @@ export async function fetchWorkspaceBootstrap(
         error: result.error,
         response: result.response,
         status,
+        generation,
       };
     }
 
     const data = result.data as WorkspaceBootstrap | undefined;
-    if (status >= 200 && status < 300 && data !== undefined) {
+    if (status >= 200 && status < 300 && data !== undefined && generation === cacheGeneration) {
       const etag = result.response?.headers?.get?.("etag") ?? null;
       cachedEtag = etag;
       cachedBody = data;
@@ -98,6 +118,7 @@ export async function fetchWorkspaceBootstrap(
       error: result.error,
       response: result.response,
       status,
+      generation,
     };
   } catch (error) {
     return {
@@ -105,6 +126,7 @@ export async function fetchWorkspaceBootstrap(
       error,
       response: emptyResponse(0),
       status: 0,
+      generation,
     };
   }
 }
@@ -121,6 +143,7 @@ export function patchCachedBootstrapPrincipal(patch: Record<string, unknown>): v
 
 /** Drops the held tag and body. Called on sign-out, failed restore and by tests. */
 export function clearBootstrapCache(): void {
+  cacheGeneration += 1;
   cachedEtag = null;
   cachedBody = null;
   cachedKey = null;
