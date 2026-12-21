@@ -231,14 +231,14 @@ services:
           if [ -e /tls/ca.crt ] || [ -e /tls/postgres.crt ] || [ -e /tls/postgres.key ] || [ -e /tls/pg_hba.conf ]; then
             old_dir="$$(mktemp -d /tls/generations/legacy-XXXXXX)"
             chmod 0755 "$$old_dir"
-            old="generations/$$(basename "$$old_dir")"
+            old_target="generations/$$(basename "$$old_dir")"
             for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
               if [ -f "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
-                cp -p "/tls/$$f" "$$old/$$f"
+                cp -p "/tls/$$f" "$$old_dir/$$f"
               fi
             done
             rm -f /tls/current
-            ln -s "$$old" /tls/current
+            ln -s "$$old_target" /tls/current
             for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
               if [ -e "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
                 rm -f "/tls/.$$f.link"
@@ -250,7 +250,8 @@ services:
         fi
         new_dir="$$(mktemp -d /tls/generations/gen-XXXXXX)"
         chmod 0755 "$$new_dir"
-        new="generations/$$(basename "$$new_dir")"
+        new="$$new_dir"
+        new_target="generations/$$(basename "$$new_dir")"
         # The anchor every client verifies `postgres`, `pgbouncer` and
         # `redis` against. Public material, so it keeps the volume's default
         # owner and a world-readable mode. Copied even when the Postgres leaf
@@ -271,14 +272,14 @@ services:
               if [ -e /tls-pooler/ca.crt ] || [ -e /tls-pooler/pgbouncer.crt ] || [ -e /tls-pooler/pgbouncer.key ]; then
                 oldp_dir="$$(mktemp -d /tls-pooler/generations/legacy-XXXXXX)"
                 chmod 0755 "$$oldp_dir"
-                oldp="generations/$$(basename "$$oldp_dir")"
+                oldp_target="generations/$$(basename "$$oldp_dir")"
                 for f in ca.crt pgbouncer.crt pgbouncer.key; do
                   if [ -f "/tls-pooler/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
-                    cp -p "/tls-pooler/$$f" "$$oldp/$$f"
+                    cp -p "/tls-pooler/$$f" "$$oldp_dir/$$f"
                   fi
                 done
                 rm -f /tls-pooler/current
-                ln -s "$$oldp" /tls-pooler/current
+                ln -s "$$oldp_target" /tls-pooler/current
                 for f in ca.crt pgbouncer.crt pgbouncer.key; do
                   if [ -e "/tls-pooler/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
                     rm -f "/tls-pooler/.$$f.link"
@@ -290,13 +291,14 @@ services:
             fi
             newp_dir="$$(mktemp -d /tls-pooler/generations/gen-XXXXXX)"
             chmod 0755 "$$newp_dir"
-            newp="generations/$$(basename "$$newp_dir")"
+            newp="$$newp_dir"
+            newp_target="generations/$$(basename "$$newp_dir")"
             install -m 0644 /src/ca.crt "$$newp/ca.crt"
             install -m 0644 -o 65532 -g 65532 /src/pgbouncer.crt "$$newp/pgbouncer.crt"
             install -m 0600 -o 65532 -g 65532 /src/pgbouncer.key "$$newp/pgbouncer.key"
             previousp="$$(readlink /tls-pooler/current 2>/dev/null || true)"
             rm -f /tls-pooler/.current.link
-            ln -s "$$newp" /tls-pooler/.current.link
+            ln -s "$$newp_target" /tls-pooler/.current.link
             mv -Tf /tls-pooler/.current.link /tls-pooler/current
             for f in ca.crt pgbouncer.crt pgbouncer.key; do
               if [ -e "$$newp/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
@@ -342,7 +344,7 @@ services:
         # incomplete one behind.
         previous="$$(readlink /tls/current 2>/dev/null || true)"
         rm -f /tls/.current.link
-        ln -s "$$new" /tls/.current.link
+        ln -s "$$new_target" /tls/.current.link
         mv -Tf /tls/.current.link /tls/current
         for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
           if [ -e "$$new/$$f" ] && [ ! -L "/tls/$$f" ]; then
