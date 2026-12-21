@@ -366,15 +366,7 @@ fn command_failed(
     stderr: &[u8],
     status: std::process::ExitStatus,
 ) -> String {
-    let tail = String::from_utf8_lossy(stderr)
-        .lines()
-        .rev()
-        .take(3)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join(" / ");
+    let tail = super::compose::failure_tail(&String::from_utf8_lossy(stderr));
     format!("{program} {} exited {status}: {tail}", args.join(" "))
 }
 
