@@ -137,7 +137,7 @@ pub async fn list_visible_client_page(
             name: row.name,
         })
         .collect();
-    let next_offset = has_more.then_some(offset + limit);
+    let next_offset = has_more.then(|| offset + limit);
     Ok((items, next_offset))
 }
 

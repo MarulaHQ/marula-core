@@ -170,6 +170,23 @@ async fn bootstrap_returns_the_shell_snapshot_with_a_conditional_etag() {
 }
 
 #[tokio::test]
+async fn bootstrap_requires_a_bearer() {
+    let (_state, app) = boot_state().await;
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        "/api/workspace/bootstrap",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 401);
+    let body = body_json(response).await;
+    assert!(body["error"]["reason"].is_string());
+    assert!(body.get("principal").is_none(), "no snapshot leaks on 401");
+}
+
+#[tokio::test]
 async fn bootstrap_revision_moves_on_profile_patch_and_ticket_create() {
     let (_state, app) = boot_state().await;
     let slug = format!("bootstrap-bump-{}", Uuid::now_v7().simple());
@@ -261,13 +278,16 @@ async fn bootstrap_pages_and_bounds_the_client_directory() {
     let org_id: Uuid =
         serde_json::from_value(me(&app, &token).await["org_id"].clone()).expect("org id");
     for name in ["Alpha", "Beta", "Gamma"] {
-        sqlx::query("INSERT INTO clients (id, org_id, name) VALUES ($1, $2, $3)")
-            .bind(Uuid::now_v7())
-            .bind(org_id)
-            .bind(name)
-            .execute(&state.pool)
-            .await
-            .expect("client");
+        let client_id = Uuid::now_v7();
+        sqlx::query!(
+            "INSERT INTO clients (id, org_id, name) VALUES ($1, $2, $3)",
+            client_id,
+            org_id,
+            name
+        )
+        .execute(&state.pool)
+        .await
+        .expect("client");
     }
 
     let page_one = body_json(
@@ -355,23 +375,26 @@ async fn bootstrap_client_directory_hides_restricted_clients_from_non_admins() {
 
     let open_client = Uuid::now_v7();
     let restricted_client = Uuid::now_v7();
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO clients (id, org_id, name, restricted_to) VALUES ($1, $2, $3, '[]'::jsonb)",
+        open_client,
+        org_id,
+        "Open Co"
     )
-    .bind(open_client)
-    .bind(org_id)
-    .bind("Open Co")
     .execute(&state.pool)
     .await
     .expect("open client");
-    sqlx::query("INSERT INTO clients (id, org_id, name, restricted_to) VALUES ($1, $2, $3, $4)")
-        .bind(restricted_client)
-        .bind(org_id)
-        .bind("Restricted Co")
-        .bind(json!([owner_id]))
-        .execute(&state.pool)
-        .await
-        .expect("restricted client");
+    let restricted_to = json!([owner_id]);
+    sqlx::query!(
+        "INSERT INTO clients (id, org_id, name, restricted_to) VALUES ($1, $2, $3, $4)",
+        restricted_client,
+        org_id,
+        "Restricted Co",
+        restricted_to
+    )
+    .execute(&state.pool)
+    .await
+    .expect("restricted client");
 
     let tech_body =
         body_json(get_bootstrap(&app, "/api/workspace/bootstrap", &tech, None).await).await;
@@ -403,13 +426,13 @@ async fn bootstrap_staff_directory_is_bounded_names_only() {
     let org_id: Uuid =
         serde_json::from_value(me(&app, &token).await["org_id"].clone()).expect("org id");
 
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO users (id, org_id, email, display_name, password_hash, timezone)
            SELECT gen_random_uuid(), $1, 'bulk-' || g || '@staff.test',
                   'Staff ' || lpad(g::text, 3, '0'), 'x', 'UTC'
            FROM generate_series(1, 200) g"#,
+        org_id
     )
-    .bind(org_id)
     .execute(&state.pool)
     .await
     .expect("bulk staff");

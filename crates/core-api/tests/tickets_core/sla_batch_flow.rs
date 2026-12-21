@@ -213,14 +213,17 @@ async fn restricted_client_ticket_is_null_in_batch_and_404_on_single_route() {
     let board_id = default_board_id(&app, &token).await;
 
     let restricted_client = Uuid::now_v7();
-    sqlx::query("INSERT INTO clients (id, org_id, name, restricted_to) VALUES ($1, $2, $3, $4)")
-        .bind(restricted_client)
-        .bind(org_id)
-        .bind("Restricted Co")
-        .bind(json!([owner_id]))
-        .execute(&state.pool)
-        .await
-        .expect("restricted client");
+    let restricted_to = json!([owner_id]);
+    sqlx::query!(
+        "INSERT INTO clients (id, org_id, name, restricted_to) VALUES ($1, $2, $3, $4)",
+        restricted_client,
+        org_id,
+        "Restricted Co",
+        restricted_to
+    )
+    .execute(&state.pool)
+    .await
+    .expect("restricted client");
 
     let restricted_ticket = create_ticket(
         &app,

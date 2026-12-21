@@ -161,6 +161,8 @@ pub async fn bootstrap(
 
     let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
     // One committed state for the revision and every projection in the body.
+    // Transaction control cannot be prepared (Postgres rejects PREPARE for
+    // SET), so this stays a runtime statement rather than a checked macro.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await
@@ -200,6 +202,11 @@ pub async fn bootstrap(
         return Ok(not_modified(&etag));
     }
 
+    // Read the caller's profile from the snapshot transaction: a concurrent
+    // profile patch commits its revision bump and name/timezone together, so
+    // reading them here keeps the body consistent with the revision above
+    // while the authenticated principal stays the authorization source.
+    let fresh_user = core_db::users::get_user(&mut *tx, org_id, user_id).await?;
     let mcp_capabilities = core_db::agent_platform::list_capability_grants(&mut *tx, org_id)
         .await?
         .into_iter()
@@ -208,9 +215,9 @@ pub async fn bootstrap(
     let me = MeResponse {
         user_id,
         org_id,
-        email: principal.user.email.clone(),
-        display_name: principal.user.display_name.clone(),
-        timezone: principal.user.timezone.clone(),
+        email: fresh_user.email,
+        display_name: fresh_user.display_name,
+        timezone: fresh_user.timezone,
         permissions: principal.permissions.iter().map(|p| p.key()).collect(),
         subject: if authed.via_api_key { "agent" } else { "user" }.to_string(),
         mcp_capabilities,

@@ -35,6 +35,15 @@ async fn me(app: &Router, token: &str) -> String {
         .to_string()
 }
 
+async fn org_of(app: &Router, token: &str) -> String {
+    let response = send(app, Method::GET, "/api/v1/me", Some(token), None).await;
+    assert_eq!(response.status(), 200);
+    body_json(response).await["org_id"]
+        .as_str()
+        .expect("org id")
+        .to_string()
+}
+
 /// The seeded default board and its first status, which every ticket needs.
 async fn board_and_status(app: &Router, token: &str) -> (String, String) {
     let response = send(app, Method::GET, "/api/v1/boards", Some(token), None).await;
@@ -232,6 +241,25 @@ async fn a_ledger_view_narrows_the_request_and_the_total() {
     assert_eq!(body["error"]["reason"], "validation_failed");
 }
 
+#[tokio::test]
+async fn an_empty_ledger_page_answers_zero_with_no_cap_marker() {
+    let (_state, app) = test_state().await;
+    let token = an_org(&app).await;
+    let empty_board = Uuid::now_v7();
+    for projection in ["", "&fields=summary"] {
+        let (status, total, capped, body) = ledger_headers(
+            &app,
+            &token,
+            &format!("limit=50&board_id={empty_board}{projection}"),
+        )
+        .await;
+        assert_eq!(status, 200, "projection {projection}");
+        assert_eq!(total.as_deref(), Some("0"));
+        assert_eq!(capped, None);
+        assert!(rows(&body).is_empty(), "projection {projection}");
+    }
+}
+
 /// GET a ledger page returning the pagination headers verbatim.
 async fn ledger_headers(
     app: &Router,
@@ -273,19 +301,16 @@ async fn a_total_past_the_cap_is_bounded_unless_exact_is_requested() {
     )
     .await
     .expect("connect");
-    let org_id: Uuid = sqlx::query_scalar("SELECT org_id FROM tickets WHERE id = $1::uuid")
-        .bind(&seed)
-        .fetch_one(&pool)
-        .await
-        .expect("org id");
-    sqlx::query(
+    let org_id: Uuid = org_of(&app, &token).await.parse().expect("org id");
+    let _ = seed;
+    sqlx::query!(
         "INSERT INTO tickets (id, org_id, number, board_id, status_id, title, priority, category) \
          SELECT gen_random_uuid(), $1, 'CAP-' || g, $2::uuid, $3::uuid, 'Capped ' || g, 'p3', 'open' \
          FROM generate_series(1, 1005) g",
+        org_id,
+        Uuid::parse_str(&board_id).expect("board id"),
+        Uuid::parse_str(&status_id).expect("status id")
     )
-    .bind(org_id)
-    .bind(&board_id)
-    .bind(&status_id)
     .execute(&pool)
     .await
     .expect("seed capped rows");
