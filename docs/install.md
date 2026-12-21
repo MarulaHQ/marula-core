@@ -531,6 +531,8 @@ paths below.
 | Valkey switch | `MARULA_REDIS_SSL=on` in `marula.env` |
 | Valkey client URL | `MARULA_REDIS_TLS_URL=rediss://redis:6380/0` in `marula.env` |
 | Valkey trust anchor | `MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt` |
+| SMTP TLS mode | `SMTP_TLS_MODE=none` in `marula.env` by default; `starttls` or `implicit` when the relay serves a certificate |
+| SMTP trust anchor | `SMTP_TLS_CA=/etc/marula/tls/ca.crt` in `marula.env` |
 | Boot-time check | `MARULA_REQUIRE_TRANSPORT_TLS=1` in `marula.env` |
 
 The host keys stay `0600` and owned by the installing user. The `postgres-tls`
@@ -570,13 +572,49 @@ and `verify-full` on the server hop, so neither one can fall back.
 The processes carry the same claim. `MARULA_REQUIRE_TRANSPORT_TLS=1` in
 `marula.env` (written by the installer beside the switches) makes core-api and
 the worker refuse to start when one of their Postgres URLs would connect
-without TLS or their Valkey URL uses a plaintext scheme. For Postgres that is
+without TLS, their Valkey URL uses a plaintext scheme, or their configured SMTP
+transport has `SMTP_TLS_MODE=none` (or unset). For Postgres that is
 no `sslmode`, or `disable`, `allow` or `prefer`; for Valkey it is `redis://` or
 `valkey://` instead of `rediss://` or `valkeys://`, or a `#insecure` fragment
 that skips certificate verification. The refusal names the variable and the
 host, never the credential. `verify-full` and `verify-ca` also need
 `sslrootcert`, because sqlx verifies against its compiled-in public roots and
 cannot see the internal CA otherwise.
+
+## SMTP TLS
+
+The SMTP client reads two settings from `marula.env`: `SMTP_TLS_MODE` and
+`SMTP_TLS_CA`. `SMTP_TLS_MODE` accepts `none`, `starttls` and `implicit`. The
+mode `starttls` requires the server to advertise `STARTTLS` after `EHLO`,
+upgrades the connection, and sends `EHLO` again before any `AUTH` or mail
+command. `implicit` performs the TLS handshake before the server greeting, as
+a port 465 listener expects. In both TLS modes the client verifies the server
+certificate and the `SMTP_HOST` name against the PEM bundle at `SMTP_TLS_CA`
+and sends credentials only over the verified connection. A server without
+`STARTTLS`, a certificate from an unknown CA, a hostname the certificate does
+not carry, or a bundle that cannot be read fails the send and leaves the
+message queued with the reason on the delivery log. Verification is never
+disabled.
+
+A new install writes `SMTP_TLS_MODE=none` because the bundled Mailpit sink on
+port 1025 serves plaintext, and the dev stack and test stack keep working
+without a CA. The internal `smtp` leaf names `smtp`, `mailpit` and
+`marula-mailpit`, so an internal relay that serves that leaf verifies against
+the default `SMTP_TLS_CA=/etc/marula/tls/ca.crt`. A public submission relay
+needs its public roots: mount a PEM bundle (the installer's
+`$INSTALL/tls/bundle.crt` holds the Mozilla roots plus the internal CA) into
+core-api and the worker and set `SMTP_TLS_CA` to the mounted path. The two
+settings also apply to SMTP relays configured per workspace in Settings, since
+the settings page has no TLS field of its own.
+
+When `MARULA_REQUIRE_TRANSPORT_TLS=1` is set and the configured transport is
+SMTP, boot is refused until `SMTP_TLS_MODE` is `starttls` or `implicit`. The
+SMTP client also refuses a plaintext send at send time when the flag is set,
+which closes the same hole for a workspace SMTP relay selected from settings
+after boot. Mailpit remains a development sink with no TLS listener in the
+shipped compose file; the SMTP client TLS path is covered by the in-process
+tests in `crates/core-mail/tests/smtp_tls.rs` and by
+`marula tls probe --starttls smtp` against a TLS relay.
 
 `MARULA_REDIS_TLS_URL` is derived from `MARULA_REDIS_SSL`, not edited by hand.
 When the switch is on it holds `rediss://redis:6380/0`, which the compose

@@ -123,8 +123,8 @@ the update's output, not removed.
 The transport check is the other value an update can arm. When both transport
 switches are on, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1` beside
 them, and core-api and the worker refuse to start when a Postgres URL would
-connect without TLS or a Valkey URL uses a plaintext scheme. The preset URLs
-are rewritten in the same apply. A
+connect without TLS, a Valkey URL uses a plaintext scheme, or the configured
+SMTP transport is plaintext. The preset URLs are rewritten in the same apply. A
 hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
 `MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
 `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
