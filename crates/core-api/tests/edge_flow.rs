@@ -146,8 +146,8 @@ async fn spawn_jwks() -> (String, String, Arc<JwksState>) {
         .expect("pem")
         .to_string();
     let state = Arc::new(JwksState {
-        n_b64: b64(&public.n().to_bytes_be()),
-        e_b64: b64(&public.e().to_bytes_be()),
+        n_b64: b64(&public.n_bytes()),
+        e_b64: b64(&public.e_bytes()),
         kid: "edge-test-key",
     });
 

@@ -243,8 +243,8 @@ async fn spawn_idp(
         .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
         .expect("pem")
         .to_string();
-    let n_b64 = b64(&public.n().to_bytes_be());
-    let e_b64 = b64(&public.e().to_bytes_be());
+    let n_b64 = b64(&public.n_bytes());
+    let e_b64 = b64(&public.e_bytes());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
