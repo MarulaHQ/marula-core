@@ -43,6 +43,12 @@ function Probe() {
       <button type="button" onClick={() => void loadInbox()}>
         Open inbox
       </button>
+      <button
+        type="button"
+        onClick={() => auth.patchBootstrapSetting("user", "density", "compact")}
+      >
+        Patch setting
+      </button>
     </>
   );
 }
@@ -262,5 +268,37 @@ describe("useNotifications — per-user live frames", () => {
       expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
       expect(mock.callsTo("GET", "/api/v1/notifications")).toHaveLength(2);
     });
+  });
+
+  it("keeps the event-reconciled badge when a settings patch replaces bootstrap", async () => {
+    let unread = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", UNREAD_PATH, () => ({ json: { count: unread } }));
+    mock.on("GET", "/api/v1/notifications", () => ({
+      json: { items: [], next_cursor: null },
+    }));
+    mock.install();
+    await mount(mock);
+
+    unread = 1;
+    act(() => {
+      instantRuntime().bus.publish(
+        frame("notification.created", "n-patch", ME_FIXTURE.user_id),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("unread").textContent).toBe("1");
+    });
+    expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
+
+    // A settings save patches bootstrap but keeps the snapshot's old counter
+    // (0); it must not reset the badge that the live event reconciled.
+    fireEvent.click(screen.getByRole("button", { name: "Patch setting" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("unread").textContent).toBe("1");
+    expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
   });
 });

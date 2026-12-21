@@ -60,4 +60,35 @@ describe("NotificationDock lazy inbox", () => {
       expect(screen.getByText("You're all caught up.")).toBeInTheDocument();
     });
   });
+
+  it("shows the failed read and recovers when Retry succeeds", async () => {
+    let calls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/notifications/unread-count", () => ({ json: { count: 0 } }));
+    mock.on("GET", "/api/v1/notifications", () => {
+      calls += 1;
+      if (calls === 1) {
+        return { status: 500, json: { error: { message: "inbox unavailable" } } };
+      }
+      return { json: { items: [], next_cursor: null } };
+    });
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <NotificationDock />
+      </AuthProvider>,
+    );
+
+    const bell = await screen.findByRole("button", { name: /Notifications/ });
+    fireEvent.click(bell);
+    expect(await screen.findByText("Couldn't load notifications.")).toBeInTheDocument();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(screen.getByText("You're all caught up.")).toBeInTheDocument();
+    });
+    expect(calls).toBe(2);
+  });
 });

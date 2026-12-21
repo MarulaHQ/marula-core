@@ -328,4 +328,45 @@ describe("fetchWorkspaceBootstrap", () => {
     expect(mock.callsTo("GET", "/api/v1/workspace/bootstrap")[1]?.headers["if-none-match"]).toBeUndefined();
     expect(retry.status).toBe(500);
   });
+
+  it("invalidates an in-flight refresh when a successful settings patch lands first", async () => {
+    let release: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let calls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", ({ headers }) => {
+      calls += 1;
+      if (calls === 2) {
+        markStarted?.();
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      if (headers["if-none-match"] === 'W/"bootstrap-1"') {
+        return { status: 304, bodyless: true, headers: { etag: 'W/"bootstrap-1"' } };
+      }
+      return { json: snapshot(1), headers: { etag: 'W/"bootstrap-1"' } };
+    });
+    mock.install();
+
+    await fetchWorkspaceBootstrap(api);
+    const pending = fetchWorkspaceBootstrap(api);
+    await started;
+    patchCachedBootstrapSetting("user", "density", "compact");
+    release?.({
+      json: snapshot(1, { user_settings: [{ key: "density", value: "comfortable" }] }),
+      headers: { etag: 'W/"bootstrap-1"' },
+    });
+    const stale = await pending;
+    expect(stale.superseded).toBe(true);
+    expect(stale.data).toBeUndefined();
+
+    // The cache kept the patch rather than the pre-write response.
+    const revalidated = await fetchWorkspaceBootstrap(api);
+    const rows = revalidated.data?.user_settings as { key: string; value: unknown }[];
+    expect(rows.find((row) => row.key === "density")?.value).toBe("compact");
+  });
 });

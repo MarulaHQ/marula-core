@@ -436,11 +436,6 @@ async fn bootstrap_revision_moves_on_invite_acceptance() {
     let slug = format!("bootstrap-invite-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Invite Bump Co", &slug).await;
 
-    let first = get_bootstrap(&app, "/api/workspace/bootstrap", &token, None).await;
-    assert_eq!(first.status(), 200);
-    let etag_one = header(&first, "etag").expect("etag");
-    let _first_body = body_json(first).await;
-
     let email = format!("newstaff-{}@invite.test", Uuid::now_v7().simple());
     let invited = send(
         &app,
@@ -461,6 +456,22 @@ async fn bootstrap_revision_moves_on_invite_acceptance() {
         .as_str()
         .expect("setup token")
         .to_string();
+
+    // Capture the validator AFTER the invite: creating the invitation emits
+    // USER_INVITED and already moves the revision, so only a validator taken
+    // right before acceptance proves the acceptance path bumps it.
+    let before_accept = get_bootstrap(&app, "/api/workspace/bootstrap", &token, None).await;
+    assert_eq!(before_accept.status(), 200);
+    let etag_one = header(&before_accept, "etag").expect("etag");
+    let before_body = body_json(before_accept).await;
+    assert!(
+        !before_body["staff"]["items"]
+            .as_array()
+            .expect("staff items")
+            .iter()
+            .any(|u| u["display_name"] == "New Staff"),
+        "the invited user is inactive before acceptance"
+    );
 
     let accepted = send(
         &app,

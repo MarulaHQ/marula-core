@@ -18,6 +18,47 @@ use axum::Router;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+/// Invites one member with a preset role and redeems the invite.
+async fn invite_with_role(app: &Router, owner: &str, role: &str) -> String {
+    let email = format!("{role}-{}@test.local", Uuid::now_v7().simple());
+    let invite = body_json(
+        send(
+            app,
+            Method::POST,
+            "/api/org/users",
+            Some(owner),
+            Some(json!({
+                "email": email,
+                "display_name": role,
+                "role": role,
+            })),
+        )
+        .await,
+    )
+    .await;
+    let setup_token = invite["invite"]["setup_token"]
+        .as_str()
+        .expect("setup token")
+        .to_string();
+    let accept = send(
+        app,
+        Method::POST,
+        "/api/org/users/accept-invite",
+        None,
+        Some(json!({ "token": setup_token, "password": "another-correct-horse" })),
+    )
+    .await;
+    assert_eq!(
+        accept.status().as_u16(),
+        200,
+        "redemption must succeed: {role}"
+    );
+    body_json(accept).await["access_token"]
+        .as_str()
+        .expect("access token")
+        .to_string()
+}
+
 async fn an_org(app: &Router) -> String {
     let slug = format!("ledger-views-{}", Uuid::now_v7().simple());
     register_org(app, "Ledger Views Co", &slug).await["access_token"]
@@ -447,4 +488,57 @@ async fn the_summary_projection_omits_body_and_embeds_the_names() {
         assert_eq!(status, 422, "query {query} must be refused");
         assert_eq!(body["error"]["reason"], "validation_failed");
     }
+}
+
+#[tokio::test]
+async fn summary_names_stay_behind_the_directory_gates() {
+    let (_state, app) = test_state().await;
+    let token = an_org(&app).await;
+    let owner_id = me(&app, &token).await;
+    let (board_id, status_id) = board_and_status(&app, &token).await;
+    let client = body_json(
+        send(
+            &app,
+            Method::POST,
+            "/api/v1/clients",
+            Some(&token),
+            Some(json!({ "name": "Gated Client" })),
+        )
+        .await,
+    )
+    .await;
+    let client_id = client["id"].as_str().expect("client id").to_string();
+    let created = body_json(
+        send(
+            &app,
+            Method::POST,
+            "/api/v1/tickets",
+            Some(&token),
+            Some(json!({
+                "board_id": board_id,
+                "status_id": status_id,
+                "title": "Gated names",
+                "priority": "p3",
+                "client_id": client_id,
+                "assignee_id": owner_id,
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(created["title"], "Gated names");
+
+    // A technician holds Clients:View (so the client label is part of the
+    // ticket read) but is not manager+ (so the staff directory, and therefore
+    // the assignee display name, stays hidden).
+    let tech = invite_with_role(&app, &token, "technician").await;
+    let (status, _total, body) = ledger(&app, &tech, "limit=50&fields=summary").await;
+    assert_eq!(status, 200);
+    let row = &rows(&body)[0];
+    assert_eq!(row["client_name"], "Gated Client");
+    assert!(
+        row["assignee_name"].is_null(),
+        "non-manager must not receive the staff directory label: {row}"
+    );
+    assert_eq!(row["assignee_id"], owner_id);
 }

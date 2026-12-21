@@ -57,16 +57,18 @@ pub async fn bump_bootstrap_version(conn: &mut PgConnection, org_id: Uuid) -> Db
 }
 
 /// Latest outbox event row id in this org, used as the SSE resume cursor for
-/// the snapshot. Replaying strictly after it covers events committed between
-/// the snapshot and the client's first stream subscription.
+/// the snapshot. The cursor is the row with the highest `bootstrap_version`:
+/// that value is assigned under the per-org version lock held until commit, so
+/// replaying strictly after it includes events from transactions that started
+/// earlier but committed after the snapshot.
 pub async fn latest_outbox_event_id(
     conn: &mut PgConnection,
     org_id: Uuid,
 ) -> DbResult<Option<Uuid>> {
     let id = sqlx::query_scalar!(
         r#"SELECT id FROM outbox_events
-           WHERE org_id = $1
-           ORDER BY occurred_at DESC, id DESC
+           WHERE org_id = $1 AND bootstrap_version IS NOT NULL
+           ORDER BY bootstrap_version DESC
            LIMIT 1"#,
         org_id
     )

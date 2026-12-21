@@ -1,7 +1,7 @@
 // The timer working set is shared across surfaces in one tab: a surface that
 // starts a timer and refreshes must not leave a later mount seeded with the
 // cold-load bootstrap snapshot.
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "../../lib/api";
 import {
@@ -44,11 +44,14 @@ function Probe() {
       <button type="button" onClick={() => void refresh()}>
         Refresh timers
       </button>
+      <button type="button" onClick={() => void auth.refreshBootstrap()}>
+        Refresh bootstrap
+      </button>
     </>
   );
 }
 
-function snapshot() {
+function snapshot(over: Record<string, unknown> = {}) {
   return {
     version: 1,
     principal: {
@@ -74,6 +77,7 @@ function snapshot() {
     clients: { items: [], limit: 200, offset: 0, next_offset: null },
     counters: { open_tickets: 0, unread_notifications: 0 },
     working_timer: [],
+    ...over,
   };
 }
 
@@ -124,7 +128,118 @@ describe("useTimer shared working set", () => {
       </AuthProvider>,
     );
     await waitFor(() => {
+      expect(screen.getByTestId("status").textContent).toBe("authed");
+    });
+    await waitFor(() => {
       expect(screen.getByTestId("count").textContent).toBe("1");
     });
+  });
+
+  it("does not let a delayed older bootstrap snapshot overwrite a newer working-set refresh", async () => {
+    let releaseBootstrap: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let markBootstrapStarted: (() => void) | undefined;
+    const bootstrapStarted = new Promise<void>((resolve) => {
+      markBootstrapStarted = resolve;
+    });
+    let bootstrapCalls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => {
+      bootstrapCalls += 1;
+      if (bootstrapCalls === 2) {
+        markBootstrapStarted?.();
+        return new Promise((resolve) => {
+          releaseBootstrap = resolve;
+        });
+      }
+      return { json: snapshot(), headers: { etag: 'W/"bootstrap-1"' } };
+    });
+    mock.on("GET", "/api/v1/timers/working-set", () => ({ json: [] }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("status").textContent).toBe("authed");
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("count").textContent).toBe("0");
+    });
+
+    // Start a bootstrap refresh that read a running timer, then refresh the
+    // working set after a stop; the delayed bootstrap response arrives last.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh bootstrap" }));
+    await bootstrapStarted;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh timers" }));
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/timers/working-set")).toHaveLength(1);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    expect(screen.getByTestId("count").textContent).toBe("0");
+
+    await act(async () => {
+      releaseBootstrap?.({
+        json: snapshot({ version: 2, working_timer: [RUNNING] }),
+        headers: { etag: 'W/"bootstrap-2"' },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // The stale snapshot must not publish the stopped timer as running.
+    expect(screen.getByTestId("count").textContent).toBe("0");
+  });
+
+  it("discards a delayed older working-set response after a newer refresh", async () => {
+    let releaseOld: ((value: { json: unknown }) => void) | undefined;
+    let markOldStarted: (() => void) | undefined;
+    const oldStarted = new Promise<void>((resolve) => {
+      markOldStarted = resolve;
+    });
+    let calls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => ({
+      json: snapshot(),
+      headers: { etag: 'W/"bootstrap-1"' },
+    }));
+    mock.on("GET", "/api/v1/timers/working-set", () => {
+      calls += 1;
+      if (calls === 1) {
+        markOldStarted?.();
+        return new Promise((resolve) => {
+          releaseOld = resolve;
+        });
+      }
+      return { json: [RUNNING] };
+    });
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("status").textContent).toBe("authed");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh timers" }));
+    await oldStarted;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh timers" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("count").textContent).toBe("1");
+    });
+
+    await act(async () => {
+      releaseOld?.({ json: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("count").textContent).toBe("1");
   });
 });

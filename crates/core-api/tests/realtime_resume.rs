@@ -16,9 +16,9 @@
 //!   bounded to four pages of raw rows; past either bound the stream says
 //!   so instead of replaying a partial history.
 //! * **Cutoff** — a cursor further back than the replay buffer gets NO
-//!   replay (an explicit comment marks it); the client falls back to
+//!   replay (an explicit `resync` event marks it); the client falls back to
 //!   full snapshot rehydration. Unknown/presence uuids degrade the same
-//!   way, without the cutoff comment.
+//!   way, without the cutoff signal.
 //! * **Per-user replay** — a replayed frame from a per-user family
 //!   (`notification.*`, `timer.*`) carries its `recipient_user_id` and is
 //!   served only to that user; a row addressed to another member of the
@@ -567,13 +567,13 @@ async fn cursor_past_the_replay_buffer_should_replay_nothing_and_mark_the_cutoff
         .into_data_stream();
     let collected = drain(&mut resumed, Duration::from_millis(1500)).await;
     assert!(
-        !collected.contains("data: "),
-        "a cursor past the replay buffer must NOT replay (a partial replay \
-         that skips events would corrupt reconciliation): {collected}"
+        !collected.contains("\"type\":"),
+        "a cursor past the replay buffer must NOT replay contract frames (a partial \
+         replay that skips events would corrupt reconciliation): {collected}"
     );
     assert!(
-        collected.contains("replay buffer"),
-        "the cutoff is explicitly marked so the client rehydrates: {collected}"
+        collected.contains("event: resync") && collected.contains("replay buffer"),
+        "the cutoff is an explicit resync signal so the client rehydrates: {collected}"
     );
 
     // The stream is still live after the cutoff.
@@ -1065,5 +1065,58 @@ async fn replay_should_scan_past_other_users_traffic_and_admit_when_it_cannot_fi
     assert!(
         past,
         "61 raw rows cannot be proven complete inside a 32-row budget"
+    );
+}
+
+#[tokio::test]
+async fn replay_includes_a_late_commit_whose_occurred_at_predates_the_cursor() {
+    let _serial = SERIAL.lock().await;
+    let (state, app, _admin_url) = test_state().await;
+    let org = register_org(&app, format!("rr-late-{}", Uuid::now_v7().simple())).await;
+    let now = chrono::Utc::now();
+
+    // The snapshot cursor is the later-committed row B; the late row A is
+    // inserted afterwards (higher commit-order version) even though its
+    // transaction-start `occurred_at` is older. Ordering by occurred_at would
+    // drop A from the gap; ordering by bootstrap_version must include it.
+    let cursor = seed_outbox_row(
+        &state.pool,
+        org.org_id,
+        "ticket.updated",
+        "ticket",
+        &Uuid::now_v7().to_string(),
+        json!({}),
+        now - chrono::Duration::seconds(10),
+    )
+    .await;
+    let late = seed_outbox_row(
+        &state.pool,
+        org.org_id,
+        "ticket.updated",
+        "ticket",
+        &Uuid::now_v7().to_string(),
+        json!({}),
+        now - chrono::Duration::seconds(600),
+    )
+    .await;
+
+    let mut tx = state.pool.begin().await.expect("replay tx");
+    core_db::set_org_and_user(&mut tx, org.org_id, org.user_id)
+        .await
+        .expect("org-bound tx");
+    let (frames, past) = core_api::realtime::replay_after(
+        &mut tx,
+        org.org_id,
+        org.user_id,
+        None,
+        &cursor.to_string(),
+    )
+    .await;
+    let _ = tx.rollback().await;
+
+    assert!(!past, "the gap fits in the buffer");
+    assert!(
+        frames.iter().any(|f| f.id == Some(late)),
+        "the late commit must replay despite its older occurred_at"
     );
 }

@@ -150,9 +150,16 @@ pub async fn stream(
         Ok::<_, Infallible>(sse_frame(data, id))
     }));
     let cutoff_stream = if cutoff {
+        // A named `resync` event is the actionable cutoff signal: EventSource
+        // hides comments, so a first connection whose replay was discarded
+        // would never learn that the gap was not covered. The default-message
+        // listener ignores this event, while InstantStream subscribes to it
+        // and rehydrates snapshots (and consumers reconcile their reads).
         futures_util::stream::once(async {
             Ok::<_, Infallible>(
                 SseEvent::default()
+                    .event("resync")
+                    .data("replay-buffer-cutoff")
                     .comment("resume cursor past the replay buffer; rehydrate from snapshots"),
             )
         })

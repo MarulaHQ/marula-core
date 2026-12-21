@@ -48,10 +48,10 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
-const clockStatus = (id: string): unknown => ({
+const clockStatus = (id: string, minutes = 42): unknown => ({
   applied: true,
   breached: false,
-  minutes_remaining: 42,
+  minutes_remaining: minutes,
   paused: false,
   state: {
     ticket_id: id,
@@ -221,12 +221,17 @@ describe("shared SLA clock reader", () => {
 
   it("ignores a superseded batch completion after the cache cleared", async () => {
     let releaseOld: ((response: Response) => void) | undefined;
+    let releaseFresh: ((response: Response) => void) | undefined;
     let markOldStarted: (() => void) | undefined;
+    let markFreshStarted: (() => void) | undefined;
     const oldStarted = new Promise<void>((resolve) => {
       markOldStarted = resolve;
     });
+    const freshStarted = new Promise<void>((resolve) => {
+      markFreshStarted = resolve;
+    });
     let calls = 0;
-    setFetchRouter(async (input) => {
+    setFetchRouter(async () => {
       calls += 1;
       if (calls === 1) {
         markOldStarted?.();
@@ -234,11 +239,9 @@ describe("shared SLA clock reader", () => {
           releaseOld = resolve;
         });
       }
-      return jsonResponse({
-        statuses: idsFrom(urlOf(input)).map((id) => ({
-          ticket_id: id,
-          status: clockStatus(id),
-        })),
+      markFreshStarted?.();
+      return new Promise<Response>((resolve) => {
+        releaseFresh = resolve;
       });
     });
 
@@ -248,16 +251,52 @@ describe("shared SLA clock reader", () => {
     clearTicketSlaCache();
     expect(await oldRead).toBeNull();
     const fresh = readTicketSla(id8);
+    await freshStarted;
+
+    // Complete the old response first with its distinct stale value; it must
+    // neither resolve the fresh waiter nor populate the cache.
     releaseOld?.(
       jsonResponse({
-        statuses: [{ ticket_id: id8, status: clockStatus(id8) }],
+        statuses: [{ ticket_id: id8, status: clockStatus(id8, 10) }],
       }),
     );
-    // The new read owns a new in-flight entry; the old completion must not
-    // resolve it with the superseded batch.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseFresh?.(
+      jsonResponse({
+        statuses: [{ ticket_id: id8, status: clockStatus(id8, 99) }],
+      }),
+    );
     const value = await fresh;
-    expect(value?.applied).toBe(true);
+    expect(value?.minutes_remaining).toBe(99);
+    const cached = await readTicketSla(id8);
+    expect(cached?.minutes_remaining).toBe(99);
     expect(calls).toBe(2);
+  });
+
+  it("caps concurrent single-ticket fallback requests", async () => {
+    const open = new Set<number>();
+    let peak = 0;
+    let singles = 0;
+    const fallbackIds = ids.slice(0, 12);
+    setFetchRouter(async (input) => {
+      const url = urlOf(input);
+      if (url.pathname === "/api/v1/tickets/sla") {
+        return jsonResponse({ error: { message: "batch unavailable" } }, 503);
+      }
+      const ticket = singles++;
+      open.add(ticket);
+      peak = Math.max(peak, open.size);
+      await new Promise((resolve) => setTimeout(resolve, HOLD_MS));
+      open.delete(ticket);
+      const id = url.pathname.split("/").at(-2) ?? "";
+      return jsonResponse(clockStatus(id));
+    });
+
+    const values = await Promise.all(fallbackIds.map((id) => readTicketSla(id)));
+    expect(values.every((v) => v?.applied === true)).toBe(true);
+    expect(singles).toBe(fallbackIds.length);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(6);
   });
 
   it("answers null for an id absent from the batch response (missing or hidden)", async () => {

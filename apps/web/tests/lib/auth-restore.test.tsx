@@ -5,7 +5,7 @@
 // clear the tokens and the session-user binding; a 2xx in that shape is a
 // contract violation and must not sign the user out or drop the outbox.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import {
   AuthProvider,
@@ -23,7 +23,14 @@ vi.mock("next/navigation", () => ({
 
 function StatusProbe() {
   const auth = useAuth();
-  return <span data-testid="status">{auth.status}</span>;
+  return (
+    <>
+      <span data-testid="status">{auth.status}</span>
+      <button type="button" onClick={() => void auth.logout()}>
+        Sign out
+      </button>
+    </>
+  );
 }
 
 beforeEach(() => {
@@ -155,5 +162,48 @@ describe("AuthProvider restore with an empty reply", () => {
     );
     expect(attempts).toBeGreaterThanOrEqual(2);
     setFetchRouter(null);
+  });
+
+  it("keeps the session anonymous when it expires while the fallback /me request is pending", async () => {
+    let release: ((value: { json: unknown }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => ({
+      status: 500,
+      json: { error: { message: "shell unavailable" } },
+    }));
+    mock.on("GET", "/api/v1/me", () => {
+      markStarted?.();
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    mock.on("POST", "/api/v1/auth/logout", () => ({ status: 204, bodyless: true }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <StatusProbe />
+      </AuthProvider>,
+    );
+    await started;
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
+    });
+    release?.({ json: ME_FIXTURE });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The delayed /me answer belongs to the expired session and must not
+    // restore it.
+    expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
+    expect(loadTokens()).toBeNull();
+    expect(sessionUserId()).toBeNull();
   });
 });

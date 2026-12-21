@@ -736,19 +736,20 @@ struct ReplayRow {
     entity: String,
     entity_id: Option<String>,
     occurred_at: DateTime<Utc>,
+    bootstrap_version: i64,
     seq: Option<i64>,
     payload: serde_json::Value,
 }
 
-/// One page of replay rows after `after` (a `(occurred_at, id)` cursor), in
-/// commit order. The keyset comparison is what lets a page boundary fall
-/// anywhere in the gap without skipping or repeating a row: an outbox row's
-/// id is unique, and `(occurred_at, id)` is a total order even when several
-/// events share a timestamp.
+/// One page of replay rows after `after_version` (the outbox row's
+/// `bootstrap_version`), in commit order. The version is assigned under the
+/// per-org version lock held until commit, so a late-committing transaction is
+/// ordered where it committed rather than where it started; the id breaks any
+/// theoretical tie.
 async fn fetch_replay_page(
     tx: &mut sqlx::PgConnection,
     org_id: Uuid,
-    after: (DateTime<Utc>, Uuid),
+    after_version: i64,
     scope: Option<&(String, String)>,
     limit: i64,
 ) -> Result<Vec<ReplayRow>, sqlx::Error> {
@@ -759,19 +760,19 @@ async fn fetch_replay_page(
     match scope {
         Some((entity, entity_id)) => {
             sqlx::query_as::<_, ReplayRow>(
-                r#"SELECT o.id, o.event_type, o.entity, o.entity_id, o.occurred_at, o.payload,
+                r#"SELECT o.id, o.event_type, o.entity, o.entity_id, o.occurred_at,
+                      o.bootstrap_version, o.payload,
                       (SELECT w.seq FROM entity_write_seqs w
                        WHERE w.org_id = o.org_id AND w.entity = o.entity
                          AND w.entity_id::text = o.entity_id) AS seq
                FROM outbox_events o
-               WHERE o.org_id = $1 AND (o.occurred_at, o.id) > ($2, $3)
-                 AND o.entity = $4 AND o.entity_id = $5
-               ORDER BY o.occurred_at, o.id
-               LIMIT $6"#,
+               WHERE o.org_id = $1 AND o.bootstrap_version > $2
+                 AND o.entity = $3 AND o.entity_id = $4
+               ORDER BY o.bootstrap_version, o.id
+               LIMIT $5"#,
             )
             .bind(org_id)
-            .bind(after.0)
-            .bind(after.1)
+            .bind(after_version)
             .bind(entity)
             .bind(entity_id)
             .bind(limit)
@@ -780,18 +781,18 @@ async fn fetch_replay_page(
         }
         None => {
             sqlx::query_as::<_, ReplayRow>(
-                r#"SELECT o.id, o.event_type, o.entity, o.entity_id, o.occurred_at, o.payload,
+                r#"SELECT o.id, o.event_type, o.entity, o.entity_id, o.occurred_at,
+                      o.bootstrap_version, o.payload,
                       (SELECT w.seq FROM entity_write_seqs w
                        WHERE w.org_id = o.org_id AND w.entity = o.entity
                          AND w.entity_id::text = o.entity_id) AS seq
                FROM outbox_events o
-               WHERE o.org_id = $1 AND (o.occurred_at, o.id) > ($2, $3)
-               ORDER BY o.occurred_at, o.id
-               LIMIT $4"#,
+               WHERE o.org_id = $1 AND o.bootstrap_version > $2
+               ORDER BY o.bootstrap_version, o.id
+               LIMIT $3"#,
             )
             .bind(org_id)
-            .bind(after.0)
-            .bind(after.1)
+            .bind(after_version)
             .bind(limit)
             .fetch_all(&mut *tx)
             .await
@@ -846,19 +847,26 @@ pub async fn replay_after(
     let Ok(cursor) = Uuid::parse_str(last_event_id) else {
         return (Vec::new(), false);
     };
-    // The cursor must resolve to an outbox row IN THIS ORG. A miss (too
-    // old, foreign org, or an ephemeral presence uuid) degrades to no
-    // replay — the client's snapshot rehydration covers it.
-    let cursor_at: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT occurred_at FROM outbox_events WHERE id = $1 AND org_id = $2")
-            .bind(cursor)
-            .bind(org_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .ok()
-            .flatten();
-    let Some(cursor_at) = cursor_at else {
+    // The cursor must resolve to an outbox row IN THIS ORG with a commit-order
+    // version. A miss (too old, foreign org, or an ephemeral presence uuid)
+    // degrades to no replay — the client's snapshot rehydration covers it.
+    let cursor_version: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT bootstrap_version FROM outbox_events WHERE id = $1 AND org_id = $2",
+    )
+    .bind(cursor)
+    .bind(org_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten();
+    let Some(cursor_version) = cursor_version else {
         return (Vec::new(), false);
+    };
+    // A cursor row without a version predates the backfill and cannot be
+    // ordered safely against newer traffic; treat it as a cutoff so the
+    // client reconciles from snapshots instead of trusting an empty replay.
+    let Some(after_version) = cursor_version else {
+        return (Vec::new(), true);
     };
 
     let buffer = replay_buffer();
@@ -866,18 +874,20 @@ pub async fn replay_after(
     let raw_budget = buffer.saturating_mul(REPLAY_SCAN_FACTOR) as i64;
     let mut frames: Vec<StreamFrame> = Vec::new();
     let mut raw_read: i64 = 0;
-    let mut after = (cursor_at, cursor);
+    let mut after_version = after_version;
     loop {
-        let rows = match fetch_replay_page(&mut *tx, org_id, after, scope.as_ref(), page_size).await
-        {
-            Ok(rows) => rows,
-            Err(_) => {
-                // A failed page cannot prove the gap was scanned to its end.
-                // Report the cutoff instead of an empty "nothing missed".
-                tracing::warn!("resume replay query failed; client falls back to rehydration");
-                return (Vec::new(), true);
-            }
-        };
+        let rows =
+            match fetch_replay_page(&mut *tx, org_id, after_version, scope.as_ref(), page_size)
+                .await
+            {
+                Ok(rows) => rows,
+                Err(_) => {
+                    // A failed page cannot prove the gap was scanned to its end.
+                    // Report the cutoff instead of an empty "nothing missed".
+                    tracing::warn!("resume replay query failed; client falls back to rehydration");
+                    return (Vec::new(), true);
+                }
+            };
         let fetched = rows.len() as i64;
         if fetched == 0 {
             // The scan reached the end of the gap with every page proven.
@@ -885,7 +895,7 @@ pub async fn replay_after(
         }
         raw_read += fetched;
         for row in rows {
-            after = (row.occurred_at, row.id);
+            after_version = row.bootstrap_version;
             let recipient_user_id = recipient_from(&row.event_type, &row.payload);
             // Replay bypasses the hub, so it applies the hub's own
             // predicate rather than trusting the caller to filter.

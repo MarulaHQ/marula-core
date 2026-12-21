@@ -296,7 +296,8 @@ where
 
 /// The ledger row: the summary projection `fields=summary` returns. It
 /// carries the fields a list renders plus the client and assignee display
-/// names resolved in the list query, and omits `body`, the resolution
+/// names resolved in the list query (nulled unless the caller holds the
+/// matching directory permission), and omits `body`, the resolution
 /// timestamp and (unless `include=fields`) custom-field values.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TicketSummary {
@@ -560,7 +561,8 @@ fn page_next_cursor(
 /// GET /api/tickets — filtered, priority-ordered list. By default each row is
 /// the full [`TicketWithFields`] with its custom-field values fetched in one
 /// batched query; `fields=summary` opts into [`TicketSummary`] rows (no body,
-/// no custom-field values, embedded client and assignee names), and
+/// no custom-field values, with client and assignee names when the caller
+/// holds the matching directory permission), and
 /// `include=fields` adds custom-field values to that projection. Unknown
 /// `fields` or `include` values are a typed 422 (`validation_failed`).
 /// Pagination is envelope-compatible: the body stays the plain ticket
@@ -667,6 +669,17 @@ pub async fn list(
             None
         };
         let mut rows = Vec::with_capacity(summaries.len());
+        // The ledger-derived labels stay behind the same directory gates as
+        // the directory endpoints: a caller who can read a ticket sees its
+        // linked ids, but only a caller with Clients:View sees the client's
+        // display name and only a manager+ (ManageUsers/ManageBoards) sees the
+        // assignee's name.
+        let can_view_clients = crate::auth::middleware::require_permission(
+            &authed.principal,
+            super::clients::client_view_permission(),
+        )
+        .is_ok();
+        let can_read_staff = super::org_users::can_read_directory(&authed.principal);
         for row in summaries {
             let values = match grouped.as_mut() {
                 Some(map) => Some(super::custom_fields::project_values(
@@ -674,7 +687,14 @@ pub async fn list(
                 )?),
                 None => None,
             };
-            rows.push(TicketListRow::Summary(TicketSummary::from_row(row, values)));
+            let mut summary = TicketSummary::from_row(row, values);
+            if !can_view_clients {
+                summary.client_name = None;
+            }
+            if !can_read_staff {
+                summary.assignee_name = None;
+            }
+            rows.push(TicketListRow::Summary(summary));
         }
         (rows, next_cursor)
     } else {

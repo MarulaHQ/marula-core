@@ -70,6 +70,10 @@ export function useNotifications() {
   const inboxLoadedRef = useRef(false);
   const inboxInFlight = useRef(false);
   const inboxPendingRefresh = useRef(false);
+  // The server snapshot that last seeded the badge. Local settings/principal
+  // patches preserve `version`; a changed version (or a new principal) is a
+  // fresh server snapshot and may reseed, a patch may not.
+  const seededBootstrapKey = useRef<string | null>(null);
 
   const refreshUnread = useCallback(async () => {
     try {
@@ -137,14 +141,23 @@ export function useNotifications() {
   }, [refreshInbox]);
 
   useEffect(() => {
-    if (auth.status !== "authed") return;
-    if (bootstrap !== null) {
-      // The shell snapshot carries the unread count; no cold-load badge or
-      // inbox request is needed.
-      const primed = bootstrap.counters.unread_notifications;
-      if (typeof primed === "number") setUnread(primed);
+    if (auth.status !== "authed") {
+      seededBootstrapKey.current = null;
       return;
     }
+    if (bootstrap !== null) {
+      // The shell snapshot carries the unread count; no cold-load badge or
+      // inbox request is needed. Only a new server snapshot reseeds the
+      // badge; a settings-only patch keeps the event-reconciled count.
+      const primed = bootstrap.counters.unread_notifications;
+      const key = `${bootstrap.principal.org_id}:${bootstrap.principal.user_id}:${bootstrap.version}`;
+      if (typeof primed === "number" && seededBootstrapKey.current !== key) {
+        seededBootstrapKey.current = key;
+        setUnread(primed);
+      }
+      return;
+    }
+    seededBootstrapKey.current = null;
     void refreshUnread();
     void refreshInbox();
   }, [auth.status, bootstrap, refreshUnread, refreshInbox]);
@@ -203,10 +216,16 @@ export function useNotifications() {
       }
       void refresh();
     });
+    // A replay past the server buffer arrives as a `resync` signal rather
+    // than frames; reconcile the badge (and loaded inbox) when it starts.
+    const offResync = runtime.stream.onResyncing((resyncing) => {
+      if (resyncing) void refresh();
+    });
     const offScope = runtime.stream.subscribeOrg();
     return () => {
       offEvents();
       offStatus();
+      offResync();
       offScope();
     };
   }, [auth.status, auth.me, refresh, runtime]);

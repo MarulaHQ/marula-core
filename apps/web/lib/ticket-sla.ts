@@ -11,7 +11,8 @@
 //      three.
 //   2. ONE BATCH PER PAGE. Reads requested in the same turn are coalesced
 //      into as few requests as the 100-id bound allows, and at most six
-//      batches are open at once across every surface.
+//      reads (batches or per-ticket fallbacks) are open at once across every
+//      surface.
 //   3. IN-FLIGHT READS ARE SHARED. Two surfaces that want the same ticket
 //      while its read is still open attach to that read instead of opening a
 //      second one.
@@ -52,7 +53,9 @@ let pendingIds: string[] = [];
 let flushScheduled = false;
 /** id chunks waiting for a concurrency slot. */
 const batchQueue: string[][] = [];
-let activeBatches = 0;
+/** single-ticket ids queued after a batch failure, behind the same cap. */
+const fallbackQueue: string[] = [];
+let activeRequests = 0;
 /** Bumped by clearTicketSlaCache so a superseded batch cannot repopulate it. */
 let cacheGeneration = 0;
 
@@ -76,67 +79,84 @@ function release(id: string, value: TicketSlaStatus | null, generation: number):
   }
 }
 
-/** On a whole-batch failure, fall back to the still-supported per-ticket
- *  route. A successful single answer is authoritative and cacheable; a failed
- *  one is not cached, so the next read retries instead of pinning null for
- *  the session. */
-async function fallbackSingle(ids: string[], generation: number): Promise<void> {
-  await Promise.all(
-    ids.map(async (id) => {
-      if (generation !== cacheGeneration) return;
-      try {
-        const res = await api.api.GET("/api/v1/tickets/{id}/sla", {
-          params: { path: { id } },
-        });
-        if (generation !== cacheGeneration) return;
-        if (res.error === undefined && res.data !== undefined) {
-          settle(id, res.data, generation);
-        } else {
-          release(id, null, generation);
-        }
-      } catch {
-        release(id, null, generation);
-      }
-    }),
-  );
+/** On a whole-batch failure, recover each id through the still-supported
+ *  per-ticket route behind the same concurrency cap as batches. A successful
+ *  single answer is authoritative and cacheable; a failed one is not cached,
+ *  so the next read retries instead of pinning null for the session. */
+async function fetchSingle(id: string, generation: number): Promise<void> {
+  if (generation !== cacheGeneration) return;
+  try {
+    const res = await api.api.GET("/api/v1/tickets/{id}/sla", {
+      params: { path: { id } },
+    });
+    if (generation !== cacheGeneration) return;
+    if (res.error === undefined && res.data !== undefined) {
+      settle(id, res.data, generation);
+    } else {
+      release(id, null, generation);
+    }
+  } catch {
+    release(id, null, generation);
+  }
 }
 
 async function fetchBatch(ids: string[], generation: number): Promise<void> {
   if (generation !== cacheGeneration) return;
+  let failed: string[] | null = null;
   try {
     const res = await api.api.GET("/api/v1/tickets/sla", {
       params: { query: { ids: ids.join(",") } },
     });
     if (generation !== cacheGeneration) return;
     if (res.error !== undefined || res.data === undefined) {
-      await fallbackSingle(ids, generation);
+      failed = ids;
+    } else {
+      const answers = new Map<string, TicketSlaStatus | null>();
+      for (const entry of res.data.statuses ?? []) {
+        answers.set(entry.ticket_id, entry.status ?? null);
+      }
+      // The batch response is authoritative per id: a listed null means the
+      // ticket has no policy or is not visible to the caller.
+      for (const id of ids) settle(id, answers.get(id) ?? null, generation);
       return;
     }
-    const answers = new Map<string, TicketSlaStatus | null>();
-    for (const entry of res.data.statuses ?? []) {
-      answers.set(entry.ticket_id, entry.status ?? null);
-    }
-    // The batch response is authoritative per id: a listed null means the
-    // ticket has no policy or is not visible to the caller.
-    for (const id of ids) settle(id, answers.get(id) ?? null, generation);
   } catch {
-    await fallbackSingle(ids, generation);
+    failed = ids;
+  }
+  if (failed !== null && generation === cacheGeneration) {
+    fallbackQueue.push(...failed);
   }
 }
 
 /**
- * Start queued batches, at most `CONCURRENCY` at a time. Each batch carries
- * at most `SLA_BATCH_LIMIT` ids.
+ * Start queued batch and single-ticket fallback requests, at most
+ * `CONCURRENCY` network reads at a time. Each batch carries at most
+ * `SLA_BATCH_LIMIT` ids; fallback singles share the same slot pool so a failed
+ * 100-id batch does not fan out 100 simultaneous requests.
  */
-function pumpBatches(): void {
-  while (activeBatches < CONCURRENCY && batchQueue.length > 0) {
+function pumpRequests(): void {
+  while (
+    activeRequests < CONCURRENCY &&
+    (fallbackQueue.length > 0 || batchQueue.length > 0)
+  ) {
+    if (fallbackQueue.length > 0) {
+      const id = fallbackQueue.shift();
+      if (id === undefined) return;
+      activeRequests += 1;
+      const generation = cacheGeneration;
+      void fetchSingle(id, generation).finally(() => {
+        activeRequests -= 1;
+        pumpRequests();
+      });
+      continue;
+    }
     const chunk = batchQueue.shift();
     if (chunk === undefined) return;
-    activeBatches += 1;
+    activeRequests += 1;
     const generation = cacheGeneration;
     void fetchBatch(chunk, generation).finally(() => {
-      activeBatches -= 1;
-      pumpBatches();
+      activeRequests -= 1;
+      pumpRequests();
     });
   }
 }
@@ -150,7 +170,7 @@ function flushPending(): void {
   for (let i = 0; i < ids.length; i += SLA_BATCH_LIMIT) {
     batchQueue.push(ids.slice(i, i + SLA_BATCH_LIMIT));
   }
-  pumpBatches();
+  pumpRequests();
 }
 
 function scheduleFlush(): void {
@@ -194,6 +214,7 @@ export function clearTicketSlaCache(): void {
   pendingIds = [];
   flushScheduled = false;
   batchQueue.length = 0;
+  fallbackQueue.length = 0;
   for (const waiter of waiters) waiter.resolve(null);
 }
 

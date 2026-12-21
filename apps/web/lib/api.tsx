@@ -349,7 +349,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {
         identityStatus = undefined;
       }
-      if (cancelled) return;
+      // Another window may have signed out while /me was pending: the expiry
+      // handler clears tokens and advances the bootstrap generation, so a late
+      // identity answer must not resurrect the session.
+      if (cancelled || boot.generation !== bootstrapCacheGeneration()) return;
       if (identityStatus === 401 || identityStatus === 403) {
         settleAnonymous();
         return;
@@ -365,8 +368,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       // Both reads failed transiently (status 0 or 5xx): keep the tokens and
       // the durable outbox, and retry until the API is reachable again.
+      if (cancelled || boot.generation !== bootstrapCacheGeneration()) return;
       retryTimer = setTimeout(() => {
         retryTimer = null;
+        if (cancelled || boot.generation !== bootstrapCacheGeneration()) return;
         void restore();
       }, RESTORE_RETRY_MS);
     }

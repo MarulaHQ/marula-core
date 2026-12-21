@@ -37,6 +37,7 @@ let cachedKey: string | null = null;
 let cachedEventsCursor: string | null = null;
 let cacheGeneration = 0;
 let requestSequence = 0;
+let lastSnapshotStartedAt: number | null = null;
 
 /** Monotonic session generation for bootstrap requests. */
 export function bootstrapCacheGeneration(): number {
@@ -46,6 +47,13 @@ export function bootstrapCacheGeneration(): number {
 /** The snapshot's SSE resume cursor, or null when no event existed yet. */
 export function cachedBootstrapEventsCursor(): string | null {
   return cachedEventsCursor;
+}
+
+/** When the request that produced the current snapshot started (ms epoch).
+ *  Hooks that also own a fresher independent read use this to avoid letting a
+ *  delayed, older snapshot overwrite the newer state. */
+export function cachedBootstrapSnapshotStartedAt(): number | null {
+  return lastSnapshotStartedAt;
 }
 
 /** Upserts one setting row in a bootstrap settings list. */
@@ -83,6 +91,7 @@ export async function fetchWorkspaceBootstrap(
   if (options.clients_offset !== undefined) query.clients_offset = options.clients_offset;
   const key = queryKey(query);
   const generation = cacheGeneration;
+  const startedAt = Date.now();
   const sequence = ++requestSequence;
   const isSuperseded = () => sequence !== requestSequence;
   const generationChanged = () => generation !== cacheGeneration;
@@ -113,6 +122,7 @@ export async function fetchWorkspaceBootstrap(
       if (cachedBody !== null && cachedKey === key) {
         const cursor = result.response?.headers?.get?.("x-events-cursor");
         if (cursor !== null && cursor !== undefined) cachedEventsCursor = cursor;
+        lastSnapshotStartedAt = startedAt;
         return {
           data: cachedBody,
           error: undefined,
@@ -149,6 +159,7 @@ export async function fetchWorkspaceBootstrap(
       cachedBody = data;
       cachedKey = key;
       cachedEventsCursor = result.response?.headers?.get?.("x-events-cursor") ?? null;
+      lastSnapshotStartedAt = startedAt;
     }
     return {
       data: superseded ? undefined : data,
@@ -174,6 +185,9 @@ export async function fetchWorkspaceBootstrap(
  *  cannot resurrect the pre-patch name/timezone. */
 export function patchCachedBootstrapPrincipal(patch: Record<string, unknown>): void {
   if (cachedBody === null) return;
+  // A request already in flight started before this local change and would
+  // overwrite the patch on arrival: make every earlier request superseded.
+  requestSequence += 1;
   cachedBody = {
     ...cachedBody,
     principal: { ...cachedBody.principal, ...patch } as WorkspaceBootstrap["principal"],
@@ -188,6 +202,8 @@ export function patchCachedBootstrapSetting(
   value: unknown,
 ): void {
   if (cachedBody === null) return;
+  // Invalidate pending reads so a pre-write 200 cannot replace this patch.
+  requestSequence += 1;
   if (scope === "user") {
     cachedBody = {
       ...cachedBody,
@@ -208,4 +224,5 @@ export function clearBootstrapCache(): void {
   cachedBody = null;
   cachedKey = null;
   cachedEventsCursor = null;
+  lastSnapshotStartedAt = null;
 }

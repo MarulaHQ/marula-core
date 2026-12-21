@@ -14641,7 +14641,8 @@ export interface paths {
          * GET /api/tickets — filtered, priority-ordered list. By default each row is
          *     the full [`TicketWithFields`] with its custom-field values fetched in one
          *     batched query; `fields=summary` opts into [`TicketSummary`] rows (no body,
-         *     no custom-field values, embedded client and assignee names), and
+         *     no custom-field values, with client and assignee names when the caller
+         *     holds the matching directory permission), and
          *     `include=fields` adds custom-field values to that projection. Unknown
          *     `fields` or `include` values are a typed 422 (`validation_failed`).
          *     Pagination is envelope-compatible: the body stays the plain ticket
@@ -37817,7 +37818,8 @@ export interface components {
         /**
          * @description The ledger row: the summary projection `fields=summary` returns. It
          *     carries the fields a list renders plus the client and assignee display
-         *     names resolved in the list query, and omits `body`, the resolution
+         *     names resolved in the list query (nulled unless the caller holds the
+         *     matching directory permission), and omits `body`, the resolution
          *     timestamp and (unless `include=fields`) custom-field values.
          */
         TicketSummary: {
