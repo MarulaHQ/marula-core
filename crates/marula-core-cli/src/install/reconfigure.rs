@@ -807,6 +807,7 @@ where
     }
     let (backup, files) = save(&plan.dir, &plan.saved)?;
     let install_plan = install_plan_of(plan);
+    let scheduler_undo = super::compose::tls_scheduler_undo_for(&plan.dir, &install_plan.steps);
     // The record this run would leave is written beside the marker, not over
     // `install.json`: repair and every other reader keep seeing the install that
     // exists until the doctor proves the new one. The marker starts at the
@@ -905,12 +906,21 @@ where
                 record.profile
             )));
         }
-        let restored = restore(&plan.dir, &files, &backup);
+        let restored = restore(&files, &backup);
         if let Err(error) = restored {
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}, and restoring the previous file failed too: \
                  {error}. The copy taken before the write is in {}. A later `marula reconfigure \
                  --apply` resumes the verification this run did not finish.",
+                backup.display()
+            )));
+        }
+        if let Err(error) = super::compose::run_scheduler_undo(&scheduler_undo) {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "reconfigure stopped at {failed}. The previous files are back in place, but \
+                 undoing the scheduler registration this run may have created failed: {error}. \
+                 Remove this install's TLS renewal timer or cron entry before applying again. \
+                 The copy taken before the write is in {}.",
                 backup.display()
             )));
         }
@@ -2194,6 +2204,14 @@ pub fn plan(
                 && super::compose::tls_switches_on(before),
         },
     );
+    for step in &steps {
+        if let StepKind::WriteFile { path, .. } = &step.kind {
+            let key = path.display().to_string();
+            if !saved.contains(&key) {
+                saved.push(key);
+            }
+        }
+    }
     next.files.insert(
         "marula.env".to_string(),
         record::sha256_hex(text.as_bytes()),
@@ -2655,7 +2673,8 @@ fn install_plan_of(plan: &ReconfigurePlan) -> Plan {
 /// from the backup, and a file the plan created is removed. Collapsing "absent"
 /// and "unreadable" would delete a live file whose backup could not be read.
 struct FileState {
-    name: String,
+    path: PathBuf,
+    backup_name: PathBuf,
     existed: bool,
 }
 
@@ -2684,11 +2703,27 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
             ReconfigureError::NeedsPerson(format!("{reason}. Nothing was written."))
         })?;
     let mut files = Vec::new();
-    for name in saved {
-        let source = dir.join(name);
+    for (index, name) in saved.iter().enumerate() {
+        let raw = Path::new(name);
+        let source = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            dir.join(raw)
+        };
+        let backup_name = match source.strip_prefix(dir) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
+            _ => PathBuf::from("external").join(format!(
+                "{index}-{}",
+                source
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+            )),
+        };
         if !source.exists() {
             files.push(FileState {
-                name: name.clone(),
+                path: source,
+                backup_name,
                 existed: false,
             });
             continue;
@@ -2699,7 +2734,16 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
                 source.display()
             ))
         })?;
-        let copy = leaf.join(name);
+        let copy = leaf.join(&backup_name);
+        if let Some(parent) = copy.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                ReconfigureError::NeedsPerson(format!(
+                    "could not back up {} to {}: {error}. Nothing was written.",
+                    source.display(),
+                    copy.display()
+                ))
+            })?;
+        }
         super::compose::write_bytes(&copy, &bytes).map_err(|error| {
             ReconfigureError::NeedsPerson(format!(
                 "could not back up {} to {}: {error}. Nothing was written.",
@@ -2708,7 +2752,8 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
             ))
         })?;
         files.push(FileState {
-            name: name.clone(),
+            path: source,
+            backup_name,
             existed: true,
         });
     }
@@ -2721,18 +2766,18 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
 /// that reads the copy it just wrote also proves the copy is readable. A backup
 /// that cannot be read is a restore failure, never a reason to delete the live
 /// file.
-fn restore(dir: &Path, files: &[FileState], leaf: &Path) -> Result<(), String> {
+fn restore(files: &[FileState], leaf: &Path) -> Result<(), String> {
     for file in files {
-        let path = dir.join(&file.name);
+        let path = &file.path;
         if !file.existed {
-            match std::fs::remove_file(&path) {
+            match std::fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("{}: {error}", path.display())),
             }
             continue;
         }
-        let copy = leaf.join(&file.name);
+        let copy = leaf.join(&file.backup_name);
         let bytes = std::fs::read(&copy).map_err(|error| {
             format!(
                 "the copy at {} could not be read back ({error}); {} was left as it is",
@@ -2740,7 +2785,7 @@ fn restore(dir: &Path, files: &[FileState], leaf: &Path) -> Result<(), String> {
                 path.display()
             )
         })?;
-        super::compose::write_bytes(&path, &bytes)
+        super::compose::write_bytes(path, &bytes)
             .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
@@ -6399,6 +6444,70 @@ mod tests {
         let code = run(&dir, &Request::default());
         assert_eq!(code, 2);
         assert!(!dir.join("install.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reconfigure_plan_saves_every_tls_file_it_rewrites() {
+        let dir = scratch("tls-saved");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert!(
+            plan.saved
+                .iter()
+                .any(|name| name.ends_with("marula-tls-renew.sh")),
+            "{:?}",
+            plan.saved
+        );
+        assert!(
+            plan.saved
+                .iter()
+                .any(|name| name.ends_with("schedule.json")),
+            "{:?}",
+            plan.saved
+        );
+        assert!(
+            plan.saved.iter().any(|name| {
+                let file = Path::new(name)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                file.starts_with("marula-tls-renew-") && file.ends_with(".timer")
+            }),
+            "{:?}",
+            plan.saved
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_and_restore_handle_a_renewal_file_outside_the_install_directory() {
+        let dir = scratch("tls-external-restore");
+        std::fs::write(dir.join("marula.env"), "MARULA_SECRET_KEY=old\n").expect("env");
+        let external = std::env::temp_dir().join(format!(
+            "marula-external-schedule-{}.json",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::write(&external, "old schedule").expect("external schedule");
+        let saved = vec!["marula.env".to_string(), external.display().to_string()];
+        let (leaf, files) = save(&dir, &saved).expect("save");
+        std::fs::write(dir.join("marula.env"), "MARULA_SECRET_KEY=new\n").expect("new env");
+        std::fs::write(&external, "new schedule").expect("new external schedule");
+        restore(&files, &leaf).expect("restore");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            "MARULA_SECRET_KEY=old\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&external).expect("external schedule"),
+            "old schedule"
+        );
+        let _ = std::fs::remove_file(&external);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

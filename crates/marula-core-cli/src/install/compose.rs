@@ -2088,16 +2088,32 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+fn user_lingering_enabled() -> bool {
+    let Ok(user) = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")) else {
+        return false;
+    };
+    Command::new("loginctl")
+        .args(["show-user", &user, "--property=Linger", "--value"])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "yes"
+        })
+}
+
 fn linux_user_systemd_available() -> bool {
     if !cfg!(target_os = "linux") {
         return false;
     }
-    Command::new("systemctl")
+    // A user manager that answers now can still exit at logout. The timer only
+    // survives unattended when lingering is already enabled; the installer
+    // does not enable it on the operator's behalf and selects cron instead.
+    let manager = Command::new("systemctl")
         .args(["--user", "show-environment"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .is_ok_and(|status| status.success());
+    manager && user_lingering_enabled()
 }
 
 fn crontab_available() -> bool {
@@ -2109,31 +2125,188 @@ fn crontab_available() -> bool {
         .is_ok()
 }
 
+fn systemd_user_unit_enabled(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-enabled", unit])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn systemd_user_unit_registered(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["--user", "show", unit, "--property=LoadState", "--value"])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && !matches!(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    "" | "not-found"
+                )
+        })
+}
+
+fn crontab_contains(script: &Path) -> bool {
+    let needle = script.display().to_string();
+    Command::new("crontab")
+        .arg("-l")
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|line| line.contains(&needle))
+        })
+}
+
+/// The renewal runner files owned by one install directory.
+///
+/// Script and cron file live inside the install directory so they are already
+/// installation-scoped. Systemd user units share one manager across every
+/// install under the same Unix user, so their names carry a short key derived
+/// from the absolute install directory.
+struct TlsSchedulerPaths {
+    install_dir: PathBuf,
+    script: PathBuf,
+    service: PathBuf,
+    timer: PathBuf,
+    cron: PathBuf,
+    timer_unit: String,
+}
+
+fn tls_scheduler_paths(install_dir: &Path) -> TlsSchedulerPaths {
+    let install_dir = crate::install::record::absolute_dir(install_dir);
+    let key = crate::install::record::sha256_hex(install_dir.display().to_string().as_bytes());
+    let key: String = key.chars().take(8).collect();
+    let script = install_dir.join("marula-tls-renew.sh");
+    let service = install_dir.join(format!("marula-tls-renew-{key}.service"));
+    let timer = install_dir.join(format!("marula-tls-renew-{key}.timer"));
+    let timer_unit = timer
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("marula-tls-renew.timer")
+        .to_string();
+    let cron = install_dir.join("marula-tls-renew.cron");
+    TlsSchedulerPaths {
+        install_dir,
+        script,
+        service,
+        timer,
+        cron,
+        timer_unit,
+    }
+}
+
+/// The command that removes only this install's cron line on rollback.
+fn cron_install_command(paths: &TlsSchedulerPaths) -> String {
+    let script = shell_quote(&paths.script.display().to_string());
+    let cron = shell_quote(&paths.cron.display().to_string());
+    format!(
+        "status=0; tmp=$(mktemp); old=$(mktemp); if crontab -l >\"$tmp\" 2>/dev/null; then awk -v script={script} 'index($0, script) == 0' \"$tmp\" >\"$old\"; else : >\"$old\"; fi; cat \"$old\" {cron} | crontab - || status=$?; rm -f \"$tmp\" \"$old\"; exit \"$status\""
+    )
+}
+
+/// Rollback steps for a scheduler registration the plan would create, when it
+/// was not already registered before the plan. Empty when the plan installs no
+/// registration or the registration already existed.
+pub(crate) fn tls_scheduler_undo_for(
+    install_dir: &Path,
+    steps: &[Step],
+) -> Vec<(String, Vec<String>)> {
+    let paths = tls_scheduler_paths(install_dir);
+    let installs_systemd = steps.iter().any(|step| {
+        matches!(
+            &step.kind,
+            StepKind::Run { program, args }
+                if program == "systemctl" && args.iter().any(|arg| arg == "enable")
+        )
+    });
+    if installs_systemd && linux_user_systemd_available() {
+        if systemd_user_unit_enabled(&paths.timer_unit)
+            || systemd_user_unit_registered(&paths.timer_unit)
+        {
+            return Vec::new();
+        }
+        let unit = shell_quote(&paths.timer_unit);
+        let service = shell_quote(&paths.service.display().to_string());
+        let timer = shell_quote(&paths.timer.display().to_string());
+        let script = format!(
+            "if systemctl --user is-enabled {unit} >/dev/null 2>&1; then systemctl --user disable --now {unit} || exit 1; fi\nsystemctl --user unlink {service} {timer} 2>/dev/null || true\nsystemctl --user daemon-reload"
+        );
+        return vec![("/bin/sh".to_string(), vec!["-c".to_string(), script])];
+    }
+    let installs_cron = steps.iter().any(|step| {
+        matches!(
+            &step.kind,
+            StepKind::Run { program, args }
+                if program == "/bin/sh"
+                    && args
+                        .get(1)
+                        .is_some_and(|script| script.contains("crontab -"))
+        )
+    });
+    if installs_cron && crontab_available() && !crontab_contains(&paths.script) {
+        let script = shell_quote(&paths.script.display().to_string());
+        let command = format!(
+            "status=0; tmp=$(mktemp); if crontab -l >\"$tmp\" 2>/dev/null; then awk -v script={script} 'index($0, script) == 0' \"$tmp\" | crontab - || status=$?; fi; rm -f \"$tmp\"; exit \"$status\""
+        );
+        return vec![("/bin/sh".to_string(), vec!["-c".to_string(), command])];
+    }
+    Vec::new()
+}
+
+/// Runs scheduler rollback commands, stopping at the first failure.
+pub(crate) fn run_scheduler_undo(commands: &[(String, Vec<String>)]) -> Result<(), String> {
+    for (program, args) in commands {
+        let output = Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|error| format!("could not run {program}: {error}"))?;
+        if !output.status.success() {
+            let tail = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" / ");
+            return Err(format!(
+                "{program} {} exited {}: {tail}",
+                args.join(" "),
+                output.status
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn tls_schedule_steps(
     compose_state: &crate::install::plan::ComposeState,
     install_dir: &Path,
     apply: &TlsApply,
     exe: &str,
 ) -> (Vec<Step>, core_tls::lifecycle::ScheduleInfo) {
-    let tls_dir = &compose_state.tls_dir;
-    let script = install_dir.join("marula-tls-renew.sh");
-    let service = install_dir.join("marula-tls-renew.service");
-    let timer = install_dir.join("marula-tls-renew.timer");
-    let cron = install_dir.join("marula-tls-renew.cron");
-    let log = install_dir.join("tls-renew.log");
+    let paths = tls_scheduler_paths(install_dir);
+    let tls_dir = crate::install::record::absolute_dir(&compose_state.tls_dir);
+    let compose_file = crate::install::record::absolute_dir(&apply.compose_file);
+    let env_file = crate::install::record::absolute_dir(&apply.env_file);
+    let log = paths.install_dir.join("tls-renew.log");
     let seconds = format!(
         "{} tls renew --dir {} --within {} --apply --compose-file {} --env-file {} --project {}",
         shell_quote(exe),
         shell_quote(&tls_dir.display().to_string()),
         core_tls::cert::DEFAULT_RENEW_WITHIN_DAYS,
-        shell_quote(&apply.compose_file.display().to_string()),
-        shell_quote(&apply.env_file.display().to_string()),
+        shell_quote(&compose_file.display().to_string()),
+        shell_quote(&env_file.display().to_string()),
         shell_quote(&apply.project),
     );
     let mut steps = Vec::new();
     steps.push(Step {
         kind: StepKind::WriteFile {
-            path: script.clone(),
+            path: paths.script.clone(),
             contents: format!(
                 "#!/bin/sh\nset -eu\n# Renew the internal transport TLS leaves when due or drifted.\nexec {seconds} >> {} 2>&1\n",
                 shell_quote(&log.display().to_string())
@@ -2145,10 +2318,10 @@ fn tls_schedule_steps(
     });
     steps.push(Step {
         kind: StepKind::WriteFile {
-            path: service.clone(),
+            path: paths.service.clone(),
             contents: format!(
                 "[Unit]\nDescription=Marula transport TLS leaf renewal\n\n[Service]\nType=oneshot\nExecStart=/bin/sh {}\n",
-                shell_quote(&script.display().to_string())
+                shell_quote(&paths.script.display().to_string())
             ),
         },
         reason: "systemd user unit for the scheduled TLS renewal".to_string(),
@@ -2156,7 +2329,7 @@ fn tls_schedule_steps(
     });
     steps.push(Step {
         kind: StepKind::WriteFile {
-            path: timer.clone(),
+            path: paths.timer.clone(),
             contents: "[Unit]\nDescription=Run the Marula transport TLS leaf renewal daily\n\n[Timer]\nOnCalendar=*-*-* 03:17:00\nPersistent=true\nRandomizedDelaySec=300\n\n[Install]\nWantedBy=timers.target\n"
                 .to_string(),
         },
@@ -2166,16 +2339,17 @@ fn tls_schedule_steps(
     });
     steps.push(Step {
         kind: StepKind::WriteFile {
-            path: cron.clone(),
+            path: paths.cron.clone(),
             contents: format!(
                 "17 3 * * * /bin/sh {}\n",
-                shell_quote(&script.display().to_string())
+                shell_quote(&paths.script.display().to_string())
             ),
         },
         reason: "documented cron entry for hosts that do not run a user systemd timer".to_string(),
         source: "transport TLS renewal schedule".to_string(),
     });
     let (runner, install_steps) = if linux_user_systemd_available() {
+        let timer_unit = paths.timer_unit.clone();
         let runs = vec![
             Step {
                 kind: StepKind::Run {
@@ -2183,8 +2357,8 @@ fn tls_schedule_steps(
                     args: vec![
                         "--user".to_string(),
                         "link".to_string(),
-                        service.display().to_string(),
-                        timer.display().to_string(),
+                        paths.service.display().to_string(),
+                        paths.timer.display().to_string(),
                     ],
                 },
                 reason: "links the TLS renewal service and timer into the user systemd manager"
@@ -2206,7 +2380,7 @@ fn tls_schedule_steps(
                         "--user".to_string(),
                         "enable".to_string(),
                         "--now".to_string(),
-                        "marula-tls-renew.timer".to_string(),
+                        timer_unit,
                     ],
                 },
                 reason: "enables the daily TLS renewal timer so a self-hosted box renews without a person remembering"
@@ -2216,10 +2390,7 @@ fn tls_schedule_steps(
         ];
         ("systemd user timer", runs)
     } else if crontab_available() {
-        let crontab_line = format!(
-            "tmp=$(mktemp); if crontab -l >\"$tmp\" 2>/dev/null; then awk '!/marula-tls-renew/' \"$tmp\" >\"$tmp.old\"; else : >\"$tmp.old\"; fi; cat \"$tmp.old\" {} | crontab -; rm -f \"$tmp\" \"$tmp.old\"",
-            shell_quote(&cron.display().to_string())
-        );
+        let crontab_line = cron_install_command(&paths);
         let runs = vec![Step {
             kind: StepKind::Run {
                 program: "/bin/sh".to_string(),
@@ -2252,6 +2423,35 @@ fn tls_schedule_steps(
         source: "transport TLS renewal schedule".to_string(),
     });
     (steps, info)
+}
+
+fn staging_is_current(tls_dir: &Path) -> bool {
+    let staging = tls_dir.join(core_tls::STAGING_DIR);
+    if !staging.is_dir() {
+        return false;
+    }
+    let same = |source: &Path, staged: &Path| {
+        source.is_file() && std::fs::read(source).ok() == std::fs::read(staged).ok()
+    };
+    if !same(
+        &core_tls::ca_cert_path(tls_dir),
+        &staging.join(core_tls::CA_CERT_FILE),
+    ) {
+        return false;
+    }
+    for service in core_tls::cert::SERVICES {
+        let cert = core_tls::leaf_cert_path(tls_dir, service.name);
+        let key = core_tls::leaf_key_path(tls_dir, service.name);
+        let staged_cert = staging.join(format!("{}.crt", service.name));
+        let staged_key = staging.join(format!("{}.key", service.name));
+        if cert.is_file() && !same(&cert, &staged_cert) {
+            return false;
+        }
+        if key.is_file() && !same(&key, &staged_key) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The steps that make the transport TLS switches true on this host.
@@ -2356,7 +2556,7 @@ pub(crate) fn tls_steps(
                     reason,
                     source: "transport TLS renewal window, SAN drift or missing leaf".to_string(),
                 });
-            } else if std::fs::symlink_metadata(tls_dir.join(core_tls::STAGING_DIR)).is_err() {
+            } else if !staging_is_current(tls_dir) {
                 steps.push(Step {
                     kind: StepKind::Run {
                         program: exe.clone(),
@@ -2367,7 +2567,7 @@ pub(crate) fn tls_steps(
                             tls_dir.display().to_string(),
                         ],
                     },
-                    reason: "refreshes the public staging directory the TLS copy one-shots mount, without reissuing any leaf"
+                    reason: "synchronizes the public staging directory the TLS copy one-shots mount when it is missing, incomplete or stale, without reissuing any leaf"
                         .to_string(),
                     source: "transport TLS staging directory".to_string(),
                 });
@@ -3539,9 +3739,13 @@ mod tests {
             .position(|(path, _)| path.ends_with("install.json"))
             .expect("the install record is written");
         assert!(env_write < restart_write && restart_write < record_write);
-        assert!(writes
-            .iter()
-            .any(|(path, _)| path.ends_with("marula-tls-renew.timer")));
+        assert!(writes.iter().any(|(path, _)| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("marula-tls-renew-") && name.ends_with(".timer")
+                })
+        }));
         assert!(writes
             .iter()
             .any(|(path, _)| path.ends_with("tls/schedule.json")));
@@ -4469,7 +4673,13 @@ mod tests {
 
         let timer = writes
             .iter()
-            .find(|(path, _)| path.ends_with("marula-tls-renew.timer"))
+            .find(|(path, _)| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with("marula-tls-renew-") && name.ends_with(".timer")
+                    })
+            })
             .expect("systemd timer");
         assert!(timer.1.contains("OnCalendar="), "{}", timer.1);
         assert!(timer.1.contains("Persistent=true"), "{}", timer.1);
@@ -4614,6 +4824,67 @@ mod tests {
         assert!(
             !rotate.iter().any(|arg| arg == "--apply"),
             "a fresh install has no env file to apply against; up loads the new leaves: {rotate:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tls_schedule_uses_absolute_install_keyed_paths_and_preserves_crontab_status() {
+        let paths = tls_scheduler_paths(Path::new("relative/install"));
+        assert!(paths.install_dir.is_absolute());
+        assert!(paths.script.is_absolute());
+        assert!(paths.service.is_absolute());
+        assert!(paths.timer.is_absolute());
+        assert!(paths.cron.is_absolute());
+        assert_ne!(paths.timer_unit, "marula-tls-renew.timer");
+        let other = tls_scheduler_paths(Path::new("/srv/marula-other"));
+        assert_ne!(
+            paths.timer_unit, other.timer_unit,
+            "two installs under one user get distinct user-systemd units"
+        );
+        let command = cron_install_command(&paths);
+        assert!(command.contains("|| status=$?"), "{command}");
+        assert!(command.contains("exit \"$status\""), "{command}");
+        assert!(!command.contains("!/marula-tls-renew/"), "{command}");
+        assert!(
+            command.contains("index($0, script) == 0"),
+            "cron cleanup removes only this install's script line: {command}"
+        );
+        assert!(
+            command.contains(&paths.script.display().to_string()),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn an_empty_staging_directory_is_synchronized_before_tls_is_enabled() {
+        let dir = temp("tls-empty-staging");
+        let tls_dir = dir.join("tls");
+        core_tls::cert::init(&tls_dir, false).expect("init");
+        let staging = tls_dir.join(core_tls::STAGING_DIR);
+        std::fs::remove_dir_all(&staging).expect("remove staging");
+        std::fs::create_dir(&staging).expect("empty staging directory exists");
+        std::fs::write(
+            dir.join("marula.env"),
+            format!(
+                "MARULA_TLS_DIR={}\nMARULA_POSTGRES_SSL=on\nMARULA_REDIS_SSL=on\n",
+                tls_dir.display()
+            ),
+        )
+        .expect("env");
+        let plan = target(&dir)
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("plan");
+        assert!(
+            plan.steps.iter().any(|step| matches!(
+                &step.kind,
+                StepKind::Run { program, args }
+                    if program != "docker"
+                        && args.first().map(String::as_str) == Some("tls")
+                        && args.get(1).map(String::as_str) == Some("sync")
+            )),
+            "an empty staging directory is not proof its certificates are present: {:?}",
+            plan.steps.iter().map(Step::headline).collect::<Vec<_>>()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

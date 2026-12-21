@@ -223,21 +223,22 @@ services:
       - -c
       - |
         set -eu
-        gen="$$(date +%s)-$$"
+        mkdir -p /tls/generations
         # Stable top-level names are symlinks through `current`; swapping the
         # current symlink changes every certificate and key together, so a
         # reader never sees a new certificate beside an old key.
         if [ ! -e /tls/current ] && [ ! -L /tls/current ]; then
           if [ -e /tls/ca.crt ] || [ -e /tls/postgres.crt ] || [ -e /tls/postgres.key ] || [ -e /tls/pg_hba.conf ]; then
-            old="/tls/generations/legacy-$$gen"
-            mkdir -p "$$old"
+            old_dir="$$(mktemp -d /tls/generations/legacy-XXXXXX)"
+            chmod 0755 "$$old_dir"
+            old="generations/$$(basename "$$old_dir")"
             for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
               if [ -f "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
                 cp -p "/tls/$$f" "$$old/$$f"
               fi
             done
             rm -f /tls/current
-            ln -s "generations/legacy-$$gen" /tls/current
+            ln -s "$$old" /tls/current
             for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
               if [ -e "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
                 rm -f "/tls/.$$f.link"
@@ -247,8 +248,9 @@ services:
             done
           fi
         fi
-        new="/tls/generations/$$gen"
-        mkdir -p "$$new"
+        new_dir="$$(mktemp -d /tls/generations/gen-XXXXXX)"
+        chmod 0755 "$$new_dir"
+        new="generations/$$(basename "$$new_dir")"
         # The anchor every client verifies `postgres`, `pgbouncer` and
         # `redis` against. Public material, so it keeps the volume's default
         # owner and a world-readable mode. Copied even when the Postgres leaf
@@ -264,17 +266,19 @@ services:
           # mounts. The CA goes beside it because PgBouncer loads it at start
           # and this image refuses to run without one.
           if [ -f /src/pgbouncer.crt ] && [ -f /src/pgbouncer.key ] && [ -f /src/ca.crt ]; then
+            mkdir -p /tls-pooler/generations
             if [ ! -e /tls-pooler/current ] && [ ! -L /tls-pooler/current ]; then
               if [ -e /tls-pooler/ca.crt ] || [ -e /tls-pooler/pgbouncer.crt ] || [ -e /tls-pooler/pgbouncer.key ]; then
-                oldp="/tls-pooler/generations/legacy-$$gen"
-                mkdir -p "$$oldp"
+                oldp_dir="$$(mktemp -d /tls-pooler/generations/legacy-XXXXXX)"
+                chmod 0755 "$$oldp_dir"
+                oldp="generations/$$(basename "$$oldp_dir")"
                 for f in ca.crt pgbouncer.crt pgbouncer.key; do
                   if [ -f "/tls-pooler/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
                     cp -p "/tls-pooler/$$f" "$$oldp/$$f"
                   fi
                 done
                 rm -f /tls-pooler/current
-                ln -s "generations/legacy-$$gen" /tls-pooler/current
+                ln -s "$$oldp" /tls-pooler/current
                 for f in ca.crt pgbouncer.crt pgbouncer.key; do
                   if [ -e "/tls-pooler/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
                     rm -f "/tls-pooler/.$$f.link"
@@ -284,13 +288,15 @@ services:
                 done
               fi
             fi
-            newp="/tls-pooler/generations/$$gen"
-            mkdir -p "$$newp"
+            newp_dir="$$(mktemp -d /tls-pooler/generations/gen-XXXXXX)"
+            chmod 0755 "$$newp_dir"
+            newp="generations/$$(basename "$$newp_dir")"
             install -m 0644 /src/ca.crt "$$newp/ca.crt"
             install -m 0644 -o 65532 -g 65532 /src/pgbouncer.crt "$$newp/pgbouncer.crt"
             install -m 0600 -o 65532 -g 65532 /src/pgbouncer.key "$$newp/pgbouncer.key"
+            previousp="$$(readlink /tls-pooler/current 2>/dev/null || true)"
             rm -f /tls-pooler/.current.link
-            ln -s "generations/$$gen" /tls-pooler/.current.link
+            ln -s "$$newp" /tls-pooler/.current.link
             mv -Tf /tls-pooler/.current.link /tls-pooler/current
             for f in ca.crt pgbouncer.crt pgbouncer.key; do
               if [ -e "$$newp/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
@@ -299,7 +305,18 @@ services:
                 mv -Tf "/tls-pooler/.$$f.link" "/tls-pooler/$$f"
               fi
             done
-            ls -1t /tls-pooler/generations | tail -n +3 | while read -r old; do rm -rf "/tls-pooler/generations/$$old"; done
+            currentp="$$(basename "$$newp")"
+            previousp_name=""
+            if [ -n "$$previousp" ]; then
+              previousp_name="$$(basename "$$previousp")"
+            fi
+            for old_path in /tls-pooler/generations/*; do
+              [ -e "$$old_path" ] || continue
+              old_name="$$(basename "$$old_path")"
+              if [ "$$old_name" != "$$currentp" ] && [ "$$old_name" != "$$previousp_name" ]; then
+                rm -rf "$$old_path"
+              fi
+            done
           fi
         elif [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
           echo "MARULA_POSTGRES_SSL is on but /src holds no postgres leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
@@ -320,8 +337,12 @@ services:
           /hba/pg_hba.conf > "$$new/pg_hba.conf.tmp"
         mv "$$new/pg_hba.conf.tmp" "$$new/pg_hba.conf"
         chmod 0644 "$$new/pg_hba.conf"
+        # Retain the complete generation published before this swap, not the
+        # newest timestamped directory: a failed attempt can leave a newer
+        # incomplete one behind.
+        previous="$$(readlink /tls/current 2>/dev/null || true)"
         rm -f /tls/.current.link
-        ln -s "generations/$$gen" /tls/.current.link
+        ln -s "$$new" /tls/.current.link
         mv -Tf /tls/.current.link /tls/current
         for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
           if [ -e "$$new/$$f" ] && [ ! -L "/tls/$$f" ]; then
@@ -330,7 +351,18 @@ services:
             mv -Tf "/tls/.$$f.link" "/tls/$$f"
           fi
         done
-        ls -1t /tls/generations | tail -n +3 | while read -r old; do rm -rf "/tls/generations/$$old"; done
+        current_name="$$(basename "$$new")"
+        previous_name=""
+        if [ -n "$$previous" ]; then
+          previous_name="$$(basename "$$previous")"
+        fi
+        for old_path in /tls/generations/*; do
+          [ -e "$$old_path" ] || continue
+          old_name="$$(basename "$$old_path")"
+          if [ "$$old_name" != "$$current_name" ] && [ "$$old_name" != "$$previous_name" ]; then
+            rm -rf "$$old_path"
+          fi
+        done
     restart: "no"
 
   postgres:

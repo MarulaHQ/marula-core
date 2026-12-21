@@ -20,9 +20,10 @@ otherwise. `TLS_DIR` is the path in `marula.env`:
 ```sh
 INSTALL=/srv/marula
 TLS_DIR="$(sed -n 's/^MARULA_TLS_DIR=//p' "$INSTALL/marula.env")"
+TLS_DIR="${TLS_DIR:-$INSTALL/tls}"
 ```
 
-If the value is blank, the install uses `$INSTALL/tls`.
+An absent or blank value uses `$INSTALL/tls`.
 
 ## Commands at a glance
 
@@ -93,16 +94,18 @@ The installer writes a daily runner on an install that turns transport TLS on:
 | File under `$INSTALL` | Purpose |
 |---|---|
 | `marula-tls-renew.sh` | Runs `marula tls renew --within 30 --apply` and appends output to `tls-renew.log` |
-| `marula-tls-renew.service`, `marula-tls-renew.timer` | User systemd unit and timer, daily at 03:17, `Persistent=true` |
+| `marula-tls-renew-<key>.service`, `marula-tls-renew-<key>.timer` | User systemd unit and timer, daily at 03:17, `Persistent=true`; `<key>` is derived from the absolute install directory so two installs under one user do not collide |
 | `marula-tls-renew.cron` | Equivalent cron line for a host without a user systemd timer |
 | `$TLS_DIR/schedule.json` | The schedule and command the doctor and status read |
 | `$TLS_DIR/renewal.json` | The last run's timestamp, result and summary |
 
-On Linux, the installer links and enables the user timer when the user systemd
-manager answers. Otherwise it installs the cron line when `crontab` is
-available. If neither is available, it writes the files and marks the schedule
-as manual. Install `marula-tls-renew.cron` with `crontab` yourself. The doctor
-shows the schedule and the last result, and warns when the schedule is missing.
+On Linux, the installer links and enables the user timer only when the user
+systemd manager answers and lingering is already enabled for that user
+(`loginctl enable-linger <user>`). Otherwise it installs the cron line when
+`crontab` is available, removing only this install's own line. If neither is
+available, it writes the files and marks the schedule as manual. Install
+`marula-tls-renew.cron` with `crontab` yourself. The doctor shows the schedule
+and the last result, and warns when the schedule is missing.
 
 If a renewal did not happen, check the last result and the runner log:
 
@@ -124,7 +127,9 @@ or drifted, including a release that adds a SAN. The plan names the reissue, and
 the rotation goes through the apply contract below.
 
 A staged CA rollover commits automatically on a renewal run once its overlap has
-elapsed.
+elapsed and the services have been applied since staging (so they already load
+the new root). Until then a renewal applies the staged generation and leaves the
+manual commit available.
 
 ## Rotate and apply
 
@@ -153,6 +158,9 @@ the new leaf. It also includes the install's generated `marula.images.yml` and
 | PgBouncer | `postgres-tls` one-shot | Restart `pgbouncer` | Served certificate fingerprint on `pgbouncer:6432` |
 | Valkey (`redis`) | `valkey-tls` one-shot | Restart `redis` | Served certificate fingerprint on `redis:6380` |
 
+When Valkey TLS is on, the worker is restarted after the copies so its Valkey
+client rebuilds trust from the current CA in the shared volume.
+
 Garage (S3 terminator), SMTP and HTTP listeners have explicit pending slots in
 the same contract. They are not yet served over transport TLS and the command
 does not claim to reload them. `--dry-run` names every service and action
@@ -163,9 +171,13 @@ before anything is written:
 ```
 
 If a copy one-shot, a reload/restart, or the served-certificate check fails,
-the command restores the previous host generation, re-copies it through the
-one-shots, and reloads the services it touched, then exits non-zero with the
-service that failed.
+the command attempts to restore the generation the services last accepted,
+re-copies it through the one-shots, reloads and re-verifies the services it
+touched, and exits non-zero with the service that failed. If the rollback or
+its proof also fails, the error names that failure rather than claiming the
+previous generation was restored. A interrupted apply is reconciled by the
+next `marula tls renew --apply`, which applies a host generation that services
+never accepted even when no leaf is due.
 
 ## Root CA rollover with a dual-trust window
 
@@ -181,7 +193,7 @@ Replace the root in two steps instead of replacing every file at once.
    `ca.crt` and `bundle.crt` carry the new root and the old root, so leaves
    issued from either root verify. The new root is listed first, and `ca.key`
    is the new root's key. `ca.previous.crt` and `ca.rollover.json` record the
-   staged state.
+   staged state. The pre-stage generation is kept for rollback until commit.
 
    Give outside clients that verify against `ca.crt` or `bundle.crt` the staged
    `ca.crt` before you apply the new leaves. That file now carries both roots,
@@ -208,8 +220,8 @@ Replace the root in two steps instead of replacing every file at once.
    Commit refuses if any inventory leaf does not verify under the new root or
    its SANs do not match. On success `ca.crt` and `bundle.crt` carry the new
    root alone, the dual-trust generation is kept for rollback, and
-   `ca.rollover.json` records the committed state. The retired root private key
-   was already removed when the stage pruned the old generation.
+   `ca.rollover.json` records the committed state. Commit prunes the pre-stage
+   generation, including the retired root's private key.
 
    Commit changes the host files. Run the apply command again so the service
    volumes replace their dual-trust `ca.crt` with the new-root-only file and
@@ -245,7 +257,8 @@ do not copy it into a service volume.
 On a replacement host, restore the pair before leaves are issued:
 
 ```sh
-./marula tls restore --dir "$TLS_DIR" --input /secure-offline/ca-backup.json
+MARULA_TLS_BACKUP_PASSPHRASE='a long passphrase you keep elsewhere' \
+  ./marula tls restore --dir "$TLS_DIR" --input /secure-offline/ca-backup.json
 ./marula tls rotate --dir "$TLS_DIR" --apply \
   --env-file "$INSTALL/marula.env" \
   --compose-file deploy/docker-compose.yml --project marula

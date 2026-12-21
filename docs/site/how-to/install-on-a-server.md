@@ -104,9 +104,12 @@ shape's override file and a restart file it generates beside it. It returns when
 the health checks pass, so a successful exit means the stack is answering rather
 than merely started.
 
-Transport TLS is on for a new install: Postgres and Valkey serve TLS 1.3 and
-verify the internal CA. The install writes a daily renewal runner and the
-doctor reports certificate expiry and SAN drift. See
+Transport TLS is on for a new install: Postgres and Valkey serve TLS 1.3, and
+clients verify their server certificates against the internal CA. Clients do
+not authenticate with client certificates: PostgreSQL uses password
+authentication and Valkey disables client-certificate checks. The install
+writes a daily renewal runner and the doctor reports certificate expiry and SAN
+drift. See
 [Keep the transport TLS certificates healthy](tls-lifecycle.md) for status,
 renewal, rotation, rollover, and CA backup.
 

@@ -140,7 +140,8 @@ hand-set `REDIS_URL` is yours whole: change it to `rediss://` and point
 `MARULA_REDIS_TLS_CA` at the CA before the update. A leaf that is inside the
 renewal window, missing or missing a shipped SAN is reissued by the update
 itself and applied through the verified rotation step. The plan names the
-reissue. You can check the result with `marula tls status` or `marula doctor`.
+reissue. You can check the result with `marula tls status --dir <install>/tls` (or the
+directory in `MARULA_TLS_DIR`) or `marula doctor`.
 A stack whose `.env` predates the switch keeps Valkey plaintext until its update
 runs. The full certificate lifecycle is in
 [docs/site/how-to/tls-lifecycle.md](site/how-to/tls-lifecycle.md).

@@ -392,13 +392,18 @@ pub fn rotate_generation(dir: &Path) -> Result<Rotation, Error> {
 pub fn rotate_generation_at(dir: &Path, now: time::OffsetDateTime) -> Result<Rotation, Error> {
     ensure_private_dir(dir)?;
     let _lock = lock_generations(dir)?;
-    rotate_generation_at_locked(dir, now)
+    rotate_generation_at_locked(dir, now, &[])
 }
 
 /// Rotation body for a caller that already holds the generation lock.
+///
+/// `retain` names extra generations that must survive pruning — for example
+/// the last generation the running services accepted, which a staged change
+/// may have left behind the active one.
 pub(crate) fn rotate_generation_at_locked(
     dir: &Path,
     now: time::OffsetDateTime,
+    retain: &[&str],
 ) -> Result<Rotation, Error> {
     let ca_cert = ca_cert_path(dir);
     let ca_key = ca_key_path(dir);
@@ -429,12 +434,22 @@ pub(crate) fn rotate_generation_at_locked(
             source,
         })?;
 
+    // Rollover metadata belongs to the generation whose root it describes, so
+    // a leaf rotation carries the record into its own generation in the same
+    // publication step.
+    let rollover = fs::read(active_generation_root(dir).join(ROLLOVER_FILE)).ok();
     let staged = stage_generation(dir, |gen_dir| {
         write_private(&gen_dir.join(CA_KEY_FILE), ca.key_pem.as_bytes())?;
         write_certificate(&gen_dir.join(CA_CERT_FILE), &ca.all_cert_pem)?;
         write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&ca.all_cert_pem))?;
         if let Some(previous) = &ca.previous_cert_pem {
             write_certificate(&gen_dir.join(PREVIOUS_CA_FILE), previous)?;
+        }
+        if let Some(rollover) = &rollover {
+            write_certificate(
+                &gen_dir.join(ROLLOVER_FILE),
+                &String::from_utf8_lossy(rollover),
+            )?;
         }
         issue_all_into_at(gen_dir, &issuer, now)?;
         write_staging(gen_dir)?;
@@ -443,6 +458,11 @@ pub(crate) fn rotate_generation_at_locked(
     let mut keep: Vec<&str> = vec![&staged.id];
     if let Some(previous) = &previous {
         keep.push(previous);
+    }
+    for id in retain {
+        if is_generation_id(id) && !keep.contains(id) {
+            keep.push(id);
+        }
     }
     prune_generations(dir, &keep);
     Ok(Rotation {
@@ -454,7 +474,12 @@ pub(crate) fn rotate_generation_at_locked(
 
 /// Rotate while the caller already holds [`TlsLock`] for `dir`.
 pub fn rotate_generation_locked(dir: &Path) -> Result<Rotation, Error> {
-    rotate_generation_at_locked(dir, time::OffsetDateTime::now_utc())
+    rotate_generation_at_locked(dir, time::OffsetDateTime::now_utc(), &[])
+}
+
+/// Rotate while holding the lock and keep the named extra generations.
+pub fn rotate_generation_keeping_locked(dir: &Path, retain: &[&str]) -> Result<Rotation, Error> {
+    rotate_generation_at_locked(dir, time::OffsetDateTime::now_utc(), retain)
 }
 
 /// Restore the active symlink to a retained generation. Used when a reload or
@@ -473,8 +498,23 @@ pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), E
             id: previous_id.to_string(),
         });
     }
+    let previous = current_generation_id(dir);
     replace_current_link(dir, previous_id)?;
-    ensure_links(dir, &gen_dir)
+    if let Err(error) = ensure_links(dir, &gen_dir) {
+        if let Some(previous) = previous {
+            if previous != previous_id {
+                let previous_dir = dir.join(GENERATIONS_DIR).join(&previous);
+                if previous_dir.is_dir()
+                    && replace_current_link(dir, &previous).is_ok()
+                    && ensure_links(dir, &previous_dir).is_ok()
+                {
+                    // The failed rollback left the active generation unchanged.
+                }
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Build the bundle body: Mozilla's roots followed by the deployment's CA.
@@ -559,6 +599,41 @@ pub(crate) fn current_generation_id(dir: &Path) -> Option<String> {
         .file_name()
         .and_then(|name| name.to_str())
         .map(str::to_owned)
+}
+
+/// A generation directory name this crate would accept as a single path
+/// component. Retained names come from the lock-protected directory, but a
+/// caller-supplied one must never name a parent or an absolute path.
+pub(crate) fn is_generation_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.starts_with('.')
+        && !id.contains('/')
+        && !id.contains('\\')
+}
+
+/// The directory a read should use for one consistent certificate snapshot.
+///
+/// With the generation layout this is the `generations/<id>` directory the
+/// `current` link names, resolved once. A legacy or absent layout reads `dir`
+/// itself. Callers that need the snapshot to stay put while they read hold the
+/// generation lock around this call.
+pub(crate) fn active_generation_root(dir: &Path) -> PathBuf {
+    let link = dir.join(CURRENT_LINK);
+    let Ok(target) = fs::read_link(&link) else {
+        return dir.to_path_buf();
+    };
+    let resolved = if target.is_absolute() {
+        target
+    } else {
+        dir.join(target)
+    };
+    if resolved.is_dir() {
+        resolved
+    } else {
+        dir.to_path_buf()
+    }
 }
 
 fn dir_has_tls_files(dir: &Path) -> bool {
@@ -785,9 +860,55 @@ pub(crate) fn stage_generation(
             source,
         });
     }
+    let previous = current_generation_id(dir);
     replace_current_link(dir, &id)?;
-    ensure_links(dir, &final_dir)?;
+    if let Err(error) = ensure_links(dir, &final_dir) {
+        // Publication already moved `current`, and a top-level name may have
+        // been updated. Put the previous publication back so the error the
+        // caller sees describes a tree that did not change, then drop the
+        // unpublished generation only when the restore held.
+        let restored = match previous.as_deref() {
+            Some(previous) => {
+                let previous_dir = gens.join(previous);
+                previous_dir.is_dir()
+                    && replace_current_link(dir, previous).is_ok()
+                    && ensure_links(dir, &previous_dir).is_ok()
+            }
+            None => {
+                let _ = fs::remove_file(dir.join(CURRENT_LINK));
+                remove_current_links(dir);
+                true
+            }
+        };
+        if restored {
+            let _ = fs::remove_dir_all(&final_dir);
+        }
+        return Err(error);
+    }
     Ok(StagedGeneration { id })
+}
+
+/// Removes top-level links that point through `current/` after an aborted
+/// first publication, leaving every real file the operator placed alone.
+fn remove_current_links(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(target) = fs::read_link(&path) else {
+            continue;
+        };
+        if target.to_string_lossy().starts_with("current/") {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 pub(crate) fn prune_generations(dir: &Path, keep: &[&str]) {

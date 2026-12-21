@@ -11,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use core_tls::cert::{
-    leaf_cert_path, lock_dir, rollback_generation_locked, rotate_generation_locked, Rotation,
+    leaf_cert_path, lock_dir, rollback_generation_locked, rotate_generation_keeping_locked,
+    Rotation,
 };
 use core_tls::lifecycle::{
-    certificate_fingerprint, renew_now_locked, ApplyAction, LiveProof, RenewOutcome, APPLY_CONTRACT,
+    active_generation_id, certificate_fingerprint, record_renewal_failure_now,
+    record_services_applied, renew_now_locked, rollover_ready_to_commit,
+    services_applied_generation, ApplyAction, LiveProof, RenewOutcome, APPLY_CONTRACT,
 };
 
 /// Where compose lives for the apply steps.
@@ -53,6 +56,57 @@ impl ApplyOptions {
     }
 }
 
+/// Which transport links are switched on in the selected env file.
+///
+/// Compose defaults both switches to `off`; a missing switch is therefore
+/// disabled, not enabled. Only when the env file cannot be read at all (the
+/// test helper's case) does the active service list stand in for the switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TlsSwitches {
+    postgres: bool,
+    redis: bool,
+}
+
+impl TlsSwitches {
+    fn resolve(options: &ApplyOptions, active: &BTreeSet<String>) -> Self {
+        let Ok(text) = std::fs::read_to_string(&options.env_file) else {
+            return Self {
+                postgres: active.contains("postgres") || active.contains("pgbouncer"),
+                redis: active.contains("redis"),
+            };
+        };
+        let value = |name: &str| {
+            text.lines()
+                .filter_map(|line| line.trim().strip_prefix(&format!("{name}=")))
+                .map(|value| value.trim().trim_matches('"').trim_matches('\''))
+                .next_back()
+        };
+        let on = |name: &str| {
+            value(name).is_some_and(|value| {
+                !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "off" | "0" | "false" | "no"
+                )
+            })
+        };
+        Self {
+            postgres: on("MARULA_POSTGRES_SSL"),
+            redis: on("MARULA_REDIS_SSL"),
+        }
+    }
+
+    fn filter_active(self, active: BTreeSet<String>) -> BTreeSet<String> {
+        active
+            .into_iter()
+            .filter(|service| match service.as_str() {
+                "postgres" | "pgbouncer" => self.postgres,
+                "redis" => self.redis,
+                _ => true,
+            })
+            .collect()
+    }
+}
+
 /// Runs one compose (or docker) command and returns stdout on success.
 pub trait Runner {
     fn run(&mut self, args: &[String]) -> Result<String, String>;
@@ -67,22 +121,26 @@ pub trait Runner {
 /// The real command runner.
 pub struct SystemRunner;
 
+fn docker_command(args: &[String], env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new("docker");
+    command.args(args).stdin(Stdio::null());
+    // Remove every shell copy of a value the selected env file owns before
+    // adding the explicit overrides, so Compose mirrors the file the copy
+    // and restart steps read.
+    crate::install::compose::scrub_environment(&mut command);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
+}
+
 impl Runner for SystemRunner {
     fn run(&mut self, args: &[String]) -> Result<String, String> {
         self.run_with_env(args, &[])
     }
 
     fn run_with_env(&mut self, args: &[String], env: &[(&str, &str)]) -> Result<String, String> {
-        let mut command = Command::new("docker");
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .env_remove("COMPOSE_PROJECT_NAME")
-            .env_remove("COMPOSE_FILE");
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        let output = command
+        let output = docker_command(args, env)
             .output()
             .map_err(|error| format!("could not run docker: {error}"))?;
         if output.status.success() {
@@ -119,6 +177,21 @@ impl std::fmt::Display for ApplyFailure {
             Some(service) => write!(f, "{service}: {}", self.message),
             None => write!(f, "{}", self.message),
         }
+    }
+}
+
+/// Resolve a relative TLS directory against the process working directory so
+/// Compose and the exported `MARULA_TLS_DIR` name one absolute directory.
+fn absolute_dir(dir: &Path) -> PathBuf {
+    if let Ok(path) = std::fs::canonicalize(dir) {
+        return path;
+    }
+    if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(dir)
     }
 }
 
@@ -184,42 +257,28 @@ pub fn query_active_services(
         .collect())
 }
 
-/// Drop services whose transport TLS switch is explicitly off in the env
-/// file, so an install that turns only one link on is not restarted or proven
-/// on the plaintext one. A missing env file leaves the active set unchanged.
-fn filter_enabled_services(options: &ApplyOptions, active: BTreeSet<String>) -> BTreeSet<String> {
-    let Ok(text) = std::fs::read_to_string(&options.env_file) else {
-        return active;
-    };
-    let value = |name: &str| {
-        text.lines()
-            .filter_map(|line| line.trim().strip_prefix(&format!("{name}=")))
-            .map(|value| value.trim().trim_matches('"').trim_matches('\''))
-            .next_back()
-    };
-    let off = |name: &str| {
-        value(name).is_some_and(|value| {
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "off" | "0" | "false" | "no"
-            )
-        })
-    };
-    let postgres_off = off("MARULA_POSTGRES_SSL");
-    let redis_off = off("MARULA_REDIS_SSL");
-    active
-        .into_iter()
-        .filter(|service| match service.as_str() {
-            "postgres" | "pgbouncer" => !postgres_off,
-            "redis" => !redis_off,
-            _ => true,
-        })
-        .collect()
+/// Drop services whose transport TLS link is disabled in the env file, so an
+/// install that turns only one link on is not restarted or proven on the
+/// plaintext one. A missing env file leaves the active set unchanged.
+fn filter_enabled_services(
+    options: &ApplyOptions,
+    active: BTreeSet<String>,
+) -> (BTreeSet<String>, TlsSwitches) {
+    let switches = TlsSwitches::resolve(options, &active);
+    (switches.filter_active(active), switches)
 }
 
-/// The one-shots the active services need, in contract order, deduplicated.
-fn copy_oneshots(active: &BTreeSet<String>) -> Vec<&'static str> {
+/// The one-shots the active services and trust anchor need, in contract order,
+/// deduplicated.
+///
+/// `postgres-tls` also publishes the shared CA that the application clients
+/// and the Redis probe verify against, so Redis TLS keeps it even when
+/// PostgreSQL itself is plaintext.
+fn copy_oneshots(active: &BTreeSet<String>, switches: TlsSwitches) -> Vec<&'static str> {
     let mut out = Vec::new();
+    if switches.redis && !out.contains(&"postgres-tls") {
+        out.push("postgres-tls");
+    }
     for entry in APPLY_CONTRACT {
         if !active.contains(entry.service) {
             continue;
@@ -386,10 +445,10 @@ fn apply_active(
     options: &ApplyOptions,
     dir: &Path,
     active: &BTreeSet<String>,
-    rollback: bool,
+    switches: TlsSwitches,
 ) -> Result<Vec<String>, ApplyFailure> {
     let mut done = Vec::new();
-    for oneshot in copy_oneshots(active) {
+    for oneshot in copy_oneshots(active, switches) {
         let args = compose_args(options, &["run", "--rm", oneshot]);
         run_tls(runner, options, &args).map_err(|message| ApplyFailure {
             service: None,
@@ -403,12 +462,18 @@ fn apply_active(
         }
         run_action(runner, options, entry.service)?;
         done.push(format!("{} {}", action_text(entry), entry.service));
-        if !rollback {
-            if let Some(proof) = entry.proof {
-                verify_proof(runner, options, dir, entry.service, proof)?;
-                done.push(format!("verified {}", entry.service));
-            }
+        if let Some(proof) = entry.proof {
+            verify_proof(runner, options, dir, entry.service, proof)?;
+            done.push(format!("verified {}", entry.service));
         }
+    }
+    // The worker holds a Valkey client built from the CA bytes it read at
+    // start. A CA rollover replaces that file in the shared volume without
+    // changing the worker's process, so restart it after the copy to rebuild
+    // the client from the current trust.
+    if switches.redis && active.contains("worker") {
+        run_action(runner, options, "worker")?;
+        done.push("restart worker".to_string());
     }
     Ok(done)
 }
@@ -419,22 +484,35 @@ fn rollback_services(
     dir: &Path,
     previous: Option<&str>,
     active: &BTreeSet<String>,
-) -> String {
+    switches: TlsSwitches,
+) -> (String, bool) {
     let mut notes: Vec<String> = Vec::new();
-    if let Some(previous) = previous {
-        match rollback_generation_locked(dir, previous) {
-            Ok(()) => notes.push(format!("restored generation {previous}")),
-            Err(error) => notes.push(format!("could not restore generation {previous}: {error}")),
-        }
-    } else {
+    let Some(previous) = previous else {
         notes.push("no previous generation was retained".to_string());
+        return (notes.join("; "), false);
+    };
+    match rollback_generation_locked(dir, previous) {
+        Ok(()) => notes.push(format!("restored generation {previous}")),
+        Err(error) => {
+            notes.push(format!("could not restore generation {previous}: {error}"));
+            // Do not copy/reload services against a host tree that is still the
+            // new generation while calling it a rollback.
+            return (notes.join("; "), false);
+        }
     }
-    if let Err(failure) = apply_active(runner, options, dir, active, true) {
-        notes.push(format!("services may still hold the new leaf: {failure}"));
-    } else {
-        notes.push("services reloaded the previous generation".to_string());
+    match apply_active(runner, options, dir, active, switches) {
+        Ok(done) => {
+            notes.push(format!(
+                "services reloaded and verified the previous generation: {}",
+                done.join(", ")
+            ));
+            (notes.join("; "), true)
+        }
+        Err(failure) => {
+            notes.push(format!("services may still hold the new leaf: {failure}"));
+            (notes.join("; "), false)
+        }
     }
-    notes.join("; ")
 }
 
 /// Rotate every leaf and apply the result to the running compose stack.
@@ -448,29 +526,47 @@ pub fn perform_rotation(
     if dry_run {
         return Ok(dry_run_text());
     }
+    let absolute = absolute_dir(dir);
+    let dir = absolute.as_path();
     let options = options.clone().with_tls_dir(dir);
     let _lock = lock_dir(dir).map_err(|error| error.to_string())?;
     let active = match active {
         Some(active) => active,
         None => query_active_services(runner, &options)?,
     };
-    let active = filter_enabled_services(&options, active);
-    let rotation: Rotation = rotate_generation_locked(dir).map_err(|error| error.to_string())?;
+    let (active, switches) = filter_enabled_services(&options, active);
+    let applied_before = services_applied_generation(dir);
+    let retain: Vec<&str> = applied_before.as_deref().into_iter().collect();
+    let rotation: Rotation =
+        rotate_generation_keeping_locked(dir, &retain).map_err(|error| error.to_string())?;
     if active.is_empty() {
         return Ok(format!(
             "rotated every leaf in {}; no running compose services matched, so nothing was reloaded",
             dir.display()
         ));
     }
-    match apply_active(runner, &options, dir, &active, false) {
-        Ok(done) => Ok(format!(
-            "rotated every leaf in {}; {}",
-            dir.display(),
-            done.join(", ")
-        )),
+    match apply_active(runner, &options, dir, &active, switches) {
+        Ok(done) => {
+            let recorded = record_services_applied(dir);
+            let mut message = format!(
+                "rotated every leaf in {}; {}",
+                dir.display(),
+                done.join(", ")
+            );
+            if let Err(error) = recorded {
+                message.push_str(&format!(
+                    " (services applied, but the applied generation could not be recorded: {error})"
+                ));
+            }
+            Ok(message)
+        }
         Err(failure) => {
-            let rollback =
-                rollback_services(runner, &options, dir, rotation.previous.as_deref(), &active);
+            let rollback_target = applied_before.as_deref().or(rotation.previous.as_deref());
+            let (rollback, restored) =
+                rollback_services(runner, &options, dir, rollback_target, &active, switches);
+            if restored {
+                let _ = record_services_applied(dir);
+            }
             Err(format!(
                 "rotation of {} failed: {failure}; rollback: {rollback}",
                 dir.display()
@@ -479,8 +575,8 @@ pub fn perform_rotation(
     }
 }
 
-/// Renew inside the window and apply when leaves were reissued or a due CA
-/// rollover committed.
+/// Renew inside the window and apply when leaves were reissued, a due CA
+/// rollover committed, or a previous publication was never loaded by services.
 pub fn perform_renewal(
     dir: &Path,
     runner: &mut dyn Runner,
@@ -489,17 +585,35 @@ pub fn perform_renewal(
     dry_run: bool,
     within_days: i64,
 ) -> Result<String, String> {
+    let absolute = absolute_dir(dir);
+    let dir = absolute.as_path();
     if dry_run {
         let status = core_tls::lifecycle::status(dir);
         let reasons = status.renewal_reasons(within_days);
-        if reasons.is_empty() {
+        let due = status.rollover.state == "staged" && status.rollover.due;
+        let ready = due && rollover_ready_to_commit(dir);
+        if reasons.is_empty() && !due {
             return Ok(format!(
                 "renewal dry run: no-op (every leaf is valid beyond {within_days} day(s))"
             ));
         }
+        let mut actions = Vec::new();
+        if !reasons.is_empty() {
+            actions.push(format!("reissue leaves ({})", reasons.join("; ")));
+        }
+        if ready {
+            actions
+                .push("commit the staged CA rollover and apply the new trust material".to_string());
+        } else if due {
+            actions.push(
+                "apply the staged generation; the CA rollover commits on the next renewal after \
+                 the services have been applied since staging"
+                    .to_string(),
+            );
+        }
         return Ok(format!(
-            "renewal dry run: would reissue leaves ({})\n{}",
-            reasons.join("; "),
+            "renewal dry run: would {}\n{}",
+            actions.join("; "),
             dry_run_text()
         ));
     }
@@ -509,12 +623,23 @@ pub fn perform_renewal(
     // the next run instead of renewing them without applying to services.
     let active = match active {
         Some(active) => active,
-        None => query_active_services(runner, &options)?,
+        None => match query_active_services(runner, &options) {
+            Ok(active) => active,
+            Err(error) => {
+                let message = format!("renewal discovery for {} failed: {error}", dir.display());
+                record_renewal_failure_now(dir, &message);
+                return Err(message);
+            }
+        },
     };
-    let active = filter_enabled_services(&options, active);
+    let (active, switches) = filter_enabled_services(&options, active);
+    let applied_before = services_applied_generation(dir);
     let outcome: RenewOutcome =
         renew_now_locked(dir, within_days).map_err(|error| error.to_string())?;
-    if !outcome.renewed && !outcome.ca_committed {
+    let active_host = active_generation_id(dir);
+    let pending = active_host.is_some()
+        && services_applied_generation(dir).as_deref() != active_host.as_deref();
+    if !outcome.renewed && !outcome.ca_committed && !pending {
         return Ok(outcome.summary);
     }
     if active.is_empty() {
@@ -523,20 +648,37 @@ pub fn perform_renewal(
             outcome.summary
         ));
     }
-    match apply_active(runner, &options, dir, &active, false) {
-        Ok(done) => Ok(format!("{}; {}", outcome.summary, done.join(", "))),
+    match apply_active(runner, &options, dir, &active, switches) {
+        Ok(done) => {
+            let recorded = record_services_applied(dir);
+            let summary = if outcome.renewed || outcome.ca_committed {
+                outcome.summary.clone()
+            } else {
+                "reconciled the pending host generation with the running services".to_string()
+            };
+            let mut message = format!("{}; {}", summary, done.join(", "));
+            if let Err(error) = recorded {
+                message.push_str(&format!(
+                    " (services applied, but the applied generation could not be recorded: {error})"
+                ));
+            }
+            Ok(message)
+        }
         Err(failure) => {
-            let rollback = rollback_services(
-                runner,
-                &options,
-                dir,
-                outcome.previous_generation.as_deref(),
-                &active,
-            );
-            Err(format!(
+            let rollback_target = applied_before
+                .as_deref()
+                .or(outcome.previous_generation.as_deref());
+            let (rollback, restored) =
+                rollback_services(runner, &options, dir, rollback_target, &active, switches);
+            let message = format!(
                 "renewal apply for {} failed: {failure}; rollback: {rollback}",
                 dir.display()
-            ))
+            );
+            record_renewal_failure_now(dir, &message);
+            if restored {
+                let _ = record_services_applied(dir);
+            }
+            Err(message)
         }
     }
 }
@@ -776,6 +918,11 @@ mod tests {
             !leaf_cert_path(&dir, "redis").exists(),
             "the failed discovery leaves the renewal due for the next attempt"
         );
+        let last = core_tls::lifecycle::status(&dir)
+            .last_renewal
+            .expect("failed discovery is recorded");
+        assert_eq!(last.result, "failed");
+        assert!(last.summary.contains("discovery"), "{}", last.summary);
     }
 
     #[test]
@@ -795,6 +942,253 @@ mod tests {
                 temp.path().join("marula.images.yml").display()
             )),
             "the install's image override is included: {text}"
+        );
+    }
+
+    fn env_options(path: &Path) -> ApplyOptions {
+        let mut options = options();
+        options.env_file = path.to_path_buf();
+        options
+    }
+
+    #[test]
+    fn docker_command_scrubs_file_owned_values_before_overrides() {
+        let args = vec!["compose".to_string(), "ps".to_string()];
+        let command = docker_command(&args, &[("MARULA_TLS_DIR", "/srv/marula/tls")]);
+        let envs: std::collections::BTreeMap<String, Option<String>> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get("MARULA_REDIS_SSL"),
+            Some(&None),
+            "the shell's switch is removed so the env file owns it"
+        );
+        assert_eq!(
+            envs.get("MARULA_TLS_DIR"),
+            Some(&Some("/srv/marula/tls".to_string())),
+            "the explicit TLS directory is set after scrubbing"
+        );
+        assert_eq!(
+            envs.get("COMPOSE_PROJECT_NAME"),
+            Some(&None),
+            "the shell's compose project does not beat --project-name"
+        );
+    }
+
+    #[test]
+    fn relative_tls_directory_resolves_to_an_absolute_path() {
+        let resolved = absolute_dir(Path::new("deploy/tls"));
+        assert!(resolved.is_absolute(), "{}", resolved.display());
+        assert!(resolved.ends_with("deploy/tls"), "{}", resolved.display());
+    }
+
+    #[test]
+    fn absent_switch_is_disabled_and_redis_only_still_publishes_the_shared_ca() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let env_path = temp.path().join("marula.env");
+        std::fs::write(&env_path, "MARULA_REDIS_SSL=on\n").expect("env");
+        let options = env_options(&env_path);
+        let mut runner = FakeRunner::new(&dir);
+        let active: BTreeSet<String> = ["postgres", "pgbouncer", "redis", "worker"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let result = perform_rotation(&dir, &mut runner, &options, Some(active), false)
+            .expect("redis rotation succeeds");
+        assert!(result.contains("verified redis"), "{result}");
+        assert!(
+            !runner
+                .calls
+                .iter()
+                .any(|call| call.contains("pg_reload_conf")),
+            "an absent Postgres switch is disabled, matching Compose: {:?}",
+            runner.calls
+        );
+        assert!(
+            !runner
+                .calls
+                .iter()
+                .any(|call| call.contains("restart pgbouncer")),
+            "PgBouncer stays untouched with its switch absent: {:?}",
+            runner.calls
+        );
+        assert!(
+            !runner
+                .calls
+                .iter()
+                .any(|call| call.contains("postgres:5432")),
+            "plaintext PostgreSQL is not probed: {:?}",
+            runner.calls
+        );
+        assert!(
+            runner
+                .calls
+                .iter()
+                .any(|call| call.contains("run --rm postgres-tls")),
+            "the shared CA the Redis probe and app clients mount still refreshes: {:?}",
+            runner.calls
+        );
+        assert!(runner
+            .calls
+            .iter()
+            .any(|call| call.contains("run --rm valkey-tls")));
+        assert!(
+            runner
+                .calls
+                .iter()
+                .any(|call| call.contains("restart worker")),
+            "the worker rebuilds its Valkey client from the refreshed CA: {:?}",
+            runner.calls
+        );
+        let envs = runner.env_calls.last().expect("compose env");
+        assert!(
+            envs.iter().any(|(key, value)| {
+                key == "MARULA_TLS_DIR"
+                    && Path::new(value).is_absolute()
+                    && Path::new(value) == absolute_dir(&dir)
+            }),
+            "the exported TLS directory is the absolute directory Compose mounts: {envs:?}"
+        );
+    }
+
+    #[test]
+    fn renewal_reconciles_a_host_generation_services_never_accepted() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let before = leaf_bytes(&dir);
+        let mut runner = FakeRunner::new(&dir);
+        let result = perform_renewal(&dir, &mut runner, &options(), Some(active()), false, 30)
+            .expect("renewal reconciles");
+        assert!(result.contains("reconciled"), "{result}");
+        assert_eq!(leaf_bytes(&dir), before, "no leaf was due for reissue");
+        assert!(runner
+            .calls
+            .iter()
+            .any(|call| call.contains("s_client -connect postgres:5432")));
+        assert_eq!(
+            core_tls::lifecycle::services_applied_generation(&dir),
+            core_tls::lifecycle::active_generation_id(&dir)
+        );
+        let calls = runner.calls.len();
+        let second = perform_renewal(&dir, &mut runner, &options(), Some(active()), false, 30)
+            .expect("second renewal");
+        assert!(second.contains("no-op"), "{second}");
+        assert_eq!(
+            runner.calls.len(),
+            calls,
+            "an applied generation is a no-op"
+        );
+    }
+
+    #[test]
+    fn renewal_records_application_failure_after_rollback() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        std::fs::remove_file(leaf_cert_path(&dir, "redis")).expect("remove leaf");
+        let env_path = temp.path().join("marula.env");
+        std::fs::write(&env_path, "MARULA_POSTGRES_SSL=on\nMARULA_REDIS_SSL=on\n").expect("env");
+        let options = env_options(&env_path);
+        let mut runner = FakeRunner::new(&dir);
+        runner.fail_on = Some("restart pgbouncer".to_string());
+        let error = perform_renewal(&dir, &mut runner, &options, Some(active()), false, 30)
+            .expect_err("pgbouncer rejects the new leaf");
+        assert!(error.contains("rollback"), "{error}");
+        let status = core_tls::lifecycle::status(&dir);
+        let last = status.last_renewal.expect("renewal record");
+        assert_eq!(last.result, "failed", "{}", last.summary);
+        assert!(last.summary.contains("renewal apply"), "{}", last.summary);
+        assert!(
+            leaf_cert_path(&dir, "redis").is_file(),
+            "rollback restored the leaf"
+        );
+    }
+
+    #[test]
+    fn renewal_preview_names_a_due_rollover_commit() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        core_tls::lifecycle::stage_ca_rollover_now(&dir, 0).expect("stage");
+        core_tls::lifecycle::record_services_applied(&dir)
+            .expect("services accepted the staged root");
+        let mut runner = FakeRunner::new(&dir);
+        let text = perform_renewal(&dir, &mut runner, &options(), None, true, 30).expect("dry run");
+        assert!(!text.contains("no-op"), "{text}");
+        assert!(text.contains("commit the staged CA rollover"), "{text}");
+        assert!(text.contains("apply the new trust material"), "{text}");
+        assert!(runner.calls.is_empty(), "dry run writes and runs nothing");
+    }
+
+    #[test]
+    fn failed_apply_after_staging_rolls_back_to_the_generation_services_accepted() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let old_leaf = leaf_bytes(&dir);
+        let old_root = std::fs::read(core_tls::ca_cert_path(&dir)).expect("old root");
+        core_tls::lifecycle::record_services_applied(&dir)
+            .expect("services accepted the first root");
+        core_tls::lifecycle::stage_ca_rollover_now(&dir, 7).expect("stage");
+        assert_ne!(
+            leaf_bytes(&dir),
+            old_leaf,
+            "stage published a new-root leaf"
+        );
+        let mut runner = FakeRunner::new(&dir);
+        runner.fail_on = Some("restart pgbouncer".to_string());
+        let error = perform_rotation(&dir, &mut runner, &options(), Some(active()), false)
+            .expect_err("pgbouncer rejects the staged root leaf");
+        assert!(error.contains("rollback"), "{error}");
+        assert_eq!(
+            leaf_bytes(&dir),
+            old_leaf,
+            "rollback targeted the old-root generation services last accepted, not the staged one"
+        );
+        assert_eq!(
+            std::fs::read(core_tls::ca_cert_path(&dir)).expect("restored root"),
+            old_root
+        );
+        assert_eq!(
+            core_tls::lifecycle::services_applied_generation(&dir),
+            core_tls::lifecycle::active_generation_id(&dir),
+            "the restored services are recorded as the accepted generation"
+        );
+    }
+
+    #[test]
+    fn rollback_does_not_claim_success_when_the_generation_is_missing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let mut runner = FakeRunner::new(&dir);
+        let switches = TlsSwitches {
+            postgres: true,
+            redis: true,
+        };
+        let (notes, restored) = rollback_services(
+            &mut runner,
+            &options(),
+            &dir,
+            Some("missing-generation"),
+            &active(),
+            switches,
+        );
+        assert!(!restored);
+        assert!(notes.contains("could not restore generation"), "{notes}");
+        assert!(
+            runner.calls.is_empty(),
+            "services are not reloaded against an unrestored host tree: {:?}",
+            runner.calls
         );
     }
 }

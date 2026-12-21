@@ -46,12 +46,12 @@ if [ "${MARULA_REDIS_SSL:-off}" = "on" ]; then
     echo "MARULA_REDIS_SSL is on but $SRC holds no redis leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
     exit 1
   fi
-  gen="$(date +%s)-$$"
   mkdir -p "$DST/generations"
   if [ ! -e "$DST/current" ] && [ ! -L "$DST/current" ]; then
     if [ -e "$DST/ca.crt" ] || [ -e "$DST/redis.crt" ] || [ -e "$DST/redis.key" ]; then
-      old="generations/legacy-$gen"
-      mkdir -p "$DST/$old"
+      old_dir="$(mktemp -d "$DST/generations/legacy-XXXXXX")"
+      chmod 0755 "$old_dir"
+      old="generations/$(basename "$old_dir")"
       for f in ca.crt redis.crt redis.key; do
         if [ -f "$DST/$f" ] && [ ! -L "$DST/$f" ]; then
           cp -p "$DST/$f" "$DST/$old/$f"
@@ -65,8 +65,9 @@ if [ "${MARULA_REDIS_SSL:-off}" = "on" ]; then
       done
     fi
   fi
-  new="generations/$gen"
-  mkdir -p "$DST/$new"
+  new_dir="$(mktemp -d "$DST/generations/gen-XXXXXX")"
+  chmod 0755 "$new_dir"
+  new="generations/$(basename "$new_dir")"
   install -m 0644 -o "$OWNER_UID" -g "$OWNER_GID" "$SRC/redis.crt" "$DST/$new/redis.crt"
   install -m 0600 -o "$OWNER_UID" -g "$OWNER_GID" "$SRC/redis.key" "$DST/$new/redis.key"
   install -m 0644 "$SRC/ca.crt" "$DST/$new/ca.crt"
@@ -78,14 +79,27 @@ if [ "${MARULA_REDIS_SSL:-off}" = "on" ]; then
     'tls-auth-clients no' \
     'tls-protocols "TLSv1.3"' > "$DST/$new/valkey-tls.conf"
   chmod 0644 "$DST/$new/valkey-tls.conf"
+  # Retain the complete generation that was published before this swap, not
+  # whichever directory has the newest timestamp: a failed attempt can leave a
+  # newer incomplete one behind.
+  previous="$(readlink "$DST/current" 2>/dev/null || true)"
   swap_link "$new" "$DST/current"
   for f in redis.crt redis.key ca.crt valkey-tls.conf; do
     if [ -e "$DST/$new/$f" ] && [ ! -L "$DST/$f" ]; then
       swap_link "current/$f" "$DST/$f"
     fi
   done
-  ls -1t "$DST/generations" | tail -n +3 | while read -r old; do
-    rm -rf "$DST/generations/$old"
+  current_name="$(basename "$new")"
+  previous_name=""
+  if [ -n "$previous" ]; then
+    previous_name="$(basename "$previous")"
+  fi
+  for old_path in "$DST/generations"/*; do
+    [ -e "$old_path" ] || continue
+    old_name="$(basename "$old_path")"
+    if [ "$old_name" != "$current_name" ] && [ "$old_name" != "$previous_name" ]; then
+      rm -rf "$old_path"
+    fi
   done
 else
   rm -f "$DST/redis.crt" "$DST/redis.key" "$DST/ca.crt" "$DST/valkey-tls.conf" "$DST/current"

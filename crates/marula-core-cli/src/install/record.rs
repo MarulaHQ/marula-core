@@ -625,7 +625,8 @@ fn is_renewal_runner_file(name: &str) -> bool {
             | "marula-tls-renew.service"
             | "marula-tls-renew.timer"
             | "marula-tls-renew.cron"
-    )
+    ) || (name.starts_with("marula-tls-renew-")
+        && (name.ends_with(".service") || name.ends_with(".timer")))
 }
 
 /// The files a plan wrote under `dir`, as a relative path and a hash.

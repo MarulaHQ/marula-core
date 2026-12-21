@@ -91,5 +91,7 @@ everything your org customized — it doubles as backup documentation.
 
 An update reissues the internal transport TLS leaves when a leaf is inside the
 renewal window, missing or drifted, and applies them with a verified reload.
-Check the result with `marula doctor` or `marula tls status`; the full lifecycle
-is in [Keep the transport TLS certificates healthy](tls-lifecycle.md).
+Check the result with `marula doctor` or `marula tls status --dir <install>/tls`
+(use the directory in `MARULA_TLS_DIR`, or `<install>/tls` when it is unset);
+the full lifecycle is in
+[Keep the transport TLS certificates healthy](tls-lifecycle.md).

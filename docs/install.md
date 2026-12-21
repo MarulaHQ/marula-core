@@ -646,6 +646,7 @@ Check the certificates and renew them without a manual copy and restart:
 
 ```sh
 TLS_DIR="$(sed -n 's/^MARULA_TLS_DIR=//p' "$INSTALL/marula.env")"
+TLS_DIR="${TLS_DIR:-$INSTALL/tls}"
 ./marula tls status --dir "$TLS_DIR"
 ./marula tls renew --dir "$TLS_DIR" --apply \
   --env-file "$INSTALL/marula.env" \
