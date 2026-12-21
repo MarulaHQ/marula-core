@@ -224,6 +224,7 @@ impl ComposeTarget {
 const ONE_SHOTS: &[&str] = &[
     "migrate",
     "postgres-tls",
+    "valkey-tls",
     "pooler-auth",
     "dev-posture",
     "app-role-password",
@@ -1999,21 +2000,25 @@ pub(crate) fn tls_steps(compose_state: &crate::install::plan::ComposeState) -> V
     // completeness check is also what makes a re-apply a no-op here; a
     // directory with the CA but no leaf is a failed issuance, and `rotate`
     // reissues it without replacing the anchor.
-    if compose_state.postgres_tls {
+    if compose_state.postgres_tls || compose_state.redis_tls {
         let tls_dir = &compose_state.tls_dir;
         let anchor = core_tls::cert::ca_cert_path(tls_dir).exists();
-        let leaf = core_tls::cert::leaf_cert_path(tls_dir, "postgres").exists()
-            && core_tls::cert::leaf_key_path(tls_dir, "postgres").exists();
-        if !(anchor && leaf) {
+        let leaf = |service: &str| {
+            core_tls::cert::leaf_cert_path(tls_dir, service).exists()
+                && core_tls::cert::leaf_key_path(tls_dir, service).exists()
+        };
+        let has_leaves = (!compose_state.postgres_tls || leaf("postgres"))
+            && (!compose_state.redis_tls || leaf("redis"));
+        if !(anchor && has_leaves) {
             let (verb, reason) = if anchor {
                 (
                     "rotate",
-                    "reissues the Postgres leaf the server command names, because the CA is here but the leaf is not, before the environment that points at it and the start that reads it",
+                    "reissues the leaves the switches name, because the CA is here but a leaf is not, before the environment that points at it and the start that reads it",
                 )
             } else {
                 (
                     "init",
-                    "mints the internal CA and the Postgres leaf the server command names, before the environment that points at it and the start that reads it",
+                    "mints the internal CA and the service leaves the switches name, before the environment that points at it and the start that reads it",
                 )
             };
             steps.push(Step {
@@ -2029,7 +2034,7 @@ pub(crate) fn tls_steps(compose_state: &crate::install::plan::ComposeState) -> V
                     ],
                 },
                 reason: reason.to_string(),
-                source: "MARULA_POSTGRES_SSL=on with no complete Postgres leaf in MARULA_TLS_DIR"
+                source: "MARULA_POSTGRES_SSL=on or MARULA_REDIS_SSL=on with no complete leaf in MARULA_TLS_DIR"
                     .to_string(),
             });
         }
@@ -2158,6 +2163,18 @@ mod tests {
             env.contains("MARULA_REQUIRE_TRANSPORT_TLS=1"),
             "a new install's processes refuse a URL that would connect in plaintext: {env}"
         );
+        assert!(
+            env.contains("MARULA_REDIS_SSL=on"),
+            "a new install offers Valkey TLS by default: {env}"
+        );
+        assert!(
+            env.contains("MARULA_REDIS_TLS_URL=rediss://redis:6380/0"),
+            "the cache clients dial the TLS listener: {env}"
+        );
+        assert!(
+            env.contains("MARULA_REDIS_PUBLISH_PORT=6380"),
+            "the published host port follows the listener: {env}"
+        );
         assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
         assert!(
             plan.steps
@@ -2250,7 +2267,13 @@ mod tests {
         let dir = temp("pg-tls-existing");
         let target = target(&dir);
         std::fs::create_dir_all(dir.join("tls")).expect("tls dir");
-        for name in ["ca.crt", "postgres.crt", "postgres.key"] {
+        for name in [
+            "ca.crt",
+            "postgres.crt",
+            "postgres.key",
+            "redis.crt",
+            "redis.key",
+        ] {
             std::fs::write(dir.join("tls").join(name), "an existing file\n").expect("file");
         }
 
@@ -2262,6 +2285,7 @@ mod tests {
             "init refuses to replace a root, so the plan must not ask it to"
         );
         assert!(env_contents(&plan).contains("MARULA_POSTGRES_SSL=on"));
+        assert!(env_contents(&plan).contains("MARULA_REDIS_SSL=on"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2358,6 +2382,7 @@ mod tests {
         let target = target(&dir);
         let mut selection = Selection::new("split", &dir);
         selection.set("MARULA_POSTGRES_SSL=off").expect("a boolean");
+        selection.set("MARULA_REDIS_SSL=off").expect("a boolean");
 
         let plan = target
             .plan(&facts(8, 16384, 100, true), &selection)
@@ -2365,9 +2390,14 @@ mod tests {
         assert!(!mints_a_ca(&plan), "nothing would read the leaf");
         let env = env_contents(&plan);
         assert!(env.contains("MARULA_POSTGRES_SSL=off"));
+        assert!(env.contains("MARULA_REDIS_SSL=off"));
         assert!(
             !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
             "a plaintext install names no certificate file: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_REDIS_TLS_URL"),
+            "a plaintext cache install names no TLS URL: {env}"
         );
         assert!(
             !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
@@ -2379,6 +2409,66 @@ mod tests {
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "a TLS-off install still creates the directory as the operator"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_valkey_tls_off_drops_its_url_and_the_boot_check_but_keeps_postgres_tls() {
+        let dir = temp("valkey-tls-turn-off");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
+             MARULA_REDIS_SSL=on\n\
+             MARULA_REDIS_TLS_URL=rediss://redis:6380/0\n\
+             MARULA_REDIS_PUBLISH_PORT=6380\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
+        )
+        .expect("an existing env");
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_REDIS_SSL=off").expect("a boolean");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_REDIS_SSL=off"), "{env}");
+        assert!(!env.contains("MARULA_REDIS_TLS_URL"), "{env}");
+        assert!(!env.contains("MARULA_REDIS_PUBLISH_PORT"), "{env}");
+        assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "the boot check would refuse the plaintext Valkey URL: {env}"
+        );
+        assert!(env.contains("MARULA_POSTGRES_TLS_PARAMS"), "{env}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hand_set_redis_url_is_kept_whole_across_the_switch() {
+        let dir = temp("valkey-url-custom");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=appsecret\n\
+             REDIS_URL=rediss://cache.internal:6380/0\n",
+        )
+        .expect("an existing env");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("REDIS_URL=rediss://cache.internal:6380/0"),
+            "the operator's URL is not replaced: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_REDIS_TLS_URL"),
+            "no derived URL is written over the operator's: {env}"
+        );
+        assert!(env.contains("MARULA_REQUIRE_TRANSPORT_TLS=1"), "{env}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2413,6 +2503,31 @@ mod tests {
             "a plaintext install must not carry a check that refuses its own URLs: {env}"
         );
         assert!(env.contains("MARULA_POSTGRES_SSL=off"), "{env}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_postgres_off_while_valkey_stays_on_keeps_the_ca_for_valkey() {
+        let dir = temp("pg-off-valkey-on");
+        let target = target(&dir);
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_POSTGRES_SSL=off").expect("a boolean");
+
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        assert!(mints_a_ca(&plan), "Valkey still names the CA");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_POSTGRES_SSL=off"), "{env}");
+        assert!(env.contains("MARULA_REDIS_SSL=on"), "{env}");
+        assert!(
+            env.contains("MARULA_REDIS_TLS_URL=rediss://redis:6380/0"),
+            "{env}"
+        );
+        assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "one plaintext link turns the shared posture off: {env}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
