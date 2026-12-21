@@ -369,4 +369,76 @@ describe("fetchWorkspaceBootstrap", () => {
     const rows = revalidated.data?.user_settings as { key: string; value: unknown }[];
     expect(rows.find((row) => row.key === "density")?.value).toBe("compact");
   });
+
+  it("invalidates a pending read from a settings patch when the cache is empty", async () => {
+    let release: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let calls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => {
+      calls += 1;
+      if (calls === 1) {
+        markStarted?.();
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      return { json: snapshot(2), headers: { etag: 'W/"bootstrap-2"' } };
+    });
+    mock.install();
+
+    const pending = fetchWorkspaceBootstrap(api);
+    await started;
+    patchCachedBootstrapSetting("user", "density", "compact");
+    release?.({
+      json: snapshot(1, { user_settings: [{ key: "density", value: "comfortable" }] }),
+      headers: { etag: 'W/"bootstrap-1"' },
+    });
+    const stale = await pending;
+    expect(stale.superseded).toBe(true);
+    expect(stale.data).toBeUndefined();
+
+    // The stale completion did not populate the cache: the next read is
+    // unconditional and returns the fresh answer.
+    const next = await fetchWorkspaceBootstrap(api);
+    expect(next.data?.version).toBe(2);
+    expect(
+      mock.callsTo("GET", "/api/v1/workspace/bootstrap")[1]?.headers["if-none-match"],
+    ).toBeUndefined();
+  });
+
+  it("invalidates a pending read from a principal patch when the cache is empty", async () => {
+    let release: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let calls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => {
+      calls += 1;
+      if (calls === 1) {
+        markStarted?.();
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      return { json: snapshot(2), headers: { etag: 'W/"bootstrap-2"' } };
+    });
+    mock.install();
+
+    const pending = fetchWorkspaceBootstrap(api);
+    await started;
+    patchCachedBootstrapPrincipal({ display_name: "Renamed User" });
+    release?.({ json: snapshot(1), headers: { etag: 'W/"bootstrap-1"' } });
+    const stale = await pending;
+    expect(stale.superseded).toBe(true);
+    expect(stale.data).toBeUndefined();
+
+    const next = await fetchWorkspaceBootstrap(api);
+    expect(next.data?.version).toBe(2);
+  });
 });

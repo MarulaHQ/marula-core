@@ -184,10 +184,12 @@ export async function fetchWorkspaceBootstrap(
 /** Applies a local principal change to the held snapshot, so a later `304`
  *  cannot resurrect the pre-patch name/timezone. */
 export function patchCachedBootstrapPrincipal(patch: Record<string, unknown>): void {
-  if (cachedBody === null) return;
   // A request already in flight started before this local change and would
-  // overwrite the patch on arrival: make every earlier request superseded.
+  // overwrite the patch on arrival: make every earlier request superseded,
+  // even when the cache is empty (the provider may hold a /me-recovered
+  // identity with no held snapshot body).
   requestSequence += 1;
+  if (cachedBody === null) return;
   cachedBody = {
     ...cachedBody,
     principal: { ...cachedBody.principal, ...patch } as WorkspaceBootstrap["principal"],
@@ -201,9 +203,10 @@ export function patchCachedBootstrapSetting(
   key: string,
   value: unknown,
 ): void {
-  if (cachedBody === null) return;
-  // Invalidate pending reads so a pre-write 200 cannot replace this patch.
+  // Invalidate pending reads so a pre-write 200 cannot replace this patch,
+  // even when the cache is empty (a /me-recovered provider has no held body).
   requestSequence += 1;
+  if (cachedBody === null) return;
   if (scope === "user") {
     cachedBody = {
       ...cachedBody,
