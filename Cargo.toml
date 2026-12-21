@@ -210,7 +210,7 @@ argon2 = "0.6"
 # 11 still needs the backend named explicitly (its default features carry
 # `use_pem` only). `rust_crypto` keeps the pure-Rust path the 10.x migration
 # chose; `aws_lc_rs` would add a C toolchain to every build.
-jsonwebtoken = { version = "11", features = ["rust_crypto"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["trace", "cors", "compression-gzip", "compression-zstd"] }
 rand = "0.10"

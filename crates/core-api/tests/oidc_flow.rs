@@ -16,6 +16,7 @@ use axum::{
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
+use rsa::Generate;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -171,11 +172,10 @@ fn b64(bytes: &[u8]) -> String {
 }
 
 async fn spawn_idp(client_id: &str, client_secret: &str, email: &str) -> (String, Arc<IdpState>) {
-    // `rsa` 0.9 key generation takes a `rand_core` 0.6 generator, so the
-    // OS source comes from rsa's own re-export rather than `rand` 0.10.
-    let mut rng = rsa::rand_core::OsRng;
-    let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen (test-only)");
-    let public = rsa::RsaPublicKey::from(&private);
+    // rsa 0.10 generates a key with its OS-backed default provider; the test
+    // only needs a throwaway signing key for the in-process identity provider.
+    let private = rsa::PrivateKey::generate();
+    let public = rsa::PublicKey::from(&private);
     let pem = private
         .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
         .expect("pem")
