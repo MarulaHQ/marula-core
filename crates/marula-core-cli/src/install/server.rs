@@ -24,8 +24,7 @@ use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use axum::body::Bytes;
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -470,21 +469,36 @@ async fn api_doctor(
     }
 }
 
-/// One lifecycle act behind the cookie, header and request parse checks.
+/// The largest lifecycle request body accepted. The bodies are a few short
+/// paths and value strings; anything larger is refused before parsing.
+const MAX_ACT_BODY: usize = 64 * 1024;
+
+/// One lifecycle act behind the cookie, header, size and request parse checks.
 ///
-/// The body is read after the guard so an unauthenticated request is refused
-/// with 401 rather than a JSON decoder error, and an empty body reads as `{}`
-/// for the plan endpoints whose fields all default.
-async fn act<T, F>(app: App, headers: HeaderMap, body: Bytes, call: F) -> Response
+/// The request body is not extracted by Axum before this handler runs: the
+/// guard reads the headers first and only then consumes the body with an
+/// explicit limit. Empty bodies read as `{}` for the plan endpoints whose
+/// fields all default.
+async fn act<T, F>(app: App, request: Request, call: F) -> Response
 where
     T: serde::de::DeserializeOwned + Send + 'static,
     F: FnOnce(Session, T) -> Result<serde_json::Value, String> + Send + 'static,
 {
-    if let Some(response) = guard(&app, &headers) {
+    let (parts, body) = request.into_parts();
+    if let Some(response) = guard(&app, &parts.headers) {
         return response;
     }
-    let bytes: &[u8] = if body.is_empty() { b"{}" } else { &body };
-    let request: T = match serde_json::from_slice(bytes) {
+    let bytes = match axum::body::to_bytes(body, MAX_ACT_BODY).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return failed(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("the request body is larger than {MAX_ACT_BODY} bytes"),
+            )
+        }
+    };
+    let body: &[u8] = if bytes.is_empty() { b"{}" } else { &bytes };
+    let request: T = match serde_json::from_slice(body) {
         Ok(request) => request,
         Err(error) => {
             return failed(
@@ -501,73 +515,57 @@ where
     }
 }
 
-async fn api_repair_plan(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    act(app, headers, body, |session, request: RepairActRequest| {
+async fn api_repair_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: RepairActRequest| {
         session.repair_plan(&request)
     })
     .await
 }
 
-async fn api_repair_apply(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    act(app, headers, body, |session, request: RepairActRequest| {
+async fn api_repair_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: RepairActRequest| {
         session.repair_apply(&request)
     })
     .await
 }
 
-async fn api_reconfigure_plan(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    act(
-        app,
-        headers,
-        body,
-        |session, request: ReconfigureActRequest| session.reconfigure_plan(&request),
-    )
+async fn api_reconfigure_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: ReconfigureActRequest| {
+        session.reconfigure_plan(&request)
+    })
     .await
 }
 
-async fn api_reconfigure_apply(
-    State(app): State<App>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    act(
-        app,
-        headers,
-        body,
-        |session, request: ReconfigureActRequest| session.reconfigure_apply(&request),
-    )
+async fn api_reconfigure_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: ReconfigureActRequest| {
+        session.reconfigure_apply(&request)
+    })
     .await
 }
 
-async fn api_uninstall_plan(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    act(
-        app,
-        headers,
-        body,
-        |session, request: UninstallActRequest| session.uninstall_plan(&request),
-    )
+async fn api_uninstall_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UninstallActRequest| {
+        session.uninstall_plan(&request)
+    })
     .await
 }
 
-async fn api_uninstall_apply(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    act(
-        app,
-        headers,
-        body,
-        |session, request: UninstallActRequest| session.uninstall_apply(&request),
-    )
+async fn api_uninstall_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UninstallActRequest| {
+        session.uninstall_apply(&request)
+    })
     .await
 }
 
-async fn api_update_plan(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    act(app, headers, body, |session, request: UpdateActRequest| {
+async fn api_update_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UpdateActRequest| {
         session.update_apply_plan(&request)
     })
     .await
 }
 
-async fn api_update_apply(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
-    act(app, headers, body, |session, request: UpdateActRequest| {
+async fn api_update_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UpdateActRequest| {
         session.update_apply_run(&request)
     })
     .await
@@ -987,6 +985,41 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    #[tokio::test]
+    async fn the_guard_runs_before_a_malformed_body_is_read() {
+        let ui = ui_dir();
+        let router = router(app(&ui));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/repair/plan")
+            .header(header::HOST, "127.0.0.1:9123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{not json"))
+            .expect("a request");
+        let response = router.oneshot(request).await.expect("a response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_lifecycle_body_is_refused_before_parsing() {
+        let ui = ui_dir();
+        let router = router(app(&ui));
+        let body = vec![b' '; MAX_ACT_BODY + 1];
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/repair/plan")
+            .header(header::HOST, "127.0.0.1:9123")
+            .header(header::COOKIE, "marula_installer=session-cookie")
+            .header("x-marula-installer", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .expect("a request");
+        let response = router.oneshot(request).await.expect("a response");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
         let _ = std::fs::remove_dir_all(&ui);
     }
 

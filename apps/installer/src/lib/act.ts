@@ -115,6 +115,11 @@ export function removalReceipt(view: UninstallView): string {
   }
   if (view.failed) lines.push(`Stopped at: ${view.failed}`);
   if (view.error) lines.push(`Note: ${view.error.message}`);
+  if (view.residual.length > 0) {
+    lines.push("");
+    lines.push("Residual (not removed):");
+    for (const line of view.residual) lines.push(`  - ${line}`);
+  }
   if (view.kept.length > 0) {
     lines.push("");
     lines.push("Kept:");
@@ -132,7 +137,7 @@ export function removalReceipt(view: UninstallView): string {
   }
   if (view.backup) {
     lines.push("");
-    lines.push(`Backup: ${view.backup}`);
+    lines.push(`Backup (verified): ${view.backup}`);
   }
   return lines.join("\n");
 }

@@ -101,6 +101,61 @@ describe("configure", () => {
     expect(changedParamNames(current, "split", { MARULA_SECRET_KEY: "" })).toEqual([]);
   });
 
+  it("can restore an installed value that differs from the profile preset", () => {
+    const current = state({
+      profiles: [
+        {
+          name: "split",
+          title: "Split",
+          description: "",
+          floors: { cores: 4, ram_mb: 4096, disk_gb: 40 },
+          services: [],
+          fits: true,
+          missing: [],
+          sets: [{ name: "MARULA_REPORTING_POOL_MAX", value: "8", secret: false }],
+        },
+      ],
+      params: [
+        ...state().params,
+        {
+          name: "MARULA_REPORTING_POOL_MAX",
+          group: "database",
+          kind: "integer",
+          required: false,
+          default: "8",
+          secret: false,
+          description: "pool",
+          consequence: "changes the pool",
+          default_rationale: null,
+          requires: [],
+          conflicts: [],
+          profile_value: "8 (split)",
+          values: [],
+          effect: "restart",
+        },
+      ],
+      env: [
+        ...state().env,
+        {
+          name: "MARULA_REPORTING_POOL_MAX",
+          group: "database",
+          description: "pool",
+          value: "4",
+          secret: false,
+          present: true,
+          source: "kept",
+        },
+      ],
+    });
+    expect(changedParamNames(current, "split", { MARULA_REPORTING_POOL_MAX: "4" })).toEqual([]);
+    expect(changedParamNames(current, "split", { MARULA_REPORTING_POOL_MAX: "8" })).toEqual([
+      "MARULA_REPORTING_POOL_MAX",
+    ]);
+    expect(configureSets(current, "split", { MARULA_REPORTING_POOL_MAX: "8" })).toEqual([
+      "MARULA_REPORTING_POOL_MAX=8",
+    ]);
+  });
+
   it("groups a diff by effect class and keeps name order within a class", () => {
     const view = {
       changes: {
@@ -142,14 +197,69 @@ describe("remove", () => {
       refused: [],
       manual: ["point the DNS back"],
       removed: ["docker compose down core-api"],
+      residual: [],
       failed: null,
       backup: null,
+      backup_planned: null,
       error: null,
     };
     const text = removalReceipt(view);
     expect(text).toContain("Removed:");
     expect(text).toContain("marula_pgdata");
     expect(text).toContain("point the DNS back");
+  });
+
+  it("states that nothing was removed when the removed list is empty", () => {
+    const view: UninstallView = {
+      schema: 1,
+      installed: true,
+      target: "compose",
+      reach: "keep-data",
+      dir: "/srv/marula",
+      plan: [],
+      kept: ["marula_pgdata (volume)"],
+      left: [],
+      notes: [],
+      refused: [],
+      manual: [],
+      removed: [],
+      residual: [],
+      failed: null,
+      backup: null,
+      backup_planned: null,
+      error: null,
+    };
+    const text = removalReceipt(view);
+    expect(text).toContain("Removed: nothing");
+    expect(text).not.toContain("Backup");
+  });
+
+  it("preserves a failure message and residual resources in the receipt", () => {
+    const view: UninstallView = {
+      schema: 1,
+      installed: true,
+      target: "compose",
+      reach: "keep-data",
+      dir: "/srv/marula",
+      plan: [],
+      kept: [],
+      left: [],
+      notes: [],
+      refused: [],
+      manual: [],
+      removed: ["docker compose down core-api"],
+      residual: ["the network marula_default is still in use"],
+      failed: "the database dump: exited 1",
+      backup: null,
+      backup_planned: "/srv/marula/backups/uninstall-x",
+      error: { kind: "failed", message: "the removal stopped" },
+    };
+    const text = removalReceipt(view);
+    expect(text).toContain("Stopped at: the database dump: exited 1");
+    expect(text).toContain("Note: the removal stopped");
+    expect(text).toContain("Residual (not removed):");
+    expect(text).toContain("marula_default");
+    expect(text).not.toContain("Backup");
   });
 });
 

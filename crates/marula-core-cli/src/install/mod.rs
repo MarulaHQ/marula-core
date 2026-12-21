@@ -29,6 +29,7 @@ pub mod compose;
 pub mod doctor;
 pub mod host;
 pub mod lifecycle;
+mod lock;
 pub mod plan;
 pub mod reconfigure;
 pub mod record;
@@ -51,6 +52,7 @@ pub const POOLER_MARKER: &str = "marula.pooler-auth";
 
 pub use compose::ComposeTarget;
 pub use host::HostFacts;
+pub use lock::InstallLock;
 pub use plan::{recommend, Selection};
 pub use removal::RemovalTarget;
 pub use target::DeploymentTarget;

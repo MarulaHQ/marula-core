@@ -93,6 +93,12 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
   const [checkError, setCheckError] = useState<string | null>(null);
 
   const guard = writeAccess(state);
+  // A pending act's result lives in the screen that started it. Keep that
+  // screen mounted until the act returns; navigating away would discard the
+  // receipt and any partial-failure detail.
+  const go = (next: Section) => {
+    if (!operating) setSection(next);
+  };
   const currentDoctor = doctorFor(state, doctor);
   const health = healthFor(state, currentDoctor);
   // After Check again, the doctor's probe is newer than the state this screen
@@ -157,8 +163,9 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
               <button
                 type="button"
                 aria-current={section === item.id ? "page" : undefined}
-                onClick={() => setSection(item.id)}
-                className={`flex h-9 w-full items-center whitespace-nowrap rounded-ctl px-2.5 text-left text-[13px] transition-colors ${
+                onClick={() => go(item.id)}
+                disabled={operating}
+                className={`flex h-9 w-full items-center whitespace-nowrap rounded-ctl px-2.5 text-left text-[13px] transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                   section === item.id
                     ? "font-semibold text-foreground shadow-[inset_2px_0_0_var(--mc-gold)]"
                     : "text-muted-foreground hover:bg-muted"
@@ -219,7 +226,7 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
             busy={busy || operating}
             onCheckAgain={() => void checkAgain()}
             onOpen={() => void transport.open(productUrl(state))}
-            onSection={setSection}
+            onSection={go}
           />
         ) : null}
 
@@ -366,7 +373,8 @@ function Overview({
             key={row.id}
             type="button"
             onClick={() => onSection(row.id)}
-            className={`flex items-center gap-3 bg-card px-3.5 py-3 text-left hover:bg-muted ${
+            disabled={busy}
+            className={`flex items-center gap-3 bg-card px-3.5 py-3 text-left hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60 ${
               index > 0 ? "border-t border-border" : ""
             }`}
           >

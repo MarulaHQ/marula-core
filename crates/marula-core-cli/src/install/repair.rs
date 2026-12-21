@@ -222,6 +222,20 @@ impl Outcome {
 
 pub(crate) fn execute(dir: &Path, request: &Request) -> Outcome {
     let mut outcome = Outcome::default();
+    // An apply holds the shared lifecycle lock across its plan and writes; a
+    // plan-only run reads and holds nothing.
+    let _lock = if request.apply {
+        match super::lock::InstallLock::acquire(dir) {
+            Ok(lock) => Some(lock),
+            Err(message) => {
+                outcome.verdict = Verdict::Refused;
+                outcome.message = Some(message);
+                return outcome;
+            }
+        }
+    } else {
+        None
+    };
     match converge(dir, request, &mut outcome) {
         Ok(()) => {}
         Err(error) => {

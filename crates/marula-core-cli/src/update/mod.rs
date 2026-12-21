@@ -629,6 +629,18 @@ mod tests {
         assert_eq!(installed_version(&dir), "0.9.0");
     }
 
+    #[test]
+    fn a_failure_after_writing_version_restores_the_previous_version() {
+        let dir = scratch();
+        let backup = backup(&dir, "1.2.3", &plan_at(&dir)).expect("backup");
+        let outcome = run(&FakeTarget { fail: false }, &plan_at(&dir), &backup, || {
+            record_version(&dir, "1.2.3").map_err(|error| error.to_string())?;
+            Err("doctor failed".to_string())
+        });
+        assert!(outcome.rolled_back.is_some(), "{outcome:?}");
+        assert_eq!(installed_version(&dir), "0.9.0");
+    }
+
     fn plan() -> Plan {
         Plan {
             target: "compose",

@@ -157,6 +157,7 @@ pub fn prepare(request: &LocalRequest) -> Result<Prepared, String> {
             "this directory holds an install this build cannot read: {reason}"
         ));
     }
+    let recorded_project = recorded_project(&request.dir)?;
     let profile = match (request.profile.clone(), baseline.profile.clone()) {
         (Some(asked), Some(found)) if asked != found => {
             return Err(format!(
@@ -204,10 +205,13 @@ pub fn prepare(request: &LocalRequest) -> Result<Prepared, String> {
         ));
     }
 
-    let target = ComposeTarget::new(deploy::descriptor(), compose_file.clone())
+    let mut target = ComposeTarget::new(deploy::descriptor(), compose_file.clone())
         .with_env_file(request.dir.join("marula.env"))
         .with_version(release_version.clone())
         .with_baseline(baseline.clone());
+    if let Some(project) = recorded_project {
+        target = target.with_project(project);
+    }
     let facts = HostFacts::detect(&request.dir);
     let mut selection = Selection::new(profile.clone(), &request.dir);
     baseline.apply_to(&mut selection);
@@ -283,28 +287,52 @@ impl LocalRequest {
     }
 }
 
+/// The Compose project recorded for this install, refusing a malformed one.
+pub(crate) fn recorded_project(dir: &Path) -> Result<Option<String>, String> {
+    match record::detect(dir, deploy::descriptor().core_version) {
+        record::Detection::Recorded(record) => {
+            if !crate::install::compose::valid_project(&record.compose_project) {
+                return Err(format!(
+                    "install.json records the Compose project {:?}, which Compose does not \
+                     accept; an update will not address a project it cannot name. Correct the \
+                     record or reinstall.",
+                    record.compose_project
+                ));
+            }
+            Ok(Some(record.compose_project))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Applies the plan: backup, apply through the target, doctor, rollback on
-/// failure, and record the version only when the update held.
+/// failure, and record the version inside the rollback-controlled window.
 pub fn apply(request: &LocalRequest) -> Result<AppliedUpdate, String> {
+    // The shared lifecycle lock covers the backup-to-rollback window, so a
+    // reconfigure, repair or second installer cannot commit inside it.
+    let _lock =
+        crate::install::InstallLock::acquire(&request.dir).map_err(|error| error.to_string())?;
     let prepared = prepare(request)?;
     let backup = update::backup(&request.dir, &prepared.installed, &prepared.plan)
         .map_err(|error| error.to_string())?;
     let session = install::Session::new(request.dir.clone(), prepared.compose_file.clone(), None);
     let profile = prepared.profile.clone();
-    let outcome = update::run(&prepared.target, &prepared.plan, &backup, || match session
-        .doctor(&profile)
-    {
-        Ok(verdict) if verdict.ok => Ok(()),
-        Ok(verdict) => Err(format!(
-            "the doctor reports the install is not healthy after the update ({} checks failed)",
-            verdict.checks.iter().filter(|check| !check.ok).count()
-        )),
-        Err(reason) => Err(reason),
+    let outcome = update::run(&prepared.target, &prepared.plan, &backup, || {
+        match session.doctor(&profile) {
+            Ok(verdict) if verdict.ok => {}
+            Ok(verdict) => {
+                return Err(format!(
+                    "the doctor reports the install is not healthy after the update ({} checks \
+                     failed)",
+                    verdict.checks.iter().filter(|check| !check.ok).count()
+                ))
+            }
+            Err(reason) => return Err(reason),
+        }
+        // A failed version write is a failed update: undo the files rather than
+        // leaving the deployment and the version marker disagreeing.
+        update::record_version(&request.dir, &prepared.version).map_err(|error| error.to_string())
     });
-    if outcome.rolled_back.is_none() {
-        update::record_version(&request.dir, &prepared.version)
-            .map_err(|error| error.to_string())?;
-    }
     let doctor = session.doctor(&prepared.profile).ok();
     Ok(AppliedUpdate {
         backup_dir: backup.dir.clone(),
@@ -459,6 +487,35 @@ mod tests {
         let request = LocalRequest::app(&dir, &manifest, &dir);
         let (_, verified) = verify_local(&request).expect("readable manifest");
         assert!(!verified);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recorded_compose_project_is_preserved_and_validated() {
+        let dir =
+            std::env::temp_dir().join(format!("marula-update-project-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let compose = dir.join("docker-compose.yml");
+        std::fs::write(&compose, "services: {}\n").expect("compose");
+        let mut record = record::InstallRecord::new(
+            &dir,
+            "split",
+            "compose",
+            deploy::descriptor().core_version,
+            plan::ImageSource::Build,
+            crate::install::plan::RestartPolicy::UnlessStopped,
+            &compose,
+            std::collections::BTreeMap::new(),
+        );
+        record.compose_project = "staged".to_string();
+        std::fs::write(dir.join(record::FILE_NAME), record.to_json().expect("json"))
+            .expect("record");
+        assert_eq!(recorded_project(&dir), Ok(Some("staged".to_string())));
+        record.compose_project = "bad project!".to_string();
+        std::fs::write(dir.join(record::FILE_NAME), record.to_json().expect("json"))
+            .expect("record");
+        let error = recorded_project(&dir).expect_err("invalid project");
+        assert!(error.contains("bad project!"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1267,29 +1267,36 @@ async fn update_command(
     for note in &plan.notes {
         println!("note: {note}");
     }
+    // Hold the shared lifecycle lock through the backup-to-rollback window so
+    // another app, CLI verb or installer cannot commit inside it.
+    let _lifecycle_lock = install::InstallLock::acquire(&dir).map_err(anyhow::Error::msg)?;
     let backup = update::backup(&dir, &installed, &plan)?;
     println!(
         "backed up {} file(s) to {}",
         backup.files().len(),
         backup.dir.display()
     );
-    let outcome = update::run(&target, &plan, &backup, || match session.doctor(&profile) {
-        Ok(verdict) if verdict.ok => Ok(()),
-        Ok(verdict) => Err(format!(
-            "the doctor reports the install is not healthy after the update ({} checks failed)",
-            verdict.checks.iter().filter(|check| !check.ok).count()
-        )),
-        Err(reason) => Err(reason),
-    });
-
-    // Record the version only when the update held. A rollback restored the
-    // files, including a VERSION that was never overwritten, so writing it
-    // unconditionally would claim a version the install does not have.
-    if outcome.rolled_back.is_none() {
-        if let Some(version) = &report.latest {
-            update::record_version(&dir, version)?;
+    let outcome = update::run(&target, &plan, &backup, || {
+        match session.doctor(&profile) {
+            Ok(verdict) if verdict.ok => {}
+            Ok(verdict) => {
+                return Err(format!(
+                "the doctor reports the install is not healthy after the update ({} checks failed)",
+                verdict.checks.iter().filter(|check| !check.ok).count()
+            ))
+            }
+            Err(reason) => return Err(reason),
         }
-    }
+        // The version write is inside the rollback-controlled window: a
+        // failure here restores the files instead of leaving the deployment
+        // and VERSION disagreeing.
+        match &report.latest {
+            Some(version) => {
+                update::record_version(&dir, version).map_err(|error| error.to_string())
+            }
+            None => Ok(()),
+        }
+    });
 
     for line in &outcome.applied.done {
         println!("  ok  {line}");

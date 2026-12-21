@@ -14,7 +14,7 @@
 //! renderer, a log or a devtools panel. The engine refuses to *print* a secret;
 //! this refuses to *serialise* one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -293,6 +293,9 @@ pub struct Session {
     /// keeps its own polled view; the other four acts take this slot for the
     /// length of the blocking call so two windows cannot run them together.
     operation: Arc<Mutex<Option<&'static str>>>,
+    /// The digest of the last plan reviewed for each act. An apply recomputes
+    /// the plan and refuses when it no longer matches what the operator saw.
+    reviewed: Arc<Mutex<HashMap<&'static str, String>>>,
 }
 
 impl Session {
@@ -314,6 +317,7 @@ impl Session {
             image_manifest: None,
             pinned_facts: None,
             operation: Arc::new(Mutex::new(None)),
+            reviewed: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -642,6 +646,45 @@ impl Session {
         })
     }
 
+    fn remember_plan(&self, kind: &'static str, view: &serde_json::Value) {
+        if let Ok(mut reviewed) = self.reviewed.lock() {
+            reviewed.insert(kind, super::lifecycle::plan_fingerprint(view));
+        }
+    }
+
+    fn require_reviewed(
+        &self,
+        kind: &'static str,
+        fresh: &serde_json::Value,
+    ) -> Result<(), String> {
+        let id = super::lifecycle::plan_fingerprint(fresh);
+        let stored = self
+            .reviewed
+            .lock()
+            .ok()
+            .and_then(|reviewed| reviewed.get(kind).cloned());
+        match stored {
+            Some(stored) if stored == id => Ok(()),
+            Some(_) => Err(
+                "the install or its inputs changed since this plan was reviewed; \
+                            build the plan again and confirm the new one before applying. \
+                            Nothing was written."
+                    .to_string(),
+            ),
+            None => Err(
+                "review the plan before applying: this installer has no reviewed plan \
+                         for this act. Nothing was written."
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn forget_plan(&self, kind: &'static str) {
+        if let Ok(mut reviewed) = self.reviewed.lock() {
+            reviewed.remove(kind);
+        }
+    }
+
     /// Executes a plan on a worker thread and tracks it in [`Session::apply`].
     ///
     /// The engine's apply blocks until compose says the healthchecks pass, so
@@ -651,6 +694,10 @@ impl Session {
         profile: &str,
         overrides: &BTreeMap<String, String>,
     ) -> Result<(), String> {
+        // Take the operation slot before checking write eligibility: the guard
+        // must not race another operation that starts between the check and the
+        // slot, and the guard is dropped on refusal.
+        let operation = self.begin_operation("install")?;
         // The guard is enforced here, not only in `state`: a window opened
         // before a newer installer wrote the record must not be able to submit
         // an apply that writes this older descriptor over that install.
@@ -660,7 +707,6 @@ impl Session {
                 "this installer is older than the install, so it will not change it".to_string()
             }));
         }
-        let operation = self.begin_operation("install")?;
 
         let facts = self.facts();
         let selection = selection(self, profile, overrides)?;
@@ -768,7 +814,9 @@ impl Session {
         request: &super::lifecycle::RepairActRequest,
     ) -> Result<serde_json::Value, String> {
         self.require_write()?;
-        Ok(super::lifecycle::repair_request(&self.dir, request, false))
+        let view = super::lifecycle::repair_request(&self.dir, request, false);
+        self.remember_plan("repair", &view);
+        Ok(view)
     }
 
     /// Runs repair and returns its result and doctor.
@@ -776,9 +824,14 @@ impl Session {
         &self,
         request: &super::lifecycle::RepairActRequest,
     ) -> Result<serde_json::Value, String> {
-        self.require_write()?;
         let _operation = self.begin_operation("repair")?;
-        Ok(super::lifecycle::repair_request(&self.dir, request, true))
+        self.require_write()?;
+        let _lock = super::lock::InstallLock::acquire(&self.dir)?;
+        let fresh = super::lifecycle::repair_request(&self.dir, request, false);
+        self.require_reviewed("repair", &fresh)?;
+        let result = super::lifecycle::repair_request(&self.dir, request, true);
+        self.forget_plan("repair");
+        Ok(result)
     }
 
     /// The reviewed diff a reconfigure would apply.
@@ -787,9 +840,9 @@ impl Session {
         request: &super::lifecycle::ReconfigureActRequest,
     ) -> Result<serde_json::Value, String> {
         self.require_write()?;
-        Ok(super::lifecycle::reconfigure_request(
-            &self.dir, request, false,
-        ))
+        let view = super::lifecycle::reconfigure_request(&self.dir, request, false);
+        self.remember_plan("reconfigure", &view);
+        Ok(view)
     }
 
     /// Applies a reconfigure diff and returns the result and doctor.
@@ -797,11 +850,14 @@ impl Session {
         &self,
         request: &super::lifecycle::ReconfigureActRequest,
     ) -> Result<serde_json::Value, String> {
-        self.require_write()?;
         let _operation = self.begin_operation("reconfigure")?;
-        Ok(super::lifecycle::reconfigure_request(
-            &self.dir, request, true,
-        ))
+        self.require_write()?;
+        let _lock = super::lock::InstallLock::acquire(&self.dir)?;
+        let fresh = super::lifecycle::reconfigure_request(&self.dir, request, false);
+        self.require_reviewed("reconfigure", &fresh)?;
+        let result = super::lifecycle::reconfigure_request(&self.dir, request, true);
+        self.forget_plan("reconfigure");
+        Ok(result)
     }
 
     /// The itemized ledger an uninstall would touch.
@@ -810,9 +866,9 @@ impl Session {
         request: &super::lifecycle::UninstallActRequest,
     ) -> Result<serde_json::Value, String> {
         self.require_remove()?;
-        Ok(super::lifecycle::uninstall_request(
-            &self.dir, request, false,
-        ))
+        let view = super::lifecycle::uninstall_request(&self.dir, request, false);
+        self.remember_plan("removal", &view);
+        Ok(view)
     }
 
     /// Runs an uninstall and returns the receipt.
@@ -820,11 +876,14 @@ impl Session {
         &self,
         request: &super::lifecycle::UninstallActRequest,
     ) -> Result<serde_json::Value, String> {
-        self.require_remove()?;
         let _operation = self.begin_operation("removal")?;
-        Ok(super::lifecycle::uninstall_request(
-            &self.dir, request, true,
-        ))
+        self.require_remove()?;
+        let _lock = super::lock::InstallLock::acquire(&self.dir)?;
+        let fresh = super::lifecycle::uninstall_request(&self.dir, request, false);
+        self.require_reviewed("removal", &fresh)?;
+        let result = super::lifecycle::uninstall_request(&self.dir, request, true);
+        self.forget_plan("removal");
+        Ok(result)
     }
 
     /// The update review for a signed local release.
@@ -833,7 +892,9 @@ impl Session {
         request: &super::lifecycle::UpdateActRequest,
     ) -> Result<serde_json::Value, String> {
         self.require_write()?;
-        Ok(super::lifecycle::update_plan_request(&self.dir, request))
+        let view = super::lifecycle::update_plan_request(&self.dir, request);
+        self.remember_plan("update", &view);
+        Ok(view)
     }
 
     /// Applies a signed local release through the engine's backup, doctor and
@@ -842,9 +903,14 @@ impl Session {
         &self,
         request: &super::lifecycle::UpdateActRequest,
     ) -> Result<serde_json::Value, String> {
-        self.require_write()?;
         let _operation = self.begin_operation("update")?;
-        Ok(super::lifecycle::update_apply_request(&self.dir, request))
+        self.require_write()?;
+        let _lock = super::lock::InstallLock::acquire(&self.dir)?;
+        let fresh = super::lifecycle::update_plan_request(&self.dir, request);
+        self.require_reviewed("update", &fresh)?;
+        let result = super::lifecycle::update_apply_request(&self.dir, request);
+        self.forget_plan("update");
+        Ok(result)
     }
 }
 
@@ -1650,6 +1716,37 @@ mod tests {
         );
         assert!(!can_write);
         assert!(refusal.expect("a reason").contains("record schema 2"));
+    }
+
+    #[test]
+    fn an_apply_needs_the_reviewed_plan_and_refuses_a_changed_one() {
+        let session = session();
+        let request = super::super::lifecycle::UpdateActRequest {
+            manifest: "/a/release.json".to_string(),
+            release: "/a/release".to_string(),
+            profile: None,
+        };
+        let no_plan = session
+            .update_apply_run(&request)
+            .expect_err("an apply without a reviewed plan is refused");
+        assert!(
+            no_plan.contains("review the plan before applying"),
+            "{no_plan}"
+        );
+        session.update_apply_plan(&request).expect("the review");
+        let changed = super::super::lifecycle::UpdateActRequest {
+            manifest: "/b/release.json".to_string(),
+            release: "/b/release".to_string(),
+            profile: None,
+        };
+        let error = session
+            .update_apply_run(&changed)
+            .expect_err("a plan that no longer matches is refused");
+        assert!(
+            error.contains("changed since this plan was reviewed"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&session.dir);
     }
 
     #[test]

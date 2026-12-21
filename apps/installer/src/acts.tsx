@@ -268,8 +268,23 @@ export function RepairScreen({
     };
   }, [state, profile]);
 
+  async function chooseRestore(path: string) {
+    if (!path || working || disabled) return;
+    setError(null);
+    try {
+      // The restore is its own reviewed plan: the engine requires the plan the
+      // operator saw to match the request the apply carries.
+      const next = await transport.repairPlan({ restore_from: path });
+      setPlan(next);
+      setRestoreFrom(path);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }
+
   async function runRepair(restore?: string) {
     if (working || disabled) return;
+    if (plan?.error) return;
     setWorking(true);
     setError(null);
     onBusy(true);
@@ -344,7 +359,7 @@ export function RepairScreen({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => setRestoreFrom(plan.backups[0] ?? null)}
+                  onClick={() => void chooseRestore(plan.backups[0] ?? "")}
                   disabled={working || disabled}
                 >
                   Restore from backup
@@ -391,7 +406,7 @@ export function RepairScreen({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setRestoreFrom(plan.backups[0] ?? null)}
+                    onClick={() => void chooseRestore(plan.backups[0] ?? "")}
                     disabled={working || disabled}
                   >
                     Restore from backup
@@ -967,25 +982,33 @@ export function RemoveScreen({
   const [removeImages, setRemoveImages] = useState(false);
   const [typed, setTyped] = useState("");
   const [plan, setPlan] = useState<UninstallView | null>(null);
+  const [planFor, setPlanFor] = useState<string | null>(null);
   const [result, setResult] = useState<UninstallView | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const purge = reach === "purge";
+  const optionKey = `${purge}:${removeImages}`;
 
   useEffect(() => {
     if (!canRemove) {
       setLoading(false);
+      setPlan(null);
+      setPlanFor(null);
       return;
     }
     let cancelled = false;
+    const requested = `${purge}:${removeImages}`;
     setLoading(true);
+    setPlan(null);
+    setPlanFor(null);
     void (async () => {
       try {
         const next = await transport.uninstallPlan({ purge, remove_images: removeImages });
         if (!cancelled) {
           setPlan(next);
+          setPlanFor(requested);
           setError(null);
         }
       } catch (failure) {
@@ -999,8 +1022,12 @@ export function RemoveScreen({
     };
   }, [state, purge, removeImages, canRemove]);
 
+  // A plan answers for the options it was built for. Changing the reach or the
+  // image toggle invalidates it immediately, before the replacement finishes.
+  const activePlan = planFor === optionKey ? plan : null;
   const confirmed = !purge || removalConfirmOk(state.dir, typed);
-  const blocked = !canRemove || !plan || plan.error !== null || plan.refused.length > 0;
+  const blocked =
+    loading || !canRemove || !activePlan || activePlan.error !== null || activePlan.refused.length > 0;
 
   async function runRemoval() {
     if (working || disabled || blocked || !confirmed) return;
@@ -1026,7 +1053,7 @@ export function RemoveScreen({
     }
   }
 
-  const shown = result ?? plan;
+  const shown = result ?? activePlan;
 
   return (
     <div className="flex max-w-[960px] flex-col gap-4">
@@ -1087,7 +1114,10 @@ export function RemoveScreen({
             <input
               type="checkbox"
               checked={removeImages}
-              onChange={(event) => setRemoveImages(event.target.checked)}
+              onChange={(event) => {
+                setRemoveImages(event.target.checked);
+                setResult(null);
+              }}
               disabled={!canRemove || working || disabled}
             />
             Also remove the image digests this install pins
@@ -1096,17 +1126,17 @@ export function RemoveScreen({
         </CardBody>
       </Card>
 
-      {loading && !plan ? <Callout>Reading what this install owns…</Callout> : null}
+      {loading && !activePlan ? <Callout>Reading what this install owns…</Callout> : null}
 
-      {plan && plan.error ? <ErrorBanner message={plan.error.message} /> : null}
-      {plan && plan.refused.length > 0 ? (
+      {activePlan && activePlan.error ? <ErrorBanner message={activePlan.error.message} /> : null}
+      {activePlan && activePlan.refused.length > 0 ? (
         <Card className="border-mc-attn">
           <CardHeader>
             <CardTitle className="text-[14px]">This removal cannot be proved</CardTitle>
             <Icon name="alert" size={14} className="ml-auto text-mc-attn-fg" />
           </CardHeader>
           <CardBody className="gap-1.5">
-            {plan.refused.map((item) => (
+            {activePlan.refused.map((item) => (
               <p key={item} className="m-0 font-mono text-[11.5px]">
                 {item}
               </p>
@@ -1154,11 +1184,11 @@ export function RemoveScreen({
             <NotesCard title="What will be kept" items={shown.kept} />
             <NotesCard title="Still yours to do" items={[...shown.left, ...shown.manual]} />
           </div>
-          <NotesCard title="Notes" items={plan?.notes ?? []} />
+          <NotesCard title="Notes" items={activePlan?.notes ?? []} />
         </>
       ) : null}
 
-      {purge && plan && !plan.error ? (
+      {purge && activePlan && !activePlan.error ? (
         <Card>
           <CardHeader>
             <CardTitle className="text-[14px]">Back up first</CardTitle>
@@ -1166,7 +1196,7 @@ export function RemoveScreen({
           <CardBody className="flex flex-col gap-2">
             <p className="m-0 text-[12.5px] leading-[1.55] text-muted-foreground">
               A database dump and a copy of marula.env are written to{" "}
-              <code className="font-mono text-[11.5px]">{plan.backup ?? "backups/"}</code> before
+              <code className="font-mono text-[11.5px]">{activePlan.backup_planned ?? "backups/"}</code> before
               anything is removed. If the dump fails, the removal stops.
             </p>
             <Field
@@ -1186,7 +1216,7 @@ export function RemoveScreen({
         </Card>
       ) : null}
 
-      {working ? <WorkingPanel title={purge ? "Deleting the install" : "Removing the stack"} steps={plan?.plan.map(removalStepAsAct) ?? []} /> : null}
+      {working ? <WorkingPanel title={purge ? "Deleting the install" : "Removing the stack"} steps={activePlan?.plan.map(removalStepAsAct) ?? []} /> : null}
 
       {result ? (
         <>
@@ -1221,7 +1251,7 @@ export function RemoveScreen({
         </>
       ) : null}
 
-      {plan && !result && !working ? (
+      {activePlan && !result && !working ? (
         <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border pt-4">
           <span className="mr-auto text-[12px] text-muted-foreground">
             {purge
@@ -1290,8 +1320,9 @@ export function ReceiptCard({
         </div>
       </CardHeader>
       <CardBody className="gap-3">
-        <div className="grid gap-3 lg:grid-cols-3">
+        <div className="grid gap-3 lg:grid-cols-4">
           <ReceiptList title="Removed" items={view.removed} empty="nothing" />
+          <ReceiptList title="Residual (not removed)" items={view.residual} empty="nothing" />
           <ReceiptList title="Kept" items={view.kept} empty="nothing listed" />
           <ReceiptList title="Still yours to do" items={[...view.left, ...view.manual]} empty="nothing" />
         </div>
@@ -1302,7 +1333,7 @@ export function ReceiptCard({
           </p>
         ) : null}
         {view.backup ? (
-          <p className="m-0 font-mono text-[11px] text-muted-foreground">Backup: {view.backup}</p>
+          <p className="m-0 font-mono text-[11px] text-muted-foreground">Backup (verified): {view.backup}</p>
         ) : null}
         <details>
           <summary className="cursor-pointer text-[12px] font-semibold">Show receipt as text</summary>

@@ -274,6 +274,31 @@ fn severity_word(severity: Severity) -> &'static str {
     severity.word()
 }
 
+/// A stable digest of a reviewed plan, used by the Session to reject an apply
+/// whose inputs no longer produce the plan the operator saw.
+///
+/// Purge plans name a fresh timestamped backup leaf each time they are built,
+/// so that one path is normalised before hashing; every other field, including
+/// the presence of a backup and the resource list, stays part of the digest.
+pub(crate) fn plan_fingerprint(view: &serde_json::Value) -> String {
+    let mut copy = view.clone();
+    if let Some(backup) = copy
+        .get("backup")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+    {
+        if let Some(object) = copy.as_object_mut() {
+            object.insert(
+                "backup".to_string(),
+                serde_json::Value::String("<backup>".to_string()),
+            );
+        }
+        let text = copy.to_string().replace(&backup, "<backup>");
+        return super::record::sha256_hex(text.as_bytes());
+    }
+    super::record::sha256_hex(copy.to_string().as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +308,26 @@ mod tests {
         assert_eq!(severity_word(Severity::Normal), "normal");
         assert_eq!(severity_word(Severity::High), "high");
         assert_eq!(severity_word(Severity::Security), "security");
+    }
+
+    #[test]
+    fn a_plan_fingerprint_normalises_only_the_backup_path() {
+        let first = serde_json::json!({
+            "reach": "purge",
+            "backup": "/srv/marula/backups/uninstall-20261221T120000Z",
+            "plan": [{"action": "create /srv/marula/backups/uninstall-20261221T120000Z"}],
+        });
+        let second = serde_json::json!({
+            "reach": "purge",
+            "backup": "/srv/marula/backups/uninstall-20261221T120001Z",
+            "plan": [{"action": "create /srv/marula/backups/uninstall-20261221T120001Z"}],
+        });
+        assert_eq!(plan_fingerprint(&first), plan_fingerprint(&second));
+        let changed = serde_json::json!({
+            "reach": "purge",
+            "backup": "/srv/marula/backups/uninstall-20261221T120000Z",
+            "plan": [{"action": "dump"}],
+        });
+        assert_ne!(plan_fingerprint(&first), plan_fingerprint(&changed));
     }
 }

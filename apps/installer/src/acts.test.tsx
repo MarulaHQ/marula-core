@@ -116,8 +116,10 @@ function uninstall(overrides: Partial<UninstallView> = {}): UninstallView {
     refused: [],
     manual: [],
     removed: [],
+    residual: [],
     failed: null,
     backup: null,
+    backup_planned: null,
     error: null,
     ...overrides,
   };
@@ -182,6 +184,15 @@ describe("repair screens", () => {
     );
     expect(html).toContain("write marula.restart.yml");
     expect(html).toContain("missing");
+  });
+
+  it("renders the empty plan and the null or no-op repair states", () => {
+    const empty = renderToStaticMarkup(<ActSteps title="What repair will do" steps={[]} />);
+    expect(empty).toContain("Nothing to do.");
+    const noop = renderToStaticMarkup(<RepairOutcome result={repair({ applied: [] })} />);
+    expect(noop).toContain("Nothing to repair.");
+    expect(noop).not.toContain("Repaired.");
+    expect(renderToStaticMarkup(<RepairOutcome result={null} />)).toBe("");
   });
 });
 
@@ -254,13 +265,22 @@ describe("remove screens", () => {
   it("renders a purge receipt without the reinstall line", () => {
     const html = renderToStaticMarkup(
       <ReceiptCard
-        view={uninstall({ reach: "purge", removed: ["remove marula_pgdata"], backup: "/srv/marula/backups/x" })}
+        view={uninstall({
+          reach: "purge",
+          removed: ["remove marula_pgdata"],
+          residual: ["the network marula_default is still in use"],
+          backup: "/srv/marula/backups/x",
+          backup_planned: "/srv/marula/backups/planned",
+        })}
         copied={false}
         onCopy={() => {}}
         onSave={() => {}}
       />,
     );
-    expect(html).toContain("Backup: /srv/marula/backups/x");
+    expect(html).toContain("Backup (verified): /srv/marula/backups/x");
+    expect(html).toContain("Residual (not removed)");
+    expect(html).toContain("marula_default");
+    expect(html).not.toContain("Backup (verified): /srv/marula/backups/planned");
     expect(html).not.toContain("marula install --apply");
   });
 
@@ -302,5 +322,9 @@ describe("update outcome", () => {
     expect(html).toContain("update rolled back");
     expect(html).toContain("marula.env");
     expect(html).not.toContain("Updated to 0.10.0");
+  });
+
+  it("renders nothing before a result arrives", () => {
+    expect(renderToStaticMarkup(<UpdateOutcome result={null} />)).toBe("");
   });
 });

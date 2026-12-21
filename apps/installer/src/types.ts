@@ -309,8 +309,13 @@ export interface UninstallView {
   refused: string[];
   manual: string[];
   removed: string[];
+  /** Resources Compose or Docker reported but could not remove. */
+  residual: string[];
   failed: string | null;
+  /** A backup whose dump exists after the run. */
   backup: string | null;
+  /** The backup path a purge plan will write; null for keep-data. */
+  backup_planned: string | null;
   error: ActError | null;
 }
 

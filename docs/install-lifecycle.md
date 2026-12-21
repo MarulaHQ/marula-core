@@ -48,7 +48,7 @@ never presented as a completed undo. The backup directory is left in place.
 
 ### One safety contract
 
-Plan before act. Name every resource. Refuse when ownership is not proven. Offer a backup before a purge. Allow one operation at a time. Stop on failure and name the step. End with a receipt that lists what was removed and what was kept.
+Plan before act. Name every resource. Refuse when ownership is not proven. Offer a backup before a purge. Allow one operation at a time, across the app, the terminal and any second installer window through an install-scoped lock. An apply checks the plan the operator reviewed and refuses if the install or its inputs changed instead of running a fresh plan. Stop on failure and name the step. End with a receipt that lists what was removed, what was left as residual, what was kept and what still needs a person.
 
 ## The surfaces
 
