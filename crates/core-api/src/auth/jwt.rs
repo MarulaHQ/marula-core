@@ -67,9 +67,7 @@ fn decode_claims<T: serde::de::DeserializeOwned>(
             }
         }
     }
-    let Some(decoding) = DecodingKey::from_secret(config.jwt_secret.as_bytes()).ok() else {
-        return None;
-    };
+    let decoding = DecodingKey::from_secret(config.jwt_secret.as_bytes()).ok()?;
     decode::<T>(token, &decoding, &configure(Algorithm::HS256))
         .ok()
         .map(|data| data.claims)
