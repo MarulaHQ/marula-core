@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name FROM clients\n           WHERE org_id = $1\n             AND (jsonb_array_length(restricted_to) = 0\n                  OR restricted_to ? $2::text\n                  OR $3)\n           ORDER BY name, id\n           LIMIT $4 OFFSET $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "5515dd6a7a60eb37d267ff0fd6d80d4978287ff2b628497647cf5ba7e5181bae"
+}

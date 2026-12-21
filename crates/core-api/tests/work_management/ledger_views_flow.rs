@@ -228,7 +228,7 @@ async fn a_ledger_view_narrows_the_request_and_the_total() {
         &format!("limit=50&assignee_id={user_id}&unassigned=true"),
     )
     .await;
-    assert_eq!(status, 400, "the pair is refused");
+    assert_eq!(status, 422, "the pair is refused");
     assert_eq!(body["error"]["reason"], "validation_failed");
 }
 
@@ -419,7 +419,7 @@ async fn the_summary_projection_omits_body_and_embeds_the_names() {
         "limit=50&fields=summary&include=secrets",
     ] {
         let (status, _total, body) = ledger(&app, &token, query).await;
-        assert_eq!(status, 400, "query {query} must be refused");
+        assert_eq!(status, 422, "query {query} must be refused");
         assert_eq!(body["error"]["reason"], "validation_failed");
     }
 }

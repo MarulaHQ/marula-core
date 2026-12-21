@@ -14643,7 +14643,7 @@ export interface paths {
          *     batched query; `fields=summary` opts into [`TicketSummary`] rows (no body,
          *     no custom-field values, embedded client and assignee names), and
          *     `include=fields` adds custom-field values to that projection. Unknown
-         *     `fields` or `include` values are a typed 400 (`validation_failed`).
+         *     `fields` or `include` values are a typed 422 (`validation_failed`).
          *     Pagination is envelope-compatible: the body stays the plain ticket
          *     array; deep-page walks pass the opaque `cursor` query param (from the
          *     previous page's `x-next-cursor` response header) and the server resumes

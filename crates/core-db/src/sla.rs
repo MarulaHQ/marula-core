@@ -133,6 +133,10 @@ pub struct BatchTicketSlaRow {
 /// restricted client's ticket is absent rather than zeroed. The state row is
 /// LEFT JOINed: a visible ticket with no policy is still an answer, and the
 /// route turns its absence into the typed `applied: false` shape.
+///
+/// Runtime query rather than `sqlx::query!` on purpose: the statement embeds
+/// the closed `owner_visible_clause` fragment with its own bind numbering, so
+/// a macro cannot expand the assembled SQL.
 pub async fn list_ticket_states_visible(
     conn: &mut PgConnection,
     org_id: Uuid,

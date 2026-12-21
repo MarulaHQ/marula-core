@@ -264,7 +264,7 @@ pub struct TicketListQuery {
     /// Ask for the exact denominator instead of the bounded one. Default
     /// counts stop at 1,000 rows and mark `x-total-capped: true`; exports and
     /// pagination that must agree with a full walk ask for the exact number.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_exact_total")]
     pub exact_total: bool,
     /// Opt-in row projection. `summary` returns [`TicketSummary`] rows (no
     /// `body`, no custom-field values, with `client_name` and `assignee_name`
@@ -275,6 +275,23 @@ pub struct TicketListQuery {
     /// custom-field values on `fields=summary`.
     #[serde(default)]
     pub include: Option<String>,
+}
+
+/// Accepts `1`/`0` as well as serde's `true`/`false` for `exact_total`: the
+/// query extractor hands every value over as a string, and the documented
+/// spelling on the route (`?exact_total=1`) is the numeric one.
+fn deserialize_exact_total<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.trim() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "invalid exact_total value `{other}`: accepted spellings are 1, 0, true and false"
+        ))),
+    }
 }
 
 /// The ledger row: the summary projection `fields=summary` returns. It
@@ -492,7 +509,7 @@ where
     Ok(Some(Option::<Uuid>::deserialize(deserializer)?))
 }
 
-/// Parses the list's opt-in `include` members. Unknown names are a typed 400
+/// Parses the list's opt-in `include` members. Unknown names are a typed 422
 /// instead of a silently ignored typo.
 fn parse_include(raw: Option<&str>) -> ApiResult<bool> {
     let Some(raw) = raw else {
@@ -542,7 +559,7 @@ fn page_next_cursor(
 /// batched query; `fields=summary` opts into [`TicketSummary`] rows (no body,
 /// no custom-field values, embedded client and assignee names), and
 /// `include=fields` adds custom-field values to that projection. Unknown
-/// `fields` or `include` values are a typed 400 (`validation_failed`).
+/// `fields` or `include` values are a typed 422 (`validation_failed`).
 /// Pagination is envelope-compatible: the body stays the plain ticket
 /// array; deep-page walks pass the opaque `cursor` query param (from the
 /// previous page's `x-next-cursor` response header) and the server resumes

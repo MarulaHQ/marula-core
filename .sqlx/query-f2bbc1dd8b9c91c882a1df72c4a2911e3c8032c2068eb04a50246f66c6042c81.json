@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO org_bootstrap_versions (org_id, version, updated_at)\n           VALUES ($1, 1, now())\n           ON CONFLICT (org_id) DO UPDATE\n             SET version = org_bootstrap_versions.version + 1,\n                 updated_at = now()\n           RETURNING version",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f2bbc1dd8b9c91c882a1df72c4a2911e3c8032c2068eb04a50246f66c6042c81"
+}

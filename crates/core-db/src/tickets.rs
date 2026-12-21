@@ -399,6 +399,10 @@ where
 
 /// The page binds, shared by the full and summary projections so the two
 /// statements cannot drift in parameter order.
+///
+/// Runtime query rather than `sqlx::query!` on purpose: the statement is
+/// assembled from the closed predicate fragments in `page_sql`, which a macro
+/// cannot expand.
 fn bind_page<'q>(
     sql: &'q str,
     org_id: Uuid,
@@ -537,7 +541,9 @@ fn ticket_count_from(n: i64, cap: i64) -> TicketCount {
 /// the keyset resume and the page's own LIMIT/OFFSET, so page and total agree.
 /// The count stops at [`TICKET_COUNT_CAP`] unless `exact` is asked for: a
 /// capped count is one index pass, not a second scan of the whole result.
-/// String fragments are literals only — the values stay bound.
+/// String fragments are literals only — the values stay bound. Runtime query
+/// rather than `sqlx::query!` on purpose: the statement is assembled from the
+/// closed predicate fragments in `count_sql`, which a macro cannot expand.
 pub async fn count_tickets<'e, E>(
     executor: E,
     org_id: Uuid,
@@ -551,7 +557,8 @@ where
 }
 
 /// [`count_tickets`] with the same client-visibility gate the page applies, so
-/// the footer's denominator and the rows agree.
+/// the footer's denominator and the rows agree. Runtime query rather than
+/// `sqlx::query!` on purpose: `count_sql` is a closed fragment assembly.
 pub async fn count_tickets_visible<'e, E>(
     executor: E,
     org_id: Uuid,

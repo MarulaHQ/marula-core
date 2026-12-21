@@ -10,7 +10,7 @@
 
 use crate::tickets::ClientVisibility;
 use crate::DbResult;
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 /// Most staff names one bootstrap carries. The directory is a lookup, not an
@@ -26,12 +26,13 @@ pub const CLIENT_DIRECTORY_LIMIT_MAX: i64 = 200;
 /// Current per-org bootstrap revision. A missing row reads `0` — no write has
 /// committed yet, so the version is still the initial one.
 pub async fn bootstrap_version(conn: &mut PgConnection, org_id: Uuid) -> DbResult<i64> {
-    let row: Option<(i64,)> =
-        sqlx::query_as("SELECT version FROM org_bootstrap_versions WHERE org_id = $1")
-            .bind(org_id)
-            .fetch_optional(&mut *conn)
-            .await?;
-    Ok(row.map(|(v,)| v).unwrap_or(0))
+    let version = sqlx::query_scalar!(
+        "SELECT version FROM org_bootstrap_versions WHERE org_id = $1",
+        org_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(version.unwrap_or(0))
 }
 
 /// Bumps the org's bootstrap revision directly.
@@ -41,18 +42,18 @@ pub async fn bootstrap_version(conn: &mut PgConnection, org_id: Uuid) -> DbResul
 /// own profile name/timezone) would otherwise leave caches revalidating to a
 /// stale `304`; this is the explicit bump for that path.
 pub async fn bump_bootstrap_version(conn: &mut PgConnection, org_id: Uuid) -> DbResult<i64> {
-    let row: (i64,) = sqlx::query_as(
+    let version = sqlx::query_scalar!(
         r#"INSERT INTO org_bootstrap_versions (org_id, version, updated_at)
            VALUES ($1, 1, now())
            ON CONFLICT (org_id) DO UPDATE
              SET version = org_bootstrap_versions.version + 1,
                  updated_at = now()
            RETURNING version"#,
+        org_id
     )
-    .bind(org_id)
     .fetch_one(&mut *conn)
     .await?;
-    Ok(row.0)
+    Ok(version)
 }
 
 /// One active staff member's name-only projection.
@@ -69,14 +70,14 @@ pub async fn list_staff_names(
     org_id: Uuid,
     limit: i64,
 ) -> DbResult<(Vec<StaffNameRow>, bool)> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT id, display_name FROM users
            WHERE org_id = $1 AND is_active
            ORDER BY display_name, id
            LIMIT $2"#,
+        org_id,
+        limit + 1
     )
-    .bind(org_id)
-    .bind(limit + 1)
     .fetch_all(&mut *conn)
     .await?;
     let truncated = rows.len() as i64 > limit;
@@ -84,8 +85,8 @@ pub async fn list_staff_names(
         .into_iter()
         .take(limit as usize)
         .map(|row| StaffNameRow {
-            id: row.get("id"),
-            display_name: row.get("display_name"),
+            id: row.id,
+            display_name: row.display_name,
         })
         .collect();
     Ok((items, truncated))
@@ -110,7 +111,8 @@ pub async fn list_visible_client_page(
     limit: i64,
     offset: i64,
 ) -> DbResult<(Vec<ClientNameRow>, Option<i64>)> {
-    let rows = sqlx::query(
+    let user_id = visibility.user_id.to_string();
+    let rows = sqlx::query!(
         r#"SELECT id, name FROM clients
            WHERE org_id = $1
              AND (jsonb_array_length(restricted_to) = 0
@@ -118,12 +120,12 @@ pub async fn list_visible_client_page(
                   OR $3)
            ORDER BY name, id
            LIMIT $4 OFFSET $5"#,
+        org_id,
+        user_id.as_str(),
+        visibility.is_admin,
+        limit + 1,
+        offset
     )
-    .bind(org_id)
-    .bind(visibility.user_id)
-    .bind(visibility.is_admin)
-    .bind(limit + 1)
-    .bind(offset)
     .fetch_all(&mut *conn)
     .await?;
     let has_more = rows.len() as i64 > limit;
@@ -131,8 +133,8 @@ pub async fn list_visible_client_page(
         .into_iter()
         .take(limit as usize)
         .map(|row| ClientNameRow {
-            id: row.get("id"),
-            name: row.get("name"),
+            id: row.id,
+            name: row.name,
         })
         .collect();
     let next_offset = has_more.then_some(offset + limit);
@@ -142,6 +144,10 @@ pub async fn list_visible_client_page(
 /// Tickets the caller can see in the rail badge's open bucket: archived=false,
 /// category in open / in_progress / waiting (the same three categories the
 /// shell's badge used to request one by one).
+///
+/// Runtime query rather than `sqlx::query!` on purpose: the SQL embeds the
+/// closed `owner_visible_clause` fragment, which carries its own bind
+/// numbering; a macro cannot expand a `format!` string.
 pub async fn open_ticket_count(
     conn: &mut PgConnection,
     org_id: Uuid,
