@@ -1730,8 +1730,9 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
                     (false, true) => {
                         let generation = core_tls::lifecycle::commit_ca_rollover_now(&dir, force)?;
                         println!(
-                            "committed the CA rollover in {}; the retired root is no longer trusted",
-                            generation.dir.display()
+                            "committed the CA rollover in {}; the retired root is no longer trusted\nrun `marula tls rotate --dir {} --apply --env-file <install>/marula.env --compose-file deploy/docker-compose.yml --project marula` to replace the dual-trust copies in running services with the new root alone",
+                            generation.dir.display(),
+                            dir.display()
                         );
                         print_generation(&generation);
                     }
@@ -1922,8 +1923,8 @@ fn print_tls_status(status: &core_tls::lifecycle::Status) {
                 leaf.extra_dns_names.join(", ")
             );
         }
-        if leaf.present && !leaf.key_present {
-            println!("      private key missing or unreadable");
+        if leaf.present && (!leaf.key_present || !leaf.key_matches_cert) {
+            println!("      private key missing, unreadable or does not match the certificate");
         }
     }
     println!(

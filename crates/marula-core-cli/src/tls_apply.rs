@@ -10,9 +10,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use core_tls::cert::{leaf_cert_path, rollback_generation, rotate_generation, Rotation};
+use core_tls::cert::{
+    leaf_cert_path, lock_dir, rollback_generation_locked, rotate_generation_locked, Rotation,
+};
 use core_tls::lifecycle::{
-    certificate_fingerprint, renew_now, ApplyAction, LiveProof, RenewOutcome, APPLY_CONTRACT,
+    certificate_fingerprint, renew_now_locked, ApplyAction, LiveProof, RenewOutcome, APPLY_CONTRACT,
 };
 
 /// Where compose lives for the apply steps.
@@ -21,6 +23,9 @@ pub struct ApplyOptions {
     pub compose_file: PathBuf,
     pub env_file: PathBuf,
     pub project: String,
+    /// The host TLS directory passed to compose as `MARULA_TLS_DIR` so the
+    /// one-shots mount the same directory `--dir` names.
+    pub tls_dir: Option<PathBuf>,
     /// Proof retry count and delay; tests set these low.
     pub proof_attempts: u32,
     pub proof_delay_ms: u64,
@@ -36,15 +41,27 @@ impl ApplyOptions {
             compose_file: compose_file.into(),
             env_file: env_file.into(),
             project: project.into(),
+            tls_dir: None,
             proof_attempts: 20,
             proof_delay_ms: 250,
         }
+    }
+
+    pub fn with_tls_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.tls_dir = Some(dir.into());
+        self
     }
 }
 
 /// Runs one compose (or docker) command and returns stdout on success.
 pub trait Runner {
     fn run(&mut self, args: &[String]) -> Result<String, String>;
+
+    /// Run with extra environment values, such as the compose TLS directory.
+    fn run_with_env(&mut self, args: &[String], env: &[(&str, &str)]) -> Result<String, String> {
+        let _ = env;
+        self.run(args)
+    }
 }
 
 /// The real command runner.
@@ -52,12 +69,19 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&mut self, args: &[String]) -> Result<String, String> {
+        self.run_with_env(args, &[])
+    }
+
+    fn run_with_env(&mut self, args: &[String], env: &[(&str, &str)]) -> Result<String, String> {
         let mut command = Command::new("docker");
         command
             .args(args)
             .stdin(Stdio::null())
             .env_remove("COMPOSE_PROJECT_NAME")
             .env_remove("COMPOSE_FILE");
+        for (key, value) in env {
+            command.env(key, value);
+        }
         let output = command
             .output()
             .map_err(|error| format!("could not run docker: {error}"))?;
@@ -99,7 +123,7 @@ impl std::fmt::Display for ApplyFailure {
 }
 
 fn compose_prefix(options: &ApplyOptions) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "compose".to_string(),
         "--project-name".to_string(),
         options.project.clone(),
@@ -107,9 +131,35 @@ fn compose_prefix(options: &ApplyOptions) -> Vec<String> {
         options.env_file.display().to_string(),
         "-f".to_string(),
         options.compose_file.display().to_string(),
-        "--profile".to_string(),
-        "pooler".to_string(),
-    ]
+    ];
+    let install_dir = options
+        .env_file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for overlay in ["marula.restart.yml", "marula.images.yml"] {
+        let path = install_dir.join(overlay);
+        if path.is_file() {
+            args.push("-f".to_string());
+            args.push(path.display().to_string());
+        }
+    }
+    args.push("--profile".to_string());
+    args.push("pooler".to_string());
+    args
+}
+
+fn run_tls(
+    runner: &mut dyn Runner,
+    options: &ApplyOptions,
+    args: &[String],
+) -> Result<String, String> {
+    if let Some(dir) = &options.tls_dir {
+        let dir = dir.display().to_string();
+        runner.run_with_env(args, &[("MARULA_TLS_DIR", dir.as_str())])
+    } else {
+        runner.run(args)
+    }
 }
 
 fn compose_args(options: &ApplyOptions, tail: &[&str]) -> Vec<String> {
@@ -125,13 +175,46 @@ pub fn query_active_services(
     options: &ApplyOptions,
 ) -> Result<BTreeSet<String>, String> {
     let args = compose_args(options, &["ps", "--services", "--filter", "status=running"]);
-    let output = runner.run(&args)?;
+    let output = run_tls(runner, options, &args)?;
     Ok(output
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect())
+}
+
+/// Drop services whose transport TLS switch is explicitly off in the env
+/// file, so an install that turns only one link on is not restarted or proven
+/// on the plaintext one. A missing env file leaves the active set unchanged.
+fn filter_enabled_services(options: &ApplyOptions, active: BTreeSet<String>) -> BTreeSet<String> {
+    let Ok(text) = std::fs::read_to_string(&options.env_file) else {
+        return active;
+    };
+    let value = |name: &str| {
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix(&format!("{name}=")))
+            .map(|value| value.trim().trim_matches('"').trim_matches('\''))
+            .next_back()
+    };
+    let off = |name: &str| {
+        value(name).is_some_and(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "off" | "0" | "false" | "no"
+            )
+        })
+    };
+    let postgres_off = off("MARULA_POSTGRES_SSL");
+    let redis_off = off("MARULA_REDIS_SSL");
+    active
+        .into_iter()
+        .filter(|service| match service.as_str() {
+            "postgres" | "pgbouncer" => !postgres_off,
+            "redis" => !redis_off,
+            _ => true,
+        })
+        .collect()
 }
 
 /// The one-shots the active services need, in contract order, deduplicated.
@@ -210,14 +293,14 @@ fn run_action(
                     "select pg_reload_conf()",
                 ],
             );
-            runner.run(&args).map_err(|message| ApplyFailure {
+            run_tls(runner, options, &args).map_err(|message| ApplyFailure {
                 service: Some("postgres".to_string()),
                 message: format!("reload failed: {message}"),
             })?;
         }
         other => {
             let args = compose_args(options, &["restart", other]);
-            runner.run(&args).map_err(|message| ApplyFailure {
+            run_tls(runner, options, &args).map_err(|message| ApplyFailure {
                 service: Some(other.to_string()),
                 message: format!("restart failed: {message}"),
             })?;
@@ -275,7 +358,7 @@ fn verify_proof(
     let attempts = options.proof_attempts.max(1);
     let mut last = "no proof attempt ran".to_string();
     for attempt in 0..attempts {
-        match runner.run(&args) {
+        match run_tls(runner, options, &args) {
             Ok(output) => match certificate_fingerprint(&output) {
                 Some(found) if found == expected => return Ok(()),
                 Some(found) => {
@@ -308,7 +391,7 @@ fn apply_active(
     let mut done = Vec::new();
     for oneshot in copy_oneshots(active) {
         let args = compose_args(options, &["run", "--rm", oneshot]);
-        runner.run(&args).map_err(|message| ApplyFailure {
+        run_tls(runner, options, &args).map_err(|message| ApplyFailure {
             service: None,
             message: format!("copy via {oneshot} failed: {message}"),
         })?;
@@ -339,7 +422,7 @@ fn rollback_services(
 ) -> String {
     let mut notes: Vec<String> = Vec::new();
     if let Some(previous) = previous {
-        match rollback_generation(dir, previous) {
+        match rollback_generation_locked(dir, previous) {
             Ok(()) => notes.push(format!("restored generation {previous}")),
             Err(error) => notes.push(format!("could not restore generation {previous}: {error}")),
         }
@@ -365,18 +448,21 @@ pub fn perform_rotation(
     if dry_run {
         return Ok(dry_run_text());
     }
+    let options = options.clone().with_tls_dir(dir);
+    let _lock = lock_dir(dir).map_err(|error| error.to_string())?;
     let active = match active {
         Some(active) => active,
-        None => query_active_services(runner, options)?,
+        None => query_active_services(runner, &options)?,
     };
-    let rotation: Rotation = rotate_generation(dir).map_err(|error| error.to_string())?;
+    let active = filter_enabled_services(&options, active);
+    let rotation: Rotation = rotate_generation_locked(dir).map_err(|error| error.to_string())?;
     if active.is_empty() {
         return Ok(format!(
             "rotated every leaf in {}; no running compose services matched, so nothing was reloaded",
             dir.display()
         ));
     }
-    match apply_active(runner, options, dir, &active, false) {
+    match apply_active(runner, &options, dir, &active, false) {
         Ok(done) => Ok(format!(
             "rotated every leaf in {}; {}",
             dir.display(),
@@ -384,7 +470,7 @@ pub fn perform_rotation(
         )),
         Err(failure) => {
             let rollback =
-                rollback_services(runner, options, dir, rotation.previous.as_deref(), &active);
+                rollback_services(runner, &options, dir, rotation.previous.as_deref(), &active);
             Err(format!(
                 "rotation of {} failed: {failure}; rollback: {rollback}",
                 dir.display()
@@ -417,26 +503,32 @@ pub fn perform_renewal(
             dry_run_text()
         ));
     }
-    let outcome: RenewOutcome = renew_now(dir, within_days).map_err(|error| error.to_string())?;
+    let options = options.clone().with_tls_dir(dir);
+    let _lock = lock_dir(dir).map_err(|error| error.to_string())?;
+    // Discover before mutating: a failed discovery leaves the leaves due for
+    // the next run instead of renewing them without applying to services.
+    let active = match active {
+        Some(active) => active,
+        None => query_active_services(runner, &options)?,
+    };
+    let active = filter_enabled_services(&options, active);
+    let outcome: RenewOutcome =
+        renew_now_locked(dir, within_days).map_err(|error| error.to_string())?;
     if !outcome.renewed && !outcome.ca_committed {
         return Ok(outcome.summary);
     }
-    let active = match active {
-        Some(active) => active,
-        None => query_active_services(runner, options)?,
-    };
     if active.is_empty() {
         return Ok(format!(
             "{}; no running compose services matched, so nothing was reloaded",
             outcome.summary
         ));
     }
-    match apply_active(runner, options, dir, &active, false) {
+    match apply_active(runner, &options, dir, &active, false) {
         Ok(done) => Ok(format!("{}; {}", outcome.summary, done.join(", "))),
         Err(failure) => {
             let rollback = rollback_services(
                 runner,
-                options,
+                &options,
                 dir,
                 outcome.previous_generation.as_deref(),
                 &active,
@@ -458,6 +550,7 @@ mod tests {
     struct FakeRunner {
         dir: PathBuf,
         calls: Vec<String>,
+        env_calls: Vec<Vec<(String, String)>>,
         fail_on: Option<String>,
         failed_once: bool,
     }
@@ -467,6 +560,7 @@ mod tests {
             Self {
                 dir: dir.to_path_buf(),
                 calls: Vec::new(),
+                env_calls: Vec::new(),
                 fail_on: None,
                 failed_once: false,
             }
@@ -474,6 +568,19 @@ mod tests {
     }
 
     impl Runner for FakeRunner {
+        fn run_with_env(
+            &mut self,
+            args: &[String],
+            env: &[(&str, &str)],
+        ) -> Result<String, String> {
+            self.env_calls.push(
+                env.iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect(),
+            );
+            self.run(args)
+        }
+
         fn run(&mut self, args: &[String]) -> Result<String, String> {
             let line = args.join(" ");
             self.calls.push(line.clone());
@@ -652,5 +759,42 @@ mod tests {
         assert!(text.contains("no files written"));
         assert_eq!(leaf_bytes(&dir), before);
         assert!(runner.calls.is_empty());
+    }
+
+    #[test]
+    fn renewal_discovers_services_before_mutating_certificates() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        std::fs::remove_file(leaf_cert_path(&dir, "redis")).expect("remove leaf");
+        let mut runner = FakeRunner::new(&dir);
+        runner.fail_on = Some("ps --services".to_string());
+        let error = perform_renewal(&dir, &mut runner, &options(), None, false, 30)
+            .expect_err("discovery fails");
+        assert!(error.contains("ps --services"), "{error}");
+        assert!(
+            !leaf_cert_path(&dir, "redis").exists(),
+            "the failed discovery leaves the renewal due for the next attempt"
+        );
+    }
+
+    #[test]
+    fn compose_apply_includes_generated_overrides_beside_the_env_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("marula.images.yml"), "services: {}\n").expect("image");
+        let options = ApplyOptions::new(
+            "deploy/docker-compose.yml",
+            temp.path().join("marula.env"),
+            "marula",
+        );
+        let args = compose_args(&options, &["ps"]);
+        let text = args.join(" ");
+        assert!(
+            text.contains(&format!(
+                "-f {}",
+                temp.path().join("marula.images.yml").display()
+            )),
+            "the install's image override is included: {text}"
+        );
     }
 }
