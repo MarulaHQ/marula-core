@@ -2168,7 +2168,7 @@ fn tls_schedule_steps(
         ("systemd user timer", runs)
     } else if crontab_available() {
         let crontab_line = format!(
-            "(crontab -l 2>/dev/null | grep -v 'marula-tls-renew' || true; cat {}) | crontab -",
+            "tmp=$(mktemp); if crontab -l >\"$tmp\" 2>/dev/null; then awk '!/marula-tls-renew/' \"$tmp\" >\"$tmp.old\"; else : >\"$tmp.old\"; fi; cat \"$tmp.old\" {} | crontab -; rm -f \"$tmp\" \"$tmp.old\"",
             shell_quote(&cron.display().to_string())
         );
         let runs = vec![Step {
