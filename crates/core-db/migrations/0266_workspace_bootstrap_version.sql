@@ -34,7 +34,13 @@ ALTER TABLE outbox_events ADD COLUMN bootstrap_version bigint;
 -- Latest-cursor lookup and replay pages both order by the commit-order
 -- version for one org; without this index they would scan every retained
 -- outbox row of the org to satisfy LIMIT.
-CREATE INDEX idx_outbox_org_bootstrap_version
+--
+-- LOCK NOTE: plain CREATE INDEX holds a SHARE lock on outbox_events for the
+-- build, so every mutation's outbox insert waits for it. On a fresh or demo
+-- install the table is small; an install with a large retained outbox should
+-- build this index out of band with CREATE INDEX CONCURRENTLY first, after
+-- which this IF NOT EXISTS statement is a no-op.
+CREATE INDEX IF NOT EXISTS idx_outbox_org_bootstrap_version
   ON outbox_events (org_id, bootstrap_version, id);
 
 CREATE TABLE org_bootstrap_versions (
