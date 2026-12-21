@@ -59,11 +59,15 @@ CREATE TRIGGER trg_org_bootstrap_version
 CREATE FUNCTION org_bootstrap_version_bump_delete() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  INSERT INTO public.org_bootstrap_versions (org_id, version, updated_at)
-  VALUES (OLD.org_id, 1, now())
-  ON CONFLICT (org_id) DO UPDATE
-    SET version = public.org_bootstrap_versions.version + 1,
-        updated_at = now();
+  -- Deleting the org cascades into notifications after the orgs row is gone;
+  -- there is no cached snapshot left to invalidate in that case.
+  IF EXISTS (SELECT 1 FROM public.orgs WHERE id = OLD.org_id) THEN
+    INSERT INTO public.org_bootstrap_versions (org_id, version, updated_at)
+    VALUES (OLD.org_id, 1, now())
+    ON CONFLICT (org_id) DO UPDATE
+      SET version = public.org_bootstrap_versions.version + 1,
+          updated_at = now();
+  END IF;
   RETURN OLD;
 END;
 $$;
