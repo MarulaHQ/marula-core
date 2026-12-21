@@ -68,11 +68,11 @@ const NOT_BEFORE_SKEW_HOURS: i64 = 1;
 /// namespaced `.svc.cluster.local` FQDN depends on the release namespace and
 /// is not something a certificate generated before the install can know.
 ///
-/// The Postgres and PgBouncer leaves also name `localhost`. Their published
-/// ports are how an operator runs `psql`, a restore drill or `openssl s_client`
-/// on the host, and `verify-full` refuses a leaf that names only the compose
-/// service. It is not a network name: nothing on the Compose network reaches
-/// either service as `localhost`.
+/// The Postgres, PgBouncer and Redis leaves also name `localhost`. Their
+/// published ports are how an operator runs `psql`, a restore drill or
+/// `valkey-cli --tls` on the host, and `verify-full` refuses a leaf that names
+/// only the compose service. It is not a network name: nothing on the Compose
+/// network reaches any of them as `localhost`.
 pub struct ServiceIdentity {
     /// Leaf file stem (`<name>.crt`, `<name>.key`) and certificate CN.
     pub name: &'static str,
@@ -94,7 +94,7 @@ pub const SERVICES: &[ServiceIdentity] = &[
     },
     ServiceIdentity {
         name: "redis",
-        dns_names: &["redis", "marula-redis"],
+        dns_names: &["redis", "marula-redis", "localhost"],
     },
     ServiceIdentity {
         name: "garage",
@@ -553,7 +553,7 @@ mod tests {
         }
         // The published ports are reached as `localhost` from the host, and
         // `verify-full` checks the leaf, not only the encrypted session.
-        for service in ["postgres", "pgbouncer"] {
+        for service in ["postgres", "pgbouncer", "redis"] {
             let names: BTreeSet<&str> = generation
                 .leaves
                 .iter()

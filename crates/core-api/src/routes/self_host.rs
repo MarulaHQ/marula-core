@@ -246,8 +246,9 @@ async fn probe_database(state: &AppState) -> (&'static str, Option<String>) {
     }
 }
 
-/// Valkey reachability over the wire protocol: a bounded PING that must
-/// answer `+PONG`. No client library — this is a probe, not a data path.
+/// Valkey reachability over the same client and TLS settings the data path
+/// uses: a bounded PING that must answer `PONG`. A raw TCP probe reports a
+/// healthy TLS listener as down.
 async fn probe_valkey(redis_url: &str) -> ProbeResult {
     let Some(addr) = redis_addr(redis_url) else {
         return ProbeResult {
@@ -256,16 +257,8 @@ async fn probe_valkey(redis_url: &str) -> ProbeResult {
             body: None,
         };
     };
-    let probe = async {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut stream = tokio::net::TcpStream::connect(&addr).await?;
-        stream.write_all(b"PING\r\n").await?;
-        let mut buf = [0u8; 32];
-        let n = stream.read(&mut buf).await?;
-        Ok::<String, std::io::Error>(String::from_utf8_lossy(&buf[..n]).trim().to_string())
-    };
-    match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
-        Ok(Ok(reply)) if reply.starts_with("+PONG") => ProbeResult {
+    match tokio::time::timeout(PROBE_TIMEOUT, core_events::ping(redis_url)).await {
+        Ok(Ok(reply)) if reply.starts_with("PONG") => ProbeResult {
             state: "up",
             detail: Some(format!("{addr} answered PING")),
             body: None,
