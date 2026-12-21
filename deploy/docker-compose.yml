@@ -485,10 +485,11 @@ services:
   # Valkey 8 cannot expand an environment variable in its config, and the
   # hardened image does not carry a shell to build command flags in, so the
   # switch is resolved here: when `MARULA_REDIS_SSL=on` the one-shot copies the
-  # leaf into a volume only `redis` mounts and writes a config that listens for
-  # TLS on 6380; when it is off it writes an empty config and Valkey starts
-  # exactly as before. With no leaf and the switch on it fails here, naming the
-  # command that mints one, before the server starts.
+  # leaf into a volume only `redis` mounts and writes a TLS-only config that
+  # listens on 6380 with `port 0`, closing the plaintext listener. When it is
+  # off it writes an empty config and Valkey starts plaintext on 6379 exactly
+  # as before. With no leaf and the switch on it fails here, naming the command
+  # that mints one, before the server starts.
   valkey-tls:
     image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
     logging: *default-logging
@@ -540,8 +541,8 @@ services:
     # (Docker's proxy arrives from the gateway IP, which protected mode
     # denies — the DHI image enables it by default); the loopback bind keeps
     # that reachable only from this host. The config file holds the TLS block
-    # when the switch is on and no `tls-port` when it is off, so the plaintext
-    # listener on 6379 stays the only one until enforcement lands.
+    # and `port 0` when the switch is on, so TLS 6380 is the only listener;
+    # with the switch off it is empty and plaintext 6379 is the only one.
     command:
       - valkey-server
       - /etc/marula/tls/valkey-tls.conf
@@ -559,7 +560,10 @@ services:
     volumes:
       - redistls:/etc/marula/tls:ro
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      # The health check follows the switch: TLS 6380 with the internal CA
+      # when on, plaintext 6379 when off. `$$` defers the variable to the
+      # container's shell.
+      test: ["CMD-SHELL", "if [ \"$$MARULA_REDIS_SSL\" = on ]; then valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 ping; else valkey-cli -p 6379 ping; fi"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -1452,14 +1456,27 @@ services:
     depends_on:
       - postgres
       - redis
+      # The optional tracker follows the transport switches like the application
+      # services: the Postgres TLS parameters append to its URL, and the derived
+      # GlitchTip cache URL dials rediss://redis:6380/1 with the internal CA
+      # when MARULA_REDIS_SSL=on. VALKEY_SSL_CA_CERTS stays empty while the
+      # derived URL is absent because the image refuses to start a plaintext
+      # connection when the named CA file does not exist. The CA comes from the
+      # postgres-tls volume; its server key is 0600 owned by uid 70 and
+      # unreadable to this service's uid 5000. GLITCHTIP_DATABASE_URL and
+      # GLITCHTIP_REDIS_URL override whole; set GLITCHTIP_VALKEY_SSL_CA_CERTS
+      # empty when an overridden cache URL uses the platform roots or no TLS.
     environment:
-      DATABASE_URL: ${GLITCHTIP_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/glitchtip}
-      REDIS_URL: ${GLITCHTIP_REDIS_URL:-redis://redis:6379/1}
+      DATABASE_URL: ${GLITCHTIP_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/glitchtip${MARULA_POSTGRES_TLS_PARAMS:-}}
+      REDIS_URL: ${GLITCHTIP_REDIS_URL:-${MARULA_GLITCHTIP_REDIS_URL:-redis://redis:6379/1}}
+      VALKEY_SSL_CA_CERTS: ${GLITCHTIP_VALKEY_SSL_CA_CERTS-${MARULA_GLITCHTIP_REDIS_URL:+/etc/marula/tls/ca.crt}}
       # Required: Django's SECRET_KEY signs sessions and password-reset tokens.
       # The value that used to sit here was published in this repository.
       SECRET_KEY: "${GLITCHTIP_SECRET_KEY:?GLITCHTIP_SECRET_KEY is required - GlitchTip's Django signing key (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}"
       GLITCHTIP_DOMAIN: http://localhost:8010
       EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
+    volumes:
+      - postgres-tls:/etc/marula/tls:ro
     ports:
       - "8010:8000"
 

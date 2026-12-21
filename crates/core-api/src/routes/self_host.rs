@@ -447,6 +447,7 @@ pub struct GarageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read as _, Write as _};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -515,12 +516,66 @@ mod tests {
         (format!("redis://{addr}/0"), handle)
     }
 
+    /// Answers PING over TLS with `+PONG` using a generated leaf, so the probe
+    /// crosses the same `rediss://` client and CA verification an install uses.
+    fn tls_resp_server(
+        cert_path: &std::path::Path,
+        key_path: &std::path::Path,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use rustls::pki_types::pem::PemObject as _;
+        let cert_pem = std::fs::read(cert_path).expect("leaf cert");
+        let key_pem = std::fs::read(key_path).expect("leaf key");
+        let certs = rustls::pki_types::CertificateDer::pem_slice_iter(&cert_pem)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("certificate PEM");
+        let key =
+            rustls::pki_types::PrivateKeyDer::from_pem_slice(&key_pem).expect("private key PEM");
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("provider supports the default versions")
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("server certificate");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+        let addr = listener.local_addr().expect("listener address");
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let connection = rustls::ServerConnection::new(std::sync::Arc::new(config))
+                .expect("server connection");
+            let mut tls = rustls::StreamOwned::new(connection, stream);
+            if tls.conn.complete_io(&mut tls.sock).is_err() {
+                return;
+            }
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                while let Some((command, consumed)) = parse_resp_command(&buf) {
+                    buf.drain(..consumed);
+                    let reply: &[u8] = if command.first().map(String::as_str) == Some("PING") {
+                        b"+PONG\r\n"
+                    } else {
+                        b"+OK\r\n"
+                    };
+                    if tls.write_all(reply).is_err() {
+                        return;
+                    }
+                    let _ = tls.flush();
+                }
+                match tls.read(&mut chunk) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+        });
+        (format!("rediss://localhost:{}/0", addr.port()), handle)
+    }
+
     /// Restores an environment variable when the test ends, even on panic.
     struct EnvRestore {
         key: &'static str,
         previous: Option<String>,
     }
-
     impl EnvRestore {
         fn set(key: &'static str, value: &str) -> Self {
             let previous = std::env::var(key).ok();
@@ -536,6 +591,28 @@ mod tests {
                 None => std::env::remove_var(self.key),
             }
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_tls_only_valkey_with_the_internal_ca_is_up() {
+        let _ = core_tls::install();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let generation = core_tls::cert::init(dir.path(), false).expect("certificate generation");
+        let ca = generation.ca_cert.to_str().expect("ca path");
+        let cert = core_tls::cert::leaf_cert_path(dir.path(), "redis");
+        let key = core_tls::cert::leaf_key_path(dir.path(), "redis");
+        let (url, server) = tls_resp_server(&cert, &key);
+        let _restore = EnvRestore::set(core_events::REDIS_TLS_CA_ENV, ca);
+
+        let probe = tokio::time::timeout(Duration::from_secs(5), probe_valkey(&url))
+            .await
+            .expect("the TLS probe completes inside its deadline");
+        assert_eq!(probe.state, "up", "{:?}", probe.detail);
+        let detail = probe.detail.unwrap_or_default();
+        assert!(detail.contains("localhost"), "{detail}");
+        assert!(detail.contains("answered PING"), "{detail}");
+        server.join().expect("TLS server thread");
     }
 
     #[tokio::test]

@@ -821,12 +821,20 @@ pub const POSTGRES_TLS_PARAMS_NAME: &str = "MARULA_POSTGRES_TLS_PARAMS";
 pub const REQUIRE_TRANSPORT_TLS_NAME: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
 
 /// The shipped Valkey URL when the stack serves transport TLS on the cache
-/// link. Valkey listens for TLS on 6380 beside the plaintext 6379 listener
-/// until enforcement lands.
+/// link. Valkey listens for TLS on 6380 and `port 0` closes plaintext 6379.
 pub const REDIS_TLS_URL: &str = "rediss://redis:6380/0";
 
 /// The env name that carries [`REDIS_TLS_URL`] to the compose defaults.
 pub const REDIS_TLS_URL_NAME: &str = "MARULA_REDIS_TLS_URL";
+
+/// The GlitchTip cache URL when Valkey serves TLS. GlitchTip keeps its own
+/// database number (1) so the tracker cache sits beside, not inside, the
+/// application's event stream.
+pub const GLITCHTIP_REDIS_TLS_URL: &str = "rediss://redis:6380/1";
+
+/// The env name that carries [`GLITCHTIP_REDIS_TLS_URL`] to the compose
+/// default for the optional observability profile.
+pub const GLITCHTIP_REDIS_TLS_URL_NAME: &str = "MARULA_GLITCHTIP_REDIS_URL";
 
 /// The env name that tells the published host port which container port to
 /// target: 6380 with Valkey TLS on, the compose default 6379 otherwise.
@@ -930,6 +938,10 @@ impl ComposeState {
             } else {
                 values.insert(REDIS_TLS_URL_NAME, REDIS_TLS_URL.to_string());
             }
+            values.insert(
+                GLITCHTIP_REDIS_TLS_URL_NAME,
+                GLITCHTIP_REDIS_TLS_URL.to_string(),
+            );
         } else if let Some(custom) = custom_redis_url {
             values.insert("REDIS_URL", custom.to_string());
         }
@@ -969,6 +981,7 @@ impl ComposeState {
                 | REDIS_SSL_NAME
                 | POSTGRES_TLS_PARAMS_NAME
                 | REDIS_TLS_URL_NAME
+                | GLITCHTIP_REDIS_TLS_URL_NAME
                 | REDIS_PUBLISH_PORT_NAME
                 | "REDIS_URL"
                 | REQUIRE_TRANSPORT_TLS_NAME
@@ -1034,13 +1047,16 @@ fn compose_state_reason(name: &str) -> &'static str {
             "makes Postgres serve TLS on 5432 and requires it from every TCP client. Every client in this stack verifies the server against the internal CA when it is on; set it to off to keep the link unencrypted."
         }
         REDIS_SSL_NAME => {
-            "makes Valkey serve TLS on 6380 beside its plaintext listener and switches the stack's clients to rediss:// with the internal CA. Set it to off to keep the cache link unencrypted."
+            "makes Valkey serve TLS only on 6380, with plaintext 6379 closed, and switches the stack's clients to rediss:// with the internal CA. Set it to off to keep the cache link unencrypted."
         }
         POSTGRES_TLS_PARAMS_NAME => {
             "appended to each Postgres URL: verify the server's certificate against the internal CA and refuse a plaintext connection. Derived from MARULA_POSTGRES_SSL and the in-container CA path."
         }
         REDIS_TLS_URL_NAME => {
             "the shipped Valkey URL when MARULA_REDIS_SSL is on: TLS on 6380. Derived from the switch; an operator's REDIS_URL wins whole."
+        }
+        GLITCHTIP_REDIS_TLS_URL_NAME => {
+            "the optional observability GlitchTip cache URL when MARULA_REDIS_SSL is on: TLS on 6380, database 1. Derived from the switch; an operator's GLITCHTIP_REDIS_URL wins whole."
         }
         REDIS_PUBLISH_PORT_NAME => {
             "the container port the published 127.0.0.1:16379 host port targets: 6380 when Valkey serves TLS and the compose default 6379 otherwise. Derived from MARULA_REDIS_SSL."
