@@ -1,22 +1,19 @@
 //! The boot-time transport TLS gate.
 //!
 //! `MARULA_REQUIRE_TRANSPORT_TLS=1` makes a service refuse to start when one of
-//! its Postgres URLs can complete in plaintext. The URL is the deployment's
-//! claim; this check reads it the way the client will, and names the variable
-//! and the host without the credential, so a refusal is actionable rather than
-//! a handshake error from inside the pool.
+//! its Postgres URLs can complete in plaintext or its Valkey URL uses a
+//! plaintext scheme. The URL is the deployment's claim; this check reads it the
+//! way the client will, and names the variable and the host without the
+//! credential, so a refusal is actionable rather than a handshake error from
+//! inside the pool.
 //!
 //! Non-purpose: this is not the enforcement. Postgres refuses a plaintext
-//! client through `hostssl` in `pg_hba.conf`, and PgBouncer refuses one through
-//! `client_tls_sslmode = require`. This check closes the downgrade hole:
-//! `sslmode` absent means `prefer`, which uses TLS when the server offers it and
-//! falls back silently when it does not. An operator who loses the parameter
-//! would otherwise read "we enabled TLS" from a file while the connection can
-//! fall back to the clear.
-//!
-//! Valkey joins this check when its server offers TLS. Do not add a `REDIS_URL`
-//! arm before then: the shipped flag is set on a fresh install, and every one of
-//! them would refuse to boot.
+//! client through `hostssl` in `pg_hba.conf`, PgBouncer refuses one through
+//! `client_tls_sslmode = require`, and Valkey will refuse one once `port 0`
+//! lands. This check closes the downgrade hole: `sslmode` absent means `prefer`,
+//! which uses TLS when the server offers it and falls back silently when it
+//! does not. An operator who loses the parameter would otherwise read "we
+//! enabled TLS" from a file while the connection can fall back to the clear.
 
 use sqlx::postgres::PgConnectOptions;
 use std::str::FromStr;
@@ -74,6 +71,98 @@ where
         require_one(name, url)?;
     }
     Ok(())
+}
+
+/// Refuses boot when the flag is set and any named Valkey/Redis URL would
+/// connect in plaintext.
+///
+/// The URL is the deployment's claim. The Redis client selects TLS from the
+/// scheme alone, so `redis://` and `valkey://` are plaintext however the host
+/// is written; `rediss://` and `valkeys://` are TLS; a `#insecure` fragment
+/// disables certificate verification and is refused like a plaintext scheme.
+pub fn require_redis_tls<'a, I>(urls: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    let flag = std::env::var(REQUIRE_ENV).ok();
+    check_redis(flag.as_deref(), urls)
+}
+
+/// The same gate with the flag supplied, so a test never mutates the process
+/// environment and every branch is exercised in isolation.
+pub fn check_redis<'a, I>(flag: Option<&str>, urls: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    if !flag_is_on(flag)? {
+        return Ok(());
+    }
+    for (name, url) in urls {
+        let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+            continue;
+        };
+        require_one_redis(name, url)?;
+    }
+    Ok(())
+}
+
+fn require_one_redis(name: &str, url: &str) -> Result<(), String> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(format!(
+            "{REQUIRE_ENV} is set, but {name} is not a Redis URL this service can check; \
+             fix the URL or unset {REQUIRE_ENV}"
+        ));
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    // Parse the whole URL before naming a target. A malformed authority with a
+    // `?` before the `@` puts credential bytes where a manual host split would
+    // look for a host, and the refusal must never echo them.
+    let target = redis_target(url);
+    match scheme.as_str() {
+        "rediss" | "valkeys" => {
+            if rest
+                .split_once('#')
+                .is_some_and(|(_, fragment)| fragment.eq_ignore_ascii_case("insecure"))
+            {
+                let at = target
+                    .as_deref()
+                    .map(|target| format!(" ({target})"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "{REQUIRE_ENV} is set, but {name}{at} asks for #insecure, which skips \
+                     certificate verification. Use a verified rediss:// URL with \
+                     MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
+                ));
+            }
+            Ok(())
+        }
+        // A Unix socket is local IPC, not a network link.
+        "redis+unix" | "valkey+unix" | "unix" => Ok(()),
+        "redis" | "valkey" => {
+            let at = target
+                .as_deref()
+                .map(|target| format!(" ({target})"))
+                .unwrap_or_default();
+            Err(format!(
+                "{REQUIRE_ENV} is set, but {name}{at} uses {scheme}://, which can send tenant \
+                 data in plaintext. Use rediss:// with \
+                 MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
+            ))
+        }
+        _ => Err(format!(
+            "{REQUIRE_ENV} is set, but {name} is not a Redis URL this service can check; \
+             fix the URL or unset {REQUIRE_ENV}"
+        )),
+    }
+}
+
+/// The host:port a Redis URL names, without credentials, for a refusal that
+/// points at the link rather than echoing a password. A URL this parser cannot
+/// read yields no target at all.
+fn redis_target(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    Some(format!("{host}:{}", parsed.port().unwrap_or(6379)))
 }
 
 /// Reads the flag, and refuses an unrecognised value rather than treating it as
@@ -343,5 +432,82 @@ mod tests {
             )],
         )
         .expect("a socket has no transport to encrypt");
+    }
+
+    fn redis_refused(flag: &str, url: &str) -> String {
+        check_redis(Some(flag), [("REDIS_URL", Some(url))]).expect_err("the URL must be refused")
+    }
+
+    #[test]
+    fn a_plaintext_redis_url_is_refused_without_its_password() {
+        for url in [
+            "redis://cache:6379/0",
+            "valkey://u:sup3rsecret@cache:6379/0",
+        ] {
+            let error = redis_refused("1", url);
+            assert!(error.contains("REDIS_URL"), "{error}");
+            assert!(error.contains("plaintext"), "{error}");
+            assert!(error.contains("cache:6379"), "{error}");
+            assert!(!error.contains("sup3rsecret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_encrypted_redis_url_is_admitted() {
+        for url in ["rediss://cache:6380/0", "valkeys://u:p@cache:6380/0"] {
+            check_redis(Some("1"), [("REDIS_URL", Some(url))]).expect("TLS scheme");
+        }
+    }
+
+    #[test]
+    fn an_insecure_redis_fragment_is_refused() {
+        for url in [
+            "rediss://cache:6380/0#insecure",
+            "valkeys://cache:6380/0#INSECURE",
+        ] {
+            let error = redis_refused("1", url);
+            assert!(error.contains("#insecure"), "{error}");
+        }
+    }
+
+    #[test]
+    fn redis_unix_sockets_and_unset_urls_are_not_network_links() {
+        check_redis(
+            Some("1"),
+            [
+                ("REDIS_URL", None),
+                ("REDIS_URL", Some("   ")),
+                ("REDIS_URL", Some("redis+unix:///run/valkey.sock")),
+                ("REDIS_URL", Some("unix:///run/valkey.sock")),
+            ],
+        )
+        .expect("sockets and absent URLs are skipped");
+    }
+
+    #[test]
+    fn an_unparseable_redis_url_is_refused_without_echoing_it() {
+        let error = redis_refused("1", "not a url with sup3rsecret");
+        assert!(error.contains("REDIS_URL"), "{error}");
+        assert!(!error.contains("sup3rsecret"), "{error}");
+        let error = redis_refused("1", "http://cache:6379/0");
+        assert!(error.contains("REDIS_URL"), "{error}");
+    }
+
+    #[test]
+    fn a_malformed_authority_does_not_leak_credential_bytes() {
+        let error = redis_refused("1", "redis://:demo-secret?@cache:6379/0");
+        assert!(error.contains("REDIS_URL"), "{error}");
+        assert!(
+            !error.contains("demo-secret"),
+            "the refusal must not name credential bytes: {error}"
+        );
+    }
+
+    #[test]
+    fn the_redis_gate_obeys_the_same_off_flag() {
+        for flag in [None, Some(""), Some("0"), Some("off")] {
+            check_redis(flag, [("REDIS_URL", Some("redis://cache:6379/0"))])
+                .expect("the gate is off");
+        }
     }
 }

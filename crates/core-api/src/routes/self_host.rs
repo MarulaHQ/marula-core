@@ -246,8 +246,9 @@ async fn probe_database(state: &AppState) -> (&'static str, Option<String>) {
     }
 }
 
-/// Valkey reachability over the wire protocol: a bounded PING that must
-/// answer `+PONG`. No client library — this is a probe, not a data path.
+/// Valkey reachability over the same client and TLS settings the data path
+/// uses: a bounded PING that must answer `PONG`. A raw TCP probe reports a
+/// healthy TLS listener as down.
 async fn probe_valkey(redis_url: &str) -> ProbeResult {
     let Some(addr) = redis_addr(redis_url) else {
         return ProbeResult {
@@ -256,16 +257,8 @@ async fn probe_valkey(redis_url: &str) -> ProbeResult {
             body: None,
         };
     };
-    let probe = async {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut stream = tokio::net::TcpStream::connect(&addr).await?;
-        stream.write_all(b"PING\r\n").await?;
-        let mut buf = [0u8; 32];
-        let n = stream.read(&mut buf).await?;
-        Ok::<String, std::io::Error>(String::from_utf8_lossy(&buf[..n]).trim().to_string())
-    };
-    match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
-        Ok(Ok(reply)) if reply.starts_with("+PONG") => ProbeResult {
+    match tokio::time::timeout(PROBE_TIMEOUT, core_events::ping(redis_url)).await {
+        Ok(Ok(reply)) if reply.starts_with("PONG") => ProbeResult {
             state: "up",
             detail: Some(format!("{addr} answered PING")),
             body: None,
@@ -449,4 +442,163 @@ pub struct GarageView {
     /// S3 endpoint the API is configured against, when S3 mode is on.
     pub s3_endpoint: Option<String>,
     pub s3_bucket: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// One RESP array command from `buf`: its arguments and byte count, or
+    /// `None` when the buffer does not yet hold a complete command.
+    fn parse_resp_command(buf: &[u8]) -> Option<(Vec<String>, usize)> {
+        fn read_line(buf: &[u8], start: usize) -> Option<(usize, &[u8])> {
+            let rest = buf.get(start..)?;
+            let end = rest.windows(2).position(|w| w == b"\r\n")?;
+            Some((start + end + 2, &rest[..end]))
+        }
+        let (mut cursor, header) = read_line(buf, 0)?;
+        if header.first() != Some(&b'*') {
+            return None;
+        }
+        let count: usize = std::str::from_utf8(&header[1..]).ok()?.parse().ok()?;
+        let mut args = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (next, header) = read_line(buf, cursor)?;
+            cursor = next;
+            if header.first() != Some(&b'$') {
+                return None;
+            }
+            let len: usize = std::str::from_utf8(&header[1..]).ok()?.parse().ok()?;
+            let end = cursor.checked_add(len + 2)?;
+            let arg = buf.get(cursor..cursor + len)?;
+            if buf.get(cursor + len..end)? != b"\r\n" {
+                return None;
+            }
+            args.push(String::from_utf8_lossy(arg).into_owned());
+            cursor = end;
+        }
+        Some((args, cursor))
+    }
+
+    /// Answers the redis client's setup commands with `+OK` and `PING` with
+    /// `ping_reply`, so `core_events::ping` completes against a loopback
+    /// socket without a Valkey server.
+    async fn resp_server(ping_reply: &'static [u8]) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind a loopback port");
+        let addr = listener.local_addr().expect("listener address");
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                while let Some((command, consumed)) = parse_resp_command(&buf) {
+                    buf.drain(..consumed);
+                    let reply = if command.first().map(String::as_str) == Some("PING") {
+                        ping_reply
+                    } else {
+                        b"+OK\r\n"
+                    };
+                    if stream.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+                match stream.read(&mut chunk).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+        });
+        (format!("redis://{addr}/0"), handle)
+    }
+
+    /// Restores an environment variable when the test ends, even on panic.
+    struct EnvRestore {
+        key: &'static str,
+        previous: Option<String>,
+    }
+
+    impl EnvRestore {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plaintext_ping_answering_pong_is_up() {
+        let (url, server) = resp_server(b"+PONG\r\n").await;
+        let probe = probe_valkey(&url).await;
+        assert_eq!(probe.state, "up", "{:?}", probe.detail);
+        let detail = probe.detail.unwrap_or_default();
+        assert!(detail.contains("127.0.0.1"), "{detail}");
+        assert!(detail.contains("answered PING"), "{detail}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unexpected_ping_reply_is_down() {
+        let (url, server) = resp_server(b"+NOPE\r\n").await;
+        let probe = probe_valkey(&url).await;
+        assert_eq!(probe.state, "down", "{:?}", probe.detail);
+        let detail = probe.detail.unwrap_or_default();
+        assert!(detail.contains("unexpected reply"), "{detail}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_url_is_unknown_without_hanging() {
+        for url in ["not a redis url", "redis://", "redis://@/0"] {
+            let probe = tokio::time::timeout(Duration::from_millis(250), probe_valkey(url))
+                .await
+                .unwrap_or_else(|_| panic!("probe_valkey({url:?}) hung"));
+            assert_eq!(probe.state, "unknown", "{url:?}: {:?}", probe.detail);
+            let detail = probe.detail.unwrap_or_default();
+            assert!(detail.contains("not a parseable"), "{url:?}: {detail}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_port_is_down() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        drop(listener);
+        let url = format!("redis://{addr}/0");
+        let probe = tokio::time::timeout(Duration::from_secs(1), probe_valkey(&url))
+            .await
+            .expect("a refused connection finishes well inside the probe timeout");
+        assert_eq!(probe.state, "down", "{:?}", probe.detail);
+        let detail = probe.detail.unwrap_or_default();
+        assert!(detail.starts_with(&format!("{addr}:")), "{detail}");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_rediss_url_with_a_missing_ca_is_down_and_does_not_panic() {
+        let missing = format!("/nonexistent/marula-test-ca-{}.crt", std::process::id());
+        let _restore = EnvRestore::set(core_events::REDIS_TLS_CA_ENV, &missing);
+        let probe = tokio::time::timeout(
+            Duration::from_millis(500),
+            probe_valkey("rediss://127.0.0.1:6380/0"),
+        )
+        .await
+        .expect("a missing CA fails before any connection is attempted");
+        assert_eq!(probe.state, "down", "{:?}", probe.detail);
+        let detail = probe.detail.unwrap_or_default();
+        assert!(detail.contains(&missing), "{detail}");
+        assert!(detail.contains("Redis CA certificate"), "{detail}");
+    }
 }

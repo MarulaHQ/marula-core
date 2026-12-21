@@ -498,40 +498,49 @@ To set a value yourself, pass it once:
 
 `MARULA_DB_POOL_MAX` is one instance's database pool ceiling, and 40 is an
 example. Run `./marula deploy describe --json` from the release directory to
-print the catalogue of application levers. `--set` also accepts four
-infrastructure values the installer generates itself, which do not appear there:
-both database passwords, the object store secret and the error tracker key, plus
-the two compose values for transport TLS ([below](#transport-tls-between-the-stack-s-own-services)).
-Anything outside those sets is refused before anything is written, so a typo is
-an argument error rather than a setting that does nothing.
+print the catalogue of application levers. `--set` also accepts infrastructure
+values the installer generates itself, which do not appear there: both database
+passwords, the object store secret and the error tracker key, plus the transport
+TLS values below — `MARULA_TLS_DIR`, `MARULA_POSTGRES_SSL`, `MARULA_REDIS_SSL`
+and `MARULA_REDIS_TLS_CA`. Anything outside those sets is refused before
+anything is written, so a typo is an argument error rather than a setting that
+does nothing.
 
 ## Transport TLS between the stack's own services
 
-On an install, Postgres serves TLS 1.3 on 5432 with the hybrid
-`X25519MLKEM768` key exchange first, and every client the stack ships verifies
-the server against the internal CA before it sends a row or a password. A new
-install turns this on and keeps the CA outside the unpacked release, so
-updating the release cannot replace the trust anchor with it. `MARULA_TLS_DIR`
-in `marula.env` names that directory; a new install sets it to `$INSTALL/tls`,
-the paths below.
+On an install, Postgres serves TLS 1.3 on 5432 and Valkey serves TLS 1.3 on
+6380, both with the hybrid `X25519MLKEM768` key exchange first, and every
+Postgres and Valkey client the stack ships verifies the server against the
+internal CA before it sends a row, a password or a cache value. A new install
+turns this on and keeps the CA outside the unpacked release, so updating the
+release cannot replace the trust anchor with it. `MARULA_TLS_DIR` in
+`marula.env` names that directory; a new install sets it to `$INSTALL/tls`, the
+paths below.
 
 | What | Where |
 |---|---|
 | Root CA and its key | `$INSTALL/tls/ca.crt`, `ca.key` (mode `0600`) |
 | Postgres leaf | `$INSTALL/tls/postgres.crt`, `postgres.key` |
 | PgBouncer leaf | `$INSTALL/tls/pgbouncer.crt`, `pgbouncer.key` |
+| Valkey leaf | `$INSTALL/tls/redis.crt`, `redis.key` |
 | Trust bundle for the other links | `$INSTALL/tls/bundle.crt` |
-| Switch | `MARULA_POSTGRES_SSL=on` in `marula.env` |
-| Client parameters | `MARULA_POSTGRES_TLS_PARAMS` in `marula.env` |
+| Postgres switch | `MARULA_POSTGRES_SSL=on` in `marula.env` |
+| Postgres client parameters | `MARULA_POSTGRES_TLS_PARAMS` in `marula.env` |
+| Valkey switch | `MARULA_REDIS_SSL=on` in `marula.env` |
+| Valkey client URL | `MARULA_REDIS_TLS_URL=rediss://redis:6380/0` in `marula.env` |
+| Valkey trust anchor | `MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt` |
 | Boot-time check | `MARULA_REQUIRE_TRANSPORT_TLS=1` in `marula.env` |
 
 The host keys stay `0600` and owned by the installing user. The `postgres-tls`
 one-shot copies the CA and each leaf into the volumes their readers mount, with
 the owner and mode each reader needs. The Postgres key is `0600` owned by uid
 70, because PostgreSQL refuses a key that group or others can read. The
-pooler's key is `0600` owned by uid 65532 and sits in a volume of its own, since
-core-api and the worker run as that same uid: a key in a volume they mount is a
-key they can read. The CA key never leaves the host.
+pooler's key and the Valkey key are `0600` owned by uid 65532 and sit in
+volumes of their own, since core-api and the worker run as that same uid: a key
+in a volume they mount is a key they can read. The `valkey-tls` one-shot copies
+the Valkey leaf into `redistls` and writes the config the server starts with;
+it renders no `tls-port` when the switch is off, so a checkout and the test
+stack keep running without a CA. The CA key never leaves the host.
 
 `MARULA_POSTGRES_TLS_PARAMS` is derived from the switch, not edited by hand. It
 holds `?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt`, and the
@@ -556,12 +565,26 @@ pg_hba.conf entry ... no encryption`. PgBouncer takes the same posture when the
 and `verify-full` on the server hop, so neither one can fall back.
 
 The processes carry the same claim. `MARULA_REQUIRE_TRANSPORT_TLS=1` in
-`marula.env` (written by the installer beside the switch) makes core-api and
+`marula.env` (written by the installer beside the switches) makes core-api and
 the worker refuse to start when one of their Postgres URLs would connect
-without TLS: no `sslmode`, or `disable`, `allow` or `prefer`. The refusal names
-the variable and the host, never the credential. `verify-full` and `verify-ca`
-also need `sslrootcert`, because sqlx verifies against its compiled-in public
-roots and cannot see the internal CA otherwise.
+without TLS or their Valkey URL uses a plaintext scheme. For Postgres that is
+no `sslmode`, or `disable`, `allow` or `prefer`; for Valkey it is `redis://` or
+`valkey://` instead of `rediss://` or `valkeys://`, or a `#insecure` fragment
+that skips certificate verification. The refusal names the variable and the
+host, never the credential. `verify-full` and `verify-ca` also need
+`sslrootcert`, because sqlx verifies against its compiled-in public roots and
+cannot see the internal CA otherwise.
+
+`MARULA_REDIS_TLS_URL` is derived from `MARULA_REDIS_SSL`, not edited by hand.
+When the switch is on it holds `rediss://redis:6380/0`, which the compose
+defaults use for `REDIS_URL` unless you set `REDIS_URL` yourself. A hand-set
+`REDIS_URL` is yours whole: it must use `rediss://` when the boot check is on,
+and its server certificate must verify against `MARULA_REDIS_TLS_CA` (default
+`/etc/marula/tls/ca.crt`, the CA the application volume mounts). The published
+host port `127.0.0.1:16379` targets the TLS listener when the switch is on and
+plaintext 6379 when it is off. Valkey still accepts plaintext on 6379 inside the
+compose network for this release so an older client can roll back; the shipped
+clients all use `rediss://`.
 
 Verify the client path, not only the listener:
 
@@ -596,7 +619,20 @@ psql "host=localhost port=15432 dbname=marula user=marula \
   sslmode=verify-full sslrootcert=$INSTALL/tls/ca.crt" -c 'select 1'
 ```
 
-The Postgres and PgBouncer leaves name `localhost` for this.
+The Postgres, PgBouncer and Valkey leaves name `localhost` for this.
+
+Verify the Valkey path as well:
+
+```sh
+marula_compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt \
+  -h redis -p 6380 ping
+openssl s_client -connect localhost:16379 -servername localhost \
+  -CAfile "$INSTALL/tls/ca.crt" -brief
+```
+
+The first prints `PONG` only after the server cert verifies against the
+internal CA. The second, run on the host, prints `Negotiated TLS1.3 group:
+X25519MLKEM768`; `valkey-cli` inside the container checks the same handshake.
 
 The pooler is a client of Postgres and a server to the applications. With the
 switch on, its own hop to Postgres is `verify-full` against the same CA, and its
@@ -616,28 +652,35 @@ marula_compose exec postgres psql -U marula -d marula -c 'select pg_reload_conf(
 A rotation replaces only the leaves; the root stays, so every client keeps its
 trust anchor. A leaf issued before this release does not name `localhost`; one
 rotation after the update gives every leaf the current inventory, which is what
-a host-side `verify-full` needs. The pooler reads its certificate at start, so
-an install that runs it restarts it after the copy to load the new leaf:
+a host-side `verify-full` needs. The pooler and Valkey read their certificates
+at start, so an install restarts each after the copy to load the new leaf;
+Valkey also re-copies its leaf through the one-shot first:
 
 ```sh
 marula_compose restart pgbouncer
+marula_compose run --rm valkey-tls
+marula_compose restart redis
 ```
 
 Do not add `pgbouncer` to the `up` line instead. Naming a service starts it even
 when its profile is off, so that line would run the pooler on an install that
 does not use one.
 
-To keep the link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an install,
-`marula update`, or `marula reconfigure --apply`. That rewrites the switch,
-removes the client parameters and `MARULA_REQUIRE_TRANSPORT_TLS`, and strips the
-parameters back out of the direct URL the shape writes, so the apply recreates
-Postgres and the application services against a plaintext server, with the
-generated policy reading `host` instead of `hostssl`. A pooled install restarts
-the pooler too, because its generated config carries the switch. Editing only the
-switch in `marula.env` is not the same thing: the clients keep the parameters
-that were written with it and refuse to connect to a server that no longer serves
-TLS. A stack with the switch on and no leaf refuses to start and names `marula
-tls init`.
+To keep the Postgres link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an
+install, `marula update`, or `marula reconfigure --apply`. That rewrites the
+switch, removes the client parameters and `MARULA_REQUIRE_TRANSPORT_TLS` when
+Valkey TLS is also off, and strips the parameters back out of the direct URL
+the shape writes, so the apply recreates Postgres and the application services
+against a plaintext server, with the generated policy reading `host` instead of
+`hostssl`. A pooled install restarts the pooler too, because its generated
+config carries the switch. The Valkey switch is independent:
+`--set MARULA_REDIS_SSL=off` removes `MARULA_REDIS_TLS_URL` and the published
+port override, recreates Valkey against the empty config and keeps a hand-set
+`REDIS_URL` whole; with either link plaintext the shared boot check is not
+written. Editing only a switch in `marula.env` is not the same thing: the
+clients keep the parameters or URL that were written with it and refuse to
+connect to a server that no longer serves TLS. A stack with a switch on and no
+leaf refuses to start and names `marula tls init`.
 
 A pooled install that set `MARULA_APP_DATABASE_URL` and
 `MARULA_WORKER_APP_DATABASE_URL` by hand needs one step first. Those two are

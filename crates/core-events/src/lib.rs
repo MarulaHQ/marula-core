@@ -143,10 +143,111 @@ impl StreamBound {
 pub enum EventError {
     #[error("redis: {0}")]
     Redis(#[from] redis::RedisError),
+    #[error(transparent)]
+    Client(#[from] ClientError),
     #[error("db: {0}")]
     Db(#[from] core_db::DbError),
     #[error("sql: {0}")]
     Sql(#[from] sqlx::Error),
+}
+
+/// The environment variable naming the PEM file a `rediss://` URL verifies
+/// the server against. Defaults to the CA the shipped compose stack mounts.
+pub const REDIS_TLS_CA_ENV: &str = "MARULA_REDIS_TLS_CA";
+
+/// The container path the shipped stack writes the internal CA to.
+pub const DEFAULT_REDIS_TLS_CA: &str = "/etc/marula/tls/ca.crt";
+
+/// Why a Redis client could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("redis: {0}")]
+    Redis(#[from] redis::RedisError),
+    #[error("reading the Redis CA certificate at {path}: {source}")]
+    CaFile {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("the Redis CA certificate at {path} holds no usable PEM certificate: {reason}")]
+    InvalidCa { path: String, reason: String },
+}
+
+/// Builds a client for `redis_url`.
+///
+/// A `redis://` or `valkey://` URL connects in plaintext, which a checkout and
+/// the test stack use. A `rediss://` or `valkeys://` URL verifies the server
+/// against the internal CA instead of the platform store: the shipped server
+/// leaf is signed by that CA, and the process environment must not have to
+/// replace every public root to see it. `MARULA_REDIS_TLS_CA` overrides the
+/// path for an endpoint that uses another anchor.
+pub async fn client(redis_url: &str) -> Result<redis::Client, ClientError> {
+    let configured = std::env::var(REDIS_TLS_CA_ENV).ok();
+    client_with_ca(
+        redis_url,
+        configured
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty()),
+    )
+    .await
+}
+
+async fn client_with_ca(
+    redis_url: &str,
+    ca_file: Option<&str>,
+) -> Result<redis::Client, ClientError> {
+    let url = redis_url.trim();
+    if !uses_tls(url) {
+        return Ok(redis::Client::open(url)?);
+    }
+    let path = ca_file.unwrap_or(DEFAULT_REDIS_TLS_CA);
+    let pem = tokio::fs::read(path)
+        .await
+        .map_err(|source| ClientError::CaFile {
+            path: path.to_string(),
+            source,
+        })?;
+    // `redis` hands an empty root store to rustls when the PEM yields no
+    // certificates, so a wrong or truncated CA file would otherwise look like
+    // a client that builds and fails every handshake later.
+    use rustls::pki_types::pem::PemObject as _;
+    let certificates: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls::pki_types::CertificateDer::pem_slice_iter(&pem)
+            .collect::<Result<_, _>>()
+            .map_err(|error| ClientError::InvalidCa {
+                path: path.to_string(),
+                reason: error.to_string(),
+            })?;
+    if certificates.is_empty() {
+        return Err(ClientError::InvalidCa {
+            path: path.to_string(),
+            reason: "no CERTIFICATE block".to_string(),
+        });
+    }
+    Ok(redis::Client::build_with_tls(
+        url,
+        redis::TlsCertificates {
+            client_tls: None,
+            root_cert: Some(pem),
+        },
+    )?)
+}
+
+/// Whether a Redis URL selects TLS by its scheme. The crate accepts both the
+/// Redis and the Valkey spellings.
+fn uses_tls(redis_url: &str) -> bool {
+    redis_url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("rediss") || scheme.eq_ignore_ascii_case("valkeys")
+    })
+}
+
+/// Sends one `PING` over a fresh connection and returns the reply.
+pub async fn ping(redis_url: &str) -> Result<String, EventError> {
+    let client = client(redis_url).await?;
+    let mut conn = client.get_multiplexed_async_connection().await?;
+    let reply: String = redis::cmd("PING").query_async(&mut conn).await?;
+    Ok(reply)
 }
 
 pub struct Publisher {
@@ -162,7 +263,7 @@ impl Publisher {
 
     /// Connects with an explicit bound (`MARULA_EVENT_STREAM_MAXLEN`).
     pub async fn connect_bounded(redis_url: &str, bound: StreamBound) -> Result<Self, EventError> {
-        let client = redis::Client::open(redis_url)?;
+        let client = client(redis_url).await?;
         let conn = client.get_multiplexed_async_connection().await?;
         Ok(Self { conn, bound })
     }
@@ -468,6 +569,49 @@ mod tests {
             StreamBound::from_entries(1_234).maxlen_arg(),
             redis::streams::StreamMaxlen::Approx(MIN_STREAM_MAXLEN)
         );
+    }
+
+    #[tokio::test]
+    async fn a_rediss_url_verifies_against_the_named_internal_ca() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let generation = core_tls::cert::init(dir.path(), false).expect("init");
+        let ca = generation.ca_cert.to_str().expect("ca path");
+        client_with_ca("rediss://redis:6380/0", Some(ca))
+            .await
+            .expect("a rediss URL builds against the internal CA");
+        client_with_ca("valkeys://redis:6380/0", Some(ca))
+            .await
+            .expect("the Valkey scheme is the same TLS client");
+    }
+
+    #[tokio::test]
+    async fn a_rediss_url_with_no_readable_ca_names_the_path() {
+        let missing = "/nonexistent/marula-ca.crt";
+        let error = client_with_ca("rediss://redis:6380/0", Some(missing))
+            .await
+            .expect_err("a missing CA must refuse the client");
+        let text = error.to_string();
+        assert!(text.contains(missing), "{text}");
+        assert!(text.contains("Redis CA certificate"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_rediss_url_with_a_malformed_ca_is_refused_before_connecting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ca.crt");
+        std::fs::write(&path, "not a certificate\n").expect("write");
+        let error = client_with_ca("rediss://redis:6380/0", path.to_str())
+            .await
+            .expect_err("a malformed CA must refuse the client");
+        let text = error.to_string();
+        assert!(text.contains("CA certificate"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_plaintext_url_does_not_touch_the_ca_file() {
+        client_with_ca("redis://cache:6379/0", Some("/nonexistent/marula-ca.crt"))
+            .await
+            .expect("a plaintext URL does not verify a server certificate");
     }
 
     /// A notification that lands while a pass is running must not be lost.
