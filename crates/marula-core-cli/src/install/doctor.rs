@@ -18,6 +18,8 @@ use super::plan::{embedding_fits, missing_for};
 pub struct Check {
     pub name: String,
     pub ok: bool,
+    /// A passing check with something the operator should act on soon.
+    pub warning: bool,
     pub detail: String,
 }
 
@@ -26,6 +28,16 @@ impl Check {
         Self {
             name: name.into(),
             ok: true,
+            warning: false,
+            detail: detail.into(),
+        }
+    }
+
+    fn warn(name: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ok: true,
+            warning: true,
             detail: detail.into(),
         }
     }
@@ -34,6 +46,7 @@ impl Check {
         Self {
             name: name.into(),
             ok: false,
+            warning: false,
             detail: detail.into(),
         }
     }
@@ -41,12 +54,137 @@ impl Check {
     /// One line, prefixed so a reader can scan a list of them.
     #[must_use]
     pub fn render(&self) -> String {
-        format!(
-            "  {} {:<28} {}",
-            if self.ok { "ok  " } else { "FAIL" },
-            self.name,
-            self.detail
+        let mark = if !self.ok {
+            "FAIL"
+        } else if self.warning {
+            "warn"
+        } else {
+            "ok  "
+        };
+        format!("  {mark} {:<28} {}", self.name, self.detail)
+    }
+}
+
+/// Resolve the install's TLS directory, or `None` when TLS is off and no
+/// certificate directory exists on this host.
+pub fn resolve_tls_dir(
+    install_dir: &std::path::Path,
+    env: &BTreeMap<String, String>,
+) -> Option<std::path::PathBuf> {
+    let off = |value: &str| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false" | "no"
         )
+    };
+    let enabled = ["MARULA_POSTGRES_SSL", "MARULA_REDIS_SSL"]
+        .iter()
+        .any(|name| env.get(*name).is_some_and(|value| !off(value)));
+    let dir = match env
+        .get("MARULA_TLS_DIR")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => {
+            let path = std::path::PathBuf::from(value);
+            if path.is_absolute() {
+                path
+            } else {
+                install_dir.join(path)
+            }
+        }
+        None => install_dir.join("tls"),
+    };
+    if enabled {
+        Some(dir)
+    } else {
+        None
+    }
+}
+
+fn tls_detail(status: &core_tls::lifecycle::Status) -> String {
+    let mut parts = Vec::new();
+    if let Some(fingerprint) = &status.ca.fingerprint_sha256 {
+        parts.push(format!(
+            "CA sha256:{} expires {}{}",
+            &fingerprint[..fingerprint.len().min(12)],
+            status.ca.not_after.as_deref().unwrap_or("unknown"),
+            if status.ca.expired { " (expired)" } else { "" }
+        ));
+    }
+    if let Some(days) = status.min_leaf_days() {
+        parts.push(format!("nearest leaf expires in {days} day(s)"));
+    }
+    if let Some(schedule) = &status.schedule {
+        parts.push(format!(
+            "schedule {} ({})",
+            schedule.schedule, schedule.runner
+        ));
+    } else {
+        parts.push("no renewal schedule installed".to_string());
+    }
+    if let Some(last) = &status.last_renewal {
+        parts.push(format!("last renewal {} {}", last.last_run, last.result));
+    } else {
+        parts.push("no renewal has run yet".to_string());
+    }
+    if let Some(rollover) = &status
+        .rollover
+        .state
+        .eq(&"staged")
+        .then_some(&status.rollover)
+    {
+        parts.push(format!(
+            "CA rollover staged{}",
+            if rollover.due { " and due" } else { "" }
+        ));
+    }
+    parts.join("; ")
+}
+
+/// The transport-TLS doctor row, from the same status `marula tls status`
+/// reads. Never prints key material.
+pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) -> Option<Check> {
+    let dir = resolve_tls_dir(install_dir, env)?;
+    let status = core_tls::lifecycle::status(&dir);
+    let detail = tls_detail(&status);
+    if !status.ok {
+        let problems = if status.problems.is_empty() {
+            "the certificate directory is not usable".to_string()
+        } else {
+            status
+                .problems
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        return Some(Check::fail(
+            "transport TLS",
+            format!("{problems}; run `{}`", status.fix_command),
+        ));
+    }
+    let mut warnings = Vec::new();
+    if status.has_warnings {
+        warnings.push(format!(
+            "certificate expires soon; run `{}`",
+            status.fix_command
+        ));
+    }
+    if status.schedule.is_none() {
+        warnings.push(format!(
+            "renewal schedule not installed; run `marula tls renew --dir {}` from cron, or re-apply the install to write the timer",
+            dir.display()
+        ));
+    }
+    if warnings.is_empty() {
+        Some(Check::pass("transport TLS", detail))
+    } else {
+        Some(Check::warn(
+            "transport TLS",
+            format!("{} — {}", warnings.join("; "), detail),
+        ))
     }
 }
 
@@ -415,5 +553,68 @@ mod tests {
                 .any(|check| check.name == "docker" && !check.ok),
             "only the floors are waived"
         );
+    }
+
+    #[test]
+    fn a_fresh_tls_directory_passes_and_an_expired_or_drifted_one_fails() {
+        use crate::deploy;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let install = temp.path();
+        let tls_dir = install.join("tls");
+        core_tls::cert::init(&tls_dir, false).expect("init");
+        let mut env = env_with_required();
+        env.insert("MARULA_TLS_DIR".to_string(), tls_dir.display().to_string());
+        env.insert("MARULA_POSTGRES_SSL".to_string(), "on".to_string());
+        let check = tls_check(install, &env).expect("tls row");
+        assert!(check.ok, "{}", check.detail);
+        assert!(
+            check.warning,
+            "an install with no schedule yet warns: {}",
+            check.detail
+        );
+        assert!(
+            check.detail.contains("nearest leaf expires"),
+            "{}",
+            check.detail
+        );
+
+        core_tls::lifecycle::write_schedule(
+            &tls_dir,
+            &core_tls::lifecycle::ScheduleInfo {
+                schedule: "daily 03:17".to_string(),
+                runner: "systemd user timer".to_string(),
+                command: "marula tls renew".to_string(),
+            },
+        )
+        .expect("schedule");
+        let check = tls_check(install, &env).expect("tls row");
+        assert!(check.ok && !check.warning, "{}", check.detail);
+        assert!(
+            check.detail.contains("schedule daily 03:17"),
+            "{}",
+            check.detail
+        );
+
+        std::fs::remove_file(core_tls::leaf_cert_path(&tls_dir, "redis")).expect("remove leaf");
+        let check = tls_check(install, &env).expect("tls row");
+        assert!(!check.ok, "{}", check.detail);
+        assert!(
+            check.detail.contains("marula tls renew"),
+            "{}",
+            check.detail
+        );
+
+        // The healthy doctor suite keeps passing without a TLS row when TLS
+        // was never configured.
+        let desc = deploy::descriptor();
+        let checks = run(
+            &desc,
+            &profile("all-in-one"),
+            &facts(8, 16384, true),
+            &env_with_required(),
+            |_| Ok(()),
+            true,
+        );
+        assert!(checks.iter().all(|check| !check.warning));
     }
 }

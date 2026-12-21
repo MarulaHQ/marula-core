@@ -13,6 +13,8 @@
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use marula_core_cli::{attachments, data, deploy, fixture, install, update, upgrade};
+
+mod tls_apply;
 use tokio::sync::watch;
 
 /// Database URL default mirroring `core_api::config::Config` so bare
@@ -532,13 +534,106 @@ enum TlsAction {
         /// becomes untrusted, so this is never the default.
         #[arg(long)]
         force: bool,
+        /// Explicitly confirm replacing a live root with `--force`. Prefer
+        /// `marula tls ca rotate --stage` for a dual-trust rollover.
+        #[arg(long, requires = "force")]
+        replace_root: bool,
+    },
+    /// Show CA expiry and fingerprint, each leaf's expiry, verification and
+    /// SAN drift, the bundle and rollover state. Exits non-zero on a failure.
+    Status {
+        /// Directory holding `ca.crt` and the service leaves.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
     },
     /// Reissue every leaf from the existing CA. The root and its key do not
-    /// change, so a rotation is one issuer run and one reload per service.
+    /// change. `--apply` copies the leaves through the one-shots, reloads or
+    /// restarts each running service, proves the served leaf and rolls back
+    /// the host generation on failure. `--dry-run` names every action first.
     Rotate {
         /// Directory holding `ca.crt` and `ca.key`.
         #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
         dir: std::path::PathBuf,
+        /// Copy, reload/restart and verify the running compose services.
+        #[arg(long)]
+        apply: bool,
+        /// Name every service and action without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Compose file the install runs (used with `--apply`).
+        #[arg(long, default_value = "deploy/docker-compose.yml")]
+        compose_file: std::path::PathBuf,
+        /// Compose env file the install runs (used with `--apply`).
+        #[arg(long, default_value = "marula.env")]
+        env_file: std::path::PathBuf,
+        /// Compose project name (used with `--apply`).
+        #[arg(long, default_value = install::plan::COMPOSE_PROJECT)]
+        project: String,
+    },
+    /// Renew leaves inside the window (default 30 days) or repair missing,
+    /// expired or drifted leaves. Never replaces the CA. `--apply` copies and
+    /// reloads the running services; a no-op writes nothing else.
+    Renew {
+        /// Directory holding `ca.crt` and `ca.key`.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+        /// Reissue when a leaf has fewer than this many days remaining.
+        #[arg(long, default_value_t = core_tls::cert::DEFAULT_RENEW_WITHIN_DAYS)]
+        within: i64,
+        /// Copy, reload/restart and verify the running compose services when
+        /// leaves were reissued or a due rollover committed.
+        #[arg(long)]
+        apply: bool,
+        /// Show what a renewal would do without writing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value = "deploy/docker-compose.yml")]
+        compose_file: std::path::PathBuf,
+        #[arg(long, default_value = "marula.env")]
+        env_file: std::path::PathBuf,
+        #[arg(long, default_value = install::plan::COMPOSE_PROJECT)]
+        project: String,
+    },
+    /// Refresh the public staging directory the TLS copy one-shots mount.
+    Sync {
+        /// Directory holding `ca.crt` and `ca.key`.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+    },
+    /// Stage or commit a replacement internal root CA with a dual-trust
+    /// overlap window.
+    Ca {
+        #[command(subcommand)]
+        action: CaAction,
+    },
+    /// Encrypt the active CA certificate and key to an offline backup file.
+    Backup {
+        /// Directory holding `ca.crt` and `ca.key`.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+        /// File to write (created 0600).
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Read the passphrase from this file instead of
+        /// `MARULA_TLS_BACKUP_PASSPHRASE`.
+        #[arg(long)]
+        passphrase_file: Option<std::path::PathBuf>,
+    },
+    /// Reinstate a backed-up CA pair on a replacement host.
+    Restore {
+        /// Directory to restore into; must hold no CA yet.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+        /// Backup file written by `marula tls backup`.
+        #[arg(long)]
+        input: std::path::PathBuf,
+        /// Read the passphrase from this file instead of
+        /// `MARULA_TLS_BACKUP_PASSPHRASE`.
+        #[arg(long)]
+        passphrase_file: Option<std::path::PathBuf>,
     },
     /// Negotiate a real TLS handshake and report the version, cipher and
     /// key-exchange group. Exits non-zero when the group is not hybrid.
@@ -557,6 +652,30 @@ enum TlsAction {
         /// `deploy/tls/bundle.crt`, then the container mount.
         #[arg(long)]
         ca: Option<std::path::PathBuf>,
+    },
+}
+
+/// Root CA rollover verbs.
+#[derive(Debug, Subcommand)]
+enum CaAction {
+    /// Replace the root through a dual-trust window: mint a new root, issue
+    /// leaves from it, and bundle both roots until `--commit`.
+    Rotate {
+        /// Directory holding the CA and leaves.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+        /// Mint the new root and leaves, keeping the old root trusted.
+        #[arg(long)]
+        stage: bool,
+        /// Retire the old root and trust only the active root.
+        #[arg(long)]
+        commit: bool,
+        /// Days both roots stay trusted after `--stage`.
+        #[arg(long, default_value_t = core_tls::cert::DEFAULT_CA_OVERLAP_DAYS)]
+        overlap_days: i64,
+        /// Commit before the overlap has elapsed.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -1493,7 +1612,7 @@ type ImageShape = (
     Option<String>,
 );
 
-/// `marula tls init|rotate|probe` (internal transport TLS).
+/// `marula tls ...` (internal transport TLS).
 ///
 /// Blocking on purpose: certificate generation is a few milliseconds of CPU
 /// and the probe drives one blocking socket. The dispatch runs this on a
@@ -1501,13 +1620,56 @@ type ImageShape = (
 /// held while it waits.
 fn tls_command(action: TlsAction) -> anyhow::Result<()> {
     match action {
-        TlsAction::Init { dir, force } => {
+        TlsAction::Init {
+            dir,
+            force,
+            replace_root,
+        } => {
+            if force && !replace_root && core_tls::ca_cert_path(&dir).exists() {
+                anyhow::bail!(
+                    "refusing to replace the live root CA in {} with --force. Run `marula tls ca rotate --stage --dir {}` for a dual-trust rollover, or pass --replace-root as well to replace it outright",
+                    dir.display(),
+                    dir.display()
+                );
+            }
             let generation = core_tls::cert::init(&dir, force)?;
             println!("generated an internal CA in {}", generation.dir.display());
             print_generation(&generation);
             Ok(())
         }
-        TlsAction::Rotate { dir } => {
+        TlsAction::Status { dir, json } => {
+            let status = core_tls::lifecycle::status(&dir);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                print_tls_status(&status);
+            }
+            if !status.ok {
+                anyhow::bail!(
+                    "transport TLS status found {} problem(s); {}",
+                    status.problems.len().max(1),
+                    status.fix_command
+                );
+            }
+            Ok(())
+        }
+        TlsAction::Rotate {
+            dir,
+            apply,
+            dry_run,
+            compose_file,
+            env_file,
+            project,
+        } => {
+            if apply || dry_run {
+                let options = tls_apply::ApplyOptions::new(compose_file, env_file, project);
+                let mut runner = tls_apply::SystemRunner;
+                let message =
+                    tls_apply::perform_rotation(&dir, &mut runner, &options, None, dry_run)
+                        .map_err(anyhow::Error::msg)?;
+                println!("{message}");
+                return Ok(());
+            }
             let generation = core_tls::cert::rotate(&dir)?;
             println!(
                 "reissued every leaf from the CA in {} (the root did not change)",
@@ -1516,12 +1678,303 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             print_generation(&generation);
             Ok(())
         }
+        TlsAction::Renew {
+            dir,
+            within,
+            apply,
+            dry_run,
+            compose_file,
+            env_file,
+            project,
+        } => {
+            if apply || dry_run {
+                let options = tls_apply::ApplyOptions::new(compose_file, env_file, project);
+                let mut runner = tls_apply::SystemRunner;
+                let message =
+                    tls_apply::perform_renewal(&dir, &mut runner, &options, None, dry_run, within)
+                        .map_err(anyhow::Error::msg)?;
+                println!("{message}");
+                return Ok(());
+            }
+            let outcome = core_tls::lifecycle::renew_now(&dir, within)?;
+            println!("{}", outcome.summary);
+            Ok(())
+        }
+        TlsAction::Sync { dir } => {
+            core_tls::cert::sync_staging(&dir)?;
+            println!(
+                "refreshed the public TLS staging directory {} (ca.crt and leaves, no ca.key)",
+                dir.join(core_tls::STAGING_DIR).display()
+            );
+            Ok(())
+        }
+        TlsAction::Ca { action } => match action {
+            CaAction::Rotate {
+                dir,
+                stage,
+                commit,
+                overlap_days,
+                force,
+            } => {
+                match (stage, commit) {
+                    (true, false) => {
+                        let generation =
+                            core_tls::lifecycle::stage_ca_rollover_now(&dir, overlap_days)?;
+                        println!(
+                            "staged a new internal root in {}; both roots stay trusted until `marula tls ca rotate --commit --dir {}` retires the old one",
+                            generation.dir.display(),
+                            dir.display()
+                        );
+                        print_generation(&generation);
+                    }
+                    (false, true) => {
+                        let generation = core_tls::lifecycle::commit_ca_rollover_now(&dir, force)?;
+                        println!(
+                            "committed the CA rollover in {}; the retired root is no longer trusted",
+                            generation.dir.display()
+                        );
+                        print_generation(&generation);
+                    }
+                    _ => anyhow::bail!("pass exactly one of --stage or --commit"),
+                }
+                Ok(())
+            }
+        },
+        TlsAction::Backup {
+            dir,
+            out,
+            passphrase_file,
+        } => {
+            let passphrase = read_backup_passphrase(passphrase_file.as_deref())?;
+            let envelope = core_tls::lifecycle::backup_ca(&dir, &passphrase)?;
+            write_private_file(&out, &envelope)?;
+            println!(
+                "wrote an encrypted CA backup to {} (0600); keep it offline and copy neither key into a service volume",
+                out.display()
+            );
+            Ok(())
+        }
+        TlsAction::Restore {
+            dir,
+            input,
+            passphrase_file,
+        } => {
+            let text = std::fs::read_to_string(&input)
+                .with_context(|| format!("reading the CA backup at {}", input.display()))?;
+            let passphrase = read_backup_passphrase(passphrase_file.as_deref())?;
+            let (cert, key) = core_tls::lifecycle::read_ca_backup(&text, &passphrase)?;
+            let generation = core_tls::lifecycle::restore_ca(&dir, &cert, &key)?;
+            println!(
+                "restored the internal CA into {}; issue fresh leaves with `marula tls rotate --dir {}`",
+                generation.dir.display(),
+                dir.display()
+            );
+            Ok(())
+        }
         TlsAction::Probe {
             target,
             servername,
             starttls,
             ca,
         } => tls_probe(&target, servername, starttls, ca),
+    }
+}
+
+fn read_backup_passphrase(file: Option<&std::path::Path>) -> anyhow::Result<String> {
+    if let Some(file) = file {
+        let text = std::fs::read_to_string(file)
+            .with_context(|| format!("reading the passphrase file {}", file.display()))?;
+        let passphrase = text.trim_end_matches(['\r', '\n']).to_string();
+        anyhow::ensure!(
+            !passphrase.is_empty(),
+            "the passphrase file {} is empty",
+            file.display()
+        );
+        return Ok(passphrase);
+    }
+    if let Ok(passphrase) = std::env::var("MARULA_TLS_BACKUP_PASSPHRASE") {
+        anyhow::ensure!(
+            !passphrase.is_empty(),
+            "MARULA_TLS_BACKUP_PASSPHRASE is empty"
+        );
+        return Ok(passphrase);
+    }
+    anyhow::bail!(
+        "passphrase required: set MARULA_TLS_BACKUP_PASSPHRASE or pass --passphrase-file <file>"
+    );
+}
+
+fn write_private_file(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("writing {}", path.display()))?;
+    use std::io::Write as _;
+    file.write_all(text.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("setting permissions on {}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn print_tls_status(status: &core_tls::lifecycle::Status) {
+    println!("Transport TLS at {}", status.dir);
+    println!(
+        "Overall  {}",
+        if !status.ok {
+            "FAIL"
+        } else if status.has_warnings {
+            "warning"
+        } else {
+            "ok"
+        }
+    );
+    match (&status.ca.fingerprint_sha256, &status.ca.subject) {
+        (Some(fingerprint), Some(subject)) => {
+            println!(
+                "CA       SHA-256 {} · {} · expires {} · {} day(s) remaining{}",
+                fingerprint,
+                subject,
+                status.ca.not_after.as_deref().unwrap_or("unknown"),
+                status.ca.days_remaining.unwrap_or(0),
+                if status.ca.expired {
+                    " · EXPIRED"
+                } else if status.ca.key_matches_cert {
+                    ""
+                } else {
+                    " · KEY MISMATCH"
+                }
+            );
+        }
+        _ => println!(
+            "CA       missing or unreadable ({})",
+            status.ca.error.as_deref().unwrap_or("unknown error")
+        ),
+    }
+    if !status.ca.previous_fingerprints.is_empty() {
+        println!(
+            "Previous root(s): {}",
+            status.ca.previous_fingerprints.join(", ")
+        );
+    }
+    println!(
+        "Bundle   {}",
+        if status.bundle.ok {
+            "carries the internal CA after the public roots".to_string()
+        } else {
+            format!(
+                "FAIL — {}",
+                status.bundle.error.as_deref().unwrap_or("not usable")
+            )
+        }
+    );
+    println!("Leaves:");
+    for leaf in &status.leaves {
+        let state = match leaf.severity {
+            core_tls::lifecycle::Severity::Ok => "ok",
+            core_tls::lifecycle::Severity::Warning => "warning",
+            core_tls::lifecycle::Severity::Failure => "FAIL",
+        };
+        match (&leaf.subject, leaf.not_after.as_deref()) {
+            (Some(subject), Some(not_after)) if leaf.present => {
+                println!(
+                    "  {:<24} {:<7} {} · expires {} · {} day(s) · CA verify {} · SANs [{}]",
+                    leaf.service,
+                    state,
+                    subject,
+                    not_after,
+                    leaf.days_remaining.unwrap_or(0),
+                    if leaf.verifies_against_ca {
+                        "yes"
+                    } else {
+                        "NO"
+                    },
+                    leaf.dns_names.join(", ")
+                );
+            }
+            _ => println!(
+                "  {:<24} {:<7} {}",
+                leaf.service,
+                state,
+                leaf.error.as_deref().unwrap_or("missing")
+            ),
+        }
+        if leaf.drift {
+            println!(
+                "      drift: missing [{}], extra [{}]",
+                leaf.missing_dns_names.join(", "),
+                leaf.extra_dns_names.join(", ")
+            );
+        }
+        if leaf.present && !leaf.key_present {
+            println!("      private key missing or unreadable");
+        }
+    }
+    println!(
+        "Rollover {}",
+        match status.rollover.state.as_str() {
+            "staged" => format!(
+                "staged · commit after {} · old root {} · new root {}{}",
+                status.rollover.commit_after.as_deref().unwrap_or("unknown"),
+                status
+                    .rollover
+                    .old_fingerprint
+                    .as_deref()
+                    .unwrap_or("unknown"),
+                status
+                    .rollover
+                    .new_fingerprint
+                    .as_deref()
+                    .unwrap_or("unknown"),
+                if status.rollover.due { " · due" } else { "" }
+            ),
+            "committed" => format!(
+                "committed at {} · old root {} retired",
+                status.rollover.committed_at.as_deref().unwrap_or("unknown"),
+                status
+                    .rollover
+                    .old_fingerprint
+                    .as_deref()
+                    .unwrap_or("unknown")
+            ),
+            _ => "none".to_string(),
+        }
+    );
+    match &status.schedule {
+        Some(schedule) => println!(
+            "Schedule {} ({}) · {}",
+            schedule.schedule, schedule.runner, schedule.command
+        ),
+        None => println!("Schedule not installed (run `marula tls renew --dir {}` from cron or the installer's timer)", status.dir),
+    }
+    match &status.last_renewal {
+        Some(last) => println!(
+            "Renewal  last run {} · {} · {}",
+            last.last_run, last.result, last.summary
+        ),
+        None => println!("Renewal  no result recorded yet"),
+    }
+    if !status.problems.is_empty() {
+        println!("Problems:");
+        for problem in &status.problems {
+            println!("  - {problem}");
+        }
     }
 }
 
@@ -1541,7 +1994,7 @@ fn print_generation(generation: &core_tls::cert::Generation) {
             leaf.dns_names.join(", ")
         );
     }
-    println!("no service reads these files yet.");
+    println!("running services are reloaded with `marula tls rotate --dir <dir> --apply`.");
 }
 
 fn tls_probe(
@@ -2027,6 +2480,9 @@ fn doctor_command(
 
     println!("marula doctor — profile {name}, values from {source}\n");
     let mut checks = install::doctor::run_default(&descriptor, chosen, &facts, &env, !running);
+    if let Some(check) = install::doctor::tls_check(&dir, &env) {
+        checks.push(check);
+    }
     let waived = if allow_unfit {
         // The floors are the one check a CI host is allowed to miss. It is
         // marked waived rather than removed, so the output still says the host
@@ -3028,10 +3484,16 @@ mod tests {
         let cmd = parse(&["tls", "init"]).expect("parses");
         match cmd {
             Command::Tls {
-                action: TlsAction::Init { dir, force },
+                action:
+                    TlsAction::Init {
+                        dir,
+                        force,
+                        replace_root,
+                    },
             } => {
                 assert_eq!(dir, std::path::Path::new(core_tls::HOST_TLS_DIR));
                 assert!(!force, "replacing a root is never the default");
+                assert!(!replace_root);
             }
             _ => panic!("expected tls init"),
         }
@@ -3046,6 +3508,44 @@ mod tests {
             parse(&["tls", "probe", "postgres:5432", "--starttls", "postgres"]),
             Ok(Command::Tls {
                 action: TlsAction::Probe { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "status", "--json"]),
+            Ok(Command::Tls {
+                action: TlsAction::Status { json: true, .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "renew", "--within", "14"]),
+            Ok(Command::Tls {
+                action: TlsAction::Renew { within: 14, .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "rotate", "--dry-run"]),
+            Ok(Command::Tls {
+                action: TlsAction::Rotate { dry_run: true, .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "ca", "rotate", "--stage"]),
+            Ok(Command::Tls {
+                action: TlsAction::Ca {
+                    action: CaAction::Rotate { stage: true, .. }
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "backup", "--out", "ca.backup"]),
+            Ok(Command::Tls {
+                action: TlsAction::Backup { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "restore", "--input", "ca.backup"]),
+            Ok(Command::Tls {
+                action: TlsAction::Restore { .. }
             })
         ));
     }
@@ -3091,5 +3591,76 @@ mod tests {
         // The same refusal applies to --force: the gate precedes everything.
         let err = seed_demo(true).await.expect_err("must refuse");
         assert!(err.to_string().contains("MARULA_DEV_TOOLS"));
+    }
+
+    #[test]
+    fn tls_init_force_requires_replace_root_on_a_live_ca() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        core_tls::cert::init(&dir, false).expect("init");
+        let before = std::fs::read(core_tls::ca_cert_path(&dir)).expect("ca");
+        let error = tls_command(TlsAction::Init {
+            dir: dir.clone(),
+            force: true,
+            replace_root: false,
+        })
+        .expect_err("a live CA is not replaced without --replace-root");
+        assert!(error.to_string().contains("ca rotate --stage"), "{error}");
+        assert_eq!(
+            std::fs::read(core_tls::ca_cert_path(&dir)).expect("ca"),
+            before
+        );
+        tls_command(TlsAction::Init {
+            dir: dir.clone(),
+            force: true,
+            replace_root: true,
+        })
+        .expect("--replace-root replaces the root");
+        assert_ne!(
+            std::fs::read(core_tls::ca_cert_path(&dir)).expect("ca"),
+            before
+        );
+    }
+
+    #[test]
+    fn tls_backup_and_restore_round_trip_without_writing_the_key_in_clear() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        core_tls::cert::init(&dir, false).expect("init");
+        let passphrase = temp.path().join("passphrase");
+        std::fs::write(&passphrase, "a long offline passphrase\n").expect("passphrase");
+        let backup = temp.path().join("ca-backup.json");
+        tls_command(TlsAction::Backup {
+            dir: dir.clone(),
+            out: backup.clone(),
+            passphrase_file: Some(passphrase.clone()),
+        })
+        .expect("backup");
+        let envelope = std::fs::read_to_string(&backup).expect("backup text");
+        assert!(!envelope.contains("PRIVATE KEY"), "{envelope}");
+        let restored = temp.path().join("restored");
+        tls_command(TlsAction::Restore {
+            dir: restored.clone(),
+            input: backup.clone(),
+            passphrase_file: Some(passphrase.clone()),
+        })
+        .expect("restore");
+        assert!(core_tls::ca_cert_path(&restored).is_file());
+        assert!(core_tls::ca_key_path(&restored).is_file());
+        let status = core_tls::lifecycle::status(&restored);
+        assert!(status.ca.present && status.ca.key_matches_cert);
+
+        let wrong = temp.path().join("wrong");
+        std::fs::write(&wrong, "not the passphrase\n").expect("wrong");
+        let error = tls_command(TlsAction::Restore {
+            dir: temp.path().join("wrong-restore"),
+            input: backup,
+            passphrase_file: Some(wrong),
+        })
+        .expect_err("wrong passphrase fails");
+        assert!(
+            error.to_string().contains("could not be decrypted"),
+            "{error}"
+        );
     }
 }
