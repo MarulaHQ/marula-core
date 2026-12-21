@@ -109,7 +109,10 @@ dial `rediss://redis:6380/1` from `MARULA_GLITCHTIP_REDIS_URL` with
 `GLITCHTIP_DATABASE_URL`, `GLITCHTIP_REDIS_URL` and
 `GLITCHTIP_VALKEY_SSL_CA_CERTS` override those values whole; set
 `GLITCHTIP_VALKEY_SSL_CA_CERTS` to an empty value when an overridden cache URL
-uses the platform roots or no TLS.
+uses the platform roots or no TLS. A direct Compose invocation sets
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0` and
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` beside
+`MARULA_REDIS_SSL=on`; the installer writes both.
 
 A URL you set yourself, `MARULA_APP_DATABASE_URL` or
 `MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same

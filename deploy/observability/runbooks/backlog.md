@@ -30,6 +30,10 @@ the alert is talking about. `surface: pipeline` on the alert means the event pat
    `XINFO GROUPS` means a consumer is failing to keep up. `pending` growing in
    the third query means claims are not happening.
 
+   The Valkey checks above and in the bottleneck step target the TLS listener.
+   On a checkout or test stack with `MARULA_REDIS_SSL=off`, drop the TLS flags
+   and port and dial plaintext 6379 instead.
+
 2. Ask the worker what it thinks it owns:
 
    ```sh

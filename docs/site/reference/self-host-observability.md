@@ -44,8 +44,11 @@ when the observability profile runs on an install: the compose defaults append
 `rediss://redis:6380/1` with the internal CA when `MARULA_REDIS_SSL=on`. On a
 checkout without a CA both links stay plaintext. `GLITCHTIP_DATABASE_URL`,
 `GLITCHTIP_REDIS_URL` and `GLITCHTIP_VALKEY_SSL_CA_CERTS` override the
-defaults; set `GLITCHTIP_VALKEY_SSL_CA_CERTS` empty when an overridden cache
-URL uses the platform roots or no TLS.
+defaults. Set `GLITCHTIP_VALKEY_SSL_CA_CERTS` empty when an overridden cache
+URL uses the platform roots or no TLS. A direct Compose invocation sets
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` and
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0` beside `MARULA_REDIS_SSL=on`. The
+installer writes both.
 
 ## Uptime Kuma and the status page
 

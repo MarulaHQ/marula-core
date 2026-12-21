@@ -541,6 +541,7 @@ mod tests {
         let addr = listener.local_addr().expect("listener address");
         let handle = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             let connection = rustls::ServerConnection::new(std::sync::Arc::new(config))
                 .expect("server connection");
             let mut tls = rustls::StreamOwned::new(connection, stream);
@@ -552,15 +553,15 @@ mod tests {
             loop {
                 while let Some((command, consumed)) = parse_resp_command(&buf) {
                     buf.drain(..consumed);
-                    let reply: &[u8] = if command.first().map(String::as_str) == Some("PING") {
-                        b"+PONG\r\n"
-                    } else {
-                        b"+OK\r\n"
-                    };
+                    let is_ping = command.first().map(String::as_str) == Some("PING");
+                    let reply: &[u8] = if is_ping { b"+PONG\r\n" } else { b"+OK\r\n" };
                     if tls.write_all(reply).is_err() {
                         return;
                     }
                     let _ = tls.flush();
+                    if is_ping {
+                        return;
+                    }
                 }
                 match tls.read(&mut chunk) {
                     Ok(0) | Err(_) => return,
@@ -612,7 +613,10 @@ mod tests {
         let detail = probe.detail.unwrap_or_default();
         assert!(detail.contains("localhost"), "{detail}");
         assert!(detail.contains("answered PING"), "{detail}");
-        server.join().expect("TLS server thread");
+        tokio::task::spawn_blocking(move || server.join())
+            .await
+            .expect("join blocking thread")
+            .expect("TLS server thread");
     }
 
     #[tokio::test]

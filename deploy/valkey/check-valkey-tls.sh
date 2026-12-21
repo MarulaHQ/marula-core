@@ -195,6 +195,8 @@ tls_local="$(redis_tls localhost)"
 assert_contains "$tls_local" "PONG"
 echo "   valkey-cli verifies the leaf as redis and as localhost"
 
+# The pinned DHI valkey image carries /usr/bin/cat; read the config the
+# one-shot wrote to prove the runtime file closes the plaintext listener.
 runtime_conf="$(compose exec -T redis cat /etc/marula/tls/valkey-tls.conf)"
 assert_contains "$runtime_conf" "port 0"
 assert_contains "$runtime_conf" "tls-port 6380"
