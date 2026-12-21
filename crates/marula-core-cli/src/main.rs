@@ -250,6 +250,10 @@ enum Command {
         /// update keeps every other value the install already holds.
         #[arg(long = "set", value_name = "NAME=value")]
         set: Vec<String>,
+        /// Report the host floors as waived instead of failing on them. The
+        /// same waiver install, doctor, reconfigure and repair take.
+        #[arg(long)]
+        allow_unfit: bool,
     },
     /// Verify a release bundle before anything executes it (Wave 60 lane
     /// W60-5).
@@ -826,6 +830,7 @@ async fn main() -> anyhow::Result<()> {
             release,
             compose_file,
             set,
+            allow_unfit,
         } => {
             update_command(
                 check,
@@ -841,6 +846,7 @@ async fn main() -> anyhow::Result<()> {
                 release,
                 compose_file,
                 set,
+                allow_unfit,
             )
             .await
         }
@@ -1053,6 +1059,7 @@ async fn update_command(
     release: Option<std::path::PathBuf>,
     compose_file: Option<std::path::PathBuf>,
     set: Vec<String>,
+    allow_unfit: bool,
 ) -> anyhow::Result<()> {
     use install::DeploymentTarget as _;
 
@@ -1344,6 +1351,7 @@ async fn update_command(
             .or_else(|| Some(bundle.base.clone()));
         selection.image_digests = bundle.digests.clone();
     }
+    selection.allow_unfit = allow_unfit;
     for assignment in &set {
         selection.set(assignment)?;
     }
@@ -1396,7 +1404,7 @@ async fn update_command(
         backup.dir.display()
     );
     let outcome = update::run(&target, &plan, &backup, || {
-        match session.doctor(&profile) {
+        match session.doctor_waived(&profile, allow_unfit) {
             Ok(verdict) if verdict.ok => {}
             Ok(verdict) => {
                 return Err(format!(

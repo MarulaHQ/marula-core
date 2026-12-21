@@ -813,6 +813,32 @@ default install does not meet that refusal. If you raise
 `MARULA_EMBEDDING_TIER` or pin a larger model on a small box, the error names
 the model, the tier, both numbers and the two levers that fix it.
 
+## Maintain an install
+
+Once an install exists, the same CLI and installer app manage it without
+walking the first-run wizard again. `marula status --dir /srv/marula` reports
+what is installed and whether it is healthy; add `--json` for scripts. Each
+mutating verb prints its plan and writes nothing until `--apply`:
+
+```sh
+marula status --dir /srv/marula
+marula repair --dir /srv/marula --apply
+marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090 --apply
+marula uninstall --dir /srv/marula --apply
+```
+
+[Repair an install](site/how-to/repair-an-install.md) covers missing generated
+files and stopped services, and explains drift or a missing `marula.env`.
+[Change values in an install](site/how-to/reconfigure-an-install.md) covers the
+reviewed diff, effect classes, shape changes and secret rotation.
+[Remove an install](site/how-to/remove-an-install.md) covers the default
+keep-data reach and the purge path, including the typed confirmation and backup.
+`docs/status.md`, `docs/repair.md`, `docs/reconfigure.md` and `docs/uninstall.md`
+carry each verb's full flags, refusals, JSON object and exit codes.
+
+The installer app offers the same acts on its lifecycle screen; see
+[install with the app](site/how-to/install-with-the-app.md#managing-an-existing-install).
+
 ## Upgrade
 
 Upgrades move one release at a time, and Marula supports jumps from either of
@@ -901,6 +927,37 @@ disagrees. The update does not download anything: the directory you unpacked is
 what it runs. Rollback restores configuration, not data, so the backup in step 1
 is still yours to take. [`docs/update.md`](update.md) has the signature and key
 flags.
+
+## Remove an install
+
+The default uninstall removes the containers and network and keeps the data and
+configuration for a later install to adopt:
+
+```sh
+marula uninstall --dir /srv/marula --apply
+```
+
+`--purge` also removes this install's volumes, owned files, earlier backups and
+`install.json`, after a database dump and a typed confirmation. `--remove-images`
+removes the pinned image references as a separate opt-in. The full workflow,
+including what the ledger names and how to confirm a purge, is in
+[remove an install](site/how-to/remove-an-install.md). Read the
+[backup runbook](site/reference/backup-restore.md) before a purge that removes a
+local object-store volume.
+
+### What remains after removal
+
+A keep-data uninstall leaves the volumes, `marula.env`, the overlays, `VERSION`,
+`install.json` and `backups/`. Running `marula install --dir /srv/marula --apply`
+adopts them again, so the same install comes back with its values and data.
+
+A purge removes the volumes whose labels prove they belong to this install, the
+files the record owns, earlier backups and `install.json`. Files the record does
+not own stay in the directory and are named in the receipt, and the directory
+itself is removed only when it is empty. The purge's own backup directory stays
+so you can delete it later. The installer app, the desktop client and Docker
+remain installed; see [install the desktop app](site/how-to/install-the-desktop-app.md)
+for its own removal path.
 
 ## Backup and restore
 

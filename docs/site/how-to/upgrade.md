@@ -15,6 +15,33 @@ safely.
 > before you touch the deployment. A failed upgrade is recoverable; a missing
 > backup is not.
 
+## Choose the update path
+
+When the release publishes a signed update document, use `marula update` or the
+installer's Update screen. The command checks the signature against the release
+key, backs up the files the install owns, pins the signed image digests, applies
+the new release through the same deployment target, and runs the doctor. A
+failed apply or a failed doctor restores the files and reports the rollback.
+`marula update --check --manifest release.json --key <allowed_signers>` reports
+whether an update exists; `--apply --manifest release.json --release <unpacked
+release directory>` applies it. The Update screen takes the same signed document
+and unpacked directory and shows the doctor and rollback result.
+
+When you are installing from an unpacked release archive instead, the archive's
+own installer can replace the release over the existing directory:
+
+```sh
+./install.sh --dir /srv/marula --images registry --apply
+```
+
+That path reads `install.json` and keeps the shape, values, restart policy and
+image source too. Use the signed update path for an install that follows a
+release's update document, and the archive path when you are placing a release
+archive by hand. Whichever path you use, the preflight and backup below still
+apply; rollback restores files, not the database or object store.
+[`docs/update.md`](../../update.md) has the signature and release directory
+details.
+
 ## Prerequisites
 
 - Shell access to the deployment or the `marula` CLI.

@@ -27,6 +27,13 @@ directory, because the compose files and image digests have to be on disk.
 made until the command runs; nothing polls in the background. ADR 0039 records
 the distinction from the installer's old "no phone home" rule.
 
+The channel answer is a small envelope (`schema: "marula.channel/1"`) whose
+`manifest` field carries the release document's bytes and whose `signature`
+field signs them. The document inside is the same `release.json` the release job
+publishes; `--manifest` reads that document directly from a file you downloaded.
+Both paths verify the signature with the same key and then parse the same
+document.
+
 ## `--check` says what kind of update it is
 
 `release.json` is the document the release job signs, and the same one
@@ -224,6 +231,18 @@ the install already records. The CLI makes no network request of its own, so wit
 the images loaded into the local registry and the daemon pointed there, the
 apply runs with the network off.
 
+## In the installer app
+
+The installer's Update screen calls the same channel check and verifier only
+after you press **Check for updates**. The answer names the installed and new
+versions, the applicable advisories, what changes, what stays and what comes
+after. Applying takes the signed release document and the directory you
+unpacked from the release archive, builds the same plan, and runs the engine's
+own backup and rollback path, with the doctor confirming the result. A failed apply or a failed doctor shows
+the rollback and the restored files. The app never fetches an archive to run and
+does not update itself; see [install with the app](site/how-to/install-with-the-app.md#managing-an-existing-install)
+and [upgrade to the latest release](site/how-to/upgrade.md).
+
 ## What `--apply` does, in order
 
 1. Verifies the document's signature. Refuses without one.
@@ -232,6 +251,9 @@ apply runs with the network off.
    document publishes must match.
 3. Builds the plan through the same deployment target the installer used, so an
    update and a first install cannot disagree about what a working install is.
+   On a host below the shape's floors, `--allow-unfit` reports the host-floors
+   check as waived for the plan and the doctor after the apply. Every other
+   check still gates the result.
 4. Backs up the files the install owns into `<dir>/backups/<version>-<stamp>/`:
    `marula.env`, the compose files beside it, `marula.images.yml`,
    `marula.restart.yml`, the install record and the `VERSION` marker. The backup
