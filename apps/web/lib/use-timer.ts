@@ -16,7 +16,7 @@
 import { api, useAuth } from "./api";
 import { instantRuntime } from "./instant/runtime";
 import type { components } from "@marula-core/sdk";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export type TimerSession = components["schemas"]["TimerSession"];
 
@@ -54,8 +54,10 @@ export function lastSegmentReason(session: TimerSession): string | null {
 
 export function useTimer() {
   const auth = useAuth();
+  const bootstrap = auth.bootstrap;
   const [sessions, setSessions] = useState<TimerSession[] | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const seeded = useRef(false);
 
   const refresh = useCallback(async () => {
     const ws = await api.api.GET("/api/v1/timers/working-set");
@@ -63,8 +65,21 @@ export function useTimer() {
   }, []);
 
   useEffect(() => {
-    if (auth.status === "authed") void refresh();
-  }, [auth.status, refresh]);
+    if (auth.status !== "authed") {
+      seeded.current = false;
+      return;
+    }
+    if (seeded.current) return;
+    seeded.current = true;
+    // The shell snapshot carries the caller's recent working sessions. Only a
+    // session with no snapshot (an older server, a bare provider) has to read
+    // the working-set endpoint on mount.
+    if (bootstrap !== null) {
+      setSessions(bootstrap.working_timer as TimerSession[]);
+      return;
+    }
+    void refresh();
+  }, [auth.status, bootstrap, refresh]);
 
   // Live leg: the stream delivers this caller's own timer.* frames (the server
   // filters a per-user frame to its recipient), and the check against

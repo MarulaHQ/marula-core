@@ -204,14 +204,16 @@ export default function TicketsListPage() {
   const [view, setView] = useSavedChoice(prefs.ready, saved.view, TICKET_VIEW_IDS, "mine");
   const [rows, setRows] = useState<TicketRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const bootstrap = auth.bootstrap;
   // The staff directory is read only when a selection opens the bulk assign
-  // picker; row names ride the summary payload itself.
+  // picker; row names ride the summary payload itself. A shell snapshot
+  // already carries the bounded staff names, so no directory read is needed.
   const [directoryPeople, setDirectoryPeople] = useState<Record<string, string>>({});
   const peopleRequested = useRef(false);
   // The optional columns' name maps. Each loads only while its column is
   // shown, so a column nobody turned on costs nothing.
   const [contacts, setContacts] = useState<Record<string, string>>({});
-  const [boardNames, setBoardNames] = useState<Record<string, string>>({});
+  const [fetchedBoardNames, setBoardNames] = useState<Record<string, string>>({});
   const [typeNames, setTypeNames] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -448,17 +450,31 @@ export default function TicketsListPage() {
   }, [rows]);
   const { clocks: sla } = useTicketSlaMap(slaIds);
 
+  const bootstrapStaff = useMemo(() => {
+    if (bootstrap === null) return null;
+    const map: Record<string, string> = {};
+    for (const user of bootstrap.staff.items) map[user.id] = user.display_name;
+    return map;
+  }, [bootstrap]);
+  const boardNames = useMemo(() => {
+    if (bootstrap === null) return fetchedBoardNames;
+    const map: Record<string, string> = {};
+    for (const board of bootstrap.boards) map[board.id] = board.name;
+    return map;
+  }, [bootstrap, fetchedBoardNames]);
+
   // Assignee and client names ride the summary rows themselves; the derived
   // maps only fill gaps (a page that arrived before a name, the filter guard)
-  // and never need the whole client directory. The staff directory is read
-  // lazily when the bulk bar opens, because only its picker lists everyone.
+  // and never need the whole client directory. The staff directory comes from
+  // the shell snapshot, or is read lazily when the bulk bar opens on a server
+  // with no snapshot, because only its picker lists everyone.
   const people = useMemo(() => {
     const map: Record<string, string> = {};
     for (const row of rows ?? []) {
       if (row.assignee_id && row.assignee_name) map[row.assignee_id] = row.assignee_name;
     }
-    return { ...map, ...directoryPeople };
-  }, [rows, directoryPeople]);
+    return { ...map, ...(bootstrapStaff ?? directoryPeople) };
+  }, [rows, bootstrapStaff, directoryPeople]);
   const clients = useMemo(() => {
     const map: Record<string, string> = {};
     for (const row of rows ?? []) {
@@ -468,7 +484,14 @@ export default function TicketsListPage() {
   }, [rows]);
 
   useEffect(() => {
-    if (auth.status !== "authed" || selected.size === 0 || peopleRequested.current) return;
+    if (
+      auth.status !== "authed" ||
+      selected.size === 0 ||
+      peopleRequested.current ||
+      bootstrap !== null
+    ) {
+      return;
+    }
     peopleRequested.current = true;
     void (async () => {
       try {
@@ -484,7 +507,7 @@ export default function TicketsListPage() {
         // name degrade to "You"/"Assigned" rather than breaking the surface.
       }
     })();
-  }, [auth.status, selected.size]);
+  }, [auth.status, selected.size, bootstrap]);
 
   // --- derived rows -------------------------------------------------------
 
@@ -511,7 +534,7 @@ export default function TicketsListPage() {
   );
 
   useEffect(() => {
-    if (auth.status !== "authed") return;
+    if (auth.status !== "authed" || bootstrap !== null) return;
     let cancelled = false;
     void (async () => {
       const res = await api.api.GET("/api/v1/boards/nav");
@@ -523,7 +546,7 @@ export default function TicketsListPage() {
     return () => {
       cancelled = true;
     };
-  }, [auth.status]);
+  }, [auth.status, bootstrap]);
 
   useEffect(() => {
     if (auth.status !== "authed" || !showsOptional.type) return;
@@ -946,11 +969,16 @@ export default function TicketsListPage() {
     setReloadKey((k) => k + 1);
   }, [mergeableRows, mergeSurvivor, numbersById]);
 
-  // The target board list for the bulk move, read once while a selection
+  // The target board list for the bulk move. A shell snapshot already carries
+  // the visible boards; an older server reads them once while a selection
   // exists (one org-scoped read, then the bar owns the pick).
-  const [boards, setBoards] = useState<{ id: string; name: string }[]>([]);
+  const [fetchedBoards, setBoards] = useState<{ id: string; name: string }[]>([]);
+  const boards = useMemo(() => {
+    if (bootstrap === null) return fetchedBoards;
+    return bootstrap.boards.map((b) => ({ id: b.id, name: b.name }));
+  }, [bootstrap, fetchedBoards]);
   useEffect(() => {
-    if (auth.status !== "authed" || selected.size === 0) return;
+    if (auth.status !== "authed" || selected.size === 0 || bootstrap !== null) return;
     let cancelled = false;
     void (async () => {
       const res = await api.api.GET("/api/v1/boards/nav");
@@ -960,7 +988,7 @@ export default function TicketsListPage() {
     return () => {
       cancelled = true;
     };
-  }, [auth.status, selected.size]);
+  }, [auth.status, selected.size, bootstrap]);
 
   // While a selection exists on ONE board, that board's statuses can be
   // offered to the Set status picker (a status id is board-scoped, so a

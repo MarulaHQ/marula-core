@@ -112,6 +112,77 @@ where
     }))
 }
 
+/// One ticket's clock inputs, as the batch read answers them.
+///
+/// `state` is `None` when the ticket exists and is visible but has no SLA row
+/// (no policy applied at creation). A ticket that is absent from the result
+/// set entirely is missing or outside the caller's client visibility, which
+/// the route answers as `null` — the batch shape of the single route's 404.
+pub struct BatchTicketSlaRow {
+    pub ticket_id: Uuid,
+    /// The clock's origin. Carried here because the single route reads it from
+    /// the ticket and the batch must not open a second statement per id.
+    pub ticket_created_at: DateTime<Utc>,
+    pub state: Option<TicketSlaState>,
+}
+
+/// The SLA inputs for up to `ids` visible tickets in ONE statement.
+///
+/// Visibility is the same client-restriction predicate the ticket list applies
+/// (`owner_visible_clause`), evaluated against the joined `tickets` row, so a
+/// restricted client's ticket is absent rather than zeroed. The state row is
+/// LEFT JOINed: a visible ticket with no policy is still an answer, and the
+/// route turns its absence into the typed `applied: false` shape.
+pub async fn list_ticket_states_visible(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    ids: &[Uuid],
+    visibility: crate::tickets::ClientVisibility,
+) -> DbResult<Vec<BatchTicketSlaRow>> {
+    use sqlx::Row;
+    // Bind slots: $1 org, $2 ids, $3 user, $4 admin — the clause's numbering
+    // starts after the ids array.
+    let sql = format!(
+        r#"SELECT t.id AS ticket_id, t.created_at AS ticket_created_at,
+                  s.org_id AS state_org_id, s.policy_id, s.first_response_due,
+                  s.resolution_due, s.first_responded_at, s.paused_business_secs,
+                  s.paused_since, s.breached
+           FROM tickets t
+           LEFT JOIN ticket_sla_state s ON s.ticket_id = t.id
+           WHERE t.org_id = $1 AND t.id = ANY($2)
+             {}"#,
+        crate::tickets::owner_visible_clause(3, 4, "t")
+    );
+    let rows = sqlx::query(&sql)
+        .bind(org_id)
+        .bind(ids)
+        .bind(visibility.user_id)
+        .bind(visibility.is_admin)
+        .fetch_all(conn)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let policy_id: Option<Uuid> = row.get("policy_id");
+            BatchTicketSlaRow {
+                ticket_id: row.get("ticket_id"),
+                ticket_created_at: row.get("ticket_created_at"),
+                state: policy_id.map(|policy_id| TicketSlaState {
+                    org_id: row.get("state_org_id"),
+                    ticket_id: row.get("ticket_id"),
+                    policy_id,
+                    first_response_due: row.get("first_response_due"),
+                    resolution_due: row.get("resolution_due"),
+                    first_responded_at: row.get("first_responded_at"),
+                    paused_business_secs: row.get("paused_business_secs"),
+                    paused_since: row.get("paused_since"),
+                    breached: row.get("breached"),
+                }),
+            }
+        })
+        .collect())
+}
+
 pub async fn mark_first_response<'e, E>(
     executor: E,
     ticket_id: Uuid,

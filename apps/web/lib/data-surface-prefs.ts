@@ -157,8 +157,26 @@ export function useDataSurfacePrefs(): DataSurfacePrefs {
   // there rather than a guess.
   const previous = useRef<Document_>(EMPTY);
 
+  const bootstrap = auth.bootstrap;
   useEffect(() => {
     if (!authed) return;
+    if (bootstrap !== null) {
+      // The shell snapshot carries the effective user settings, so the saved
+      // surface document and density step paint without a settings read.
+      const rows = bootstrap.user_settings;
+      const surfaceRow = rows.find((v) => v.key === DATA_SURFACES_KEY);
+      const densityRow = rows.find((v) => v.key === DENSITY_KEY);
+      const nextDoc = parseDocument(surfaceRow?.value);
+      previous.current = nextDoc;
+      setDoc(nextDoc);
+      const step = densityRow?.value;
+      if (isDensity(step)) {
+        setDensityState(step);
+        applyDensity(step);
+      }
+      setReady(true);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -185,7 +203,7 @@ export function useDataSurfacePrefs(): DataSurfacePrefs {
     return () => {
       cancelled = true;
     };
-  }, [authed]);
+  }, [authed, bootstrap]);
 
   const save = useCallback(
     async (surface: string, next: SavedSurfaceView) => {

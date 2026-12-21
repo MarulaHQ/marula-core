@@ -14,6 +14,12 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { broadcastSession, onBusMessage } from "./popout/window-bus";
+import {
+  clearBootstrapCache,
+  fetchWorkspaceBootstrap,
+  patchCachedBootstrapPrincipal,
+  type WorkspaceBootstrap,
+} from "./workspace-bootstrap";
 
 const TOKENS_KEY = "marula-tokens";
 
@@ -166,6 +172,10 @@ export interface Me {
 
 interface AuthState {
   me: Me | null;
+  /** The shell snapshot returned by the restore/bootstrap read; null before it lands. */
+  bootstrap: WorkspaceBootstrap | null;
+  /** True inside an AuthProvider; false for the bare context default. */
+  provider: boolean;
   status: "loading" | "anonymous" | "authed";
   logout(): Promise<void>;
   /**
@@ -174,13 +184,21 @@ interface AuthState {
    * without a reload.
    */
   updateMe(patch: Partial<Me>): void;
+  /**
+   * Revalidate the snapshot (`If-None-Match` → `304` when nothing moved) and
+   * publish a fresh body so shell counters and settings stay current.
+   */
+  refreshBootstrap(): Promise<WorkspaceBootstrap | null>;
 }
 
 const AuthContext = createContext<AuthState>({
   me: null,
+  bootstrap: null,
+  provider: false,
   status: "loading",
   logout: async () => {},
   updateMe: () => {},
+  refreshBootstrap: async () => null,
 });
 
 // --- auth-ready gate (p29-accessibility-deep) --------------------------------
@@ -216,12 +234,13 @@ function notifyAuthSettled(): void {
 }
 
 /**
- * Wraps the app: restores stored tokens, fetches /api/v1/me once, and rotates
- * the refresh token when the access token has expired. Exposes the identity
- * via {@link useAuth}.
+ * Wraps the app: restores stored tokens, fetches the workspace bootstrap
+ * snapshot once (it carries the principal), and rotates the refresh token
+ * when the access token has expired. Exposes the identity via {@link useAuth}.
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
+  const [bootstrap, setBootstrap] = useState<WorkspaceBootstrap | null>(null);
   const [status, setStatus] = useState<AuthState["status"]>("loading");
 
   // Wave 38 session honesty: one logout expires EVERY window (soft
@@ -232,8 +251,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (message.kind !== "session") return;
       if (message.state === "expired") {
         clearTokens();
+        clearBootstrapCache();
         setSessionUser(null);
         setMe(null);
+        setBootstrap(null);
         setStatus("anonymous");
         notifyAuthSettled();
         return;
@@ -269,22 +290,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } catch {
           if (cancelled) return;
           clearTokens();
+          clearBootstrapCache();
           setSessionUser(null);
+          setMe(null);
+          setBootstrap(null);
           setStatus("anonymous");
           notifyAuthSettled();
           return;
         }
       }
-      const { data, error, response } = await api.api.GET("/api/v1/me");
+      const { data, error, status: responseStatus } = await fetchWorkspaceBootstrap(api);
       if (cancelled) return;
       // openapi-fetch reports neither data nor error for a body-less reply
       // (content-length: 0). A 401/403 there is still a sign-out: clear the
       // tokens and the outbox binding for this user, as a typed error does.
       const unauthorized =
-        error !== undefined || response.status === 401 || response.status === 403;
+        error !== undefined || responseStatus === 401 || responseStatus === 403;
       if (unauthorized) {
         clearTokens();
+        clearBootstrapCache();
         setSessionUser(null);
+        setMe(null);
+        setBootstrap(null);
         setStatus("anonymous");
         notifyAuthSettled();
         return;
@@ -294,8 +321,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // session and its durable outbox alone and let the next mount retry.
         return;
       }
-      setSessionUser(data.user_id);
-      setMe(data);
+      const principal = data.principal as Me;
+      setSessionUser(principal.user_id);
+      setMe(principal);
+      setBootstrap(data);
       setStatus("authed");
       notifyAuthSettled();
     }
@@ -310,10 +339,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.logout();
     } finally {
       clearTokens();
+      clearBootstrapCache();
       // Sign-out drops the account's durable outbox with it (the instant
       // runtime listens and clears the queue for this user).
       setSessionUser(null);
       setMe(null);
+      setBootstrap(null);
       setStatus("anonymous");
       broadcastSession("expired");
     }
@@ -321,11 +352,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updateMe = useCallback((patch: Partial<Me>) => {
     setMe((current) => (current === null ? current : { ...current, ...patch }));
+    patchCachedBootstrapPrincipal(patch);
+    setBootstrap((current) =>
+      current === null
+        ? current
+        : {
+            ...current,
+            principal: { ...current.principal, ...patch } as WorkspaceBootstrap["principal"],
+          },
+    );
+  }, []);
+
+  const refreshBootstrap = useCallback(async (): Promise<WorkspaceBootstrap | null> => {
+    const result = await fetchWorkspaceBootstrap(api);
+    if (result.status === 401 || result.status === 403) {
+      clearTokens();
+      clearBootstrapCache();
+      setSessionUser(null);
+      setMe(null);
+      setBootstrap(null);
+      setStatus("anonymous");
+      return null;
+    }
+    if (result.data === undefined || result.error !== undefined) return null;
+    const data = result.data;
+    setSessionUser(data.principal.user_id);
+    setMe(data.principal as Me);
+    setBootstrap(data);
+    return data;
   }, []);
 
   const value = useMemo(
-    () => ({ me, status, logout, updateMe }),
-    [me, status, logout, updateMe],
+    () => ({ me, bootstrap, provider: true, status, logout, updateMe, refreshBootstrap }),
+    [me, bootstrap, status, logout, updateMe, refreshBootstrap],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

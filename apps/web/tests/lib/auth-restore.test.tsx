@@ -33,7 +33,7 @@ beforeEach(() => {
 describe("AuthProvider restore with an empty reply", () => {
   it("settles anonymous and clears the session on a body-less 401", async () => {
     const mock = new MockApi();
-    mock.on("GET", "/api/v1/me", () => ({ status: 401, bodyless: true }));
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => ({ status: 401, bodyless: true }));
     mock.install();
 
     render(
@@ -47,12 +47,12 @@ describe("AuthProvider restore with an empty reply", () => {
     });
     expect(loadTokens()).toBeNull();
     expect(sessionUserId()).toBeNull();
-    expect(mock.callsTo("GET", "/api/v1/me")).toHaveLength(1);
+    expect(mock.callsTo("GET", "/api/v1/workspace/bootstrap")).toHaveLength(1);
   });
 
   it("keeps the session and tokens on a body-less 2xx", async () => {
     const mock = new MockApi();
-    mock.on("GET", "/api/v1/me", () => ({ status: 200, bodyless: true }));
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => ({ status: 200, bodyless: true }));
     mock.install();
 
     render(
@@ -62,7 +62,7 @@ describe("AuthProvider restore with an empty reply", () => {
     );
 
     await waitFor(() => {
-      expect(mock.callsTo("GET", "/api/v1/me")).toHaveLength(1);
+      expect(mock.callsTo("GET", "/api/v1/workspace/bootstrap")).toHaveLength(1);
     });
     expect(loadTokens()).not.toBeNull();
     expect(screen.getByTestId("status")).not.toHaveTextContent("anonymous");

@@ -269,7 +269,7 @@ pub struct ClientVisibility {
 /// no client is org-level and always visible; a `client_id` whose row is gone
 /// stays visible too, so a dangling reference never hides a record. Bind
 /// slots are passed in because each statement has its own numbering.
-fn owner_visible_clause(user_bind: i32, admin_bind: i32, client_alias: &str) -> String {
+pub(crate) fn owner_visible_clause(user_bind: i32, admin_bind: i32, client_alias: &str) -> String {
     format!(
         "AND ({client_alias}.client_id IS NULL OR NOT EXISTS ( \
              SELECT 1 FROM clients c \

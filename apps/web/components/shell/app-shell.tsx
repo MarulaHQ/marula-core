@@ -32,12 +32,17 @@ import { LiveRegion } from "../a11y/live-region";
 const RAIL_COLLAPSE_KEY = "marula-rail-collapsed";
 
 /**
- * Open-ticket count for the rail badge: the three non-closed status
- * categories fetched through the typed SDK (100 each; ≥100 per category
- * renders "99+" honestly). Refreshes on mount, window focus, and a slow
- * interval; any failure leaves the badge hidden — never a fake zero.
+ * Open-ticket count for the rail badge. The shell snapshot carries the count
+ * (`counters.open_tickets`), so a cold load paints the badge without the three
+ * per-category `/tickets` reads; a refresh revalidates the bootstrap on focus
+ * and on a slow interval. When no snapshot is present (an older server, or a
+ * surface mounted without AuthProvider) the three bounded category reads stay
+ * as the fallback. Null hides the badge — never a fake zero.
  */
 function useOpenTicketCount(enabled: boolean): number | null {
+  const auth = useAuth();
+  const hasBootstrap = auth.bootstrap !== null;
+  const refreshBootstrap = auth.refreshBootstrap;
   const [count, setCount] = useState<number | null>(null);
   const load = useCallback(async () => {
     if (!enabled) return;
@@ -65,17 +70,21 @@ function useOpenTicketCount(enabled: boolean): number | null {
   }, [enabled]);
   useEffect(() => {
     if (!enabled) return;
-    void load();
-    const onFocus = () => {
-      if (document.visibilityState === "visible") void load();
+    if (!hasBootstrap) void load();
+    const onRefresh = () => {
+      if (document.visibilityState !== "visible") return;
+      if (hasBootstrap) void refreshBootstrap();
+      else void load();
     };
-    window.addEventListener("focus", onFocus);
-    const timer = window.setInterval(onFocus, 60_000);
+    window.addEventListener("focus", onRefresh);
+    const timer = window.setInterval(onRefresh, 60_000);
     return () => {
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", onRefresh);
       window.clearInterval(timer);
     };
-  }, [enabled, load]);
+  }, [enabled, hasBootstrap, load, refreshBootstrap]);
+  if (!enabled) return null;
+  if (auth.bootstrap !== null) return auth.bootstrap.counters.open_tickets ?? null;
   return count;
 }
 

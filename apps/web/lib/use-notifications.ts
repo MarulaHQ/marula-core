@@ -56,19 +56,32 @@ const SEEN_CREATED_LIMIT = 200;
 
 export function useNotifications() {
   const auth = useAuth();
+  const bootstrap = auth.bootstrap;
   const [unread, setUnread] = useState(0);
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Whether the inbox page has ever been requested. A primed shell paints
+  // the unread badge from the bootstrap snapshot and keeps the inbox read
+  // lazy until the dock opens; event refetches then keep both current.
+  const inboxLoaded = useRef(false);
 
-  const refresh = useCallback(async () => {
+  const refreshUnread = useCallback(async () => {
+    try {
+      const count = await api.api.GET("/api/v1/notifications/unread-count");
+      if (count.data) setUnread(count.data.count);
+    } catch {
+      // A failed badge read leaves the last known count in place.
+    }
+  }, []);
+
+  const refreshInbox = useCallback(async () => {
+    inboxLoaded.current = true;
     setLoading(true);
     try {
-      const [count, page] = await Promise.all([
-        api.api.GET("/api/v1/notifications/unread-count"),
-        api.api.GET("/api/v1/notifications", { params: { query: { limit: 50 } } }),
-      ]);
-      if (count.data) setUnread(count.data.count);
+      const page = await api.api.GET("/api/v1/notifications", {
+        params: { query: { limit: 50 } },
+      });
       if (page.data) {
         // The inbox read model resolves asynchronously; a malformed/null
         // payload never becomes a non-array here — the dock guards before
@@ -81,9 +94,28 @@ export function useNotifications() {
     }
   }, []);
 
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshUnread(), inboxLoaded.current ? refreshInbox() : null]);
+  }, [refreshUnread, refreshInbox]);
+
+  /** Load the inbox page on first dock open (no-op after it has loaded). */
+  const loadInbox = useCallback(async () => {
+    if (inboxLoaded.current) return;
+    await refreshInbox();
+  }, [refreshInbox]);
+
   useEffect(() => {
-    if (auth.status === "authed") void refresh();
-  }, [auth.status, refresh]);
+    if (auth.status !== "authed") return;
+    if (bootstrap !== null) {
+      // The shell snapshot carries the unread count; no cold-load badge or
+      // inbox request is needed.
+      const primed = bootstrap.counters.unread_notifications;
+      if (typeof primed === "number") setUnread(primed);
+      return;
+    }
+    void refreshUnread();
+    void refreshInbox();
+  }, [auth.status, bootstrap, refreshUnread, refreshInbox]);
 
   // Live leg: the SSE stream delivers this caller's own notification frames,
   // because the server filters a per-user frame to its recipient. The check
@@ -173,5 +205,15 @@ export function useNotifications() {
     }
   }, [nextCursor, loading]);
 
-  return { unread, items, nextCursor, loading, refresh, markRead, markAllRead, loadMore };
+  return {
+    unread,
+    items,
+    nextCursor,
+    loading,
+    refresh,
+    loadInbox,
+    markRead,
+    markAllRead,
+    loadMore,
+  };
 }

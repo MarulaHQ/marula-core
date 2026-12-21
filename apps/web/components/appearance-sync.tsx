@@ -32,25 +32,42 @@ import type { Theme } from "@marula-core/ui";
 import { applyTheme, applyDensity, isDensity, DEFAULT_DENSITY } from "@marula-core/ui";
 import { api, useAuth } from "../lib/api";
 
+function settingValue(
+  rows: { key: string; value: unknown }[] | undefined,
+  key: string,
+): string | null {
+  const row = (rows ?? []).find((v) => v.key === key);
+  return typeof row?.value === "string" ? row.value : null;
+}
+
 export function AppearanceSync(): null {
   const auth = useAuth();
+  const bootstrap = auth.bootstrap;
   useEffect(() => {
     if (auth.status !== "authed") return;
+    let cancelled = false;
     void (async () => {
       try {
-        const [userRes, orgRes] = await Promise.all([
-          api.api.GET("/api/v1/settings/user"),
-          api.api.GET("/api/v1/settings/org"),
-        ]);
-        const userValues = userRes.data ?? [];
-        const orgValues = orgRes.data ?? [];
-        const read = (rows: { key: string; value: unknown }[] | undefined, key: string): string | null => {
-          const row = (rows ?? []).find((v) => v.key === key);
-          return typeof row?.value === "string" ? row.value : null;
-        };
+        let userValues: { key: string; value: unknown }[] | undefined;
+        let orgValues: { key: string; value: unknown }[] | undefined;
+        if (bootstrap !== null) {
+          // The shell snapshot already carries both effective settings sets;
+          // a cold load needs no extra settings requests to paint the mode,
+          // density and preset.
+          userValues = bootstrap.user_settings;
+          orgValues = bootstrap.org_settings;
+        } else {
+          const [userRes, orgRes] = await Promise.all([
+            api.api.GET("/api/v1/settings/user"),
+            api.api.GET("/api/v1/settings/org"),
+          ]);
+          userValues = userRes.data ?? [];
+          orgValues = orgRes.data ?? [];
+        }
+        if (cancelled) return;
         // Account-saved mode re-applies across devices at session start
         // (device toggle keeps instant local persistence).
-        const savedMode = read(userValues, "appearance.mode");
+        const savedMode = settingValue(userValues, "appearance.mode");
         if (savedMode === "light" || savedMode === "dark") {
           applyTheme(savedMode as Theme);
         }
@@ -58,11 +75,11 @@ export function AppearanceSync(): null {
         // Marula default rather than being written through — a step the
         // ladder does not define would leave every control on whatever
         // tokens.css last resolved.
-        const savedDensity = read(userValues, "appearance.density");
+        const savedDensity = settingValue(userValues, "appearance.density");
         applyDensity(isDensity(savedDensity) ? savedDensity : DEFAULT_DENSITY);
         // user → org precedence for the preset.
-        const override = read(userValues, "appearance.theme_override");
-        const orgTheme = read(orgValues, "appearance.theme");
+        const override = settingValue(userValues, "appearance.theme_override");
+        const orgTheme = settingValue(orgValues, "appearance.theme");
         const preset = override && override !== "org_default" ? override : orgTheme;
         if (!preset || preset === "org_default") return setThemePreset(null);
         if (preset.startsWith("pack:")) {
@@ -71,6 +88,7 @@ export function AppearanceSync(): null {
           // else branch needs no validation; packs verify against the
           // INSTALLED list and fall back to the baseline otherwise.
           const packs = await api.api.GET("/api/v1/plugins/distribution/theme-packs", {});
+          if (cancelled) return;
           const pack = (packs.data?.packs ?? []).find((p) => p.slug === slug);
           if (!pack) return setThemePreset(null);
           const manifest = pack.manifest as {
@@ -86,6 +104,9 @@ export function AppearanceSync(): null {
         // Sync failure never breaks rendering — the Marula baseline stands.
       }
     })();
-  }, [auth.status]);
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.status, bootstrap]);
   return null;
 }

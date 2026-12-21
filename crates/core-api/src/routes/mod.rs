@@ -173,6 +173,7 @@ pub mod workflow_documents;
 pub mod workflow_nodes;
 pub mod workflow_overrides;
 pub mod workflow_runs;
+pub mod workspace;
 
 use crate::auth::handlers as auth_handlers;
 use crate::auth::mfa_handlers as mfa;
@@ -975,7 +976,11 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
             get(similar_tickets::similar_tickets),
         )
         .route(&rp("/tickets/{id}/status"), post(tickets::change_status))
+        // Static `/tickets/sla` is declared beside the aliases and before
+        // `/tickets/{id}` so the batch read is never captured as a ticket id.
+        .route(&rp("/tickets/sla"), get(tickets::sla_status_batch))
         .route(&rp("/tickets/{id}/sla"), get(tickets::sla_status))
+        .route(&rp("/workspace/bootstrap"), get(workspace::bootstrap))
         // Share the ticket card into a bound channel (G8). Staff surface: the
         // caller must be able to read the ticket, and a restricted client's
         // ticket is refused rather than redacted into a wider audience.

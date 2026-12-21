@@ -8,6 +8,7 @@ import { Profiler } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AuthProvider } from "../../lib/api";
 import { clearTicketSlaCache } from "../../lib/ticket-sla";
+import { clearBootstrapCache } from "../../lib/workspace-bootstrap";
 import TicketsListPage from "../../app/tickets/page";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
 
@@ -115,6 +116,7 @@ beforeEach(() => {
   // The SLA cache is module-level by design (one read per ticket per session),
   // so each case starts from an empty cache or it would inherit the last one's.
   clearTicketSlaCache();
+  clearBootstrapCache();
   // The countdown reads the wall clock, so a suite that drifts by a minute
   // would turn "10m left" into "9m left" and fail for the wrong reason.
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -390,6 +392,31 @@ describe("/tickets ledger", () => {
     expect(mock.callsTo("GET", "/api/v1/tickets")[0]?.query.fields).toBe("summary");
     expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(0);
     expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(0);
+    cleanup();
+  });
+
+  it("cold-loads the ledger in three requests: bootstrap, page, and one SLA batch", async () => {
+    const mock = setupApi();
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Switch uplink flapping", {}, { timeout: 5000 });
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/tickets/sla")).toHaveLength(1);
+    });
+
+    const batch = mock.callsTo("GET", "/api/v1/tickets/sla")[0];
+    const requested = (batch?.query.ids ?? "").split(",").filter((id) => id !== "");
+    expect(requested.sort()).toEqual(TICKETS.map((row) => row.id).sort());
+    const requests = mock.calls.map((call) => `${call.method} ${call.path}`);
+    expect(requests.sort()).toEqual([
+      "GET /api/v1/tickets",
+      "GET /api/v1/tickets/sla",
+      "GET /api/v1/workspace/bootstrap",
+    ]);
     cleanup();
   });
 

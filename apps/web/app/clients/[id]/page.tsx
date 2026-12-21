@@ -297,7 +297,8 @@ export default function ClientDetailPage() {
     // both show what is actually open rather than an illustration of it.
     void api.api
       .GET("/api/v1/tickets", { params: { query: { client_id: clientId, limit: 25 } } })
-      .then(({ data }) => setTickets(data ?? []));
+      // No `fields` query: the default projection is the full TicketWithFields row.
+      .then(({ data }) => setTickets((data ?? []) as Ticket[]));
     const pu = await api.api.GET("/api/v1/clients/{id}/portal-users", {
       params: { path: { id: clientId } },
     });

@@ -12,17 +12,18 @@
 
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useAuth } from "../../lib/api";
 import { ChatPanel } from "./chat-panel";
 import { CommandPalette } from "./command-palette";
 import { useGeneralChatGrant } from "./grant";
 import { useScreenContext } from "./screen-context";
-import { actions, getSnapshot } from "./store";
+import { actions, getServerSnapshot, getSnapshot, subscribe } from "./store";
 
 export function CommandPaletteHost() {
   const auth = useAuth();
-  const grant = useGeneralChatGrant();
+  const palette = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const grant = useGeneralChatGrant(palette.open || palette.panel !== "closed");
   const context = useScreenContext();
 
   // The store outlives a sign-out, so a different account in the same tab

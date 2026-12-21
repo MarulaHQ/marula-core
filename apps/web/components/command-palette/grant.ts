@@ -22,11 +22,15 @@ export const GENERAL_CHAT_SURFACE = "general_chat";
 
 export type GrantStatus = "loading" | "granted" | "denied";
 
-export function useGeneralChatGrant(): GrantStatus {
+export function useGeneralChatGrant(enabled = true): GrantStatus {
   const auth = useAuth();
   const [status, setStatus] = useState<GrantStatus>("loading");
 
   useEffect(() => {
+    // The surfaces read is deferred until the palette or chat panel opens, so
+    // a cold shell load does not spend a request on a grant nobody asked to
+    // use yet.
+    if (!enabled) return;
     // No session, no grant: the surfaces read needs a bearer token.
     if (auth.status === "anonymous") {
       setStatus("denied");
@@ -56,7 +60,7 @@ export function useGeneralChatGrant(): GrantStatus {
     return () => {
       cancelled = true;
     };
-  }, [auth.status]);
+  }, [auth.status, enabled]);
 
   return status;
 }

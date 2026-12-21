@@ -94,10 +94,16 @@ function NotificationRow({
 
 export function NotificationDock() {
   const router = useRouter();
-  const { unread, items, nextCursor, loading, markRead, markAllRead, loadMore } =
+  const { unread, items, nextCursor, loading, loadInbox, markRead, markAllRead, loadMore } =
     useNotifications();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  // The inbox page loads lazily on first open; the badge already came from
+  // the shell bootstrap snapshot.
+  useEffect(() => {
+    if (open) void loadInbox();
+  }, [open, loadInbox]);
 
   useEffect(() => {
     if (!open) return;

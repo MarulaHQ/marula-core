@@ -17,7 +17,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { api, useAuth } from "@/lib/api";
 import { chordFromEvent, modIsMeta } from "@/lib/commands/chords";
 import { reportCommandOutcome } from "@/lib/commands/outcome";
 import { commandForChord, commandsForSurface, metaRows } from "@/lib/commands/registry";
@@ -26,14 +26,22 @@ import { CheatSheetDialog } from "./cheat-sheet-dialog";
 import { ShortcutOverlay } from "./shortcut-overlay";
 
 /** Reads the saved keyboard profile for signed-in users. null = unknown
- * yet (the layer behaves as `default` until proven otherwise). One retry
- * ride-along: the profile read may race the auth rotation at boot, and an
- * all_off preference that lost that race would leak chords anyway. */
+ * yet (the layer behaves as `default` until proven otherwise). The shell
+ * snapshot carries the profile, so a primed session reads no settings
+ * endpoint; an older server falls back to the one read with its boot-race
+ * retry. */
 function useShortcutProfile(enabled: boolean): ShortcutProfile | null {
+  const auth = useAuth();
+  const bootstrap = auth.bootstrap;
   const [profile, setProfile] = useState<ShortcutProfile | null>(null);
   useEffect(() => {
     if (!enabled) {
       setProfile(null);
+      return;
+    }
+    if (bootstrap !== null) {
+      const row = bootstrap.user_settings.find((v) => v.key === "shortcuts.profile");
+      setProfile(row?.value === "default" || row?.value === "all_off" ? row.value : "default");
       return;
     }
     let cancelled = false;
@@ -73,7 +81,7 @@ function useShortcutProfile(enabled: boolean): ShortcutProfile | null {
       cancelled = true;
       window.removeEventListener("focus", onVisible);
     };
-  }, [enabled]);
+  }, [enabled, bootstrap]);
   return profile;
 }
 

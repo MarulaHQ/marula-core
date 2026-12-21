@@ -1238,7 +1238,8 @@ function MyWorkList({ selectedId, onSelect }: { selectedId: string; onSelect(id:
           setTagError("The tag-filtered list could not be loaded.");
           return;
         }
-        setTagResults(data);
+        // No `fields` query: the default projection is the full TicketWithFields row.
+        setTagResults(data as components["schemas"]["TicketWithFields"][]);
       })
       .catch(() => {
         if (!cancelled) {

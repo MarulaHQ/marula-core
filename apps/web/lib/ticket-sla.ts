@@ -1,16 +1,17 @@
 // SLA clock reads, shared by every ticket surface.
 //
 // Purpose: the resolution clock a customer is promised lives behind
-// `GET /api/v1/tickets/{id}/sla`, which is per ticket. A ledger page therefore
-// needs one call per row, and three surfaces asking for the same ticket must
-// not each pay for it. This module is the one place that knows that, so:
+// `GET /api/v1/tickets/sla?ids=<csv>` (one batch of up to 100 tickets) and
+// the per-ticket `GET /api/v1/tickets/{id}/sla` route. A ledger page needs
+// the clocks for every visible row; without batching that was one call per
+// row, so this module pools reads into chunks of at most 100 ids and keeps:
 //
-//   1. RESULTS ARE CACHED BY TICKET ID for the session. Opening the ledger,
-//      then Today, then a ticket in the workbench costs one read of that
-//      ticket's clock, not three.
-//   2. THE FAN-OUT IS CAPPED. Fifty rows means fifty calls, not fifty
-//      SIMULTANEOUS ones — an uncapped Promise.all over a page is a
-//      self-inflicted thundering herd against our own API.
+//   1. RESULTS CACHED BY TICKET ID for the session. Opening the ledger,
+//      then Today, then a ticket costs one read of that ticket's clock, not
+//      three.
+//   2. ONE BATCH PER PAGE. Reads requested in the same turn are coalesced
+//      into as few requests as the 100-id bound allows, and at most six
+//      batches are open at once across every surface.
 //   3. IN-FLIGHT READS ARE SHARED. Two surfaces that want the same ticket
 //      while its read is still open attach to that read instead of opening a
 //      second one.
@@ -21,11 +22,8 @@
 // without a refetch. Only `applied`, `breached` and the state's `resolution_due`
 // are cached, and those are the facts — everything else is derived.
 //
-// Non-purpose: this is not a bulk endpoint, and it does not pretend to be. The
-// read is still per ticket; what changed is that it happens once per ticket
-// per session rather than once per surface per render. Killing the per-ticket
-// read entirely needs a batched API route, which is backend work this lane
-// does not own.
+// Non-purpose: the single-ticket route stays for the workbench/portal (and for
+// callers that never batch), and no local mutation lives here.
 "use client";
 
 import type { components } from "@marula-core/sdk";
@@ -34,11 +32,13 @@ import { api } from "./api";
 
 export type TicketSlaStatus = components["schemas"]["TicketSlaStatus"];
 
-/** How many clock reads may be in flight at once, across every surface. */
+/** The most ids one batch request may carry (server-enforced bound). */
+export const SLA_BATCH_LIMIT = 100;
+/** How many batch reads may be in flight at once, across every surface. */
 const CONCURRENCY = 6;
 
-interface Waiter {
-  id: string;
+interface InFlight {
+  promise: Promise<TicketSlaStatus | null>;
   resolve: (value: TicketSlaStatus | null) => void;
 }
 
@@ -46,66 +46,97 @@ interface Waiter {
  *  policy applies, or the caller may not read it), not a cache miss. */
 const cache = new Map<string, TicketSlaStatus | null>();
 /** ticket id -> the promise every concurrent caller for that id is holding. */
-const inFlight = new Map<string, Promise<TicketSlaStatus | null>>();
-const waiters: Waiter[] = [];
-let active = 0;
+const inFlight = new Map<string, InFlight>();
+/** ids waiting for the next coalesced batch flush. */
+let pendingIds: string[] = [];
+let flushScheduled = false;
+/** id chunks waiting for a concurrency slot. */
+const batchQueue: string[][] = [];
+let activeBatches = 0;
 
-async function readOne(id: string): Promise<TicketSlaStatus | null> {
+function settle(id: string, value: TicketSlaStatus | null): void {
+  cache.set(id, value);
+  const entry = inFlight.get(id);
+  if (entry !== undefined) {
+    inFlight.delete(id);
+    entry.resolve(value);
+  }
+}
+
+async function fetchBatch(ids: string[]): Promise<void> {
   try {
-    const res = await api.api.GET("/api/v1/tickets/{id}/sla", {
-      params: { path: { id } },
+    const res = await api.api.GET("/api/v1/tickets/sla", {
+      params: { query: { ids: ids.join(",") } },
     });
-    const value = res.data ?? null;
-    cache.set(id, value);
-    return value;
+    if (res.error !== undefined || res.data === undefined) {
+      // A failed batch read is cached as null on purpose: a ticket whose
+      // clock the caller may not read must not become a fresh retry on every
+      // page view. The countdown falls back to the ticket's own due date.
+      for (const id of ids) settle(id, null);
+      return;
+    }
+    const answers = new Map<string, TicketSlaStatus | null>();
+    for (const entry of res.data.statuses ?? []) {
+      answers.set(entry.ticket_id, entry.status ?? null);
+    }
+    for (const id of ids) settle(id, answers.get(id) ?? null);
   } catch {
-    // A failed read is cached as null on purpose: a ticket whose clock the
-    // caller may not read must not become a fresh retry on every page view.
-    // The countdown falls back to the ticket's own due date, which is honest.
-    cache.set(id, null);
-    return null;
+    for (const id of ids) settle(id, null);
   }
 }
 
 /**
- * Start queued reads, at most `CONCURRENCY` at a time.
- *
- * The waiter is settled HERE rather than by a later pass over the queue: once a
- * waiter is shifted off, nothing else holds a reference to its resolver, so
- * resolving by lookup would silently drop it.
+ * Start queued batches, at most `CONCURRENCY` at a time. Each batch carries
+ * at most `SLA_BATCH_LIMIT` ids.
  */
-function pump(): void {
-  while (active < CONCURRENCY && waiters.length > 0) {
-    const waiter = waiters.shift();
-    if (waiter === undefined) return;
-    active += 1;
-    const finish = (value: TicketSlaStatus | null): void => {
-      active -= 1;
-      inFlight.delete(waiter.id);
-      waiter.resolve(value);
-      pump();
-    };
-    void readOne(waiter.id).then(finish, () => finish(null));
+function pumpBatches(): void {
+  while (activeBatches < CONCURRENCY && batchQueue.length > 0) {
+    const chunk = batchQueue.shift();
+    if (chunk === undefined) return;
+    activeBatches += 1;
+    void fetchBatch(chunk).finally(() => {
+      activeBatches -= 1;
+      pumpBatches();
+    });
   }
+}
+
+/** Coalesce ids queued in the same turn into bounded batch requests. */
+function flushPending(): void {
+  flushScheduled = false;
+  if (pendingIds.length === 0) return;
+  const ids = [...new Set(pendingIds)];
+  pendingIds = [];
+  for (let i = 0; i < ids.length; i += SLA_BATCH_LIMIT) {
+    batchQueue.push(ids.slice(i, i + SLA_BATCH_LIMIT));
+  }
+  pumpBatches();
+}
+
+function scheduleFlush(): void {
+  if (flushScheduled) return;
+  flushScheduled = true;
+  void Promise.resolve().then(flushPending);
 }
 
 /**
  * Read one ticket's clock. Joins an in-flight read for the same id rather than
  * opening a second one, and returns the cached answer without any call at all.
+ * Reads requested in the same turn are coalesced into one batch request.
  */
 export function readTicketSla(id: string): Promise<TicketSlaStatus | null> {
   const cached = cache.get(id);
   if (cached !== undefined) return Promise.resolve(cached);
   const running = inFlight.get(id);
-  if (running !== undefined) return running;
+  if (running !== undefined) return running.promise;
 
   let resolveWith: (value: TicketSlaStatus | null) => void = () => {};
   const promise = new Promise<TicketSlaStatus | null>((resolve) => {
     resolveWith = resolve;
   });
-  inFlight.set(id, promise);
-  waiters.push({ id, resolve: resolveWith });
-  pump();
+  inFlight.set(id, { promise, resolve: resolveWith });
+  pendingIds.push(id);
+  scheduleFlush();
   return promise;
 }
 
@@ -117,9 +148,13 @@ export function invalidateTicketSla(id: string): void {
 /** Drop every cached clock. Used by tests and by sign-out. */
 export function clearTicketSlaCache(): void {
   cache.clear();
+  const waiters = [...inFlight.values()];
   inFlight.clear();
-  waiters.length = 0;
-  active = 0;
+  pendingIds = [];
+  flushScheduled = false;
+  batchQueue.length = 0;
+  activeBatches = 0;
+  for (const waiter of waiters) waiter.resolve(null);
 }
 
 /**
@@ -127,7 +162,7 @@ export function clearTicketSlaCache(): void {
  *
  * Seeded from the cache on every run, so revisiting a surface paints from
  * memory immediately and only reaches the network for ids this session has
- * never read.
+ * never read — all in as few batch requests as the 100-id bound allows.
  */
 export function useTicketSlaMap(ids: readonly string[]): {
   clocks: Record<string, TicketSlaStatus | null>;

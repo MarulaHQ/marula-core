@@ -14638,8 +14638,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /api/tickets — filtered, priority-ordered list; each row carries its
-         *     custom-field values fetched in one batched query.
+         * GET /api/tickets — filtered, priority-ordered list. By default each row is
+         *     the full [`TicketWithFields`] with its custom-field values fetched in one
+         *     batched query; `fields=summary` opts into [`TicketSummary`] rows (no body,
+         *     no custom-field values, embedded client and assignee names), and
+         *     `include=fields` adds custom-field values to that projection. Unknown
+         *     `fields` or `include` values are a typed 400 (`validation_failed`).
          *     Pagination is envelope-compatible: the body stays the plain ticket
          *     array; deep-page walks pass the opaque `cursor` query param (from the
          *     previous page's `x-next-cursor` response header) and the server resumes
@@ -14673,6 +14677,31 @@ export interface paths {
          *     across all boards, priority-then-SLA-due ordered.
          */
         get: operations["tickets_my_work"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tickets/sla": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/tickets/sla?ids=<csv> — the ledger's batch clock read.
+         * @description One SQL statement loads the visible tickets and their SLA state; calendars
+         *     resolve per distinct policy through the same cache the single route uses.
+         *     A missing or hidden id is `null` for that id (the single route's 404), and
+         *     a visible ticket with no applicable policy is the `applied: false` shape.
+         *     Over-bound or malformed input is a typed validation error, never a
+         *     truncated answer.
+         */
+        get: operations["tickets_sla_status_batch"];
         put?: never;
         post?: never;
         delete?: never;
@@ -16580,6 +16609,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspace/bootstrap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/workspace/bootstrap — the shell's first-load snapshot.
+         * @description Answers the full read model with a weak `ETag` keyed by the oracle-org
+         *     revision and caller id; `If-None-Match` against the current tag is a
+         *     bodyless `304`. `clients_offset` / `clients_limit` page the client
+         *     directory; the staff directory is bounded to the first 200 active names
+         *     and reports `truncated` rather than pretending the org ends there.
+         */
+        get: operations["workspace_bootstrap"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -18148,6 +18201,18 @@ export interface components {
             /** Format: uuid */
             batch_id: string;
             label: string;
+        };
+        /**
+         * @description One requested id's clock; `status: null` means the ticket does not exist
+         *     or the caller may not see it (the batch form of the single route's 404).
+         */
+        BatchTicketSlaEntry: {
+            status?: components["schemas"]["TicketSlaStatus"] | null;
+            /** Format: uuid */
+            ticket_id: string;
+        };
+        BatchTicketSlaResponse: {
+            statuses: components["schemas"]["BatchTicketSlaEntry"][];
         };
         BatchViewResponse: {
             conflict_policy: components["schemas"]["ConflictPolicy"];
@@ -37538,6 +37603,12 @@ export interface components {
          */
         TicketLinkType: "parent_child" | "major_incident";
         TicketListQuery: {
+            /**
+             * @description Only archived tickets — the ledger's "Archive" view.
+             *     `include_archived` widens the page to archived and live rows; this
+             *     narrows it to the archived half.
+             */
+            archived_only?: boolean;
             /** Format: uuid */
             assignee_id?: string | null;
             /** Format: uuid */
@@ -37553,6 +37624,23 @@ export interface components {
              */
             cursor?: string | null;
             /**
+             * @description Ask for the exact denominator instead of the bounded one. Default
+             *     counts stop at 1,000 rows and mark `x-total-capped: true`; exports and
+             *     pagination that must agree with a full walk ask for the exact number.
+             */
+            exact_total?: boolean;
+            /**
+             * @description Opt-in row projection. `summary` returns [`TicketSummary`] rows (no
+             *     `body`, no custom-field values, with `client_name` and `assignee_name`
+             *     embedded); absent keeps the full [`TicketWithFields`] row.
+             */
+            fields?: string | null;
+            /**
+             * @description Comma-separated additive members for a projection. `fields` returns
+             *     custom-field values on `fields=summary`.
+             */
+            include?: string | null;
+            /**
              * @description Archived tickets are hidden by default; the archive view asks for
              *     them. Every other surface leaves this false.
              */
@@ -37567,7 +37655,18 @@ export interface components {
              *     must carry every listed tag.
              */
             tags?: string | null;
+            /**
+             * @description Only tickets with no assignee — the ledger's "Unassigned" view. This
+             *     is the opposite end of the same axis as `assignee_id`; sending both is
+             *     rejected rather than resolved silently.
+             */
+            unassigned?: boolean;
         };
+        /**
+         * @description One row of the list response: the full [`TicketWithFields`] by default,
+         *     or [`TicketSummary`] when the caller passed `fields=summary`.
+         */
+        TicketListRow: components["schemas"]["TicketWithFields"] | components["schemas"]["TicketSummary"];
         /**
          * @description Skills-matched staffing for one unassigned ticket. Tickets with no
          *     required skills are not listed (the plain queue ordering covers them).
@@ -37714,6 +37813,44 @@ export interface components {
         /** @description Same additive envelope for status transitions (plain ticket body). */
         TicketStatusMutationResponse: components["schemas"]["Ticket"] & {
             mutation: components["schemas"]["MutationMeta"];
+        };
+        /**
+         * @description The ledger row: the summary projection `fields=summary` returns. It
+         *     carries the fields a list renders plus the client and assignee display
+         *     names resolved in the list query, and omits `body`, the resolution
+         *     timestamp and (unless `include=fields`) custom-field values.
+         */
+        TicketSummary: {
+            /** Format: date-time */
+            archived_at?: string | null;
+            /** Format: uuid */
+            assignee_id?: string | null;
+            assignee_name?: string | null;
+            /** Format: uuid */
+            board_id: string;
+            category: components["schemas"]["TicketStatusCategory"];
+            /** Format: uuid */
+            client_id?: string | null;
+            client_name?: string | null;
+            /** Format: uuid */
+            contact_id?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Present only when `include=fields` asked for custom-field values. */
+            custom_fields?: components["schemas"]["TicketCustomFieldValue"][] | null;
+            /** Format: date-time */
+            due_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            merged_into_ticket_id?: string | null;
+            number: string;
+            priority: components["schemas"]["Priority"];
+            title: string;
+            /** Format: uuid */
+            type_id?: string | null;
+            /** Format: date-time */
+            updated_at: string;
         };
         /** @description A ticket payload enriched with its custom-field values (detail + list). */
         TicketWithFields: components["schemas"]["Ticket"] & {
@@ -39916,6 +40053,80 @@ export interface components {
          * @enum {string}
          */
         WorkflowStepStatus: "running" | "waiting" | "succeeded" | "failed" | "abandoned" | "skipped";
+        WorkspaceBootstrapQuery: {
+            /**
+             * Format: int64
+             * @description Client directory page size (1..=200, default 200).
+             */
+            clients_limit?: number | null;
+            /**
+             * Format: int64
+             * @description Client directory offset (default 0).
+             */
+            clients_offset?: number | null;
+        };
+        /** @description The caller's own identity, settings, and shell projections. */
+        WorkspaceBootstrapResponse: {
+            board_groups: components["schemas"]["BoardGroup"][];
+            boards: components["schemas"]["BoardNavEntry"][];
+            brand: components["schemas"]["WorkspaceBrand"];
+            clients: components["schemas"]["WorkspaceClientDirectory"];
+            counters: components["schemas"]["WorkspaceCounters"];
+            org: components["schemas"]["OrgProfileResponse"];
+            org_settings: components["schemas"]["ValueView"][];
+            principal: components["schemas"]["MeResponse"];
+            staff: components["schemas"]["WorkspaceStaffDirectory"];
+            user_settings: components["schemas"]["ValueView"][];
+            /**
+             * Format: int64
+             * @description The org's monotonic bootstrap revision. Moves on any committed write
+             *     in the org (outbox insert), so a client can key a cache and revalidate
+             *     with `If-None-Match`.
+             */
+            version: number;
+            working_timer: components["schemas"]["TimerSession"][];
+        };
+        WorkspaceBrand: {
+            logo_url?: string | null;
+            name: string;
+        };
+        WorkspaceClientDirectory: {
+            items: components["schemas"]["WorkspaceClientEntry"][];
+            /** Format: int64 */
+            limit: number;
+            /**
+             * Format: int64
+             * @description Pass back as `clients_offset` to read the next page; `null` at the end.
+             */
+            next_offset?: number | null;
+            /** Format: int64 */
+            offset: number;
+        };
+        WorkspaceClientEntry: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
+        WorkspaceCounters: {
+            /**
+             * Format: int64
+             * @description Open + in-progress + waiting tickets the caller can see; `null` when the
+             *     caller lacks ticket view permission (the badge stays hidden).
+             */
+            open_tickets?: number | null;
+            /** Format: int64 */
+            unread_notifications: number;
+        };
+        WorkspaceStaffDirectory: {
+            items: components["schemas"]["WorkspaceStaffEntry"][];
+            /** @description True when the org has more active staff than one bounded page carries. */
+            truncated: boolean;
+        };
+        WorkspaceStaffEntry: {
+            display_name: string;
+            /** Format: uuid */
+            id: string;
+        };
     };
     responses: {
         /** @description The request could not be parsed: a parameter did not carry the shape its schema declares. `error.reason` is `validation_failed` and `error.code` repeats this status. */
@@ -72599,6 +72810,35 @@ export interface operations {
                  *     them. Every other surface leaves this false.
                  */
                 include_archived?: boolean;
+                /**
+                 * @description Only tickets with no assignee — the ledger's "Unassigned" view. This
+                 *     is the opposite end of the same axis as `assignee_id`; sending both is
+                 *     rejected rather than resolved silently.
+                 */
+                unassigned?: boolean;
+                /**
+                 * @description Only archived tickets — the ledger's "Archive" view.
+                 *     `include_archived` widens the page to archived and live rows; this
+                 *     narrows it to the archived half.
+                 */
+                archived_only?: boolean;
+                /**
+                 * @description Ask for the exact denominator instead of the bounded one. Default
+                 *     counts stop at 1,000 rows and mark `x-total-capped: true`; exports and
+                 *     pagination that must agree with a full walk ask for the exact number.
+                 */
+                exact_total?: boolean;
+                /**
+                 * @description Opt-in row projection. `summary` returns [`TicketSummary`] rows (no
+                 *     `body`, no custom-field values, with `client_name` and `assignee_name`
+                 *     embedded); absent keeps the full [`TicketWithFields`] row.
+                 */
+                fields?: string;
+                /**
+                 * @description Comma-separated additive members for a projection. `fields` returns
+                 *     custom-field values on `fields=summary`.
+                 */
+                include?: string;
             };
             header?: never;
             path?: never;
@@ -72610,12 +72850,14 @@ export interface operations {
                 headers: {
                     /** @description Opaque keyset cursor for the next page; present when this page is full and the walk may continue */
                     "x-next-cursor"?: string;
-                    /** @description Total tickets matching this call's filter, before pagination — the list footer's N-of-M denominator */
+                    /** @description Present as `true` when `x-total-count` stopped at the 1,000-row cap and the real total is higher */
+                    "x-total-capped"?: boolean;
+                    /** @description Total tickets matching this call's filter, before pagination — the list footer's N-of-M denominator; bounded at 1,000 unless exact_total=1 */
                     "x-total-count"?: number;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TicketWithFields"][];
+                    "application/json": components["schemas"]["TicketListRow"][];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -72681,6 +72923,36 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    tickets_sla_status_batch: {
+        parameters: {
+            query: {
+                /** @description Comma-separated ticket ids, 1..=100 */
+                ids: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchTicketSlaResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description ids is empty, malformed, or names more than 100 tickets */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     tickets_get_one: {
@@ -77034,6 +77306,40 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    workspace_bootstrap: {
+        parameters: {
+            query?: {
+                /** @description Client directory page size (1..=200, default 200). */
+                clients_limit?: number;
+                /** @description Client directory offset (default 0). */
+                clients_offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceBootstrapResponse"];
+                };
+            };
+            /** @description not modified; the If-None-Match validator matched the current revision */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
             422: components["responses"]["ValidationFailed"];
         };
     };

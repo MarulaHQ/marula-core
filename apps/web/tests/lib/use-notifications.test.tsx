@@ -1,8 +1,8 @@
 // useNotifications live leg: a per-user SSE frame bumps the badge only for its
 // addressee, only on `notification.created`, and only once per notification.
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AuthProvider } from "../../lib/api";
+import { AuthProvider, useAuth } from "../../lib/api";
 import type { InstantEvent } from "../../lib/instant/events";
 import {
   __resetInstantRuntimeForTests,
@@ -33,8 +33,17 @@ function frame(
 }
 
 function Probe() {
-  const { unread } = useNotifications();
-  return <span data-testid="unread">{unread}</span>;
+  const auth = useAuth();
+  const { unread, loadInbox } = useNotifications();
+  return (
+    <>
+      <span data-testid="status">{auth.status}</span>
+      <span data-testid="unread">{unread}</span>
+      <button type="button" onClick={() => void loadInbox()}>
+        Open inbox
+      </button>
+    </>
+  );
 }
 
 function installApi() {
@@ -56,11 +65,15 @@ async function mount(mock: MockApi) {
       <Probe />
     </AuthProvider>,
   );
-  // Auth restore resolves asynchronously; wait for the first inbox refetch so
-  // "bumped by a frame" is never confused with "not loaded yet".
+  // Auth restore resolves asynchronously; wait for the session to settle so
+  // the SSE subscription exists before a frame is published.
   await waitFor(() => {
-    expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
+    expect(screen.getByTestId("status")).toHaveTextContent("authed");
   });
+  // The shell snapshot primed the badge: no cold-load unread-count or inbox
+  // request was sent.
+  expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(0);
+  expect(mock.callsTo("GET", "/api/v1/notifications")).toHaveLength(0);
   expect(screen.getByTestId("unread").textContent).toBe("0");
 }
 
@@ -93,7 +106,7 @@ describe("useNotifications — per-user live frames", () => {
     await waitFor(() => {
       expect(screen.getByTestId("unread").textContent).toBe("0");
     });
-    expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(2);
+    expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
   });
 
   it("ignores a notification.created addressed to another user", async () => {
@@ -161,5 +174,29 @@ describe("useNotifications — per-user live frames", () => {
     // At-least-once delivery: the same notification does not bump again.
     expect(screen.getByTestId("unread").textContent).toBe("0");
     expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(afterFirst);
+  });
+
+  it("primes the badge from the snapshot and leaves the inbox lazy until opened", async () => {
+    const mock = installApi();
+    await mount(mock);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open inbox" }));
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/notifications")).toHaveLength(1);
+    });
+    expect(mock.callsTo("GET", "/api/v1/notifications")[0]?.query.limit).toBe("50");
+    // Opening the inbox does not re-read the badge the snapshot already gave.
+    expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(0);
+
+    // Once the inbox has loaded, a live frame refreshes both the badge and it.
+    act(() => {
+      instantRuntime().bus.publish(
+        frame("notification.read", "n9", ME_FIXTURE.user_id),
+      );
+    });
+    await waitFor(() => {
+      expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
+      expect(mock.callsTo("GET", "/api/v1/notifications")).toHaveLength(2);
+    });
   });
 });

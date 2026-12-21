@@ -1483,6 +1483,209 @@ pub async fn sla_status(
     Ok(Json(status))
 }
 
+/// Most ticket ids one batch SLA read accepts. The ledger shows up to 100
+/// rows a page; a larger set is a caller bug the server refuses rather than a
+/// silently truncated answer.
+const MAX_SLA_BATCH_IDS: usize = 100;
+
+#[derive(Debug, Deserialize)]
+pub struct BatchSlaQuery {
+    /// Comma-separated ticket ids (1..=100). Duplicates collapse to one entry.
+    pub ids: Option<String>,
+}
+
+/// One requested id's clock; `status: null` means the ticket does not exist
+/// or the caller may not see it (the batch form of the single route's 404).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BatchTicketSlaEntry {
+    pub ticket_id: Uuid,
+    #[schema(nullable = true)]
+    pub status: Option<TicketSlaStatus>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BatchTicketSlaResponse {
+    pub statuses: Vec<BatchTicketSlaEntry>,
+}
+
+fn parse_sla_ids(raw: Option<&str>) -> ApiResult<Vec<Uuid>> {
+    let raw = raw.unwrap_or("");
+    let mut ids: Vec<Uuid> = Vec::new();
+    let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+    if raw.trim().is_empty() {
+        return Err(ApiError::Validation(
+            "ids must name at least one ticket".into(),
+        ));
+    }
+    for part in raw.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            return Err(ApiError::Validation(
+                "ids contains an empty ticket id".into(),
+            ));
+        }
+        let id = Uuid::parse_str(token).map_err(|_| {
+            ApiError::Validation(format!("ids contains an invalid ticket id: {token}"))
+        })?;
+        if seen.insert(id) {
+            ids.push(id);
+        }
+    }
+    if ids.len() > MAX_SLA_BATCH_IDS {
+        return Err(ApiError::Validation(format!(
+            "ids accepts at most {MAX_SLA_BATCH_IDS} tickets per request"
+        )));
+    }
+    Ok(ids)
+}
+
+fn sla_status_from_position(
+    state_row: core_domain::entities::TicketSlaState,
+    calendar: Option<&core_domain::entities::BusinessCalendar>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> TicketSlaStatus {
+    let minutes_remaining = calendar.and_then(|calendar| {
+        core_domain::sla_engine::position(
+            calendar,
+            created_at,
+            now,
+            state_row.resolution_due,
+            state_row.paused_business_secs,
+            state_row.paused_since,
+        )
+        .map(|p| ((p.budget_secs - p.consumed_secs) / 60).max(i64::MIN / 2))
+    });
+    let paused = state_row.paused_since.is_some();
+    let breached = state_row.breached;
+    TicketSlaStatus {
+        applied: true,
+        state: Some(state_row),
+        minutes_remaining,
+        paused,
+        breached,
+    }
+}
+
+/// GET /api/tickets/sla?ids=<csv> — the ledger's batch clock read.
+///
+/// One SQL statement loads the visible tickets and their SLA state; calendars
+/// resolve per distinct policy through the same cache the single route uses.
+/// A missing or hidden id is `null` for that id (the single route's 404), and
+/// a visible ticket with no applicable policy is the `applied: false` shape.
+/// Over-bound or malformed input is a typed validation error, never a
+/// truncated answer.
+#[utoipa::path(operation_id = "tickets_sla_status_batch", get, path = "/api/tickets/sla", tag = "tickets", security(("bearer" = [])),
+    params(("ids" = String, Query, description = "Comma-separated ticket ids, 1..=100")),
+    responses((status = 200, body = BatchTicketSlaResponse),
+              (status = 422, description = "ids is empty, malformed, or names more than 100 tickets")))]
+pub async fn sla_status_batch(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Query(q): Query<BatchSlaQuery>,
+) -> ApiResult<Json<BatchTicketSlaResponse>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(
+        &authed.principal,
+        tickets(core_domain::policy::Action::View),
+    )?;
+    let ids = parse_sla_ids(q.ids.as_deref())?;
+    let org_id = authed.principal.user.org_id;
+    let visibility = visibility_of(&authed.principal);
+
+    let statuses = org_tx::with_org_tx(
+        &state,
+        org_id,
+        authed.principal.user.id,
+        |mut ctx| async move {
+            let rows =
+                core_db::sla::list_ticket_states_visible(&mut ctx.tx, org_id, &ids, visibility)
+                    .await?;
+            let mut by_id: std::collections::HashMap<Uuid, core_db::sla::BatchTicketSlaRow> =
+                rows.into_iter().map(|row| (row.ticket_id, row)).collect();
+            let mut calendars: std::collections::HashMap<
+                Uuid,
+                Option<core_domain::entities::BusinessCalendar>,
+            > = std::collections::HashMap::new();
+            let now = chrono::Utc::now();
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                let Some(row) = by_id.remove(&id) else {
+                    out.push(BatchTicketSlaEntry {
+                        ticket_id: id,
+                        status: None,
+                    });
+                    continue;
+                };
+                let Some(state_row) = row.state else {
+                    out.push(BatchTicketSlaEntry {
+                        ticket_id: id,
+                        status: Some(TicketSlaStatus {
+                            applied: false,
+                            state: None,
+                            minutes_remaining: None,
+                            paused: false,
+                            breached: false,
+                        }),
+                    });
+                    continue;
+                };
+                let policy_id = state_row.policy_id;
+                let calendar = match calendars.get(&policy_id) {
+                    Some(calendar) => calendar.clone(),
+                    None => {
+                        let cal_key =
+                            crate::routes::sla_admin::policy_calendar_key(org_id, policy_id);
+                        let resolved = match cache::caches()
+                            .get_ref::<core_domain::entities::BusinessCalendar>(&cal_key)
+                        {
+                            Some(calendar) => Some(calendar),
+                            None => {
+                                match core_db::sla::get_policy_record(
+                                    &mut *ctx.tx,
+                                    org_id,
+                                    policy_id,
+                                )
+                                .await
+                                {
+                                    Ok(record) => {
+                                        let calendar = core_db::sla::resolve_policy_calendar(
+                                            &mut *ctx.tx,
+                                            &record,
+                                        )
+                                        .await
+                                        .unwrap_or_else(|_| record.calendar.clone());
+                                        cache::caches().put_ref(cal_key, calendar.clone());
+                                        Some(calendar)
+                                    }
+                                    // A policy row that cannot be read still leaves the
+                                    // visible clock state; only the live estimate needs the
+                                    // calendar.
+                                    Err(_) => None,
+                                }
+                            }
+                        };
+                        calendars.insert(policy_id, resolved.clone());
+                        resolved
+                    }
+                };
+                out.push(BatchTicketSlaEntry {
+                    ticket_id: id,
+                    status: Some(sla_status_from_position(
+                        state_row,
+                        calendar.as_ref(),
+                        row.ticket_created_at,
+                        now,
+                    )),
+                });
+            }
+            Ok((ctx, out))
+        },
+    )
+    .await?;
+    Ok(Json(BatchTicketSlaResponse { statuses }))
+}
+
 /// GET /api/tickets/{id}/comments — internal notes require ticket view;
 /// the portal surface filters kinds separately (portal v1).
 #[utoipa::path(operation_id = "tickets_list_comments", get, path = "/api/tickets/{id}/comments", tag = "tickets", security(("bearer" = [])),
