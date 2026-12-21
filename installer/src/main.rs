@@ -23,7 +23,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use marula_core_cli::install::lifecycle::UpdateCheckView;
+use marula_core_cli::install::lifecycle::{
+    ReconfigureActRequest, RepairActRequest, UninstallActRequest, UpdateActRequest, UpdateCheckView,
+};
 use marula_core_cli::install::view::{ApplyView, DoctorView, PlanView, Session, StateView};
 use serde::Deserialize;
 use tauri::Manager as _;
@@ -124,6 +126,94 @@ async fn installer_update_check(
 ) -> Result<UpdateCheckView, String> {
     let dir = state.session.dir.clone();
     Ok(marula_core_cli::install::lifecycle::check_update(&dir).await)
+}
+
+#[tauri::command]
+async fn installer_repair_plan(
+    state: tauri::State<'_, AppState>,
+    request: RepairActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.repair_plan(&request))
+        .await
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn installer_repair_apply(
+    state: tauri::State<'_, AppState>,
+    request: RepairActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.repair_apply(&request))
+        .await
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn installer_reconfigure_plan(
+    state: tauri::State<'_, AppState>,
+    request: ReconfigureActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.reconfigure_plan(&request))
+        .await
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn installer_reconfigure_apply(
+    state: tauri::State<'_, AppState>,
+    request: ReconfigureActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.reconfigure_apply(&request))
+        .await
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn installer_uninstall_plan(
+    state: tauri::State<'_, AppState>,
+    request: UninstallActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.uninstall_plan(&request))
+        .await
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn installer_uninstall_apply(
+    state: tauri::State<'_, AppState>,
+    request: UninstallActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.uninstall_apply(&request))
+        .await
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn installer_update_plan(
+    state: tauri::State<'_, AppState>,
+    request: UpdateActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.update_apply_plan(&request))
+        .await
+        .and_then(|result| result)
+}
+
+#[tauri::command]
+async fn installer_update_apply(
+    state: tauri::State<'_, AppState>,
+    request: UpdateActRequest,
+) -> Result<serde_json::Value, String> {
+    let session = state.session.clone();
+    blocking(move || session.update_apply_run(&request))
+        .await
+        .and_then(|result| result)
 }
 
 /// Opens the installed product. Only a web URL, and only one this file names.
@@ -229,6 +319,14 @@ fn main() {
             installer_apply_state,
             installer_doctor,
             installer_update_check,
+            installer_repair_plan,
+            installer_repair_apply,
+            installer_reconfigure_plan,
+            installer_reconfigure_apply,
+            installer_uninstall_plan,
+            installer_uninstall_apply,
+            installer_update_plan,
+            installer_update_apply,
             installer_open,
         ])
         .setup(|app| {

@@ -124,10 +124,14 @@ Every run prints what it will remove, what it keeps, what it could not prove and
 what a person must still do. `--plan` prints the same as a numbered list with its
 notes and manual items; with `--apply` the receipt is printed instead, because
 the run has something to say about what it did. An applied run ends with a
-receipt listing what was removed, what was kept and what is manual. `--receipt
-<path>` writes the same document to a new file; it defaults to stdout and
-refuses a path that already exists, so it cannot replace one of the install's
-files. `--json` prints one object after the outcome is known.
+receipt listing what was removed, anything left in place as residual, what was
+kept and what is manual. A backup line appears only after `marula.dump` exists;
+the planned path is never presented as a verified backup. `--receipt <path>`
+writes the same document to a new file; it defaults to stdout and refuses a path
+that already exists, so it cannot replace one of the install's files. `--json`
+prints one object after the outcome is known, carrying the plan, `kept`, `left`,
+`notes`, `refused`, `manual`, `removed`, `residual`, `failed`, `backup` (present
+only when the dump exists), `backup_planned` and `error`.
 
 A step that fails stops the run and names itself. Nothing after it runs. Running
 the same command again rebuilds the plan from what is left and finishes the work.

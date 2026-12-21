@@ -24,7 +24,7 @@ use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -32,6 +32,9 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::install::lifecycle::{
+    ReconfigureActRequest, RepairActRequest, UninstallActRequest, UpdateActRequest,
+};
 use crate::install::view::Session;
 
 /// What the fallback needs to start.
@@ -139,6 +142,14 @@ fn router(app: App) -> Router {
         .route("/api/apply", post(api_apply).get(api_apply_state))
         .route("/api/doctor", get(api_doctor))
         .route("/api/update/check", get(api_update_check))
+        .route("/api/repair/plan", post(api_repair_plan))
+        .route("/api/repair/apply", post(api_repair_apply))
+        .route("/api/reconfigure/plan", post(api_reconfigure_plan))
+        .route("/api/reconfigure/apply", post(api_reconfigure_apply))
+        .route("/api/uninstall/plan", post(api_uninstall_plan))
+        .route("/api/uninstall/apply", post(api_uninstall_apply))
+        .route("/api/update/plan", post(api_update_plan))
+        .route("/api/update/apply", post(api_update_apply))
         .with_state(app)
 }
 
@@ -456,6 +467,108 @@ async fn api_doctor(
         Ok(Err(message)) => failed(StatusCode::UNPROCESSABLE_ENTITY, message),
         Err(error) => failed(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
+}
+
+/// The largest lifecycle request body accepted. The bodies are a few short
+/// paths and value strings; anything larger is refused before parsing.
+const MAX_ACT_BODY: usize = 64 * 1024;
+
+/// One lifecycle act behind the cookie, header, size and request parse checks.
+///
+/// The request body is not extracted by Axum before this handler runs: the
+/// guard reads the headers first and only then consumes the body with an
+/// explicit limit. Empty bodies read as `{}` for the plan endpoints whose
+/// fields all default.
+async fn act<T, F>(app: App, request: Request, call: F) -> Response
+where
+    T: serde::de::DeserializeOwned + Send + 'static,
+    F: FnOnce(Session, T) -> Result<serde_json::Value, String> + Send + 'static,
+{
+    let (parts, body) = request.into_parts();
+    if let Some(response) = guard(&app, &parts.headers) {
+        return response;
+    }
+    let bytes = match axum::body::to_bytes(body, MAX_ACT_BODY).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return failed(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("the request body is larger than {MAX_ACT_BODY} bytes"),
+            )
+        }
+    };
+    let body: &[u8] = if bytes.is_empty() { b"{}" } else { &bytes };
+    let request: T = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return failed(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("the request body is not valid: {error}"),
+            )
+        }
+    };
+    let session = app.session.clone();
+    match tokio::task::spawn_blocking(move || call(session, request)).await {
+        Ok(Ok(view)) => ok(&view),
+        Ok(Err(message)) => failed(StatusCode::UNPROCESSABLE_ENTITY, message),
+        Err(error) => failed(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+async fn api_repair_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: RepairActRequest| {
+        session.repair_plan(&request)
+    })
+    .await
+}
+
+async fn api_repair_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: RepairActRequest| {
+        session.repair_apply(&request)
+    })
+    .await
+}
+
+async fn api_reconfigure_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: ReconfigureActRequest| {
+        session.reconfigure_plan(&request)
+    })
+    .await
+}
+
+async fn api_reconfigure_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: ReconfigureActRequest| {
+        session.reconfigure_apply(&request)
+    })
+    .await
+}
+
+async fn api_uninstall_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UninstallActRequest| {
+        session.uninstall_plan(&request)
+    })
+    .await
+}
+
+async fn api_uninstall_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UninstallActRequest| {
+        session.uninstall_apply(&request)
+    })
+    .await
+}
+
+async fn api_update_plan(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UpdateActRequest| {
+        session.update_apply_plan(&request)
+    })
+    .await
+}
+
+async fn api_update_apply(State(app): State<App>, request: Request) -> Response {
+    act(app, request, |session, request: UpdateActRequest| {
+        session.update_apply_run(&request)
+    })
+    .await
 }
 
 fn ok<T: Serialize>(value: &T) -> Response {
@@ -814,6 +927,144 @@ mod tests {
         assert!(csp.contains("default-src 'self'"), "{csp}");
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
         assert!(!csp.contains("http://"), "{csp}");
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    fn post(path: &str, body: &'static str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:9123")
+            .header(header::COOKIE, "marula_installer=session-cookie")
+            .header("x-marula-installer", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .expect("a request")
+    }
+
+    const LIFECYCLE_ROUTES: [&str; 8] = [
+        "/api/repair/plan",
+        "/api/repair/apply",
+        "/api/reconfigure/plan",
+        "/api/reconfigure/apply",
+        "/api/uninstall/plan",
+        "/api/uninstall/apply",
+        "/api/update/plan",
+        "/api/update/apply",
+    ];
+
+    #[tokio::test]
+    async fn every_lifecycle_route_needs_the_cookie_and_the_header() {
+        let ui = ui_dir();
+        let router = router(app(&ui));
+        for path in LIFECYCLE_ROUTES {
+            for (cookie, marker) in [
+                (Some("marula_installer=session-cookie"), None),
+                (None, Some("1")),
+            ] {
+                let mut builder = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:9123")
+                    .header(header::CONTENT_TYPE, "application/json");
+                if let Some(cookie) = cookie {
+                    builder = builder.header(header::COOKIE, cookie);
+                }
+                if let Some(marker) = marker {
+                    builder = builder.header("x-marula-installer", marker);
+                }
+                let response = router
+                    .clone()
+                    .oneshot(builder.body(Body::from("{}")).expect("a request"))
+                    .await
+                    .expect("a response");
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{path} must refuse without the cookie and the header"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    #[tokio::test]
+    async fn the_guard_runs_before_a_malformed_body_is_read() {
+        let ui = ui_dir();
+        let router = router(app(&ui));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/repair/plan")
+            .header(header::HOST, "127.0.0.1:9123")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{not json"))
+            .expect("a request");
+        let response = router.oneshot(request).await.expect("a response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_lifecycle_body_is_refused_before_parsing() {
+        let ui = ui_dir();
+        let router = router(app(&ui));
+        let body = vec![b' '; MAX_ACT_BODY + 1];
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/repair/plan")
+            .header(header::HOST, "127.0.0.1:9123")
+            .header(header::COOKIE, "marula_installer=session-cookie")
+            .header("x-marula-installer", "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .expect("a request");
+        let response = router.oneshot(request).await.expect("a response");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    #[tokio::test]
+    async fn a_lifecycle_route_answers_in_the_engine_schema() {
+        let ui = ui_dir();
+        let router = router(app(&ui));
+        let response = router
+            .oneshot(post("/api/repair/plan", "{}"))
+            .await
+            .expect("a response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        let view: serde_json::Value = serde_json::from_str(&body).expect("one json object");
+        assert_eq!(view["schema"], "marula.repair/1");
+        assert_eq!(view["error"]["kind"], "refused");
+        let _ = std::fs::remove_dir_all(&ui);
+    }
+
+    #[tokio::test]
+    async fn a_second_operation_is_refused_while_one_is_running() {
+        let ui = ui_dir();
+        let app = app(&ui);
+        let held = app
+            .session
+            .begin_operation("repair")
+            .expect("the slot is free");
+        let router = router(app);
+        let response = router
+            .clone()
+            .oneshot(post("/api/reconfigure/apply", "{}"))
+            .await
+            .expect("a response");
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(response).await;
+        assert!(
+            body.contains("a repair is already running"),
+            "a concurrent removal must be refused: {body}"
+        );
+        drop(held);
+        let allowed = router
+            .oneshot(post("/api/reconfigure/plan", "{}"))
+            .await
+            .expect("a response");
+        assert_eq!(allowed.status(), StatusCode::OK);
         let _ = std::fs::remove_dir_all(&ui);
     }
 

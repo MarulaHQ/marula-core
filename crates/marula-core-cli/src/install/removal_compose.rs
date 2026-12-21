@@ -18,10 +18,9 @@ use super::compose;
 use super::plan::ImageSource;
 use super::record::{self, InstallRecord};
 use super::removal::{
-    CommandSeam, ContainerFact, Observed, Reach, RemovalError, RemovalPlan, RemovalStep,
-    RemovalStepKind, RemovalTarget, Request, VolumeFact,
+    CommandSeam, ContainerFact, Observed, Reach, RemovalApplied, RemovalError, RemovalPlan,
+    RemovalStep, RemovalStepKind, RemovalTarget, Request, VolumeFact,
 };
-use super::target::Applied;
 
 /// The Compose implementation of removal.
 #[derive(Debug, Clone)]
@@ -890,7 +889,7 @@ impl RemovalTarget for ComposeRemoval {
         })
     }
 
-    fn apply_removal(&self, plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Applied {
+    fn apply_removal(&self, plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> RemovalApplied {
         super::removal::apply_plan(plan, seam)
     }
 }

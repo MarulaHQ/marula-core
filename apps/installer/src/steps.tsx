@@ -1105,12 +1105,14 @@ function DoctorPanel({
 }
 
 function CheckRow({ check }: { check: Check }) {
+  const warning = check.ok && check.warning === true;
+  const pass = check.ok && !warning;
   return (
     <div className="grid grid-cols-[16px_140px_minmax(0,1fr)] items-baseline gap-2 text-[12px]">
       <Icon
-        name={check.ok ? "check" : "alert"}
+        name={pass ? "check" : "alert"}
         size={13}
-        className={check.ok ? "text-[var(--mc-green)]" : "text-[var(--mc-attn-fg)]"}
+        className={pass ? "text-[var(--mc-green)]" : "text-[var(--mc-attn-fg)]"}
       />
       <span className="truncate font-mono text-[11px]">{check.name}</span>
       <span className="text-muted-foreground">{check.detail}</span>

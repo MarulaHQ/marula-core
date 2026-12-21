@@ -39,6 +39,7 @@ cd "$ROOT"
 PROJECT="marula-pg-tls-gate"
 TLS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/marula-pg-tls.XXXXXX")"
 export MARULA_TLS_DIR="$TLS_DIR"
+mkdir -p "$TLS_DIR/staging"
 PORT_OVERRIDE="$(mktemp "${TMPDIR:-/tmp}/marula-pg-tls-ports.XXXXXX")"
 OUT="$(mktemp "${TMPDIR:-/tmp}/marula-pg-tls-out.XXXXXX")"
 TLS_PARAMS='?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt'
@@ -129,12 +130,25 @@ served_fingerprint() {
     openssl x509 -noout -fingerprint -sha256 || true
 }
 
+# The copy one-shots mount only the public staging directory, so it carries the
+# CA certificate and the service leaves, never `ca.key`.
+stage_tls() {
+  mkdir -p "$TLS_DIR/staging"
+  rm -f "$TLS_DIR/staging/"*
+  for f in ca.crt postgres.crt postgres.key pgbouncer.crt pgbouncer.key redis.crt redis.key; do
+    if [ -f "$TLS_DIR/$f" ]; then
+      cp "$TLS_DIR/$f" "$TLS_DIR/staging/$f"
+    fi
+  done
+}
+
 mint_ca() {
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.crt" \
     -days 2 -subj "/CN=marula-gate-ca" \
     -addext "basicConstraints=critical,CA:TRUE" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+  stage_tls
 }
 
 # Signs a leaf: `mint <subject> <file base>`. The subject can vary so a rotation
@@ -153,6 +167,7 @@ mint() {
     -out "$TLS_DIR/$name.crt" -days 2 \
     -extfile "$TLS_DIR/.$name.ext" >/dev/null 2>&1
   rm -f "$TLS_DIR/.$name.csr" "$TLS_DIR/.$name.ext"
+  stage_tls
 }
 
 PG_PASSWORD="$(sed -n 's/^POSTGRES_PASSWORD=//p' deploy/dev.env | head -1)"
@@ -369,6 +384,7 @@ echo "   a plaintext client is refused through the pooler"
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 unset MARULA_POSTGRES_SSL MARULA_POSTGRES_TLS_PARAMS
 rm -f "$TLS_DIR/postgres.crt" "$TLS_DIR/postgres.key" "$TLS_DIR/pgbouncer.crt" "$TLS_DIR/pgbouncer.key"
+stage_tls
 
 echo "== 6. the switch on with no leaf: the copy fails before the server"
 export MARULA_POSTGRES_SSL=on

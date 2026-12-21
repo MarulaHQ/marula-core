@@ -19,14 +19,24 @@ pem = "4"
 # webpki `TrustAnchor`s (which carry no certificate body).
 webpki-root-certs = "1"
 # rcgen's validity fields take `time::OffsetDateTime`; `time` is already in the
-# graph through rcgen itself.
-time = "0.3"
+# graph through rcgen itself. The formatting feature renders timestamps in the
+# status JSON and the renewal metadata.
+time = { version = "0.3", features = ["formatting", "serde"] }
+# Certificate inspection, signature verification against the internal CA, and
+# SAN drift against the shipped inventory. `verify-aws` keeps verification on
+# aws-lc-rs so the crate does not pull a second ring provider into the binary.
+x509-parser = { version = "0.18", features = ["verify-aws"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+# Encrypted offline backup of the CA pair (argon2id + AES-256-GCM).
+aes-gcm = { workspace = true }
+argon2 = { workspace = true }
+rand = { workspace = true }
 
 [dev-dependencies]
 # Test-only: the rejection path must report the provider that won, and the
 # only way to have a different provider installed first is to install one.
 rustls = { workspace = true, features = ["ring"] }
 tempfile = "3"
-# Tests read the generated leaves back and assert their SAN list. Same major
-# version rcgen already links, so the tests do not add a second parser.
-x509-parser = "0.18"

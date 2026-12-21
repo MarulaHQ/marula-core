@@ -19,11 +19,13 @@
 //! artefacts they will trust, and offers a probe for the operator.
 
 pub mod cert;
+pub mod lifecycle;
 pub mod probe;
 
 pub use cert::{
     bundle_path, ca_cert_path, ca_key_path, leaf_cert_path, leaf_key_path, BUNDLE_FILE,
-    CA_CERT_FILE, CA_KEY_FILE, CONTAINER_TLS_DIR, HOST_TLS_DIR,
+    CA_CERT_FILE, CA_KEY_FILE, CONTAINER_TLS_DIR, HOST_TLS_DIR, PREVIOUS_CA_FILE, RENEWAL_FILE,
+    ROLLOVER_FILE, SCHEDULE_FILE, STAGING_DIR,
 };
 
 /// Why the process could not install the PQ-capable provider.

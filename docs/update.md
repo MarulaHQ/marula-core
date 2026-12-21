@@ -137,11 +137,14 @@ removes the derived plaintext URL and writes
 `MARULA_REDIS_TLS_URL=rediss://redis:6380/0`, and the boot check now refuses a
 `REDIS_URL` that uses `redis://` or `valkey://` (or a `#insecure` fragment). A
 hand-set `REDIS_URL` is yours whole: change it to `rediss://` and point
-`MARULA_REDIS_TLS_CA` at the CA before the update. Because the Valkey leaf now
-names `localhost` for host-side clients, run `marula tls rotate` once after the
-update and re-copy and restart Valkey as described in `docs/install.md`. A
-stack whose `.env` predates the switch keeps Valkey plaintext until its update
-runs.
+`MARULA_REDIS_TLS_CA` at the CA before the update. A leaf that is inside the
+renewal window, missing or missing a shipped SAN is reissued by the update
+itself and applied through the verified rotation step. The plan names the
+reissue. You can check the result with `marula tls status --dir <install>/tls` (or the
+directory in `MARULA_TLS_DIR`) or `marula doctor`.
+A stack whose `.env` predates the switch keeps Valkey plaintext until its update
+runs. The full certificate lifecycle is in
+[docs/site/how-to/tls-lifecycle.md](site/how-to/tls-lifecycle.md).
 
 `--set NAME=value` changes one value during the update and nothing else.
 `POSTGRES_PASSWORD` is refused on an existing install: Postgres applies it when

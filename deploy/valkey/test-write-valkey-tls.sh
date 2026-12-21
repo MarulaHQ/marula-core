@@ -86,6 +86,25 @@ EOF
 cmp -s "$WORK/expected.conf" "$DST/valkey-tls.conf" ||
   fail "unexpected TLS config contents: $(cat "$DST/valkey-tls.conf")"
 
+echo "== repeated switch on retains the previous published generation"
+first_generation="$(basename "$(readlink "$DST/current")")"
+printf 'redis-cert-2\n' > "$SRC/redis.crt"
+run_script on
+second_generation="$(basename "$(readlink "$DST/current")")"
+[ "$first_generation" != "$second_generation" ] || fail "second run must publish a new generation"
+[ -d "$DST/generations/$first_generation" ] || fail "the previous published generation is retained"
+[ "$(cat "$DST/redis.crt")" = "redis-cert-2" ] || fail "the active leaf is the new one"
+mkdir -p "$DST/generations/gen-incomplete"
+printf 'redis-cert-3\n' > "$SRC/redis.crt"
+run_script on
+third_generation="$(basename "$(readlink "$DST/current")")"
+[ "$third_generation" != "$second_generation" ] || fail "third run must publish a new generation"
+[ -d "$DST/generations/$second_generation" ] ||
+  fail "the retained predecessor is the previous published generation"
+[ ! -e "$DST/generations/$first_generation" ] || fail "older complete generations are pruned"
+[ ! -e "$DST/generations/gen-incomplete" ] ||
+  fail "an incomplete newer attempt is not retained as the predecessor"
+
 echo "== switch on with a missing leaf: fails legibly and writes nothing"
 for missing in redis.crt redis.key ca.crt; do
   rm -rf "$SRC" "$DST"
