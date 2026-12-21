@@ -54,9 +54,10 @@ impl HttpNotificationSink {
     pub fn new(core_api_url: String, internal_token: Option<String>) -> Self {
         // Built, not `new()`: `Client::new()` carries no timeout at all, so a
         // hung core-api parked this loop indefinitely.
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(NOTIFY_CONNECT_TIMEOUT)
-            .timeout(NOTIFY_REQUEST_TIMEOUT)
+            .timeout(NOTIFY_REQUEST_TIMEOUT);
+        let client = crate::internal_http::add_internal_ca(builder, &core_api_url)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {

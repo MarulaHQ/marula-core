@@ -780,8 +780,8 @@ pub fn plan(
         installed
             .entry(plan::REDIS_SSL_NAME.to_string())
             .or_insert_with(|| "off".to_string());
-        let tls = plan::ComposeState::resolve(&dir, &BTreeMap::new(), &installed);
-        if (tls.postgres_tls || tls.redis_tls) && !tls.tls_dir.exists() {
+        let tls = plan::ComposeState::resolve(&profile.name, &dir, &BTreeMap::new(), &installed);
+        if (tls.postgres_tls || tls.redis_tls || tls.http_tls) && !tls.tls_dir.exists() {
             steps.push(Step {
                 kind: StepKind::CreateDir {
                     path: tls.tls_dir.clone(),

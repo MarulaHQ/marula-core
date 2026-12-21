@@ -21,6 +21,7 @@
 pub mod cert;
 pub mod lifecycle;
 pub mod probe;
+pub mod trust;
 
 pub use cert::{
     bundle_path, ca_cert_path, ca_key_path, leaf_cert_path, leaf_key_path, BUNDLE_FILE,

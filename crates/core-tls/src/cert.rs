@@ -134,7 +134,26 @@ pub const SERVICES: &[ServiceIdentity] = &[
     },
     ServiceIdentity {
         name: "otel-collector",
-        dns_names: &["otel-collector", "marula-otel-collector"],
+        dns_names: &[
+            "otel-collector",
+            "marula-otel-collector",
+            "otel-collector-tls",
+        ],
+    },
+    // The internal HTTP seams. `http-proxy` terminates TLS for each of these
+    // under its own network alias, so the client dials the alias and the leaf
+    // names it; the bare service name stays in the SAN for a direct dial.
+    ServiceIdentity {
+        name: "core-api",
+        dns_names: &["core-api", "marula-core-api", "core-api-tls"],
+    },
+    ServiceIdentity {
+        name: "worker",
+        dns_names: &["worker", "marula-worker", "worker-tls"],
+    },
+    ServiceIdentity {
+        name: "ollama",
+        dns_names: &["ollama", "marula-ollama", "ollama-tls"],
     },
 ];
 
@@ -1374,6 +1393,13 @@ mod tests {
             "garage",
             "smtp",
             "otel-collector",
+            "otel-collector-tls",
+            "core-api",
+            "core-api-tls",
+            "worker",
+            "worker-tls",
+            "ollama",
+            "ollama-tls",
         ] {
             assert!(all_names.contains(required), "missing SAN {required}");
         }
@@ -1384,6 +1410,9 @@ mod tests {
             "marula-garage",
             "marula-mailpit",
             "marula-otel-collector",
+            "marula-core-api",
+            "marula-worker",
+            "marula-ollama",
         ] {
             assert!(all_names.contains(required), "missing Helm SAN {required}");
         }

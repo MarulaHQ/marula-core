@@ -512,6 +512,76 @@ services:
       - /valkey/write-valkey-tls.sh
     restart: "no"
 
+  # Copies the internal HTTP seam leaves into the volume the terminator reads.
+  #
+  # The proxy runs as uid 65532, so this root one-shot installs each leaf with
+  # that owner and a 0600 key. With the switch off it removes any stale
+  # material and the proxy exits; a checkout and the test stack keep booting
+  # without a CA. With the switch on a missing leaf fails here, naming the
+  # command that mints one, before the proxy starts.
+  http-tls:
+    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+    logging: *default-logging
+    <<: *cap-common
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "DAC_READ_SEARCH"]
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    environment:
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+    volumes:
+      # Only the public staging copy: leaves and CA certificate, never ca.key.
+      - ${MARULA_TLS_DIR:-./tls}/staging:/src:ro
+      - httptls:/out
+      - ./http/write-http-tls.sh:/http/write-http-tls.sh:ro
+    entrypoint:
+      - /bin/sh
+      - /http/write-http-tls.sh
+    restart: "no"
+
+  # The internal HTTP terminator: one Caddy process presenting the per-seam
+  # internal-CA leaves on 8443 under four network aliases. No CA private key is
+  # mounted here, only the copied leaves. The switch-off guard matches the
+  # additive phase: the container exits 0 and the stack keeps its plaintext
+  # defaults until an install turns MARULA_HTTP_TLS on.
+  http-proxy:
+    image: ${MARULA_IMAGE_CADDY:-caddy:2.11.9-alpine}@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    mem_limit: 128m
+    cpus: 0.25
+    logging: *default-logging
+    <<: *cap-common
+    restart: on-failure
+    read_only: true
+    user: "65532:65532"
+    tmpfs:
+      - /tmp
+    environment:
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp
+      XDG_DATA_HOME: /tmp
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ "$${MARULA_HTTP_TLS:-off}" != "on" ]; then
+          exit 0
+        fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    volumes:
+      - ./http/Caddyfile:/etc/caddy/Caddyfile:ro
+      - httptls:/etc/marula/tls:ro
+    networks:
+      default:
+        aliases:
+          - core-api-tls
+          - worker-tls
+          - ollama-tls
+          - otel-collector-tls
+    depends_on:
+      http-tls:
+        condition: service_completed_successfully
+
   redis:
     # Valkey (Redis 7 wire-compatible fork; drop-in for REDIS_URL). Service
     # keeps the `redis` name so REDIS_URL / depends_on references are
@@ -1043,14 +1113,22 @@ services:
       # OpenTelemetry (the private build tracker 2.18): empty ⇒ none mode (no OTel SDK, no
       # exporters). Set to http://otel-collector:4318 together with the
       # observability profile (see header comment).
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-${MARULA_OTEL_TLS_ENDPOINT:-}}
+      # Internal HTTP seam TLS: when MARULA_HTTP_TLS=on the shipped URLs use
+      # the https:// aliases served by http-proxy on 8443, and the client
+      # verifies the leaf against the internal CA this volume carries. A
+      # checkout and the test stack leave the switch off, so the plaintext
+      # defaults keep working without a CA.
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-/etc/marula/tls/ca.crt}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-${MARULA_OLLAMA_TLS_URL:-http://localhost:11434}}
       # Self-host visibility (Wave 36 lane 3): the Settings → Self-host
       # services pane probes each loop's /healthz and renders external-UI
       # links. Internal URLs default to the compose service names; the
       # MARULA_*_URL vars are PUBLIC browser URLs — leave them empty on a
       # laptop (localhost defaults are pointless across hosts) and set them
       # when the stack runs on a server.
-      WORKER_INTERNAL_URL: ${WORKER_INTERNAL_URL:-http://worker:8082}
+      WORKER_INTERNAL_URL: ${WORKER_INTERNAL_URL:-${MARULA_WORKER_INTERNAL_TLS_URL:-http://worker:8082}}
       MARULA_GLITCHTIP_URL: ${MARULA_GLITCHTIP_URL:-}
       MARULA_GRAFANA_URL: ${MARULA_GRAFANA_URL:-}
       MARULA_TEMPO_URL: ${MARULA_TEMPO_URL:-}
@@ -1137,7 +1215,10 @@ services:
       # Bounded drain window (lane R5): how long the loops get to finish what
       # they hold after SIGTERM. Keep it under stop_grace_period above.
       MARULA_SHUTDOWN_GRACE_SECS: ${MARULA_SHUTDOWN_GRACE_SECS:-20}
-      CORE_API_URL: http://core-api:8080
+      CORE_API_URL: ${CORE_API_URL:-${MARULA_CORE_API_TLS_URL:-http://core-api:8080}}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-${MARULA_CORE_API_TLS_URL:-http://core-api:8080}}
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-/etc/marula/tls/ca.crt}
       EMAIL_INTERNAL_TOKEN: "${EMAIL_INTERNAL_TOKEN:?EMAIL_INTERNAL_TOKEN is required - the email seam token (openssl rand -hex 32)}"
       # The bearer half of the same seam (SLA, automation, webhook, dedupe,
       # workflow-node calls). core-api refuses boot without it outside the dev
@@ -1147,7 +1228,7 @@ services:
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
       # OpenTelemetry (the private build tracker 2.18): empty ⇒ none mode; see header.
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-${MARULA_OTEL_TLS_ENDPOINT:-}}
       # GlitchTip DSN presence for the self-host pane (Wave 36 lane 3);
       # the value itself is never printed by any surface.
       GLITCHTIP_DSN_WORKER: ${GLITCHTIP_DSN_WORKER:-}
@@ -1704,6 +1785,10 @@ volumes:
   # `redis`: core-api and the worker share uid 65532 and must not reach the
   # server's private key.
   redistls:
+  # The internal HTTP seam leaves `http-tls` copies for `http-proxy`. Mounted
+  # only by the proxy, never by the application containers, and never carrying
+  # the CA private key.
+  httptls:
   # The local object store (OBJECT_STORE=local). Named so it survives a
   # `down`, is snapshotted by the backup runner, and is visible to the worker's
   # integrity pass — three things a directory inside the container cannot be.

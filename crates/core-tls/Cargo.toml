@@ -35,8 +35,19 @@ aes-gcm = { workspace = true }
 argon2 = { workspace = true }
 rand = { workspace = true }
 
+# Optional: lets the HTTP clients that call internal seams add the internal
+# CA to their compiled-in public roots instead of replacing the platform store
+# through `SSL_CERT_FILE`. Only the crates that build those clients enable it.
+reqwest = { workspace = true, optional = true }
+
+[features]
+reqwest = ["dep:reqwest"]
+
 [dev-dependencies]
 # Test-only: the rejection path must report the provider that won, and the
 # only way to have a different provider installed first is to install one.
 rustls = { workspace = true, features = ["ring"] }
+# The reqwest 0.12 test proves the internal CA anchor works with hostname
+# verification for the same blocking client the API and worker use.
+reqwest = { workspace = true, features = ["blocking"] }
 tempfile = "3"

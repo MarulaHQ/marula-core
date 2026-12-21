@@ -501,10 +501,10 @@ example. Run `./marula deploy describe --json` from the release directory to
 print the catalogue of application levers. `--set` also accepts infrastructure
 values the installer generates itself, which do not appear there: both database
 passwords, the object store secret and the error tracker key, plus the transport
-TLS values below — `MARULA_TLS_DIR`, `MARULA_POSTGRES_SSL`, `MARULA_REDIS_SSL`
-and `MARULA_REDIS_TLS_CA`. Anything outside those sets is refused before
-anything is written, so a typo is an argument error rather than a setting that
-does nothing.
+TLS values below — `MARULA_TLS_DIR`, `MARULA_POSTGRES_SSL`, `MARULA_REDIS_SSL`,
+`MARULA_HTTP_TLS`, `MARULA_REDIS_TLS_CA` and `MARULA_HTTP_TLS_CA`. Anything
+outside those sets is refused before anything is written, so a typo is an
+argument error rather than a setting that does nothing.
 
 ## Transport TLS between the stack's own services
 
@@ -525,12 +525,16 @@ paths below.
 | Postgres leaf | `$INSTALL/tls/postgres.crt`, `postgres.key` |
 | PgBouncer leaf | `$INSTALL/tls/pgbouncer.crt`, `pgbouncer.key` |
 | Valkey leaf | `$INSTALL/tls/redis.crt`, `redis.key` |
+| Internal HTTP seam leaves | `$INSTALL/tls/core-api.*`, `worker.*`, `ollama.*`, `otel-collector.*` |
 | Trust bundle for the other links | `$INSTALL/tls/bundle.crt` |
 | Postgres switch | `MARULA_POSTGRES_SSL=on` in `marula.env` |
 | Postgres client parameters | `MARULA_POSTGRES_TLS_PARAMS` in `marula.env` |
 | Valkey switch | `MARULA_REDIS_SSL=on` in `marula.env` |
 | Valkey client URL | `MARULA_REDIS_TLS_URL=rediss://redis:6380/0` in `marula.env` |
 | Valkey trust anchor | `MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt` |
+| HTTP seam switch | `MARULA_HTTP_TLS=on` in `marula.env` |
+| HTTP seam trust anchor | `MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt` |
+| HTTP seam URL values | `MARULA_CORE_API_TLS_URL`, `MARULA_WORKER_INTERNAL_TLS_URL`, `MARULA_OLLAMA_TLS_URL`, `MARULA_OTEL_TLS_ENDPOINT` |
 | Boot-time check | `MARULA_REQUIRE_TRANSPORT_TLS=1` in `marula.env` |
 
 The host keys stay `0600` and owned by the installing user. The `postgres-tls`
@@ -570,13 +574,19 @@ and `verify-full` on the server hop, so neither one can fall back.
 The processes carry the same claim. `MARULA_REQUIRE_TRANSPORT_TLS=1` in
 `marula.env` (written by the installer beside the switches) makes core-api and
 the worker refuse to start when one of their Postgres URLs would connect
-without TLS or their Valkey URL uses a plaintext scheme. For Postgres that is
-no `sslmode`, or `disable`, `allow` or `prefer`; for Valkey it is `redis://` or
+without TLS, their Valkey URL uses a plaintext scheme, or an internal HTTP URL
+uses `http://` while `MARULA_HTTP_TLS=on`. For Postgres that is no `sslmode`,
+or `disable`, `allow` or `prefer`; for Valkey it is `redis://` or
 `valkey://` instead of `rediss://` or `valkeys://`, or a `#insecure` fragment
-that skips certificate verification. The refusal names the variable and the
-host, never the credential. `verify-full` and `verify-ca` also need
-`sslrootcert`, because sqlx verifies against its compiled-in public roots and
-cannot see the internal CA otherwise.
+that skips certificate verification. The HTTP seams are `WORKER_INTERNAL_URL`,
+`OLLAMA_BASE_URL` and `OTEL_EXPORTER_OTLP_ENDPOINT` on core-api, and
+`CORE_API_URL`, `INTERNAL_API_URL` and `OTEL_EXPORTER_OTLP_ENDPOINT` on the
+worker. The refusal names the variable and the host, never the credential.
+`verify-full` and `verify-ca` also need `sslrootcert`, because sqlx verifies
+against its compiled-in public roots and cannot see the internal CA otherwise.
+An install that predates the HTTP switch keeps booting through the additive
+phase: with `MARULA_HTTP_TLS` absent the HTTP URLs remain plaintext until the
+update turns the switch on.
 
 `MARULA_REDIS_TLS_URL` is derived from `MARULA_REDIS_SSL`, not edited by hand.
 When the switch is on it holds `rediss://redis:6380/0`, which the compose
@@ -637,6 +647,43 @@ The first prints `PONG` only after the server cert verifies against the
 internal CA. The second, run on the host, prints `Negotiated TLS1.3 group:
 X25519MLKEM768`; `valkey-cli` inside the container checks the same handshake.
 
+The internal HTTP seams share the same CA. With `MARULA_HTTP_TLS=on`, the
+`http-proxy` service terminates TLS 1.3 for four names on 8443
+(`core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls`) and
+presents each service's leaf, copied from `staging/` by the `http-tls`
+one-shot into a volume only the proxy mounts. No CA private key is mounted there. The compose
+defaults dial those HTTPS aliases from `MARULA_CORE_API_TLS_URL`,
+`MARULA_WORKER_INTERNAL_TLS_URL`, `MARULA_OLLAMA_TLS_URL` and
+`MARULA_OTEL_TLS_ENDPOINT`; a URL you set yourself (`WORKER_INTERNAL_URL`,
+`CORE_API_URL`, `INTERNAL_API_URL`, `OLLAMA_BASE_URL`,
+`OTEL_EXPORTER_OTLP_ENDPOINT`) stays whole and must use `https://` and a name
+in the leaf. The all-in-one shape serves its embedded worker health endpoint on
+`https://core-api-tls:8444` through the same proxy.
+
+The API and worker HTTP clients add the internal CA to their compiled public
+roots instead of setting `SSL_CERT_FILE`, so outbound HTTPS to public
+providers keeps its normal trust store. The OTLP exporter keeps OTLP/HTTP and
+uses a blocking reqwest client built with the same public roots plus the
+internal CA, TLS 1.3 only, through the exporter's `with_http_client` hook; no
+`SSL_CERT_FILE` is required and a missing CA names the path. The collector's
+own receiver stays on plaintext 4318 inside the compose network behind the
+proxy, so the application path is `https://otel-collector-tls:8443`.
+
+Probe one seam from the compose network:
+
+```sh
+marula_compose exec postgres openssl s_client -connect core-api-tls:8443 \
+  -servername core-api-tls -CAfile /etc/marula/tls/ca.crt \
+  -verify_hostname core-api-tls -brief
+```
+
+The line reports `Protocol version: TLSv1.3` and
+`Negotiated TLS1.3 group: X25519MLKEM768`. `-groups X25519` proves the
+classical fallback. A checkout and the test stack leave `MARULA_HTTP_TLS` off
+and need no CA; `--set MARULA_HTTP_TLS=off` on an install keeps the plaintext
+defaults and does not write the derived HTTPS URLs. A switch on with a missing
+leaf fails in `http-tls` before the proxy starts and names `marula tls init`.
+
 The pooler is a client of Postgres and a server to the applications. With the
 switch on, its own hop to Postgres is `verify-full` against the same CA, and its
 application hop requires TLS, so neither side can fall back. A pooled URL that
@@ -676,8 +723,9 @@ against a plaintext server, with the generated policy reading `host` instead of
 config carries the switch. The Valkey switch is independent:
 `--set MARULA_REDIS_SSL=off` removes `MARULA_REDIS_TLS_URL` and the published
 port override, recreates Valkey against the empty config and keeps a hand-set
-`REDIS_URL` whole; with either link plaintext the shared boot check is not
-written. Editing only a switch in `marula.env` is not the same thing: the
+`REDIS_URL` whole. `--set MARULA_HTTP_TLS=off` removes the derived HTTPS URL
+values and leaves the internal seams on plaintext; with any switch off the
+shared boot check is not written. Editing only a switch in `marula.env` is not the same thing: the
 clients keep the parameters or URL that were written with it and refuse to
 connect to a server that no longer serves TLS. A stack with a switch on and no
 leaf refuses to start and names `marula tls init`.

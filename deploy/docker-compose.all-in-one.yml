@@ -28,7 +28,11 @@ services:
       # The Settings -> Self-host pane probes the embedded worker on
       # loopback; the compose service name (worker:8082) does not exist in
       # this topology.
-      WORKER_INTERNAL_URL: http://127.0.0.1:8082
+      WORKER_INTERNAL_URL: ${WORKER_INTERNAL_URL:-${MARULA_WORKER_INTERNAL_TLS_URL:-http://127.0.0.1:8082}}
+      # The embedded worker's internal seams share the API process; when the
+      # HTTP TLS switch is on they use the same proxy alias as the split shape.
+      CORE_API_URL: ${CORE_API_URL:-${MARULA_CORE_API_TLS_URL:-http://127.0.0.1:8080}}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-${MARULA_CORE_API_TLS_URL:-http://127.0.0.1:8080}}
       # Small-install cadence profile (Wave 49 lane R6). This box has few
       # orgs and little job volume, so the fast worker idles mostly wake up
       # to find nothing. The cadence map and what each value trades are in

@@ -1951,6 +1951,7 @@ pub fn plan(
     // predates the TLS levers carries neither value; the install's own default
     // applies here too, exactly as a re-apply would.
     let compose_state = plan::ComposeState::resolve(
+        &to_profile.name,
         Path::new(&record.dir),
         &selection.overrides,
         &selection.carried,
@@ -2049,8 +2050,16 @@ pub fn plan(
     }
 
     let old_pooled = target.recorded_pooled(from_profile, before);
-    let old_services = target.long_running_in(from_profile, old_pooled);
-    let new_services = target.long_running_in(to_profile, pooled);
+    let old_services = target.long_running_in(
+        from_profile,
+        old_pooled,
+        super::compose::http_tls_enabled(before),
+    );
+    let new_services = target.long_running_in(
+        to_profile,
+        pooled,
+        super::compose::http_tls_enabled(&effective),
+    );
     let services = services(
         &diff,
         from_profile,

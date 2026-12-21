@@ -1550,15 +1550,21 @@ dependencies = [
 name = "core-otel"
 version = "0.8.0"
 dependencies = [
+ "core-tls",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "pem",
+ "reqwest 0.13.5",
+ "rustls",
  "serde_json",
  "serial_test",
+ "tempfile",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -1634,6 +1640,7 @@ dependencies = [
  "pem",
  "rand 0.10.5",
  "rcgen",
+ "reqwest 0.12.28",
  "rustls",
  "serde",
  "serde_json",
@@ -6501,6 +6508,7 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "http",
