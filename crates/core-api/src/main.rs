@@ -237,6 +237,8 @@ async fn main() -> anyhow::Result<()> {
                     // Cookie-session CSRF double-submit header (Wave 19
                     // lane 5); bearer-mode callers are unaffected.
                     header::HeaderName::from_static("x-marula-csrf"),
+                    // Conditional workspace-bootstrap revalidation.
+                    header::IF_NONE_MATCH,
                 ])
                 // Custom response headers a browser page reads (the tickets
                 // list's cursor walk and its footer's N-of-M denominator);
@@ -246,6 +248,8 @@ async fn main() -> anyhow::Result<()> {
                     header::HeaderName::from_static("x-next-cursor"),
                     header::HeaderName::from_static("x-total-count"),
                     header::HeaderName::from_static("x-total-capped"),
+                    header::ETAG,
+                    header::HeaderName::from_static("x-events-cursor"),
                 ])
                 // httpOnly refresh cookies ride cross-origin app→API
                 // calls (same-site), so responses must be credentialed.

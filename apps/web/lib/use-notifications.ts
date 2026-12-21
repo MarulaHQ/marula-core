@@ -12,6 +12,7 @@
 
 import { api, useAuth } from "./api";
 import { instantRuntime } from "./instant/runtime";
+import { cachedBootstrapEventsCursor } from "./workspace-bootstrap";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface NotificationItem {
@@ -61,11 +62,14 @@ export function useNotifications() {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [inboxLoaded, setInboxLoaded] = useState(false);
+  const [inboxError, setInboxError] = useState(false);
   // Whether the inbox page has ever been requested. A primed shell paints
   // the unread badge from the bootstrap snapshot and keeps the inbox read
   // lazy until the dock opens; event refetches then keep both current.
-  const inboxLoaded = useRef(false);
+  const inboxLoadedRef = useRef(false);
   const inboxInFlight = useRef(false);
+  const inboxPendingRefresh = useRef(false);
 
   const refreshUnread = useCallback(async () => {
     try {
@@ -77,22 +81,43 @@ export function useNotifications() {
   }, []);
 
   const refreshInbox = useCallback(async () => {
+    if (inboxInFlight.current) {
+      // A live frame invalidated the page while the first read was open:
+      // drain one more read after it settles.
+      inboxPendingRefresh.current = true;
+      return;
+    }
     inboxInFlight.current = true;
     setLoading(true);
     try {
-      const page = await api.api.GET("/api/v1/notifications", {
-        params: { query: { limit: 50 } },
-      });
-      if (page.data) {
-        inboxLoaded.current = true;
-        // The inbox read model resolves asynchronously; a malformed/null
-        // payload never becomes a non-array here — the dock guards before
-        // map/filter, this hook guarantees the invariant at the source.
-        setItems(Array.isArray(page.data.items) ? (page.data.items as NotificationItem[]) : []);
-        setNextCursor(page.data.next_cursor ?? null);
-      }
-    } catch {
-      // Leave the page unloaded so reopening the dock can retry.
+      do {
+        inboxPendingRefresh.current = false;
+        setInboxError(false);
+        let ok = false;
+        try {
+          const page = await api.api.GET("/api/v1/notifications", {
+            params: { query: { limit: 50 } },
+          });
+          if (page.data) {
+            inboxLoadedRef.current = true;
+            setInboxLoaded(true);
+            // The inbox read model resolves asynchronously; a malformed/null
+            // payload never becomes a non-array here — the dock guards before
+            // map/filter, this hook guarantees the invariant at the source.
+            setItems(
+              Array.isArray(page.data.items) ? (page.data.items as NotificationItem[]) : [],
+            );
+            setNextCursor(page.data.next_cursor ?? null);
+            ok = true;
+          }
+        } catch {
+          // Leave the page unloaded so reopening the dock can retry.
+        }
+        if (!ok) {
+          if (!inboxLoadedRef.current) setInboxError(true);
+          break;
+        }
+      } while (inboxPendingRefresh.current);
     } finally {
       inboxInFlight.current = false;
       setLoading(false);
@@ -100,12 +125,14 @@ export function useNotifications() {
   }, []);
 
   const refresh = useCallback(async () => {
-    await Promise.all([refreshUnread(), inboxLoaded.current ? refreshInbox() : null]);
+    await refreshUnread();
+    if (inboxLoadedRef.current) await refreshInbox();
+    else if (inboxInFlight.current) inboxPendingRefresh.current = true;
   }, [refreshUnread, refreshInbox]);
 
   /** Load the inbox page on first dock open (no-op after it has loaded). */
   const loadInbox = useCallback(async () => {
-    if (inboxLoaded.current || inboxInFlight.current) return;
+    if (inboxLoadedRef.current) return;
     await refreshInbox();
   }, [refreshInbox]);
 
@@ -169,7 +196,10 @@ export function useNotifications() {
       if (status !== "open") return;
       if (skipOpeningRefresh.current) {
         skipOpeningRefresh.current = false;
-        if (hasBootstrap.current) return;
+        // The bootstrap snapshot's event cursor is replayed before live
+        // frames on this connection, closing the snapshot-to-subscribe gap.
+        // Only without that resume point must the opening count read run.
+        if (hasBootstrap.current && cachedBootstrapEventsCursor() !== null) return;
       }
       void refresh();
     });
@@ -225,6 +255,8 @@ export function useNotifications() {
     items,
     nextCursor,
     loading,
+    inboxLoaded,
+    inboxError,
     refresh,
     loadInbox,
     markRead,

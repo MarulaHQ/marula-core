@@ -62,6 +62,11 @@ pub struct StreamQuery {
     /// AND its presence) are delivered. Omit for the org-wide stream.
     #[serde(default)]
     pub ticket: Option<Uuid>,
+    /// Initial resume cursor for a connection that cannot send a
+    /// `Last-Event-ID` header yet (EventSource's first open). A later
+    /// browser reconnect's header takes precedence over this query value.
+    #[serde(default)]
+    pub last_event_id: Option<String>,
 }
 
 /// GET /api/events/stream — live contract-event + presence frames.
@@ -112,7 +117,12 @@ pub async fn stream(
     // entity_write_seqs are RLS-gated and the raw pool carries no GUC.
     let mut replay = Vec::new();
     let mut cutoff = false;
-    if let Some(last_event_id) = headers.get("last-event-id").and_then(|v| v.to_str().ok()) {
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or(q.last_event_id);
+    if let Some(last_event_id) = last_event_id {
         let mut tx = match state.pool.begin().await {
             Ok(tx) => tx,
             Err(e) => return Err(ApiError::from(e)),
@@ -125,7 +135,7 @@ pub async fn stream(
             org_id,
             authed.principal.user.id,
             scope.clone(),
-            last_event_id,
+            &last_event_id,
         )
         .await;
         replay = frames;

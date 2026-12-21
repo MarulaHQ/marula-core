@@ -256,9 +256,12 @@ async fn bootstrap_revision_moves_on_profile_patch_and_ticket_create() {
     assert_eq!(third.status(), 200, "ticket create moves the snapshot");
     let etag_three = header(&third, "etag").expect("new etag");
     assert_ne!(etag_three, etag_two);
+    let cursor_header = header(&third, "x-events-cursor");
     let third_body = body_json(third).await;
     assert!(third_body["version"].as_i64().unwrap() > version_two);
     assert_eq!(third_body["counters"]["open_tickets"], 1);
+    let cursor = cursor_header.expect("bootstrap carries the outbox resume cursor");
+    Uuid::parse_str(&cursor).expect("the events cursor is the outbox row id");
 
     let revalidated = get_bootstrap(
         &app,
@@ -398,6 +401,15 @@ async fn bootstrap_client_directory_hides_restricted_clients_from_non_admins() {
 
     let tech_body =
         body_json(get_bootstrap(&app, "/api/workspace/bootstrap", &tech, None).await).await;
+    assert_eq!(
+        tech_body["staff"]["items"]
+            .as_array()
+            .expect("staff items")
+            .len(),
+        0,
+        "a non-manager must not receive the manager-gated staff directory"
+    );
+    assert_eq!(tech_body["staff"]["truncated"], false);
     let tech_clients = tech_body["clients"]["items"].as_array().expect("clients");
     assert!(
         tech_clients.iter().any(|c| c["id"] == json!(open_client)),
@@ -416,6 +428,126 @@ async fn bootstrap_client_directory_hides_restricted_clients_from_non_admins() {
     assert!(owner_clients
         .iter()
         .any(|c| c["id"] == json!(restricted_client)));
+}
+
+#[tokio::test]
+async fn bootstrap_revision_moves_on_invite_acceptance() {
+    let (_state, app) = boot_state().await;
+    let slug = format!("bootstrap-invite-{}", Uuid::now_v7().simple());
+    let token = register_org_token(&app, "Invite Bump Co", &slug).await;
+
+    let first = get_bootstrap(&app, "/api/workspace/bootstrap", &token, None).await;
+    assert_eq!(first.status(), 200);
+    let etag_one = header(&first, "etag").expect("etag");
+    let _first_body = body_json(first).await;
+
+    let email = format!("newstaff-{}@invite.test", Uuid::now_v7().simple());
+    let invited = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/org/users",
+        Some(&token),
+        Some(json!({
+            "email": email,
+            "display_name": "New Staff",
+            "role": "technician",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        })),
+    )
+    .await;
+    assert_eq!(invited.status(), 200, "invite must succeed");
+    let invited_body = body_json(invited).await;
+    let setup_token = invited_body["invite"]["setup_token"]
+        .as_str()
+        .expect("setup token")
+        .to_string();
+
+    let accepted = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/org/users/accept-invite",
+        None,
+        Some(json!({ "token": setup_token, "password": "another-correct-horse" })),
+    )
+    .await;
+    assert_eq!(accepted.status(), 200, "acceptance must succeed");
+
+    // Invite acceptance commits no outbox event; the explicit revision bump
+    // must still make a cached snapshot revalidate.
+    let refreshed = get_bootstrap(
+        &app,
+        "/api/workspace/bootstrap",
+        &token,
+        Some(etag_one.as_str()),
+    )
+    .await;
+    assert_eq!(
+        refreshed.status(),
+        200,
+        "activating a member must invalidate the cached staff list"
+    );
+    let etag_two = header(&refreshed, "etag").expect("etag");
+    assert_ne!(etag_two, etag_one);
+    let body = body_json(refreshed).await;
+    let staff = body["staff"]["items"].as_array().expect("staff items");
+    assert!(
+        staff.iter().any(|u| u["display_name"] == "New Staff"),
+        "the newly active member appears in the refreshed staff directory"
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_revision_moves_on_a_notification_write_without_an_outbox_event() {
+    let (state, app) = boot_state().await;
+    let slug = format!("bootstrap-notify-{}", Uuid::now_v7().simple());
+    let token = register_org_token(&app, "Notify Bump Co", &slug).await;
+    let principal = me(&app, &token).await;
+    let user_id: Uuid = serde_json::from_value(principal["user_id"].clone()).expect("user id");
+    let org_id: Uuid = serde_json::from_value(principal["org_id"].clone()).expect("org id");
+
+    let first = get_bootstrap(&app, "/api/workspace/bootstrap", &token, None).await;
+    assert_eq!(first.status(), 200);
+    let etag_one = header(&first, "etag").expect("etag");
+    let first_body = body_json(first).await;
+    let version_one = first_body["version"].as_i64().expect("version");
+
+    // deliver_report and retention write notifications without an outbox
+    // insert; the notification trigger must still advance the revision.
+    let mut tx = state.pool.begin().await.expect("tx");
+    core_db::set_org_and_user(&mut tx, org_id, user_id)
+        .await
+        .expect("scope tx");
+    let notification_id = Uuid::now_v7();
+    core_db::notifications::insert(
+        &mut *tx,
+        notification_id,
+        org_id,
+        user_id,
+        "ticket_update",
+        None,
+        "Direct notice",
+        Some("Body"),
+    )
+    .await
+    .expect("notification insert");
+    tx.commit().await.expect("commit");
+
+    let stale = get_bootstrap(
+        &app,
+        "/api/workspace/bootstrap",
+        &token,
+        Some(etag_one.as_str()),
+    )
+    .await;
+    assert_eq!(
+        stale.status(),
+        200,
+        "a notification write must invalidate the cached unread count"
+    );
+    assert_ne!(header(&stale, "etag").expect("new etag"), etag_one);
+    let body = body_json(stale).await;
+    assert!(body["version"].as_i64().unwrap() > version_one);
+    assert_eq!(body["counters"]["unread_notifications"], 1);
 }
 
 #[tokio::test]

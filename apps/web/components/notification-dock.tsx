@@ -94,8 +94,18 @@ function NotificationRow({
 
 export function NotificationDock() {
   const router = useRouter();
-  const { unread, items, nextCursor, loading, loadInbox, markRead, markAllRead, loadMore } =
-    useNotifications();
+  const {
+    unread,
+    items,
+    nextCursor,
+    loading,
+    inboxLoaded,
+    inboxError,
+    loadInbox,
+    markRead,
+    markAllRead,
+    loadMore,
+  } = useNotifications();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -203,7 +213,26 @@ export function NotificationDock() {
           </div>
 
           <div className="max-h-[420px] overflow-y-auto">
-            {groups.length === 0 ? (
+            {!inboxLoaded ? (
+              inboxError && !loading ? (
+                <div role="status" className="px-3 py-8 text-center">
+                  <p className="text-[13px]" style={{ color: "var(--m-text-muted)" }}>
+                    Couldn&apos;t load notifications.
+                  </p>
+                  <Button variant="secondary" size="sm" onClick={() => void loadInbox()}>
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                <p
+                  role="status"
+                  className="px-3 py-8 text-center text-[13px]"
+                  style={{ color: "var(--m-text-muted)" }}
+                >
+                  Loading notifications…
+                </p>
+              )
+            ) : groups.length === 0 ? (
               <p className="px-3 py-8 text-center text-[13px]" style={{ color: "var(--m-text-muted)" }}>
                 You&apos;re all caught up.
               </p>

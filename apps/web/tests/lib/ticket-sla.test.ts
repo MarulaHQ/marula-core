@@ -189,14 +189,75 @@ describe("shared SLA clock reader", () => {
     expect(spy.peak()).toBeLessThanOrEqual(6);
   });
 
-  it("caches a refused batch as null per id, so it is not retried forever", async () => {
+  it("does not cache a whole-request failure, so a later read retries", async () => {
     spy.restore();
     spy = installForbiddenFetch();
 
     expect(await readTicketSla(ids[2] as string)).toBeNull();
+    // The failed batch fell back to the single-ticket route, which also
+    // refused; neither was cached.
+    expect(spy.paths[0]).toBe("/api/v1/tickets/sla");
+    expect(spy.paths[1]).toContain(`/api/v1/tickets/${ids[2]}/sla`);
     expect(await readTicketSla(ids[2] as string)).toBeNull();
-    expect(spy.paths).toHaveLength(1);
-    expect(batchReadsFor(spy, ids[2] as string)).toBe(1);
+    expect(spy.paths.filter((p) => p === "/api/v1/tickets/sla")).toHaveLength(2);
+  });
+
+  it("recovers a failed batch through the single-ticket route and caches the answer", async () => {
+    setFetchRouter(async (input) => {
+      const url = urlOf(input);
+      if (url.pathname === "/api/v1/tickets/sla") {
+        return jsonResponse({ error: { message: "batch unavailable" } }, 503);
+      }
+      const id = url.pathname.split("/").at(-2) ?? "";
+      return jsonResponse(clockStatus(id));
+    });
+
+    const value = await readTicketSla(ids[2] as string);
+    expect(value?.applied).toBe(true);
+    // Once recovered, the ticket is cached and served locally.
+    const second = await readTicketSla(ids[2] as string);
+    expect(second?.applied).toBe(true);
+  });
+
+  it("ignores a superseded batch completion after the cache cleared", async () => {
+    let releaseOld: ((response: Response) => void) | undefined;
+    let markOldStarted: (() => void) | undefined;
+    const oldStarted = new Promise<void>((resolve) => {
+      markOldStarted = resolve;
+    });
+    let calls = 0;
+    setFetchRouter(async (input) => {
+      calls += 1;
+      if (calls === 1) {
+        markOldStarted?.();
+        return new Promise<Response>((resolve) => {
+          releaseOld = resolve;
+        });
+      }
+      return jsonResponse({
+        statuses: idsFrom(urlOf(input)).map((id) => ({
+          ticket_id: id,
+          status: clockStatus(id),
+        })),
+      });
+    });
+
+    const id8 = ids[8] as string;
+    const oldRead = readTicketSla(id8);
+    await oldStarted;
+    clearTicketSlaCache();
+    expect(await oldRead).toBeNull();
+    const fresh = readTicketSla(id8);
+    releaseOld?.(
+      jsonResponse({
+        statuses: [{ ticket_id: id8, status: clockStatus(id8) }],
+      }),
+    );
+    // The new read owns a new in-flight entry; the old completion must not
+    // resolve it with the superseded batch.
+    const value = await fresh;
+    expect(value?.applied).toBe(true);
+    expect(calls).toBe(2);
   });
 
   it("answers null for an id absent from the batch response (missing or hidden)", async () => {

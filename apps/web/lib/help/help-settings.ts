@@ -115,6 +115,7 @@ export function useToursState(enabled: boolean): ToursState {
   const auth = useAuth();
   const bootstrap = auth.bootstrap;
   const refreshBootstrap = auth.refreshBootstrap;
+  const patchBootstrapSetting = auth.patchBootstrapSetting;
   const [loaded, setLoaded] = useState(false);
   const [disabled, setDisabledState] = useState(false);
   const [orgDisabled, setOrgDisabled] = useState(false);
@@ -163,8 +164,9 @@ export function useToursState(enabled: boolean): ToursState {
 
   const setDisabled = useCallback(async (next: boolean) => {
     setDisabledState(next);
-    await writeSetting("user", KEY_TOURS_DISABLED, next);
-  }, []);
+    const ok = await writeSetting("user", KEY_TOURS_DISABLED, next);
+    if (ok) patchBootstrapSetting("user", KEY_TOURS_DISABLED, next);
+  }, [patchBootstrapSetting]);
 
   const markCompleted = useCallback(async (tourId: string) => {
     setCompleted((prev) => {
@@ -183,9 +185,13 @@ export function useToursState(enabled: boolean): ToursState {
     const current = parseCompletedTours(row);
     if (!current.includes(tourId)) {
       const next = [...current, tourId].slice(-COMPLETED_CAP);
-      await writeSetting("user", KEY_TOURS_COMPLETED, JSON.stringify(next));
+      const value = JSON.stringify(next);
+      const ok = await writeSetting("user", KEY_TOURS_COMPLETED, value);
+      if (ok) patchBootstrapSetting("user", KEY_TOURS_COMPLETED, value);
+    } else {
+      patchBootstrapSetting("user", KEY_TOURS_COMPLETED, JSON.stringify(current));
     }
-  }, []);
+  }, [patchBootstrapSetting]);
 
   const reload = useCallback(() => {
     if (bootstrap !== null) {

@@ -13,7 +13,8 @@ import {
   sessionUserId,
   useAuth,
 } from "../../lib/api";
-import { MockApi, seedAuthTokens } from "../helpers/mock-api";
+import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
+import { currentFetchRouter, setFetchRouter } from "../helpers/fetch-router";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
@@ -50,9 +51,10 @@ describe("AuthProvider restore with an empty reply", () => {
     expect(mock.callsTo("GET", "/api/v1/workspace/bootstrap")).toHaveLength(1);
   });
 
-  it("keeps the session and tokens on a body-less 2xx", async () => {
+  it("keeps the session on a body-less 2xx and restores identity from /me", async () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/workspace/bootstrap", () => ({ status: 200, bodyless: true }));
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
     mock.install();
 
     render(
@@ -62,9 +64,96 @@ describe("AuthProvider restore with an empty reply", () => {
     );
 
     await waitFor(() => {
-      expect(mock.callsTo("GET", "/api/v1/workspace/bootstrap")).toHaveLength(1);
+      expect(screen.getByTestId("status")).toHaveTextContent("authed");
     });
     expect(loadTokens()).not.toBeNull();
+    expect(mock.callsTo("GET", "/api/v1/workspace/bootstrap")).toHaveLength(1);
+    expect(mock.callsTo("GET", "/api/v1/me")).toHaveLength(1);
+  });
+
+  it("recovers identity from /me when the bootstrap shell read fails without rejecting the token", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => ({
+      status: 500,
+      json: { error: { message: "shell unavailable" } },
+    }));
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <StatusProbe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("status")).toHaveTextContent("authed");
+    });
+    expect(loadTokens()).not.toBeNull();
+    expect(mock.callsTo("GET", "/api/v1/me")).toHaveLength(1);
+  });
+
+  it("keeps tokens on a transport failure and retries until bootstrap succeeds", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => ({
+      json: {
+        version: 1,
+        principal: { ...ME_FIXTURE, subject: "user", mcp_capabilities: [], roles: ["owner"] },
+        org: {
+          id: ME_FIXTURE.org_id,
+          name: "Marula",
+          slug: "marula",
+          ticket_prefix: "MAR",
+          base_currency: "USD",
+          default_cost_rate_minor: null,
+        },
+        org_settings: [],
+        user_settings: [],
+        brand: { name: "Marula", logo_url: null },
+        boards: [],
+        board_groups: [],
+        staff: { items: [], truncated: false },
+        clients: { items: [], limit: 200, offset: 0, next_offset: null },
+        counters: { open_tickets: 0, unread_notifications: 0 },
+        working_timer: [],
+      },
+      headers: { etag: 'W/"bootstrap-1"' },
+    }));
+    mock.install();
+    const base = currentFetchRouter();
+    expect(base).not.toBeNull();
+    let offline = true;
+    let attempts = 0;
+    setFetchRouter(async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === "/api/v1/workspace/bootstrap") attempts += 1;
+      if (offline && url.pathname === "/api/v1/workspace/bootstrap") {
+        throw new TypeError("network down");
+      }
+      return base!(input, init);
+    });
+
+    render(
+      <AuthProvider>
+        <StatusProbe />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(attempts).toBeGreaterThanOrEqual(1);
+    });
+    // The transport error must not clear the session or flip radio silence
+    // into anonymous; the retry timer restores it once the API answers.
+    expect(loadTokens()).not.toBeNull();
     expect(screen.getByTestId("status")).not.toHaveTextContent("anonymous");
+    offline = false;
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("status")).toHaveTextContent("authed");
+      },
+      { timeout: 4000 },
+    );
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    setFetchRouter(null);
   });
 });

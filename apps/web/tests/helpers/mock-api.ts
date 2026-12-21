@@ -155,7 +155,10 @@ async function defaultBootstrap(
       },
       working_timer: workingTimer,
     },
-    headers: { etag: 'W/"bootstrap-1"' },
+    headers: {
+      etag: 'W/"bootstrap-1"',
+      "x-events-cursor": "00000000-0000-7000-8000-000000000001",
+    },
   };
 }
 

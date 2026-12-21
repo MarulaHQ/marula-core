@@ -34,11 +34,12 @@ function frame(
 
 function Probe() {
   const auth = useAuth();
-  const { unread, loadInbox } = useNotifications();
+  const { unread, items, loadInbox } = useNotifications();
   return (
     <>
       <span data-testid="status">{auth.status}</span>
       <span data-testid="unread">{unread}</span>
+      <span data-testid="items">{items.length}</span>
       <button type="button" onClick={() => void loadInbox()}>
         Open inbox
       </button>
@@ -174,6 +175,69 @@ describe("useNotifications — per-user live frames", () => {
     // At-least-once delivery: the same notification does not bump again.
     expect(screen.getByTestId("unread").textContent).toBe("0");
     expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(afterFirst);
+  });
+
+  it("refetches the inbox when a live frame arrives during the first page load", async () => {
+    let release: ((value: { json: unknown }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let pages = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", UNREAD_PATH, () => ({ json: { count: 0 } }));
+    mock.on("GET", "/api/v1/notifications", () => {
+      pages += 1;
+      if (pages === 1) {
+        markStarted?.();
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      return {
+        json: {
+          items: [
+            {
+              id: "n1",
+              kind: "ticket_update",
+              title: "New row",
+              body: null,
+              ticket_id: null,
+              read_at: null,
+              created_at: "2026-10-20T09:00:00Z",
+            },
+          ],
+          next_cursor: null,
+        },
+      };
+    });
+    mock.install();
+    await mount(mock);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open inbox" }));
+    await started;
+    act(() => {
+      instantRuntime().bus.publish(
+        frame("notification.read", "n1", ME_FIXTURE.user_id),
+      );
+    });
+    await waitFor(() => {
+      expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
+    });
+    // Let refresh() mark the in-flight page dirty, then let the stale first
+    // response land. The hook must issue a second page read with the new row.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      release?.({ json: { items: [], next_cursor: null } });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("items").textContent).toBe("1");
+    });
+    expect(mock.callsTo("GET", "/api/v1/notifications")).toHaveLength(2);
   });
 
   it("primes the badge from the snapshot and leaves the inbox lazy until opened", async () => {

@@ -50,3 +50,28 @@ $$;
 CREATE TRIGGER trg_org_bootstrap_version
   AFTER INSERT ON outbox_events
   FOR EACH ROW EXECUTE FUNCTION org_bootstrap_version_bump();
+
+-- Notifications also change the snapshot's unread counter (insert on
+-- delivery, read_at updates on mark-read, pruning on delete), and some
+-- notification writers (deliver_report, retention) commit without an outbox
+-- insert. Bump on every notification write so a cached validator is never
+-- answered 304 with a stale count.
+CREATE FUNCTION org_bootstrap_version_bump_delete() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  INSERT INTO public.org_bootstrap_versions (org_id, version, updated_at)
+  VALUES (OLD.org_id, 1, now())
+  ON CONFLICT (org_id) DO UPDATE
+    SET version = public.org_bootstrap_versions.version + 1,
+        updated_at = now();
+  RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER trg_org_bootstrap_version_notifications_write
+  AFTER INSERT OR UPDATE ON notifications
+  FOR EACH ROW EXECUTE FUNCTION org_bootstrap_version_bump();
+
+CREATE TRIGGER trg_org_bootstrap_version_notifications_delete
+  AFTER DELETE ON notifications
+  FOR EACH ROW EXECUTE FUNCTION org_bootstrap_version_bump_delete();

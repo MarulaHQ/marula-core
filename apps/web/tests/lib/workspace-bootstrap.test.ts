@@ -8,9 +8,11 @@
 // next request is unconditional again.
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  cachedBootstrapEventsCursor,
   clearBootstrapCache,
   fetchWorkspaceBootstrap,
   patchCachedBootstrapPrincipal,
+  patchCachedBootstrapSetting,
 } from "../../lib/workspace-bootstrap";
 import { api } from "../../lib/api";
 import { ME_FIXTURE, MockApi } from "../helpers/mock-api";
@@ -211,6 +213,102 @@ describe("fetchWorkspaceBootstrap", () => {
     expect(
       mock.callsTo("GET", "/api/v1/workspace/bootstrap")[1]?.headers["if-none-match"],
     ).toBeUndefined();
+  });
+
+  it("holds the events cursor beside the tag and drops it on clear", async () => {
+    const cursor = "00000000-0000-7000-8000-000000000001";
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", ({ headers }) => {
+      if (headers["if-none-match"] !== undefined) {
+        return {
+          status: 304,
+          bodyless: true,
+          headers: { etag: 'W/"bootstrap-1"', "x-events-cursor": cursor },
+        };
+      }
+      return {
+        json: snapshot(1),
+        headers: { etag: 'W/"bootstrap-1"', "x-events-cursor": cursor },
+      };
+    });
+    mock.install();
+
+    await fetchWorkspaceBootstrap(api);
+    expect(cachedBootstrapEventsCursor()).toBe(cursor);
+    await fetchWorkspaceBootstrap(api);
+    expect(cachedBootstrapEventsCursor()).toBe(cursor);
+    clearBootstrapCache();
+    expect(cachedBootstrapEventsCursor()).toBeNull();
+  });
+
+  it("serves a patched setting from the held body on a later 304", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", ({ headers }) => {
+      if (headers["if-none-match"] !== undefined) {
+        return { status: 304, bodyless: true, headers: { etag: 'W/"bootstrap-1"' } };
+      }
+      return { json: snapshot(1), headers: { etag: 'W/"bootstrap-1"' } };
+    });
+    mock.install();
+
+    await fetchWorkspaceBootstrap(api);
+    patchCachedBootstrapSetting("user", "tours.disabled", true);
+    const revalidated = await fetchWorkspaceBootstrap(api);
+    const rows = revalidated.data?.user_settings as { key: string; value: unknown }[];
+    expect(rows.find((row) => row.key === "tours.disabled")?.value).toBe(true);
+  });
+
+  it("rejects an older same-session refresh that finishes after a newer one", async () => {
+    let releaseOld: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let releaseNew: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let markOld: (() => void) | undefined;
+    let markNew: (() => void) | undefined;
+    const oldStarted = new Promise<void>((resolve) => {
+      markOld = resolve;
+    });
+    const newStarted = new Promise<void>((resolve) => {
+      markNew = resolve;
+    });
+    let calls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => {
+      calls += 1;
+      if (calls === 1) {
+        markOld?.();
+        return new Promise((resolve) => {
+          releaseOld = resolve;
+        });
+      }
+      if (calls === 2) {
+        markNew?.();
+        return new Promise((resolve) => {
+          releaseNew = resolve;
+        });
+      }
+      return { json: snapshot(2), headers: { etag: 'W/"bootstrap-2"' } };
+    });
+    mock.install();
+
+    const oldRead = fetchWorkspaceBootstrap(api);
+    await oldStarted;
+    const newRead = fetchWorkspaceBootstrap(api);
+    await newStarted;
+    releaseNew?.({ json: snapshot(2), headers: { etag: 'W/"bootstrap-2"' } });
+    const newer = await newRead;
+    expect(newer.data?.version).toBe(2);
+    expect(newer.superseded).toBe(false);
+
+    releaseOld?.({ json: snapshot(1), headers: { etag: 'W/"bootstrap-1"' } });
+    const older = await oldRead;
+    expect(older.superseded).toBe(true);
+    expect(older.data).toBeUndefined();
+
+    // The held cache is the newer answer, not the superseded completion.
+    const revalidated = await fetchWorkspaceBootstrap(api);
+    expect(revalidated.data?.version).toBe(2);
+    expect(
+      mock.callsTo("GET", "/api/v1/workspace/bootstrap")[2]?.headers["if-none-match"],
+    ).toBe('W/"bootstrap-2"');
   });
 
   it("does not cache an error answer", async () => {

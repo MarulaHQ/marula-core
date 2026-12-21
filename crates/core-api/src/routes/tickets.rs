@@ -707,6 +707,18 @@ pub async fn list(
     )
     .await?;
     tx.commit().await.map_err(ApiError::from)?;
+    if !summary {
+        // Policy §3: a deprecation must be surfaced at runtime as a warning
+        // header or structured log. The full default row is deprecated in
+        // 0.9.0 with removal target 2.0.0; the payload stays unchanged.
+        tracing::warn!(
+            org_id = %org_id,
+            deprecation = "tickets_list_full_row",
+            deprecated_in = "0.9.0",
+            removal_target = "2.0.0",
+            "default ticket list row is deprecated; use fields=summary"
+        );
+    }
     let mut response = Json(rows).into_response();
     // Header, not body: the response envelope stays the plain array, and the
     // footer's denominator rides the same header the cursor does (CORS exposes

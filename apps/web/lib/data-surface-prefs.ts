@@ -158,6 +158,7 @@ export function useDataSurfacePrefs(): DataSurfacePrefs {
   const previous = useRef<Document_>(EMPTY);
 
   const bootstrap = auth.bootstrap;
+  const patchBootstrapSetting = auth.patchBootstrapSetting;
   useEffect(() => {
     if (!authed) return;
     if (bootstrap !== null) {
@@ -217,12 +218,13 @@ export function useDataSurfacePrefs(): DataSurfacePrefs {
           body: { key: DATA_SURFACES_KEY, value: serialize(optimistic) },
         });
         if (res.error) throw new Error("The preference did not save.");
+        patchBootstrapSetting("user", DATA_SURFACES_KEY, serialize(optimistic));
       } catch (e) {
         setDoc(previous.current);
         setError(e instanceof Error ? e.message : "The preference did not save.");
       }
     },
-    [doc],
+    [doc, patchBootstrapSetting],
   );
 
   const clear = useCallback(
@@ -237,12 +239,13 @@ export function useDataSurfacePrefs(): DataSurfacePrefs {
           body: { key: DATA_SURFACES_KEY, value: serialize(optimistic) },
         });
         if (res.error) throw new Error("The preference did not save.");
+        patchBootstrapSetting("user", DATA_SURFACES_KEY, serialize(optimistic));
       } catch (e) {
         setDoc(previous.current);
         setError(e instanceof Error ? e.message : "The preference did not save.");
       }
     },
-    [doc],
+    [doc, patchBootstrapSetting],
   );
 
   const setDensity = useCallback(async (step: Density) => {
@@ -255,12 +258,13 @@ export function useDataSurfacePrefs(): DataSurfacePrefs {
         body: { key: DENSITY_KEY, value: step },
       });
       if (res.error) throw new Error("The density did not save.");
+      patchBootstrapSetting("user", DENSITY_KEY, step);
     } catch (e) {
       setDensityState(before);
       applyDensity(before);
       setError(e instanceof Error ? e.message : "The density did not save.");
     }
-  }, [density]);
+  }, [density, patchBootstrapSetting]);
 
   return useMemo(
     () => ({

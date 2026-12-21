@@ -53,8 +53,11 @@ let flushScheduled = false;
 /** id chunks waiting for a concurrency slot. */
 const batchQueue: string[][] = [];
 let activeBatches = 0;
+/** Bumped by clearTicketSlaCache so a superseded batch cannot repopulate it. */
+let cacheGeneration = 0;
 
-function settle(id: string, value: TicketSlaStatus | null): void {
+function settle(id: string, value: TicketSlaStatus | null, generation: number): void {
+  if (generation !== cacheGeneration) return;
   cache.set(id, value);
   const entry = inFlight.get(id);
   if (entry !== undefined) {
@@ -63,25 +66,61 @@ function settle(id: string, value: TicketSlaStatus | null): void {
   }
 }
 
-async function fetchBatch(ids: string[]): Promise<void> {
+/** Resolves one waiter without caching: used when the read itself failed. */
+function release(id: string, value: TicketSlaStatus | null, generation: number): void {
+  if (generation !== cacheGeneration) return;
+  const entry = inFlight.get(id);
+  if (entry !== undefined) {
+    inFlight.delete(id);
+    entry.resolve(value);
+  }
+}
+
+/** On a whole-batch failure, fall back to the still-supported per-ticket
+ *  route. A successful single answer is authoritative and cacheable; a failed
+ *  one is not cached, so the next read retries instead of pinning null for
+ *  the session. */
+async function fallbackSingle(ids: string[], generation: number): Promise<void> {
+  await Promise.all(
+    ids.map(async (id) => {
+      if (generation !== cacheGeneration) return;
+      try {
+        const res = await api.api.GET("/api/v1/tickets/{id}/sla", {
+          params: { path: { id } },
+        });
+        if (generation !== cacheGeneration) return;
+        if (res.error === undefined && res.data !== undefined) {
+          settle(id, res.data, generation);
+        } else {
+          release(id, null, generation);
+        }
+      } catch {
+        release(id, null, generation);
+      }
+    }),
+  );
+}
+
+async function fetchBatch(ids: string[], generation: number): Promise<void> {
+  if (generation !== cacheGeneration) return;
   try {
     const res = await api.api.GET("/api/v1/tickets/sla", {
       params: { query: { ids: ids.join(",") } },
     });
+    if (generation !== cacheGeneration) return;
     if (res.error !== undefined || res.data === undefined) {
-      // A failed batch read is cached as null on purpose: a ticket whose
-      // clock the caller may not read must not become a fresh retry on every
-      // page view. The countdown falls back to the ticket's own due date.
-      for (const id of ids) settle(id, null);
+      await fallbackSingle(ids, generation);
       return;
     }
     const answers = new Map<string, TicketSlaStatus | null>();
     for (const entry of res.data.statuses ?? []) {
       answers.set(entry.ticket_id, entry.status ?? null);
     }
-    for (const id of ids) settle(id, answers.get(id) ?? null);
+    // The batch response is authoritative per id: a listed null means the
+    // ticket has no policy or is not visible to the caller.
+    for (const id of ids) settle(id, answers.get(id) ?? null, generation);
   } catch {
-    for (const id of ids) settle(id, null);
+    await fallbackSingle(ids, generation);
   }
 }
 
@@ -94,7 +133,8 @@ function pumpBatches(): void {
     const chunk = batchQueue.shift();
     if (chunk === undefined) return;
     activeBatches += 1;
-    void fetchBatch(chunk).finally(() => {
+    const generation = cacheGeneration;
+    void fetchBatch(chunk, generation).finally(() => {
       activeBatches -= 1;
       pumpBatches();
     });
@@ -147,6 +187,7 @@ export function invalidateTicketSla(id: string): void {
 
 /** Drop every cached clock. Used by tests and by sign-out. */
 export function clearTicketSlaCache(): void {
+  cacheGeneration += 1;
   cache.clear();
   const waiters = [...inFlight.values()];
   inFlight.clear();

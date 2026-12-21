@@ -26,7 +26,7 @@
  * density step the ladder does not define has no token block to fall back
  * from beyond `comfortable`.
  */
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { applyPackStyles, setThemePreset } from "@marula-core/ui";
 import type { Theme } from "@marula-core/ui";
 import { applyTheme, applyDensity, isDensity, DEFAULT_DENSITY } from "@marula-core/ui";
@@ -43,8 +43,16 @@ function settingValue(
 export function AppearanceSync(): null {
   const auth = useAuth();
   const bootstrap = auth.bootstrap;
+  // The account mode is a session-start policy, not a value to re-stamp on
+  // every bootstrap refresh: a timezone save or counter refresh replaces
+  // `bootstrap`, but must not undo a device theme toggle that shares the same
+  // session. Apply once per session and again only when the saved mode moves.
+  const appliedMode = useRef<{ session: string; saved: "light" | "dark" | null } | null>(null);
   useEffect(() => {
-    if (auth.status !== "authed") return;
+    if (auth.status !== "authed") {
+      appliedMode.current = null;
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -67,9 +75,14 @@ export function AppearanceSync(): null {
         if (cancelled) return;
         // Account-saved mode re-applies across devices at session start
         // (device toggle keeps instant local persistence).
-        const savedMode = settingValue(userValues, "appearance.mode");
-        if (savedMode === "light" || savedMode === "dark") {
-          applyTheme(savedMode as Theme);
+        const rawMode = settingValue(userValues, "appearance.mode");
+        const savedMode: "light" | "dark" | null =
+          rawMode === "light" || rawMode === "dark" ? rawMode : null;
+        const session = auth.me?.user_id ?? "";
+        const applied = appliedMode.current;
+        if (applied === null || applied.session !== session || applied.saved !== savedMode) {
+          if (savedMode !== null) applyTheme(savedMode as Theme);
+          appliedMode.current = { session, saved: savedMode };
         }
         // D7: the account's density step. An unknown value falls back to the
         // Marula default rather than being written through — a step the
@@ -107,6 +120,6 @@ export function AppearanceSync(): null {
     return () => {
       cancelled = true;
     };
-  }, [auth.status, bootstrap]);
+  }, [auth.status, auth.me?.user_id, bootstrap]);
   return null;
 }

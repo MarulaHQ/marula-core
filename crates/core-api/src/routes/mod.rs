@@ -21,9 +21,12 @@
 //! When new endpoints land on later lanes they follow the same two-mount
 //! rule automatically, because registration goes through [`api_surface`].
 //!
-//! Non-purpose: no per-generation behavior forking, no response-shaping
-//! differences, and no runtime deprecation headers here (that is the
-//! deprecation-metadata work item, the private build tracker U4).
+//! Non-purpose: no per-generation behavior forking and no response-shaping
+//! differences. A general runtime warning-header mechanism remains the
+//! deprecation-metadata work item (the private build tracker U4); until then
+//! a handler that deprecates a shape surfaces it through the policy §3
+//! structured log (the full ticket list row does this when `fields=summary` is
+//! absent).
 //!
 //! Implementation note: both mounts are produced by running ONE builder
 //! ([`api_surface`]) twice over an [`ApiGeneration`] tag rather than via

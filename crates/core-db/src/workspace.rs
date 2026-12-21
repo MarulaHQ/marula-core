@@ -56,6 +56,25 @@ pub async fn bump_bootstrap_version(conn: &mut PgConnection, org_id: Uuid) -> Db
     Ok(version)
 }
 
+/// Latest outbox event row id in this org, used as the SSE resume cursor for
+/// the snapshot. Replaying strictly after it covers events committed between
+/// the snapshot and the client's first stream subscription.
+pub async fn latest_outbox_event_id(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+) -> DbResult<Option<Uuid>> {
+    let id = sqlx::query_scalar!(
+        r#"SELECT id FROM outbox_events
+           WHERE org_id = $1
+           ORDER BY occurred_at DESC, id DESC
+           LIMIT 1"#,
+        org_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(id)
+}
+
 /// One active staff member's name-only projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaffNameRow {

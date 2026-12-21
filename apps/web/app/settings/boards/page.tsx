@@ -53,7 +53,7 @@ type OrgUser = components["schemas"]["OrgUser"];
 
 export default function BoardAdminPage() {
   const auth = useRequireAuth();
-  const { me } = useAuth();
+  const { me, refreshBootstrap } = useAuth();
   const canAdmin = (me?.permissions ?? []).includes(MANAGE_BOARDS_PERMISSION) ?? false;
 
   const [boards, setBoards] = useState<Board[] | null>(null);
@@ -165,6 +165,7 @@ export default function BoardAdminPage() {
     setNewIsDefault(false);
     setSelectedId(data.id);
     void refresh();
+    void refreshBootstrap();
   };
 
   const assignGroup = async (board: Board, groupId: string) => {
@@ -178,6 +179,7 @@ export default function BoardAdminPage() {
       return;
     }
     void refresh();
+    void refreshBootstrap();
   };
 
   const upsertMember = async () => {
@@ -195,6 +197,7 @@ export default function BoardAdminPage() {
     }
     setMemberUserId("");
     void refreshBoard(selectedId);
+    void refreshBootstrap();
   };
 
   const removeMember = async (userId: string) => {
@@ -208,6 +211,7 @@ export default function BoardAdminPage() {
       return;
     }
     void refreshBoard(selectedId);
+    void refreshBootstrap();
   };
 
   const saveTemplate = async () => {

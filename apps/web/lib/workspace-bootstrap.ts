@@ -27,16 +27,37 @@ export interface BootstrapResult {
   status: number;
   /** Session generation the request started under; stale results are ignored. */
   generation: number;
+  /** True when a newer bootstrap request started before this one settled. */
+  superseded: boolean;
 }
 
 let cachedEtag: string | null = null;
 let cachedBody: WorkspaceBootstrap | null = null;
 let cachedKey: string | null = null;
+let cachedEventsCursor: string | null = null;
 let cacheGeneration = 0;
+let requestSequence = 0;
 
 /** Monotonic session generation for bootstrap requests. */
 export function bootstrapCacheGeneration(): number {
   return cacheGeneration;
+}
+
+/** The snapshot's SSE resume cursor, or null when no event existed yet. */
+export function cachedBootstrapEventsCursor(): string | null {
+  return cachedEventsCursor;
+}
+
+/** Upserts one setting row in a bootstrap settings list. */
+export function applySettingPatch(
+  rows: WorkspaceBootstrap["user_settings"],
+  key: string,
+  value: unknown,
+): WorkspaceBootstrap["user_settings"] {
+  if (rows.some((row) => row.key === key)) {
+    return rows.map((row) => (row.key === key ? { ...row, value } : row));
+  }
+  return [...rows, { key, value }];
 }
 
 function queryKey(query: BootstrapQuery): string {
@@ -62,6 +83,9 @@ export async function fetchWorkspaceBootstrap(
   if (options.clients_offset !== undefined) query.clients_offset = options.clients_offset;
   const key = queryKey(query);
   const generation = cacheGeneration;
+  const sequence = ++requestSequence;
+  const isSuperseded = () => sequence !== requestSequence;
+  const generationChanged = () => generation !== cacheGeneration;
   const conditional =
     options.force !== true &&
     cachedEtag !== null &&
@@ -76,22 +100,26 @@ export async function fetchWorkspaceBootstrap(
     const status = result.response?.status ?? 0;
 
     if (status === 304) {
-      if (generation !== cacheGeneration) {
+      if (isSuperseded() || generationChanged()) {
         return {
           data: undefined,
           error: result.error,
           response: result.response,
           status,
           generation,
+          superseded: true,
         };
       }
       if (cachedBody !== null && cachedKey === key) {
+        const cursor = result.response?.headers?.get?.("x-events-cursor");
+        if (cursor !== null && cursor !== undefined) cachedEventsCursor = cursor;
         return {
           data: cachedBody,
           error: undefined,
           response: result.response,
           status,
           generation,
+          superseded: false,
         };
       }
       if (options.force !== true) {
@@ -103,22 +131,32 @@ export async function fetchWorkspaceBootstrap(
         response: result.response,
         status,
         generation,
+        superseded: false,
       };
     }
 
     const data = result.data as WorkspaceBootstrap | undefined;
-    if (status >= 200 && status < 300 && data !== undefined && generation === cacheGeneration) {
+    const superseded = isSuperseded();
+    if (
+      !superseded &&
+      !generationChanged() &&
+      status >= 200 &&
+      status < 300 &&
+      data !== undefined
+    ) {
       const etag = result.response?.headers?.get?.("etag") ?? null;
       cachedEtag = etag;
       cachedBody = data;
       cachedKey = key;
+      cachedEventsCursor = result.response?.headers?.get?.("x-events-cursor") ?? null;
     }
     return {
-      data,
+      data: superseded ? undefined : data,
       error: result.error,
       response: result.response,
       status,
       generation,
+      superseded,
     };
   } catch (error) {
     return {
@@ -127,6 +165,7 @@ export async function fetchWorkspaceBootstrap(
       response: emptyResponse(0),
       status: 0,
       generation,
+      superseded: isSuperseded(),
     };
   }
 }
@@ -141,10 +180,32 @@ export function patchCachedBootstrapPrincipal(patch: Record<string, unknown>): v
   };
 }
 
+/** Applies a local setting write to the held snapshot, so a later 304 or a
+ *  remount before revalidation cannot restore the pre-write row. */
+export function patchCachedBootstrapSetting(
+  scope: "user" | "org",
+  key: string,
+  value: unknown,
+): void {
+  if (cachedBody === null) return;
+  if (scope === "user") {
+    cachedBody = {
+      ...cachedBody,
+      user_settings: applySettingPatch(cachedBody.user_settings, key, value),
+    };
+  } else {
+    cachedBody = {
+      ...cachedBody,
+      org_settings: applySettingPatch(cachedBody.org_settings, key, value),
+    };
+  }
+}
+
 /** Drops the held tag and body. Called on sign-out, failed restore and by tests. */
 export function clearBootstrapCache(): void {
   cacheGeneration += 1;
   cachedEtag = null;
   cachedBody = null;
   cachedKey = null;
+  cachedEventsCursor = null;
 }

@@ -52474,6 +52474,12 @@ export interface operations {
                  *     AND its presence) are delivered. Omit for the org-wide stream.
                  */
                 ticket?: string;
+                /**
+                 * @description Initial resume cursor for a connection that cannot send a
+                 *     `Last-Event-ID` header yet (EventSource's first open). A later
+                 *     browser reconnect's header takes precedence over this query value.
+                 */
+                last_event_id?: string;
             };
             header?: never;
             path?: never;
@@ -77325,6 +77331,8 @@ export interface operations {
         responses: {
             200: {
                 headers: {
+                    /** @description Latest outbox event id at the snapshot; pass it as the first SSE stream's last_event_id to replay the gap after this snapshot */
+                    "x-events-cursor"?: string;
                     [name: string]: unknown;
                 };
                 content: {

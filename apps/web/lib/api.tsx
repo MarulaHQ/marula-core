@@ -15,10 +15,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from "react";
 import { broadcastSession, onBusMessage } from "./popout/window-bus";
 import {
+  applySettingPatch,
   bootstrapCacheGeneration,
   clearBootstrapCache,
   fetchWorkspaceBootstrap,
   patchCachedBootstrapPrincipal,
+  patchCachedBootstrapSetting,
   type WorkspaceBootstrap,
 } from "./workspace-bootstrap";
 
@@ -190,6 +192,8 @@ interface AuthState {
    * publish a fresh body so shell counters and settings stay current.
    */
   refreshBootstrap(): Promise<WorkspaceBootstrap | null>;
+  /** Apply a successful settings write to the held snapshot and its cache. */
+  patchBootstrapSetting(scope: "user" | "org", key: string, value: unknown): void;
 }
 
 const AuthContext = createContext<AuthState>({
@@ -200,6 +204,7 @@ const AuthContext = createContext<AuthState>({
   logout: async () => {},
   updateMe: () => {},
   refreshBootstrap: async () => null,
+  patchBootstrapSetting: () => {},
 });
 
 // --- auth-ready gate (p29-accessibility-deep) --------------------------------
@@ -233,6 +238,9 @@ function notifyAuthSettled(): void {
   authReadyResolve?.();
   authReadyResolve = null;
 }
+
+/** Delay between cold-restore retries after a transient transport failure. */
+const RESTORE_RETRY_MS = 1_000;
 
 /**
  * Wraps the app: restores stored tokens, fetches the workspace bootstrap
@@ -268,7 +276,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    function settleAnonymous() {
+      clearTokens();
+      clearBootstrapCache();
+      setSessionUser(null);
+      setMe(null);
+      setBootstrap(null);
+      setStatus("anonymous");
+      notifyAuthSettled();
+    }
     async function restore() {
+      if (cancelled) return;
       const stored = loadTokens();
       if (stored === null) {
         // No in-memory tokens (fresh page load): the httpOnly session
@@ -300,43 +319,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
       }
-      const {
-        data,
-        error,
-        status: responseStatus,
-        generation,
-      } = await fetchWorkspaceBootstrap(api);
-      if (cancelled || generation !== bootstrapCacheGeneration()) return;
-      // openapi-fetch reports neither data nor error for a body-less reply
-      // (content-length: 0). A 401/403 there is still a sign-out: clear the
-      // tokens and the outbox binding for this user, as a typed error does.
-      const unauthorized =
-        error !== undefined || responseStatus === 401 || responseStatus === 403;
-      if (unauthorized) {
-        clearTokens();
-        clearBootstrapCache();
-        setSessionUser(null);
-        setMe(null);
-        setBootstrap(null);
-        setStatus("anonymous");
+      if (cancelled) return;
+      const boot = await fetchWorkspaceBootstrap(api);
+      if (cancelled || boot.superseded || boot.generation !== bootstrapCacheGeneration()) return;
+      if (boot.status === 401 || boot.status === 403) {
+        settleAnonymous();
+        return;
+      }
+      if (boot.error === undefined && boot.data !== undefined) {
+        const data = boot.data;
+        const principal = data.principal as Me;
+        setSessionUser(principal.user_id);
+        setMe(principal);
+        setBootstrap(data);
+        setStatus("authed");
         notifyAuthSettled();
         return;
       }
-      if (data === undefined) {
-        // A body-less 2xx is a contract violation, not a sign-out: leave the
-        // session and its durable outbox alone and let the next mount retry.
+      // The shell read failed without rejecting the credential (a missing
+      // route, a 5xx, a body-less 2xx or a transport error). Recover the
+      // identity through the standalone endpoint and leave the shell hooks
+      // on their independent reads instead of signing a valid session out.
+      let identityStatus: number | undefined;
+      let identityData: Me | undefined;
+      try {
+        const identity = await api.api.GET("/api/v1/me");
+        identityStatus = identity.response?.status;
+        if (identity.data !== undefined) identityData = identity.data as Me;
+      } catch {
+        identityStatus = undefined;
+      }
+      if (cancelled) return;
+      if (identityStatus === 401 || identityStatus === 403) {
+        settleAnonymous();
         return;
       }
-      const principal = data.principal as Me;
-      setSessionUser(principal.user_id);
-      setMe(principal);
-      setBootstrap(data);
-      setStatus("authed");
-      notifyAuthSettled();
+      if (identityData !== undefined) {
+        const me = identityData;
+        setSessionUser(me.user_id);
+        setMe(me);
+        setBootstrap(null);
+        setStatus("authed");
+        notifyAuthSettled();
+        return;
+      }
+      // Both reads failed transiently (status 0 or 5xx): keep the tokens and
+      // the durable outbox, and retry until the API is reachable again.
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void restore();
+      }, RESTORE_RETRY_MS);
     }
     void restore();
     return () => {
       cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
   }, []);
 
@@ -371,7 +408,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshBootstrap = useCallback(async (): Promise<WorkspaceBootstrap | null> => {
     const result = await fetchWorkspaceBootstrap(api);
-    if (result.generation !== bootstrapCacheGeneration()) return null;
+    if (result.superseded || result.generation !== bootstrapCacheGeneration()) return null;
     if (result.status === 401 || result.status === 403) {
       clearTokens();
       clearBootstrapCache();
@@ -389,9 +426,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return data;
   }, []);
 
+  const patchBootstrapSetting = useCallback((scope: "user" | "org", key: string, value: unknown) => {
+    patchCachedBootstrapSetting(scope, key, value);
+    setBootstrap((current) => {
+      if (current === null) return current;
+      if (scope === "user") {
+        return {
+          ...current,
+          user_settings: applySettingPatch(current.user_settings, key, value),
+        };
+      }
+      return {
+        ...current,
+        org_settings: applySettingPatch(current.org_settings, key, value),
+      };
+    });
+  }, []);
+
   const value = useMemo(
-    () => ({ me, bootstrap, provider: true, status, logout, updateMe, refreshBootstrap }),
-    [me, bootstrap, status, logout, updateMe, refreshBootstrap],
+    () => ({
+      me,
+      bootstrap,
+      provider: true,
+      status,
+      logout,
+      updateMe,
+      refreshBootstrap,
+      patchBootstrapSetting,
+    }),
+    [me, bootstrap, status, logout, updateMe, refreshBootstrap, patchBootstrapSetting],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

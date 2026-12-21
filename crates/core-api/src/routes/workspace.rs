@@ -110,9 +110,32 @@ fn has_permission(principal: &Principal, perm: Permission) -> bool {
     crate::auth::middleware::require_permission(principal, perm).is_ok()
 }
 
-fn apply_bootstrap_headers(headers: &mut axum::http::HeaderMap, etag: &str) {
+/// Percent-encodes every byte outside the unreserved set, so an arbitrary
+/// role name (commas, quotes, colons) cannot split or break the validator.
+fn encode_etag_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn apply_bootstrap_headers(
+    headers: &mut axum::http::HeaderMap,
+    etag: &str,
+    events_cursor: Option<Uuid>,
+) {
     if let Ok(value) = axum::http::HeaderValue::from_str(etag) {
         headers.insert(header::ETAG, value);
+    }
+    if let Some(cursor) = events_cursor {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&cursor.to_string()) {
+            headers.insert(header::HeaderName::from_static("x-events-cursor"), value);
+        }
     }
     headers.insert(
         header::CACHE_CONTROL,
@@ -126,9 +149,9 @@ fn apply_bootstrap_headers(headers: &mut axum::http::HeaderMap, etag: &str) {
     );
 }
 
-fn not_modified(etag: &str) -> Response {
+fn not_modified(etag: &str, events_cursor: Option<Uuid>) -> Response {
     let mut response = StatusCode::NOT_MODIFIED.into_response();
-    apply_bootstrap_headers(response.headers_mut(), etag);
+    apply_bootstrap_headers(response.headers_mut(), etag, events_cursor);
     response
 }
 
@@ -141,7 +164,9 @@ fn not_modified(etag: &str) -> Response {
 /// and reports `truncated` rather than pretending the org ends there.
 #[utoipa::path(operation_id = "workspace_bootstrap", get, path = "/api/workspace/bootstrap",
     tag = "workspace", security(("bearer" = [])), params(WorkspaceBootstrapQuery),
-    responses((status = 200, body = WorkspaceBootstrapResponse),
+    responses((status = 200, body = WorkspaceBootstrapResponse,
+               headers(("x-events-cursor" = String,
+                        description = "Latest outbox event id at the snapshot; pass it as the first SSE stream's last_event_id to replay the gap after this snapshot"))),
               (status = 304, description = "not modified; the If-None-Match validator matched the current revision")))]
 pub async fn bootstrap(
     State(state): State<AppState>,
@@ -185,21 +210,20 @@ pub async fn bootstrap(
     } else {
         "user"
     };
-    let etag = crate::http_version::weak_etag(
-        "workspace",
-        &format!(
-            "{org_id}:{user_id}:{credential}:{}:{}:{clients_offset}:{clients_limit}",
-            access_keys.join("+"),
-            tag_roles.join("+")
-        ),
-        version,
+    let caller_scope = format!(
+        "{org_id}:{user_id}:{credential}:{}:{}:{clients_offset}:{clients_limit}",
+        access_keys.join("+"),
+        tag_roles.join("+")
     );
+    let etag =
+        crate::http_version::weak_etag("workspace", &encode_etag_component(&caller_scope), version);
+    let events_cursor = core_db::workspace::latest_outbox_event_id(&mut tx, org_id).await?;
     let if_none_match = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok());
     if crate::http_version::etag_matches(if_none_match, &etag) {
         tx.commit().await.map_err(ApiError::from)?;
-        return Ok(not_modified(&etag));
+        return Ok(not_modified(&etag, events_cursor));
     }
 
     // Read the caller's profile from the snapshot transaction: a concurrent
@@ -268,9 +292,14 @@ pub async fn bootstrap(
         (Vec::new(), Vec::new())
     };
 
-    let (staff_items, staff_truncated) =
+    let (staff_items, staff_truncated) = if super::org_users::can_read_directory(principal) {
         core_db::workspace::list_staff_names(&mut tx, org_id, core_db::workspace::STAFF_LIMIT)
-            .await?;
+            .await?
+    } else {
+        // Same manager+ gate as GET /org/users: a member without it gets an
+        // empty directory, not the names they cannot open.
+        (Vec::new(), false)
+    };
     let visibility = core_db::tickets::ClientVisibility {
         user_id,
         is_admin: principal.is_owner_or_admin(),
@@ -353,6 +382,20 @@ pub async fn bootstrap(
         working_timer,
     };
     let mut response = Json(response).into_response();
-    apply_bootstrap_headers(response.headers_mut(), &etag);
+    apply_bootstrap_headers(response.headers_mut(), &etag, events_cursor);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_etag_component_keeps_delimiters_and_quotes_out_of_the_validator() {
+        let encoded = encode_etag_component("org:user:Support, Tier \"2\"");
+        assert!(!encoded.contains(','));
+        assert!(!encoded.contains('"'));
+        assert!(!encoded.contains(':'));
+        assert_eq!(encoded, "org%3Auser%3ASupport%2C%20Tier%20%222%22");
+    }
 }

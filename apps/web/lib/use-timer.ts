@@ -16,7 +16,7 @@
 import { api, useAuth } from "./api";
 import { instantRuntime } from "./instant/runtime";
 import type { components } from "@marula-core/sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export type TimerSession = components["schemas"]["TimerSession"];
 
@@ -52,33 +52,64 @@ export function lastSegmentReason(session: TimerSession): string | null {
   return last?.reason ?? last?.end_kind ?? null;
 }
 
+// One working set per tab: the dock, Today and the ticket workbench all read
+// and reconcile the same timer sessions. Sharing the reconciled set keeps a
+// later mount from seeding itself with the cold-load bootstrap snapshot after
+// another surface already started or refreshed a timer.
+let sharedSessions: TimerSession[] | null = null;
+let lastReconciledBootstrapTimer: string | null = null;
+const sessionListeners = new Set<(sessions: TimerSession[] | null) => void>();
+
+function publishSessions(next: TimerSession[] | null): void {
+  sharedSessions = next;
+  for (const fn of [...sessionListeners]) fn(next);
+}
+
+/** Suite seam: drop the shared working set between tests. */
+export function __resetTimerCacheForTests(): void {
+  sharedSessions = null;
+  lastReconciledBootstrapTimer = null;
+  sessionListeners.clear();
+}
+
 export function useTimer() {
   const auth = useAuth();
   const bootstrap = auth.bootstrap;
-  const [sessions, setSessions] = useState<TimerSession[] | null>(null);
+  const [sessions, setSessions] = useState<TimerSession[] | null>(() => sharedSessions);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const seeded = useRef(false);
+
+  useEffect(() => {
+    sessionListeners.add(setSessions);
+    return () => {
+      sessionListeners.delete(setSessions);
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     const ws = await api.api.GET("/api/v1/timers/working-set");
-    if (ws.data) setSessions(ws.data);
+    if (ws.data) publishSessions(ws.data);
   }, []);
 
   useEffect(() => {
-    if (auth.status !== "authed") {
-      seeded.current = false;
+    if (auth.status === "anonymous") {
+      lastReconciledBootstrapTimer = null;
+      if (sharedSessions !== null) publishSessions(null);
       return;
     }
-    if (seeded.current) return;
-    seeded.current = true;
-    // The shell snapshot carries the caller's recent working sessions. Only a
-    // session with no snapshot (an older server, a bare provider) has to read
-    // the working-set endpoint on mount.
+    if (auth.status !== "authed") return;
     if (bootstrap !== null) {
-      setSessions(bootstrap.working_timer as TimerSession[]);
+      // The shell snapshot carries the caller's recent working sessions. A
+      // refresh that actually moved working_timer publishes the new snapshot;
+      // an unrelated bootstrap replacement (profile save, counter refresh)
+      // leaves the shared reconciled set alone.
+      const timerJson = JSON.stringify(bootstrap.working_timer ?? []);
+      if (sharedSessions === null || timerJson !== lastReconciledBootstrapTimer) {
+        lastReconciledBootstrapTimer = timerJson;
+        publishSessions(bootstrap.working_timer as TimerSession[]);
+      }
       return;
     }
-    void refresh();
+    if (sharedSessions === null) void refresh();
   }, [auth.status, bootstrap, refresh]);
 
   // Live leg: the stream delivers this caller's own timer.* frames (the server
