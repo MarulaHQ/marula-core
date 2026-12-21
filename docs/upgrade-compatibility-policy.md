@@ -37,9 +37,9 @@ Plus the **documented read model**: a stable, versioned set of SQL views over op
 
 | Surface | Deprecated in | Removal target | Replacement |
 |---|---|---|---|
-| Default row of `GET /api/v1/tickets` (`TicketWithFields`, including `body` and custom-field values) | 0.9.0 | 1.0.0 | `fields=summary` (embedded `client_name`/`assignee_name`; add `include=fields` for custom-field values) |
+| Default row of `GET /api/v1/tickets` (`TicketWithFields`, including `body` and custom-field values) | 0.9.0 | 2.0.0 | `fields=summary` (embedded `client_name`/`assignee_name`; add `include=fields` for custom-field values) |
 
-The default list row stays the full entity until that major. The summary
+The default list row stays the full entity through 1.x. The summary
 projection is additive today, so callers can move before the default changes.
 - **The N−2 rule.** Each tagged release ships with a CI-proven upgrade path from each of the two previous tagged releases. See §8.
 - **Support windows are published**, not folklore: current major (full support), previous major (security fixes + deprecated-path operation), older (upgrade only).
