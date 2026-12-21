@@ -4566,11 +4566,27 @@ mod tests {
                 !block.contains("${MARULA_TLS_DIR:-./tls}:/src"),
                 "{service} must not mount the whole TLS directory with ca.key"
             );
-            assert!(
-                block.contains("/tls/current"),
-                "{service} swaps the current generation atomically"
-            );
+            if service == "postgres-tls" {
+                assert!(
+                    block.contains("/tls/current"),
+                    "postgres-tls swaps the current generation atomically"
+                );
+            } else {
+                assert!(
+                    block.contains("/valkey/write-valkey-tls.sh"),
+                    "valkey-tls runs the extracted renderer: {block}"
+                );
+            }
         }
+        let valkey = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/valkey/write-valkey-tls.sh"
+        ))
+        .expect("the Valkey renderer is part of the release");
+        assert!(
+            valkey.contains("current") && valkey.contains("generations"),
+            "the Valkey renderer swaps a generation directory through current"
+        );
     }
 
     #[test]
