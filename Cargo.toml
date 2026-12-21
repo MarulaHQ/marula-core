@@ -183,7 +183,7 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 utoipa = { version = "6", features = ["axum_extras", "uuid", "chrono"] }
-redis = { version = "1.6", features = ["tokio-comp"] }
+redis = { version = "1.6", features = ["tokio-comp", "tokio-rustls-comp"] }
 thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
@@ -210,7 +210,7 @@ argon2 = "0.6"
 # 11 still needs the backend named explicitly (its default features carry
 # `use_pem` only). `rust_crypto` keeps the pure-Rust path the 10.x migration
 # chose; `aws_lc_rs` would add a C toolchain to every build.
-jsonwebtoken = { version = "11", features = ["rust_crypto"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["trace", "cors", "compression-gzip", "compression-zstd"] }
 rand = "0.10"
@@ -252,4 +252,4 @@ bytes = "1"
 # an amendment to the ADR, not a `cargo update`: 48.0.7 is the newest release
 # whose MSRV (1.95) this repository's toolchain satisfies — 49 needs 1.96 and 50
 # needs 1.97, and neither builds here.
-wasmtime = "=51.0.0"
+wasmtime = "=51.0.2"

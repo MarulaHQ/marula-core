@@ -20,7 +20,7 @@ testcontainers = { version = "0.28", features = ["reusable-containers"] }
 # ed25519 signature rather than asserting against a mock there is no seam for.
 ed25519-dalek = { workspace = true }
 hex = { workspace = true }
-rsa = { version = "0.9", features = ["sha2", "getrandom"] }
+rsa = { version = "0.10", features = ["getrandom"] }
 serial_test = "4"
 insta = { workspace = true }
 # The CI feeder gate drives the REAL feeder adapters over the wire

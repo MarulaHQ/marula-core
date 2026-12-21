@@ -24,7 +24,6 @@ use thiserror::Error;
 
 use super::compose;
 use super::record::{self, Detection, InstallRecord};
-use super::target::Applied;
 
 /// How far a removal goes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -245,6 +244,19 @@ impl RemovalPlan {
     }
 }
 
+/// What applying a removal plan reached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemovalApplied {
+    /// One line per completed removal step, in order.
+    pub done: Vec<String>,
+    /// Resources the run could not remove or verify; not part of `done`.
+    pub residual: Vec<String>,
+    /// The step that stopped the run, when one did.
+    pub failed: Option<String>,
+    /// What the operator must still do.
+    pub manual: Vec<String>,
+}
+
 /// A place an install can be removed from.
 ///
 /// A target that cannot remove returns a refusal that names the owner of the
@@ -267,7 +279,7 @@ pub trait RemovalTarget {
     ) -> Result<RemovalPlan, RemovalError>;
 
     /// Executes a plan, stopping at the first failure and naming the step.
-    fn apply_removal(&self, plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Applied {
+    fn apply_removal(&self, plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> RemovalApplied {
         apply_plan(plan, seam)
     }
 }
@@ -367,8 +379,9 @@ fn command_failed(
 }
 
 /// Executes a plan's steps in order.
-pub(crate) fn apply_plan(plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Applied {
+pub(crate) fn apply_plan(plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> RemovalApplied {
     let mut done = Vec::new();
+    let mut residual = Vec::new();
     for step in &plan.steps {
         let result = match &step.kind {
             RemovalStepKind::CopyFile { from, to } => copy_file(from, to),
@@ -398,23 +411,25 @@ pub(crate) fn apply_plan(plan: &RemovalPlan, seam: &mut dyn CommandSeam) -> Appl
                 // `compose down` reports a project network it cannot remove as
                 // a warning and still exits zero. The network is held by a
                 // container of another project, which this purge must not
-                // touch, so the receipt names the network as kept instead of
-                // implying the teardown finished.
+                // touch, so the receipt names it as residual rather than
+                // claiming the teardown removed it.
                 if let Some(note) = network_kept(seam, step) {
-                    done.push(note);
+                    residual.push(note);
                 }
             }
             Err(message) => {
-                return Applied {
+                return RemovalApplied {
                     done,
+                    residual,
                     failed: Some(format!("{}: {message}", step.resource)),
                     manual: plan.manual.clone(),
                 }
             }
         }
     }
-    Applied {
+    RemovalApplied {
         done,
+        residual,
         failed: None,
         manual: plan.manual.clone(),
     }
@@ -839,13 +854,17 @@ impl Verdict {
 
 /// What a run reached, so both renderers read one result.
 #[derive(Default)]
-struct Outcome {
+pub(crate) struct Outcome {
     record: Option<InstallRecord>,
     plan: Option<RemovalPlan>,
     /// The steps that ran, in the order they ran.
     applied: Vec<String>,
+    /// Resources the run could not remove or verify.
+    residual: Vec<String>,
     /// The step that stopped the run, when one did.
     failed: Option<String>,
+    /// The backup directory that exists with a database dump after the run.
+    backup: Option<PathBuf>,
     verdict: Verdict,
     /// The sentence a person reads, on a refusal, a failure or a hand-off.
     message: Option<String>,
@@ -857,6 +876,11 @@ impl Outcome {
     }
 
     fn json(&self) -> String {
+        self.json_value().to_string()
+    }
+
+    /// The same object as `json`, as data for the installer's hosts.
+    pub(crate) fn json_value(&self) -> serde_json::Value {
         let plan = self.plan.as_ref();
         let steps: Vec<serde_json::Value> = plan
             .map(|plan| {
@@ -887,14 +911,16 @@ impl Outcome {
             "plan": steps,
             "kept": plan.map(|plan| plan.kept.clone()).unwrap_or_default(),
             "left": plan.map(|plan| plan.left.clone()).unwrap_or_default(),
+            "notes": plan.map(|plan| plan.notes.clone()).unwrap_or_default(),
             "refused": plan.map(|plan| plan.refused.clone()).unwrap_or_default(),
             "manual": plan.map(|plan| plan.manual.clone()).unwrap_or_default(),
             "removed": self.applied,
+            "residual": self.residual,
             "failed": self.failed,
-            "backup": plan.and_then(|plan| plan.backup.as_ref()).map(|path| path.display().to_string()),
+            "backup": self.backup.as_ref().map(|path| path.display().to_string()),
+            "backup_planned": plan.and_then(|plan| plan.backup.as_ref()).map(|path| path.display().to_string()),
             "error": error,
         })
-        .to_string()
     }
 }
 
@@ -1005,7 +1031,7 @@ fn emit(outcome: &Outcome, request: &Request) -> bool {
     receipt_ok
 }
 
-fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome {
+pub(crate) fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome {
     let mut outcome = Outcome::default();
     let descriptor = crate::deploy::descriptor();
     let record = match record::detect(dir, descriptor.core_version) {
@@ -1060,53 +1086,20 @@ fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome
     outcome
 }
 
-/// An install-scoped lock held across planning-at-apply-time and execution.
+/// The shared lifecycle lock, held across planning-at-apply-time and execution.
 ///
 /// Two purges of the same install would otherwise each reserve a backup leaf
-/// and schedule the other's for deletion. The lock lives in the temporary
-/// directory, keyed by the install path, so it does not become an unknown file
-/// inside the directory the purge is trying to empty.
+/// and schedule the other's for deletion; the shared lock also excludes an
+/// update or reconfigure committed inside the same recovery window.
 struct InstallLock {
-    path: PathBuf,
+    _inner: super::lock::InstallLock,
 }
 
 impl InstallLock {
     fn acquire(dir: &Path) -> Result<Self, RemovalError> {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash as _, Hasher as _};
-        let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let mut hasher = DefaultHasher::new();
-        canonical.hash(&mut hasher);
-        let path =
-            std::env::temp_dir().join(format!("marula-uninstall-{:016x}.lock", hasher.finish()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                let _ = writeln!(file, "pid {}", std::process::id());
-                Ok(Self { path })
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(RemovalError::Refused(format!(
-                    "another uninstall of {} is running (lock {}). Wait for it to finish. If no \
-                     run is active, remove that file and run this again.",
-                    dir.display(),
-                    path.display()
-                )))
-            }
-            Err(error) => Err(RemovalError::Refused(format!(
-                "could not take the uninstall lock {}: {error}. Nothing was removed.",
-                path.display()
-            ))),
-        }
-    }
-}
-
-impl Drop for InstallLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        super::lock::InstallLock::acquire(dir)
+            .map(|inner| Self { _inner: inner })
+            .map_err(RemovalError::Refused)
     }
 }
 
@@ -1166,7 +1159,9 @@ fn converge(
     }
     let applied = target.apply_removal(&plan, seam);
     outcome.applied = applied.done;
+    outcome.residual = applied.residual;
     outcome.failed = applied.failed.clone();
+    outcome.backup = verified_backup(&plan);
     if let Some(failed) = applied.failed {
         return Err(RemovalError::Failed(format!(
             "the removal stopped: {failed}. Nothing after that step ran; run the same command \
@@ -1180,6 +1175,15 @@ fn converge(
         clear_pending(record);
     }
     Ok(())
+}
+
+/// The backup a run actually produced: `run_step` publishes `marula.dump` only
+/// after `pg_dump` exits zero, so a planned path without it is not a backup.
+fn verified_backup(plan: &RemovalPlan) -> Option<PathBuf> {
+    plan.backup
+        .as_ref()
+        .filter(|leaf| leaf.join("marula.dump").is_file())
+        .cloned()
 }
 
 /// Clears the purge checkpoint once a run has completed.
@@ -1478,6 +1482,15 @@ fn render_human(outcome: &Outcome) -> String {
         }
         if let Some(failed) = &outcome.failed {
             text.push_str(&format!("  stopped at: {failed}\n"));
+        }
+        if !outcome.residual.is_empty() {
+            text.push_str("  residual (not removed):\n");
+            for item in &outcome.residual {
+                text.push_str(&format!("    - {item}\n"));
+            }
+        }
+        if let Some(backup) = &outcome.backup {
+            text.push_str(&format!("  backup (verified): {}\n", backup.display()));
         }
         if let Some(plan) = &outcome.plan {
             text.push_str("  kept:\n");
@@ -3077,8 +3090,12 @@ mod tests {
     fn a_second_uninstall_of_the_same_install_is_locked_out() {
         let dir = scratch("lock");
         let first = InstallLock::acquire(&dir).expect("the first lock");
+        let second_dir = dir.clone();
+        let refused = std::thread::spawn(move || InstallLock::acquire(&second_dir).is_err())
+            .join()
+            .expect("thread");
         assert!(
-            InstallLock::acquire(&dir).is_err(),
+            refused,
             "a second run is refused while the first holds the lock"
         );
         drop(first);
@@ -3452,11 +3469,11 @@ mod tests {
         assert!(applied.failed.is_none(), "{applied:#?}");
         assert!(
             applied
-                .done
+                .residual
                 .iter()
                 .any(|line| line.contains("marula_default") && line.contains("still in use")),
-            "the receipt names the network: {:#?}",
-            applied.done
+            "the receipt names the network as residual: {:#?}",
+            applied.residual
         );
         assert!(
             !seam.taken().iter().any(|(_, args)| {
@@ -3497,11 +3514,11 @@ mod tests {
         assert!(applied.failed.is_none(), "{applied:#?}");
         assert!(
             !applied
-                .done
+                .residual
                 .iter()
                 .any(|line| line.contains("still in use") || line.contains("could not be checked")),
             "a teardown that removed its network says nothing about one: {:#?}",
-            applied.done
+            applied.residual
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3781,6 +3798,41 @@ mod tests {
 
         assert!(matches!(error, RemovalError::Refused(_)), "{error:?}");
         assert!(error.to_string().contains("described 0"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_planned_backup_is_only_verified_after_its_dump_exists() {
+        let dir = scratch("backup-verified");
+        let leaf = dir.join("backups/uninstall-20261221T120000Z");
+        let plan = RemovalPlan {
+            target: "compose",
+            reach: Reach::Purge,
+            dir: dir.clone(),
+            steps: Vec::new(),
+            kept: Vec::new(),
+            refused: Vec::new(),
+            left: Vec::new(),
+            manual: Vec::new(),
+            notes: Vec::new(),
+            backup: Some(leaf.clone()),
+            images: Vec::new(),
+        };
+        let outcome = Outcome {
+            plan: Some(plan.clone()),
+            ..Outcome::default()
+        };
+        let before = outcome.json_value();
+        assert!(before["backup"].is_null());
+        assert_eq!(
+            before["backup_planned"],
+            leaf.display().to_string().as_str()
+        );
+        assert_eq!(verified_backup(&plan), None);
+
+        std::fs::create_dir_all(&leaf).expect("leaf");
+        std::fs::write(leaf.join("marula.dump"), "a dump\n").expect("dump");
+        assert_eq!(verified_backup(&plan), Some(leaf));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

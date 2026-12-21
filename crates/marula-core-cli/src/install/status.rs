@@ -20,6 +20,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::compose::ComposeTarget;
+use super::doctor;
 use super::plan::ImageSource;
 use super::record::{self, Detection, InstallRecord};
 use super::target::DeploymentTarget as _;
@@ -70,6 +71,8 @@ pub struct StatusView {
     pub dir: String,
     pub installed: Option<InstalledView>,
     pub health: HealthView,
+    /// Transport TLS status when the install has a certificate directory.
+    pub tls: Option<core_tls::lifecycle::Status>,
     /// Set when the record is there but this build cannot read it.
     pub refusal: Option<String>,
 }
@@ -109,6 +112,7 @@ impl StatusView {
             "schema": "marula.status/1",
             "installed": installed,
             "health": self.health,
+            "tls": self.tls,
             "plan": serde_json::Value::Null,
             "changes": serde_json::Value::Null,
             "keeps": serde_json::Value::Null,
@@ -138,6 +142,32 @@ impl StatusView {
                 }
                 if let Some(compose) = &installed.compose_file {
                     println!("Compose  {compose}");
+                }
+                if let Some(tls) = &self.tls {
+                    println!(
+                        "TLS      {} — nearest leaf {}{}",
+                        if tls.ok {
+                            if tls.has_warnings {
+                                "warning"
+                            } else {
+                                "ok"
+                            }
+                        } else {
+                            "FAIL"
+                        },
+                        tls.min_leaf_days()
+                            .map_or_else(|| "unknown".to_string(), |days| format!("{days} day(s)")),
+                        tls.schedule.as_ref().map_or_else(
+                            || "; no renewal schedule".to_string(),
+                            |s| format!("; schedule {} ({})", s.schedule, s.runner)
+                        )
+                    );
+                    if let Some(last) = &tls.last_renewal {
+                        println!(
+                            "Renewal  {} {} — {}",
+                            last.last_run, last.result, last.summary
+                        );
+                    }
                 }
                 println!(
                     "Services {}",
@@ -198,7 +228,11 @@ pub fn run(dir: &Path, request: &Request) -> i32 {
 #[must_use]
 pub fn view(dir: &Path) -> StatusView {
     let descriptor = deploy::descriptor();
-    match record::detect(dir, descriptor.core_version) {
+    let tls = {
+        let env = expanded_env(dir);
+        doctor::resolve_tls_dir(dir, &env).map(|tls_dir| core_tls::lifecycle::status(&tls_dir))
+    };
+    let mut view = match record::detect(dir, descriptor.core_version) {
         Detection::Recorded(record) => recorded(dir, &record),
         Detection::Adopted { profile, version } => adopted(dir, profile, version),
         Detection::None => StatusView {
@@ -212,6 +246,7 @@ pub fn view(dir: &Path) -> StatusView {
                 expected_known: false,
                 error: None,
             },
+            tls: None,
             refusal: None,
         },
         Detection::Refused { reason } => StatusView {
@@ -225,9 +260,12 @@ pub fn view(dir: &Path) -> StatusView {
                 expected_known: false,
                 error: None,
             },
+            tls: None,
             refusal: Some(reason),
         },
-    }
+    };
+    view.tls = tls;
+    view
 }
 
 fn recorded(dir: &Path, record: &InstallRecord) -> StatusView {
@@ -254,6 +292,7 @@ fn recorded(dir: &Path, record: &InstallRecord) -> StatusView {
         dir: dir.display().to_string(),
         installed: Some(installed),
         health,
+        tls: None,
         refusal: None,
     }
 }
@@ -295,6 +334,7 @@ fn adopted(dir: &Path, profile: Option<String>, version: Option<String>) -> Stat
         dir: dir.display().to_string(),
         installed: Some(installed),
         health,
+        tls: None,
         refusal: None,
     }
 }
@@ -412,6 +452,7 @@ mod tests {
             dir: "/srv/marula".to_string(),
             installed: Some(installed),
             health,
+            tls: None,
             refusal: None,
         }
     }
@@ -457,6 +498,7 @@ mod tests {
                 expected_known: false,
                 error: None,
             },
+            tls: None,
             refusal: None,
         };
         let json: serde_json::Value = serde_json::from_str(&view.json()).expect("json");

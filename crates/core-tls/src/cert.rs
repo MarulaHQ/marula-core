@@ -52,15 +52,43 @@ pub const CA_KEY_FILE: &str = "ca.key";
 /// Point `SSL_CERT_FILE` here rather than at `ca.crt`.
 pub const BUNDLE_FILE: &str = "bundle.crt";
 
+/// The previous root certificate while a CA rollover overlap is staged.
+pub const PREVIOUS_CA_FILE: &str = "ca.previous.crt";
+
+/// The lifecycle state of a staged or committed CA rollover, JSON.
+pub const ROLLOVER_FILE: &str = "ca.rollover.json";
+
+/// The last `marula tls renew` result, JSON. Public metadata, never key material.
+pub const RENEWAL_FILE: &str = "renewal.json";
+
+/// The renewal schedule the installer configured, JSON.
+pub const SCHEDULE_FILE: &str = "schedule.json";
+
+/// The directory the TLS copy one-shots mount. It carries the CA certificate
+/// and the service leaves, never the CA private key.
+pub const STAGING_DIR: &str = "staging";
+
+/// The default window inside which [`crate::lifecycle::renew`] reissues leaves.
+pub const DEFAULT_RENEW_WITHIN_DAYS: i64 = 30;
+
+/// The directory that holds one complete immutable generation.
+pub(crate) const GENERATIONS_DIR: &str = "generations";
+
+/// The symlink that points at the active generation.
+pub(crate) const CURRENT_LINK: &str = "current";
+
+/// The default overlap a staged CA rollover keeps both roots trusted.
+pub const DEFAULT_CA_OVERLAP_DAYS: i64 = 7;
+
 /// Root lifetime. Long enough that a deployment does not face a root rollover
 /// as an incident, short enough to stay inside what validators accept.
-const CA_VALIDITY_DAYS: i64 = 3650;
+pub(crate) const CA_VALIDITY_DAYS: i64 = 3650;
 
 /// Leaf lifetime. Rotation is a batch operation, so leaves can be short.
-const LEAF_VALIDITY_DAYS: i64 = 90;
+pub(crate) const LEAF_VALIDITY_DAYS: i64 = 90;
 
 /// Clock skew allowance for a leaf that is used immediately after issuance.
-const NOT_BEFORE_SKEW_HOURS: i64 = 1;
+pub(crate) const NOT_BEFORE_SKEW_HOURS: i64 = 1;
 
 /// The internal services that terminate TLS in this contract, with every DNS
 /// name each is reached by. The names cover the compose service name and the
@@ -68,11 +96,11 @@ const NOT_BEFORE_SKEW_HOURS: i64 = 1;
 /// namespaced `.svc.cluster.local` FQDN depends on the release namespace and
 /// is not something a certificate generated before the install can know.
 ///
-/// The Postgres and PgBouncer leaves also name `localhost`. Their published
-/// ports are how an operator runs `psql`, a restore drill or `openssl s_client`
-/// on the host, and `verify-full` refuses a leaf that names only the compose
-/// service. It is not a network name: nothing on the Compose network reaches
-/// either service as `localhost`.
+/// The Postgres, PgBouncer and Redis leaves also name `localhost`. Their
+/// published ports are how an operator runs `psql`, a restore drill or
+/// `valkey-cli --tls` on the host, and `verify-full` refuses a leaf that names
+/// only the compose service. It is not a network name: nothing on the Compose
+/// network reaches any of them as `localhost`.
 pub struct ServiceIdentity {
     /// Leaf file stem (`<name>.crt`, `<name>.key`) and certificate CN.
     pub name: &'static str,
@@ -94,7 +122,7 @@ pub const SERVICES: &[ServiceIdentity] = &[
     },
     ServiceIdentity {
         name: "redis",
-        dns_names: &["redis", "marula-redis"],
+        dns_names: &["redis", "marula-redis", "localhost"],
     },
     ServiceIdentity {
         name: "garage",
@@ -197,6 +225,85 @@ pub enum Error {
          live in a shared-write directory"
     )]
     InsecureDirectory { path: PathBuf, mode: u32 },
+
+    /// A certificate or key file is missing where an operation needs it.
+    #[error("{path} is missing")]
+    MissingFile { path: PathBuf },
+
+    /// The CA certificate and private key do not belong together.
+    #[error("the CA certificate at {cert} and the private key at {key} do not match")]
+    CaPairMismatch { cert: PathBuf, key: PathBuf },
+
+    /// A certificate or key could not be parsed as X.509 / PEM.
+    #[error("{path} is not a usable {kind}: {reason}")]
+    Malformed {
+        path: PathBuf,
+        kind: &'static str,
+        reason: String,
+    },
+
+    /// The encrypted backup could not be decrypted.
+    #[error(
+        "the CA backup could not be decrypted; the passphrase is wrong or the file is damaged"
+    )]
+    BackupDecrypt,
+
+    /// The backup file is not in the format this build writes.
+    #[error("the CA backup is not usable: {reason}")]
+    BackupFormat { reason: String },
+
+    /// `restore` refuses to replace a CA that is already present.
+    #[error(
+        "a CA already exists in {dir}; restore only reinstates a pair on a host that has none. \
+         Rotate the live root with `marula tls ca rotate --stage` instead"
+    )]
+    CaAlreadyPresent { dir: PathBuf },
+
+    /// `ca rotate --commit` found no staged rollover.
+    #[error("no staged CA rollover in {dir}; run `marula tls ca rotate --stage` first")]
+    RolloverNotStaged { dir: PathBuf },
+
+    /// `ca rotate --stage` found a rollover already in progress.
+    #[error(
+        "a CA rollover is already staged in {dir}; run `marula tls ca rotate --commit` to finish it"
+    )]
+    RolloverStaged { dir: PathBuf },
+
+    /// The configured overlap has not elapsed yet.
+    #[error(
+        "the staged CA overlap lasts until {until}; re-run with --commit --force to retire the \
+         old root earlier"
+    )]
+    OverlapNotElapsed { until: String },
+
+    /// The CA itself is expired, so renewal cannot issue usable leaves from it.
+    #[error(
+        "the internal CA in {dir} expired {when}; `marula tls renew` cannot replace the root -- \
+         run `marula tls ca rotate --stage`"
+    )]
+    CaExpired { dir: PathBuf, when: String },
+
+    /// A commit needs every leaf to verify under the new root first.
+    #[error(
+        "the leaves in {dir} are not all valid under the active CA; run `marula tls rotate --dir {dir}` first"
+    )]
+    LeavesNotReady { dir: PathBuf },
+
+    /// The requested previous generation is not retained.
+    #[error("generation {id} is not present in {dir}")]
+    MissingGeneration { dir: PathBuf, id: String },
+}
+
+/// What a staged leaf rotation changed and what it can roll back to.
+#[derive(Debug, Clone)]
+pub struct Rotation {
+    /// The active generation after the swap.
+    pub generation: Generation,
+    /// The generation directory name that was active before the swap, when one
+    /// existed. Used by the apply step to restore the previous leaves.
+    pub previous: Option<String>,
+    /// The active generation directory name now.
+    pub current: String,
 }
 
 /// The CA certificate path inside `dir`.
@@ -240,33 +347,64 @@ pub fn init(dir: &Path, force: bool) -> Result<Generation, Error> {
         });
     }
     ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
+    if force && dir_has_tls_files(dir) {
+        let _ = ensure_layout(dir)?;
+    }
 
     let (params, key) = generate_ca()?;
     let certificate = params.self_signed(&key)?;
     let cert_pem = certificate.pem();
     let key_pem = key.serialize_pem();
-
-    write_private(&ca_key, key_pem.as_bytes())?;
-    write_certificate(&ca_cert, &cert_pem)?;
-    write_bundle(dir, &cert_pem)?;
-
     let issuer = Issuer::from_params(&params, key);
-    let leaves = issue_all(dir, &issuer)?;
-    Ok(Generation {
-        dir: dir.to_path_buf(),
-        ca_cert,
-        ca_key,
-        bundle: bundle_path(dir),
-        leaves,
-    })
+
+    let staged = stage_generation(dir, |gen_dir| {
+        write_private(&gen_dir.join(CA_KEY_FILE), key_pem.as_bytes())?;
+        write_certificate(&gen_dir.join(CA_CERT_FILE), &cert_pem)?;
+        write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&cert_pem))?;
+        issue_all_into_at(gen_dir, &issuer, time::OffsetDateTime::now_utc())?;
+        write_staging(gen_dir)?;
+        Ok(())
+    })?;
+    Ok(to_generation(dir, &staged))
 }
 
 /// Reissue every leaf from the CA already in `dir`, leaving the root and its
 /// key byte-identical.
 ///
-/// The bundle is rewritten too, from the unchanged root, so a rotation repairs
-/// a missing or truncated `bundle.crt` instead of leaving it stale.
+/// The new generation is staged as a directory, then swapped in atomically so
+/// a new certificate is never seen beside an old key. The previous generation
+/// stays on disk for [`rollback_generation`]. The bundle is rewritten too, from
+/// the unchanged root, so a rotation repairs a missing or truncated
+/// `bundle.crt` instead of leaving it stale.
 pub fn rotate(dir: &Path) -> Result<Generation, Error> {
+    Ok(rotate_generation(dir)?.generation)
+}
+
+/// Reissue every leaf into a new generation and return the generation names
+/// the caller needs to keep or roll back to.
+pub fn rotate_generation(dir: &Path) -> Result<Rotation, Error> {
+    rotate_generation_at(dir, time::OffsetDateTime::now_utc())
+}
+
+/// The same rotation with an explicit issuance clock, so a renewal driven by a
+/// fixed clock issues leaves valid from that clock.
+pub fn rotate_generation_at(dir: &Path, now: time::OffsetDateTime) -> Result<Rotation, Error> {
+    ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
+    rotate_generation_at_locked(dir, now, &[])
+}
+
+/// Rotation body for a caller that already holds the generation lock.
+///
+/// `retain` names extra generations that must survive pruning — for example
+/// the last generation the running services accepted, which a staged change
+/// may have left behind the active one.
+pub(crate) fn rotate_generation_at_locked(
+    dir: &Path,
+    now: time::OffsetDateTime,
+    retain: &[&str],
+) -> Result<Rotation, Error> {
     let ca_cert = ca_cert_path(dir);
     let ca_key = ca_key_path(dir);
     match (ca_cert.exists(), ca_key.exists()) {
@@ -283,27 +421,100 @@ pub fn rotate(dir: &Path) -> Result<Generation, Error> {
         }
     }
 
-    let cert_pem = read_text(&ca_cert, "read")?;
-    let key_pem = read_text(&ca_key, "read")?;
-    let key = KeyPair::from_pem(&key_pem).map_err(|source| Error::CaKey {
+    let migrated_or_current = ensure_layout(dir)?;
+    let previous = migrated_or_current.or_else(|| current_generation_id(dir));
+    let ca = load_ca(dir)?;
+    let key = KeyPair::from_pem(&ca.key_pem).map_err(|source| Error::CaKey {
         path: ca_key.clone(),
         source,
     })?;
-    let issuer = Issuer::from_ca_cert_pem(&cert_pem, key).map_err(|source| Error::CaCert {
-        path: ca_cert.clone(),
-        source,
-    })?;
+    let issuer =
+        Issuer::from_ca_cert_pem(&ca.active_cert_pem, key).map_err(|source| Error::CaCert {
+            path: ca_cert.clone(),
+            source,
+        })?;
 
-    ensure_private_dir(dir)?;
-    write_bundle(dir, &cert_pem)?;
-    let leaves = issue_all(dir, &issuer)?;
-    Ok(Generation {
-        dir: dir.to_path_buf(),
-        ca_cert,
-        ca_key,
-        bundle: bundle_path(dir),
-        leaves,
+    // Rollover metadata belongs to the generation whose root it describes, so
+    // a leaf rotation carries the record into its own generation in the same
+    // publication step.
+    let rollover = fs::read(active_generation_root(dir).join(ROLLOVER_FILE)).ok();
+    let staged = stage_generation(dir, |gen_dir| {
+        write_private(&gen_dir.join(CA_KEY_FILE), ca.key_pem.as_bytes())?;
+        write_certificate(&gen_dir.join(CA_CERT_FILE), &ca.all_cert_pem)?;
+        write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&ca.all_cert_pem))?;
+        if let Some(previous) = &ca.previous_cert_pem {
+            write_certificate(&gen_dir.join(PREVIOUS_CA_FILE), previous)?;
+        }
+        if let Some(rollover) = &rollover {
+            write_certificate(
+                &gen_dir.join(ROLLOVER_FILE),
+                &String::from_utf8_lossy(rollover),
+            )?;
+        }
+        issue_all_into_at(gen_dir, &issuer, now)?;
+        write_staging(gen_dir)?;
+        Ok(())
+    })?;
+    let mut keep: Vec<&str> = vec![&staged.id];
+    if let Some(previous) = &previous {
+        keep.push(previous);
+    }
+    for id in retain {
+        if is_generation_id(id) && !keep.contains(id) {
+            keep.push(id);
+        }
+    }
+    prune_generations(dir, &keep);
+    Ok(Rotation {
+        generation: to_generation(dir, &staged),
+        previous,
+        current: staged.id,
     })
+}
+
+/// Rotate while the caller already holds [`TlsLock`] for `dir`.
+pub fn rotate_generation_locked(dir: &Path) -> Result<Rotation, Error> {
+    rotate_generation_at_locked(dir, time::OffsetDateTime::now_utc(), &[])
+}
+
+/// Rotate while holding the lock and keep the named extra generations.
+pub fn rotate_generation_keeping_locked(dir: &Path, retain: &[&str]) -> Result<Rotation, Error> {
+    rotate_generation_at_locked(dir, time::OffsetDateTime::now_utc(), retain)
+}
+
+/// Restore the active symlink to a retained generation. Used when a reload or
+/// health check rejects the new leaves.
+pub fn rollback_generation(dir: &Path, previous_id: &str) -> Result<(), Error> {
+    let _lock = lock_generations(dir)?;
+    rollback_generation_locked(dir, previous_id)
+}
+
+/// The rollback body for a caller that already holds [`TlsLock`] for `dir`.
+pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), Error> {
+    let gen_dir = dir.join(GENERATIONS_DIR).join(previous_id);
+    if !gen_dir.is_dir() {
+        return Err(Error::MissingGeneration {
+            dir: dir.to_path_buf(),
+            id: previous_id.to_string(),
+        });
+    }
+    let previous = current_generation_id(dir);
+    replace_current_link(dir, previous_id)?;
+    if let Err(error) = ensure_links(dir, &gen_dir) {
+        if let Some(previous) = previous {
+            if previous != previous_id {
+                let previous_dir = dir.join(GENERATIONS_DIR).join(&previous);
+                if previous_dir.is_dir()
+                    && replace_current_link(dir, &previous).is_ok()
+                    && ensure_links(dir, &previous_dir).is_ok()
+                {
+                    // The failed rollback left the active generation unchanged.
+                }
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Build the bundle body: Mozilla's roots followed by the deployment's CA.
@@ -327,7 +538,13 @@ pub fn public_root_count() -> usize {
     webpki_root_certs::TLS_SERVER_ROOT_CERTS.len()
 }
 
-fn generate_ca() -> Result<(CertificateParams, KeyPair), Error> {
+pub(crate) fn generate_ca() -> Result<(CertificateParams, KeyPair), Error> {
+    generate_ca_at(time::OffsetDateTime::now_utc())
+}
+
+pub(crate) fn generate_ca_at(
+    now: time::OffsetDateTime,
+) -> Result<(CertificateParams, KeyPair), Error> {
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
@@ -335,7 +552,6 @@ fn generate_ca() -> Result<(CertificateParams, KeyPair), Error> {
     name.push(DnType::CommonName, "Marula Internal CA");
     name.push(DnType::OrganizationName, "Marula");
     params.distinguished_name = name;
-    let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::hours(NOT_BEFORE_SKEW_HOURS);
     params.not_after = now + time::Duration::days(CA_VALIDITY_DAYS);
     let key = KeyPair::generate()?;
@@ -343,11 +559,15 @@ fn generate_ca() -> Result<(CertificateParams, KeyPair), Error> {
 }
 
 /// Issue one certificate per inventory service from `issuer`.
-fn issue_all(dir: &Path, issuer: &Issuer<'_, KeyPair>) -> Result<Vec<Leaf>, Error> {
+pub(crate) fn issue_all_into_at(
+    dir: &Path,
+    issuer: &Issuer<'_, KeyPair>,
+    now: time::OffsetDateTime,
+) -> Result<Vec<Leaf>, Error> {
     let mut leaves = Vec::with_capacity(SERVICES.len());
     for service in SERVICES {
         let key = KeyPair::generate()?;
-        let params = leaf_params(service)?;
+        let params = leaf_params_at(service, now)?;
         let certificate: Certificate = params.signed_by(&key, issuer)?;
 
         let cert_path = leaf_cert_path(dir, service.name);
@@ -365,7 +585,572 @@ fn issue_all(dir: &Path, issuer: &Issuer<'_, KeyPair>) -> Result<Vec<Leaf>, Erro
     Ok(leaves)
 }
 
-fn leaf_params(service: &ServiceIdentity) -> Result<CertificateParams, Error> {
+pub(crate) struct StagedGeneration {
+    pub(crate) id: String,
+}
+
+fn generations_dir(dir: &Path) -> PathBuf {
+    dir.join(GENERATIONS_DIR)
+}
+
+pub(crate) fn current_generation_id(dir: &Path) -> Option<String> {
+    let target = fs::read_link(dir.join(CURRENT_LINK)).ok()?;
+    target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+}
+
+/// A generation directory name this crate would accept as a single path
+/// component. Retained names come from the lock-protected directory, but a
+/// caller-supplied one must never name a parent or an absolute path.
+pub(crate) fn is_generation_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.starts_with('.')
+        && !id.contains('/')
+        && !id.contains('\\')
+}
+
+/// The directory a read should use for one consistent certificate snapshot.
+///
+/// With the generation layout this is the `generations/<id>` directory the
+/// `current` link names, resolved once. A legacy or absent layout reads `dir`
+/// itself. Callers that need the snapshot to stay put while they read hold the
+/// generation lock around this call.
+pub(crate) fn active_generation_root(dir: &Path) -> PathBuf {
+    let link = dir.join(CURRENT_LINK);
+    let Ok(target) = fs::read_link(&link) else {
+        return dir.to_path_buf();
+    };
+    let resolved = if target.is_absolute() {
+        target
+    } else {
+        dir.join(target)
+    };
+    if resolved.is_dir() {
+        resolved
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+fn dir_has_tls_files(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let known = dir.join(CA_CERT_FILE).exists()
+        || dir.join(CA_KEY_FILE).exists()
+        || dir.join(BUNDLE_FILE).exists()
+        || SERVICES.iter().any(|service| {
+            leaf_cert_path(dir, service.name).exists() || leaf_key_path(dir, service.name).exists()
+        });
+    known || fs::symlink_metadata(dir.join(STAGING_DIR)).is_ok()
+}
+
+fn fresh_generation_id(dir: &Path) -> Result<String, Error> {
+    let base = format!("{:012}", time::OffsetDateTime::now_utc().unix_timestamp());
+    for attempt in 1..=1000_u16 {
+        let id = if attempt == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{attempt}")
+        };
+        if !generations_dir(dir).join(&id).exists() {
+            return Ok(id);
+        }
+    }
+    Err(Error::Io {
+        action: "allocate a generation directory under",
+        path: generations_dir(dir),
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "1000 generation names taken in this second",
+        ),
+    })
+}
+
+#[cfg(unix)]
+fn symlink_relative(target: &str, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+fn symlink_relative(target: &str, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
+fn replace_current_link(dir: &Path, id: &str) -> Result<(), Error> {
+    let link = dir.join(CURRENT_LINK);
+    let target = format!("{GENERATIONS_DIR}/{id}");
+    let temporary = dir.join(format!(".current-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    symlink_relative(&target, &temporary).map_err(|source| Error::Io {
+        action: "create the symlink",
+        path: temporary.clone(),
+        source,
+    })?;
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_file(&link);
+    }
+    if let Err(source) = fs::rename(&temporary, &link) {
+        let _ = fs::remove_file(&temporary);
+        return Err(Error::Io {
+            action: "swap the symlink",
+            path: link,
+            source,
+        });
+    }
+    Ok(())
+}
+
+/// Point every top-level name at `<dir>/current/<name>` and drop stale links.
+fn ensure_links(dir: &Path, gen_dir: &Path) -> Result<(), Error> {
+    let mut names = Vec::new();
+    let entries = fs::read_dir(gen_dir).map_err(|source| Error::Io {
+        action: "read",
+        path: gen_dir.to_path_buf(),
+        source,
+    })?;
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            names.push(name.to_string());
+        }
+    }
+    for name in &names {
+        let link = dir.join(name);
+        let target = format!("{CURRENT_LINK}/{name}");
+        let temporary = dir.join(format!(".link-{name}-{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&temporary);
+        symlink_relative(&target, &temporary).map_err(|source| Error::Io {
+            action: "create the symlink",
+            path: temporary.clone(),
+            source,
+        })?;
+        if let Ok(metadata) = fs::symlink_metadata(&link) {
+            if metadata.is_dir() && !metadata.file_type().is_symlink() {
+                fs::remove_dir_all(&link).map_err(|source| Error::Io {
+                    action: "replace the directory",
+                    path: link.clone(),
+                    source,
+                })?;
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(&link);
+        }
+        if let Err(source) = fs::rename(&temporary, &link) {
+            let _ = fs::remove_file(&temporary);
+            return Err(Error::Io {
+                action: "replace the link",
+                path: link,
+                source,
+            });
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.file_type().is_symlink() {
+                continue;
+            }
+            let Ok(target) = fs::read_link(&path) else {
+                continue;
+            };
+            let Some(target_text) = target.to_str() else {
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if target_text.starts_with(&format!("{CURRENT_LINK}/"))
+                && !names.iter().any(|kept| kept == name)
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_entry(source_path: &Path, target: &Path, private: bool) -> Result<(), Error> {
+    let bytes = fs::read(source_path).map_err(|source| Error::Io {
+        action: "read",
+        path: source_path.to_path_buf(),
+        source,
+    })?;
+    if private {
+        write_private(target, &bytes)
+    } else {
+        let text = String::from_utf8_lossy(&bytes);
+        write_certificate(target, &text)
+    }
+}
+
+fn ensure_layout(dir: &Path) -> Result<Option<String>, Error> {
+    if fs::symlink_metadata(dir.join(CURRENT_LINK)).is_ok() {
+        return Ok(current_generation_id(dir));
+    }
+    if !dir_has_tls_files(dir) {
+        return Ok(None);
+    }
+    let id = fresh_generation_id(dir)?;
+    let gens = generations_dir(dir);
+    create_private_dir(&gens)?;
+    let gen_dir = gens.join(&id);
+    create_private_dir(&gen_dir)?;
+    let legacy_names = [CA_CERT_FILE, CA_KEY_FILE, BUNDLE_FILE, PREVIOUS_CA_FILE];
+    for name in legacy_names {
+        let source = dir.join(name);
+        if source.is_file() {
+            let private = name == CA_KEY_FILE || name.ends_with(".key");
+            copy_entry(&source, &gen_dir.join(name), private)?;
+        }
+    }
+    for service in SERVICES {
+        for (file, private) in [
+            (leaf_cert_path(dir, service.name), false),
+            (leaf_key_path(dir, service.name), true),
+        ] {
+            if file.is_file() {
+                let name = file.file_name().unwrap_or_default();
+                copy_entry(&file, &gen_dir.join(name), private)?;
+            }
+        }
+    }
+    let legacy_staging = dir.join(STAGING_DIR);
+    if legacy_staging.is_dir()
+        && !fs::symlink_metadata(&legacy_staging).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        write_staging(&gen_dir)?;
+    }
+    replace_current_link(dir, &id)?;
+    ensure_links(dir, &gen_dir)?;
+    Ok(Some(id))
+}
+
+pub(crate) fn stage_generation(
+    dir: &Path,
+    build: impl FnOnce(&Path) -> Result<(), Error>,
+) -> Result<StagedGeneration, Error> {
+    ensure_private_dir(dir)?;
+    let gens = generations_dir(dir);
+    create_private_dir(&gens)?;
+    let id = fresh_generation_id(dir)?;
+    let staging = gens.join(format!(".staging-{id}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    create_private_dir(&staging)?;
+    if let Err(error) = build(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    let final_dir = gens.join(&id);
+    if let Err(source) = fs::rename(&staging, &final_dir) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(Error::Io {
+            action: "publish the generation",
+            path: final_dir,
+            source,
+        });
+    }
+    let previous = current_generation_id(dir);
+    replace_current_link(dir, &id)?;
+    if let Err(error) = ensure_links(dir, &final_dir) {
+        // Publication already moved `current`, and a top-level name may have
+        // been updated. Put the previous publication back so the error the
+        // caller sees describes a tree that did not change, then drop the
+        // unpublished generation only when the restore held.
+        let restored = match previous.as_deref() {
+            Some(previous) => {
+                let previous_dir = gens.join(previous);
+                previous_dir.is_dir()
+                    && replace_current_link(dir, previous).is_ok()
+                    && ensure_links(dir, &previous_dir).is_ok()
+            }
+            None => {
+                let _ = fs::remove_file(dir.join(CURRENT_LINK));
+                remove_current_links(dir);
+                true
+            }
+        };
+        if restored {
+            let _ = fs::remove_dir_all(&final_dir);
+        }
+        return Err(error);
+    }
+    Ok(StagedGeneration { id })
+}
+
+/// Removes top-level links that point through `current/` after an aborted
+/// first publication, leaving every real file the operator placed alone.
+fn remove_current_links(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(target) = fs::read_link(&path) else {
+            continue;
+        };
+        if target.to_string_lossy().starts_with("current/") {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+pub(crate) fn prune_generations(dir: &Path, keep: &[&str]) {
+    let Ok(entries) = fs::read_dir(generations_dir(dir)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || keep.contains(&name.as_str()) {
+            continue;
+        }
+        let _ = fs::remove_dir_all(entry.path());
+    }
+}
+
+pub(crate) fn to_generation(dir: &Path, staged: &StagedGeneration) -> Generation {
+    let leaves = SERVICES
+        .iter()
+        .map(|service| Leaf {
+            service: service.name,
+            dns_names: service.dns_names.iter().map(|s| (*s).to_owned()).collect(),
+            cert: leaf_cert_path(dir, service.name),
+            key: leaf_key_path(dir, service.name),
+        })
+        .collect();
+    let _ = staged;
+    Generation {
+        dir: dir.to_path_buf(),
+        ca_cert: ca_cert_path(dir),
+        ca_key: ca_key_path(dir),
+        bundle: bundle_path(dir),
+        leaves,
+    }
+}
+
+/// The active CA and any previous root still trusted during a staged rollover.
+pub(crate) struct LoadedCa {
+    pub active_cert_pem: String,
+    pub all_cert_pem: String,
+    pub previous_cert_pem: Option<String>,
+    pub key_pem: String,
+}
+
+pub(crate) fn pem_cert_blocks(text: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let blocks = pem::parse_many(text).map_err(|error| Error::Malformed {
+        path: PathBuf::new(),
+        kind: "certificate PEM",
+        reason: error.to_string(),
+    })?;
+    Ok(blocks
+        .into_iter()
+        .filter(|block| block.tag() == "CERTIFICATE")
+        .map(|block| {
+            let der = block.contents().to_vec();
+            (pem::encode(&block), der)
+        })
+        .collect())
+}
+
+pub(crate) fn cert_public_raw(der: &[u8]) -> Result<Vec<u8>, String> {
+    let (_, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|error| format!("not an X.509 certificate: {error}"))?;
+    Ok(cert.public_key().subject_public_key.data.to_vec())
+}
+
+pub(crate) fn load_ca(dir: &Path) -> Result<LoadedCa, Error> {
+    let cert_path = ca_cert_path(dir);
+    let key_path = ca_key_path(dir);
+    if !cert_path.exists() {
+        return Err(Error::MissingFile { path: cert_path });
+    }
+    if !key_path.exists() {
+        return Err(Error::MissingFile { path: key_path });
+    }
+    let cert_text = read_text(&cert_path, "read")?;
+    let key_pem = read_text(&key_path, "read")?;
+    let certs = pem_cert_blocks(&cert_text).map_err(|error| Error::Malformed {
+        path: cert_path.clone(),
+        kind: "certificate",
+        reason: error.to_string(),
+    })?;
+    if certs.is_empty() {
+        return Err(Error::Malformed {
+            path: cert_path,
+            kind: "CA certificate",
+            reason: "no CERTIFICATE block".to_string(),
+        });
+    }
+    let key = KeyPair::from_pem(&key_pem).map_err(|source| Error::CaKey {
+        path: key_path.clone(),
+        source,
+    })?;
+    let key_raw = key.public_key_raw().to_vec();
+    let active_idx = certs
+        .iter()
+        .position(|(_, der)| cert_public_raw(der).ok().as_deref() == Some(key_raw.as_slice()))
+        .ok_or(Error::CaPairMismatch {
+            cert: cert_path,
+            key: key_path,
+        })?;
+    let mut ordered = vec![certs[active_idx].clone()];
+    for (index, cert) in certs.iter().enumerate() {
+        if index != active_idx {
+            ordered.push(cert.clone());
+        }
+    }
+    let previous_path = dir.join(PREVIOUS_CA_FILE);
+    if let Ok(previous_text) = fs::read_to_string(&previous_path) {
+        if let Ok(previous) = pem_cert_blocks(&previous_text) {
+            for cert in previous {
+                if !ordered.iter().any(|(_, der)| der == &cert.1) {
+                    ordered.push(cert);
+                }
+            }
+        }
+    }
+    let active_cert_pem = ordered[0].0.clone();
+    let all_cert_pem = ordered
+        .iter()
+        .map(|(pem, _)| pem.clone())
+        .collect::<String>();
+    let previous_cert_pem = (ordered.len() > 1).then(|| {
+        ordered[1..]
+            .iter()
+            .map(|(pem, _)| pem.clone())
+            .collect::<String>()
+    });
+    Ok(LoadedCa {
+        active_cert_pem,
+        all_cert_pem,
+        previous_cert_pem,
+        key_pem,
+    })
+}
+
+/// Write the public copy of the leaves plus the CA certificate that the TLS
+/// copy one-shots mount. The CA private key is deliberately absent.
+pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
+    let staging = gen_dir.join(STAGING_DIR);
+    let temporary = gen_dir.join(format!(".staging-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temporary);
+    create_private_dir(&temporary)?;
+    if gen_dir.join(CA_CERT_FILE).is_file() {
+        copy_entry(
+            &gen_dir.join(CA_CERT_FILE),
+            &temporary.join(CA_CERT_FILE),
+            false,
+        )?;
+    }
+    for service in SERVICES {
+        let cert = leaf_cert_path(gen_dir, service.name);
+        let key = leaf_key_path(gen_dir, service.name);
+        if cert.is_file() {
+            copy_entry(
+                &cert,
+                &temporary.join(format!("{}.crt", service.name)),
+                false,
+            )?;
+        }
+        if key.is_file() {
+            copy_entry(&key, &temporary.join(format!("{}.key", service.name)), true)?;
+        }
+    }
+    if staging.exists() || fs::symlink_metadata(&staging).is_ok() {
+        let metadata = fs::symlink_metadata(&staging).map_err(|source| Error::Io {
+            action: "read the metadata of",
+            path: staging.clone(),
+            source,
+        })?;
+        if metadata.is_dir() {
+            fs::remove_dir_all(&staging).map_err(|source| Error::Io {
+                action: "replace",
+                path: staging.clone(),
+                source,
+            })?;
+        } else {
+            fs::remove_file(&staging).map_err(|source| Error::Io {
+                action: "replace",
+                path: staging.clone(),
+                source,
+            })?;
+        }
+    }
+    fs::rename(&temporary, &staging).map_err(|source| Error::Io {
+        action: "publish staging",
+        path: staging,
+        source,
+    })?;
+    Ok(())
+}
+
+/// Refresh the public staging directory without rotating any certificate.
+///
+/// The compose TLS copy one-shots mount only this directory, so an upgrade on
+/// an install created before the staging directory existed can provide it
+/// without reissuing leaves.
+pub fn sync_staging(dir: &Path) -> Result<(), Error> {
+    ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
+    let _ = ensure_layout(dir)?;
+    if current_generation_id(dir).is_some() {
+        let live = dir.join(CURRENT_LINK);
+        write_staging(&live)?;
+        let link = dir.join(STAGING_DIR);
+        let temporary = dir.join(format!(".link-staging-{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&temporary);
+        symlink_relative(&format!("{CURRENT_LINK}/{STAGING_DIR}"), &temporary).map_err(
+            |source| Error::Io {
+                action: "create the symlink",
+                path: temporary.clone(),
+                source,
+            },
+        )?;
+        if let Ok(metadata) = fs::symlink_metadata(&link) {
+            if metadata.is_dir() && !metadata.file_type().is_symlink() {
+                fs::remove_dir_all(&link).map_err(|source| Error::Io {
+                    action: "replace the directory",
+                    path: link.clone(),
+                    source,
+                })?;
+            }
+        }
+        if let Err(source) = fs::rename(&temporary, &link) {
+            let _ = fs::remove_file(&temporary);
+            return Err(Error::Io {
+                action: "replace the link",
+                path: link,
+                source,
+            });
+        }
+    } else {
+        write_staging(dir)?;
+    }
+    Ok(())
+}
+
+fn leaf_params_at(
+    service: &ServiceIdentity,
+    now: time::OffsetDateTime,
+) -> Result<CertificateParams, Error> {
     let dns_names: Vec<String> = service.dns_names.iter().map(|s| (*s).to_owned()).collect();
     let mut params = CertificateParams::new(dns_names)?;
     params.is_ca = IsCa::NoCa;
@@ -375,20 +1160,64 @@ fn leaf_params(service: &ServiceIdentity) -> Result<CertificateParams, Error> {
     let mut name = DistinguishedName::new();
     name.push(DnType::CommonName, service.name);
     params.distinguished_name = name;
-    let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::hours(NOT_BEFORE_SKEW_HOURS);
     params.not_after = now + time::Duration::days(LEAF_VALIDITY_DAYS);
     Ok(params)
 }
 
-fn write_bundle(dir: &Path, ca_cert_pem: &str) -> Result<(), Error> {
-    write_certificate(&bundle_path(dir), &bundle_pem(ca_cert_pem))
-}
-
 /// Create `dir` if needed. A directory this call creates is `0700`; an
 /// existing one keeps its mode and is refused when group or others can write
 /// to it.
-fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
+/// Holds the per-directory advisory lock across generation selection,
+/// publication and pruning so two rotations cannot delete each other's active
+/// generation.
+pub struct TlsLock {
+    _file: fs::File,
+}
+
+/// Hold the per-directory generation lock across a multi-step operation such
+/// as a rotation followed by service application.
+pub fn lock_dir(dir: &Path) -> Result<TlsLock, Error> {
+    lock_generations(dir)
+}
+
+pub(crate) fn lock_generations(dir: &Path) -> Result<TlsLock, Error> {
+    ensure_private_dir(dir)?;
+    let path = dir.join(".generation.lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(|source| Error::Io {
+        action: "open the generation lock",
+        path: path.clone(),
+        source,
+    })?;
+    file.lock().map_err(|source| Error::Io {
+        action: "lock the generation directory",
+        path,
+        source,
+    })?;
+    Ok(TlsLock { _file: file })
+}
+
+/// Create a private directory if it does not exist yet.
+pub(crate) fn create_private_dir(path: &Path) -> Result<(), Error> {
+    if path.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(path).map_err(|source| Error::Io {
+        action: "create",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    set_mode(path, 0o700)
+}
+
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
     if dir.exists() {
         let metadata = fs::metadata(dir).map_err(|source| Error::Io {
             action: "read the metadata of",
@@ -423,7 +1252,8 @@ fn ensure_private_dir(dir: &Path) -> Result<(), Error> {
 }
 
 /// A public artefact: readable by the service user, not writable by anyone.
-fn write_certificate(path: &Path, body: &str) -> Result<(), Error> {
+pub(crate) fn write_certificate(path: &Path, body: &str) -> Result<(), Error> {
+    let body = body.replace("\r\n", "\n");
     fs::write(path, body).map_err(|source| Error::Io {
         action: "write",
         path: path.to_path_buf(),
@@ -434,7 +1264,7 @@ fn write_certificate(path: &Path, body: &str) -> Result<(), Error> {
 
 /// A private key: created `0600` and re-tightened even when the file already
 /// existed, because `mode()` applies only at creation.
-fn write_private(path: &Path, body: &[u8]) -> Result<(), Error> {
+pub(crate) fn write_private(path: &Path, body: &[u8]) -> Result<(), Error> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -442,12 +1272,18 @@ fn write_private(path: &Path, body: &[u8]) -> Result<(), Error> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
+    let body: std::borrow::Cow<'_, [u8]> = if body.windows(2).any(|pair| pair == b"\r\n") {
+        let text = String::from_utf8_lossy(body);
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").into_bytes())
+    } else {
+        std::borrow::Cow::Borrowed(body)
+    };
     let mut file = options.open(path).map_err(|source| Error::Io {
         action: "write",
         path: path.to_path_buf(),
         source,
     })?;
-    file.write_all(body).map_err(|source| Error::Io {
+    file.write_all(&body).map_err(|source| Error::Io {
         action: "write",
         path: path.to_path_buf(),
         source,
@@ -553,7 +1389,7 @@ mod tests {
         }
         // The published ports are reached as `localhost` from the host, and
         // `verify-full` checks the leaf, not only the encrypted session.
-        for service in ["postgres", "pgbouncer"] {
+        for service in ["postgres", "pgbouncer", "redis"] {
             let names: BTreeSet<&str> = generation
                 .leaves
                 .iter()

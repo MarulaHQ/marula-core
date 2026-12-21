@@ -18,6 +18,14 @@ const spec = JSON.parse(raw);
 if (spec.openapi?.startsWith("3.") === false) throw new Error("unexpected OpenAPI version: " + spec.openapi);
 
 const schemaName = ($ref) => ($ref || "").split("/").pop() || "";
+// A markdown table cell needs its backslashes escaped before its pipes, or a
+// trailing backslash from the source escapes the separator we just added.
+const tableCell = (value) =>
+  String(value ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\s+/g, " ")
+    .trim();
 const schemaLabel = (s) => {
   if (!s) return "—";
   if (s.$ref) return `[${schemaName(s.$ref)}](#schema-${schemaName(s.$ref).toLowerCase()})`;
@@ -83,7 +91,7 @@ for (const [seg, ops] of [...groups.entries()].sort((a, b) => a[0].localeCompare
   for (const { method, path, op } of ops) {
     const body = op.requestBody?.content?.["application/json"]?.schema;
     const anchor = op.operationId ? ` <a id="${op.operationId}"></a>` : "";
-    const summary = (op.summary || op.operationId || "—").replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
+    const summary = tableCell(op.summary || op.operationId || "—");
     lines.push(`| \`${method}\` | \`${path}\`${anchor} | ${summary} | ${statusLabel(op)} | ${schemaLabel(body)} |`);
   }
   lines.push("");
@@ -95,7 +103,7 @@ lines.push("| Schema | Type | Description |");
 lines.push("|---|---|---|");
 for (const [name, s] of schemas) {
   const type = Array.isArray(s.type) ? s.type.filter((t) => t !== "null").join(" | ") : s.type || (s.allOf ? "composite" : "object");
-  const desc = (s.description || "").replace(/\|/g, "\\|").replace(/\s+/g, " ");
+  const desc = tableCell(s.description || "");
   lines.push(`| <a id="schema-${name.toLowerCase()}"></a>\`${name}\` | ${type} | ${desc} |`);
 }
 lines.push("");

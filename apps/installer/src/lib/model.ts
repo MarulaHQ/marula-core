@@ -101,10 +101,27 @@ export function effectiveValue(
   }
   const profile = state.profiles.find((candidate) => candidate.name === profileName);
   const preset = profile?.sets.find((set) => set.name === name);
-  if (preset) return { value: preset.value, source: "profile" };
   const existing = state.env.find((row) => row.name === name && row.present);
-  if (existing && existing.source !== "generated") {
-    return { value: existing.value, source: "kept" };
+  const kept = existing && existing.source !== "generated" ? existing : null;
+  // A shape change rebuilds profile-pinned values (the engine drops them in
+  // carry_existing), so the selected profile's preset wins there. For the same
+  // shape the installed value is what the engine keeps and compares against,
+  // even when it differs from the profile's preset.
+  const shapeChanges =
+    state.installation.profile !== null && state.installation.profile !== profileName;
+  // `carry_existing` drops every value a shipped profile pins when the shape
+  // changes, not only a value the selected shape pins: the engine then uses
+  // the selected profile's preset or the catalogue default. Match that here so
+  // an explicit override equal to the old value is not discarded.
+  const shapePreset = state.profiles.some((candidate) =>
+    candidate.sets.some((set) => set.name === name),
+  );
+  if (shapeChanges) {
+    if (preset) return { value: preset.value, source: "profile" };
+    if (!shapePreset && kept) return { value: kept.value, source: "kept" };
+  } else {
+    if (kept) return { value: kept.value, source: "kept" };
+    if (preset) return { value: preset.value, source: "profile" };
   }
   const param = state.params.find((candidate) => candidate.name === name);
   if (param?.default) return { value: param.default, source: "default" };

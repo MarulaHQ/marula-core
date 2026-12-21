@@ -19,6 +19,13 @@ import {
   Pill,
 } from "@marula-core/ui/kit";
 
+import {
+  ConfigureScreen,
+  DOCS,
+  RemoveScreen,
+  RepairScreen,
+  UpdateApplyPanel,
+} from "./acts";
 import { errorMessage, transport } from "./api";
 import { doctorFor, hasInstance, healthFor, orderedAdvisories, shellArg, toneFor, updateRowSentence, writeAccess } from "./lib/lifecycle";
 import { effectiveValue } from "./lib/model";
@@ -35,13 +42,6 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "remove", label: "Remove" },
 ];
 
-const DOCS = {
-  lifecycle: "https://getmarula.com/docs/psa/v0.3/explanation/install-lifecycle",
-  update: "https://getmarula.com/docs/psa/v0.3/how-to/update",
-  repair: "https://getmarula.com/docs/psa/v0.3/how-to/repair",
-  reconfigure: "https://getmarula.com/docs/psa/v0.3/how-to/reconfigure",
-  uninstall: "https://getmarula.com/docs/psa/v0.3/how-to/uninstall",
-};
 
 /**
  * A directory whose record this build cannot read. It is not a first-run
@@ -87,11 +87,18 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
   // the same reason.
   const [doctor, setDoctor] = useState<{ checked: State; result: Doctor } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [operating, setOperating] = useState(false);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
 
   const guard = writeAccess(state);
+  // A pending act's result lives in the screen that started it. Keep that
+  // screen mounted until the act returns; navigating away would discard the
+  // receipt and any partial-failure detail.
+  const go = (next: Section) => {
+    if (!operating) setSection(next);
+  };
   const currentDoctor = doctorFor(state, doctor);
   const health = healthFor(state, currentDoctor);
   // After Check again, the doctor's probe is newer than the state this screen
@@ -156,8 +163,9 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
               <button
                 type="button"
                 aria-current={section === item.id ? "page" : undefined}
-                onClick={() => setSection(item.id)}
-                className={`flex h-9 w-full items-center whitespace-nowrap rounded-ctl px-2.5 text-left text-[13px] transition-colors ${
+                onClick={() => go(item.id)}
+                disabled={operating}
+                className={`flex h-9 w-full items-center whitespace-nowrap rounded-ctl px-2.5 text-left text-[13px] transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                   section === item.id
                     ? "font-semibold text-foreground shadow-[inset_2px_0_0_var(--mc-gold)]"
                     : "text-muted-foreground hover:bg-muted"
@@ -215,50 +223,74 @@ export function InstanceApp({ state, onReload }: { state: State; onReload: () =>
             services={services}
             health={health}
             check={check}
-            busy={busy}
+            busy={busy || operating}
             onCheckAgain={() => void checkAgain()}
             onOpen={() => void transport.open(productUrl(state))}
-            onSection={setSection}
+            onSection={go}
           />
         ) : null}
 
         {section === "update" ? (
           <Update
+            state={state}
             dir={state.dir}
             check={check}
             checking={checking}
             error={checkError}
             canWrite={guard.canWrite}
             guard={guard.refusal}
+            disabled={operating}
+            onBusy={setOperating}
             onCheck={() => void checkForUpdates()}
             onReload={onReload}
           />
         ) : null}
 
         {section === "configure" ? (
-          <Command
-            title="Configure"
-            sentence="Review a diff of one or more values, apply it, and run the doctor."
-            command={`marula reconfigure --dir ${shellArg(state.dir)} --set NAME=value`}
-            guard={guard.canWrite ? null : guard.refusal}
-            docs={DOCS.reconfigure}
-            safe="Change a value without reinstalling."
-          />
+          guard.canWrite ? (
+            <ConfigureScreen state={state} disabled={operating} onBusy={setOperating} onReload={onReload} />
+          ) : (
+            <Command
+              title="Configure"
+              sentence="Review a diff of one or more values, apply it, and run the doctor."
+              command={`marula reconfigure --dir ${shellArg(state.dir)} --set NAME=value`}
+              guard={guard.refusal}
+              docs={DOCS.reconfigure}
+              safe="Change a value without reinstalling."
+            />
+          )
         ) : null}
 
         {section === "repair" ? (
-          <Command
-            title="Repair"
-            sentence="Restore the generated files the record can rebuild, start stopped services, and check the result."
-            command={`marula repair --dir ${shellArg(state.dir)}`}
-            guard={guard.canWrite ? null : guard.refusal}
-            docs={DOCS.repair}
-            safe="It does not change a value, rotate a secret, change the version, or delete data."
-          />
+          guard.canWrite ? (
+            <RepairScreen
+              state={state}
+              disabled={operating}
+              onBusy={setOperating}
+              onReload={onReload}
+              onSection={setSection}
+            />
+          ) : (
+            <Command
+              title="Repair"
+              sentence="Restore the generated files the record can rebuild, start stopped services, and check the result."
+              command={`marula repair --dir ${shellArg(state.dir)}`}
+              guard={guard.refusal}
+              docs={DOCS.repair}
+              safe="It does not change a value, rotate a secret, change the version, or delete data."
+            />
+          )
         ) : null}
 
         {section === "remove" ? (
-          <Remove rail={state.dir} canRemove={guard.canRemove} refusal={guard.refusal} />
+          <RemoveScreen
+            state={state}
+            canRemove={guard.canRemove}
+            refusal={guard.refusal}
+            disabled={operating}
+            onBusy={setOperating}
+            onReload={onReload}
+          />
         ) : null}
       </main>
     </div>
@@ -341,7 +373,8 @@ function Overview({
             key={row.id}
             type="button"
             onClick={() => onSection(row.id)}
-            className={`flex items-center gap-3 bg-card px-3.5 py-3 text-left hover:bg-muted ${
+            disabled={busy}
+            className={`flex items-center gap-3 bg-card px-3.5 py-3 text-left hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60 ${
               index > 0 ? "border-t border-border" : ""
             }`}
           >
@@ -376,21 +409,27 @@ function Overview({
 }
 
 function Update({
+  state,
   dir,
   check,
   checking,
   error,
   canWrite,
   guard,
+  disabled,
+  onBusy,
   onCheck,
   onReload,
 }: {
+  state: State;
   dir: string;
   check: UpdateCheck | null;
   checking: boolean;
   error: string | null;
   canWrite: boolean;
   guard: string | null;
+  disabled: boolean;
+  onBusy: (busy: boolean) => void;
   onCheck: () => void;
   onReload: () => Promise<void>;
 }) {
@@ -492,19 +531,27 @@ function Update({
           <CardBody className="text-[12.5px] leading-[1.55] text-muted-foreground">{guard}</CardBody>
         </Card>
       ) : (
-        <Card>
-          <CardBody className="flex flex-col gap-2 text-[12.5px] leading-[1.55] text-muted-foreground">
-            <p className="m-0">
-              Applying needs the unpacked release directory, so the compose files and image digests are
-              on disk before anything runs. The check above installs nothing.
-            </p>
-            <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
-              marula update --dir {shellArg(dir)} --apply --manifest release.json --release ./marula-&lt;version&gt;
-            </code>
-            <DocsLink href={DOCS.update}>How an update applies and rolls back</DocsLink>
-          </CardBody>
-        </Card>
+        <UpdateApplyPanel
+          state={state}
+          disabled={disabled}
+          onBusy={onBusy}
+          onReload={onReload}
+        />
       )}
+
+      <details className="rounded-ctl border border-border bg-card px-3.5 py-3">
+        <summary className="cursor-pointer text-[12.5px] font-semibold">Apply from the terminal</summary>
+        <CardBody className="gap-2 px-0 pb-0 pt-3 text-[12.5px] leading-[1.55] text-muted-foreground">
+          <p className="m-0">
+            Applying needs the unpacked release directory, so the compose files and image digests are
+            on disk before anything runs. The check above installs nothing.
+          </p>
+          <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
+            marula update --dir {shellArg(dir)} --apply --manifest release.json --release ./marula-&lt;version&gt;
+          </code>
+          <DocsLink href={DOCS.update}>How an update applies and rolls back</DocsLink>
+        </CardBody>
+      </details>
     </div>
   );
 }
@@ -540,50 +587,6 @@ function Command({
             <p className="m-0 text-[12px] leading-[1.5] text-mc-attn-fg">{guard}</p>
           ) : null}
           <DocsLink href={docs}>Read the command's refusals and exit codes</DocsLink>
-        </CardBody>
-      </Card>
-    </div>
-  );
-}
-
-function Remove({ rail, canRemove, refusal }: { rail: string; canRemove: boolean; refusal: string | null }) {
-  return (
-    <div className="flex max-w-[960px] flex-col gap-4">
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-[13px]">Two reach levels</CardTitle>
-        </CardHeader>
-        <CardBody className="flex flex-col gap-3">
-          <label className="flex items-start gap-3 rounded-ctl border border-border px-3.5 py-3">
-            <input type="radio" name="reach" defaultChecked disabled={!canRemove} className="mt-1" />
-            <span className="flex flex-col">
-              <span className="text-[13px] font-semibold">Keep my data (default)</span>
-              <span className="text-[12px] leading-[1.5] text-muted-foreground">
-                Containers and the network go. Volumes, marula.env, the overlays, the record and the
-                backups stay, so an install can adopt them again.
-              </span>
-            </span>
-          </label>
-          <label className="flex items-start gap-3 rounded-ctl border border-border px-3.5 py-3">
-            <input type="radio" name="reach" disabled={!canRemove} className="mt-1" />
-            <span className="flex flex-col">
-              <span className="text-[13px] font-semibold text-mc-st-breach-fg">Delete everything</span>
-              <span className="text-[12px] leading-[1.5] text-muted-foreground">
-                Volumes, owned files and backups go too, after a dump and a typed confirmation. This
-                cannot be undone.
-              </span>
-            </span>
-          </label>
-          <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
-            marula uninstall --dir {shellArg(rail)}
-          </code>
-          <code className="overflow-x-auto rounded-ctl bg-muted px-2.5 py-2 font-mono text-[11px]">
-            marula uninstall --dir {shellArg(rail)} --purge --confirm &lt;name&gt;
-          </code>
-          {!canRemove && refusal ? (
-            <p className="m-0 text-[12px] leading-[1.5] text-mc-attn-fg">{refusal}</p>
-          ) : null}
-          <DocsLink href={DOCS.uninstall}>What the receipt lists, and what it keeps</DocsLink>
         </CardBody>
       </Card>
     </div>

@@ -691,10 +691,10 @@ impl Config {
     }
 
     /// The transport posture: with `MARULA_REQUIRE_TRANSPORT_TLS` set, refuse
-    /// to start when a Postgres URL this process will dial can connect in
-    /// plaintext.
+    /// to start when a Postgres URL or the Valkey URL this process will dial
+    /// can connect in plaintext.
     ///
-    /// The check lives in `core_db::transport_tls` so the worker reads the same
+    /// The checks live in `core_db::transport_tls` so the worker reads the same
     /// rules. `MARULA_WORKER_DATABASE_URL` is included only in all-in-one
     /// mode, where this process hosts the worker loops; in a split install the
     /// worker checks its own URL when it boots.
@@ -711,7 +711,8 @@ impl Config {
                 self.listen_database_url.as_deref(),
             ),
             ("MARULA_WORKER_DATABASE_URL", worker_url),
-        ])
+        ])?;
+        core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(self.redis_url.as_str()))])
     }
 
     /// The machine-seam precondition (Wave 54 lane S3d, both token halves from
@@ -1565,6 +1566,7 @@ mod hardening_tests {
                 "DATABASE_URL",
                 "MARULA_LISTEN_DATABASE_URL",
                 "MARULA_WORKER_DATABASE_URL",
+                "REDIS_URL",
                 "MARULA_REQUIRE_TRANSPORT_TLS",
                 "MARULA_INTERNAL_TOKEN",
                 "MARULA_ALL_IN_ONE",
@@ -1657,6 +1659,30 @@ mod hardening_tests {
             !error.contains("sup3rsecret"),
             "the refusal must not carry the credential: {error}"
         );
+    }
+
+    #[test]
+    fn the_transport_flag_refuses_a_plaintext_redis_url_at_boot() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var("REDIS_URL", "redis://:redissecret@redis:6379/0");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+
+        let error = Config::from_env().expect_err("a plaintext Valkey URL must refuse boot");
+        assert!(error.contains("REDIS_URL"), "{error}");
+        assert!(error.contains("redis:6379"), "{error}");
+        assert!(!error.contains("redissecret"), "{error}");
     }
 
     #[test]

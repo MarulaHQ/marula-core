@@ -14,6 +14,11 @@ serde_json = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 redis = { workspace = true }
+rustls = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
+
+[dev-dependencies]
+core-tls = { path = "../core-tls" }
+tempfile = "3"

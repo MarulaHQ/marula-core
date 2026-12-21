@@ -99,11 +99,8 @@ pub fn issue_state_token(
         link: link_user,
         exp: chrono::Utc::now().timestamp() + STATE_TTL_SECS,
     };
-    jsonwebtoken::encode(
-        &jsonwebtoken::Header::default(),
-        &claims,
-        &jsonwebtoken::EncodingKey::from_secret(cfg.jwt_secret.as_bytes()),
-    )
+    let key = jsonwebtoken::EncodingKey::from_secret(cfg.jwt_secret.as_bytes())?;
+    jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key)
 }
 
 pub fn verify_state_token(
@@ -116,15 +113,13 @@ pub fn verify_state_token(
         validate_exp: true,
         ..Default::default()
     };
-    decode::<OidcStateClaims>(
-        token,
-        &DecodingKey::from_secret(cfg.jwt_secret.as_bytes()),
-        &validation,
-    )
-    .ok()
-    .map(|d| d.claims)
-    .filter(|c| c.typ == STATE_TYP)
-    .ok_or(OidcStateError::BadState)
+    let key = DecodingKey::from_secret(cfg.jwt_secret.as_bytes())
+        .map_err(|_| OidcStateError::BadState)?;
+    decode::<OidcStateClaims>(token, &key, &validation)
+        .ok()
+        .map(|d| d.claims)
+        .filter(|c| c.typ == STATE_TYP)
+        .ok_or(OidcStateError::BadState)
 }
 
 // --- PKCE / nonce material --------------------------------------------------

@@ -306,6 +306,11 @@ impl Outcome {
     }
 
     fn json(&self) -> String {
+        serde_json::to_string_pretty(&self.json_value()).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// The same object as `json`, as data for the installer's hosts.
+    pub(crate) fn json_value(&self) -> serde_json::Value {
         let steps: Vec<serde_json::Value> = self
             .plan
             .as_ref()
@@ -377,6 +382,7 @@ impl Outcome {
                 serde_json::json!({
                     "name": check.name,
                     "ok": check.ok,
+                    "warning": check.warning,
                     "detail": check.detail,
                 })
             })
@@ -388,7 +394,7 @@ impl Outcome {
                 "message": self.message.clone().unwrap_or_default(),
             }),
         };
-        let object = serde_json::json!({
+        serde_json::json!({
             "schema": "marula.reconfigure/1",
             "installed": installed,
             "target": "compose",
@@ -419,12 +425,11 @@ impl Outcome {
             "applied": self.applied,
             "doctor": checks,
             "error": error,
-        });
-        serde_json::to_string_pretty(&object).unwrap_or_else(|_| "{}".to_string())
+        })
     }
 }
 
-fn execute(dir: &Path, request: &Request) -> Outcome {
+pub(crate) fn execute(dir: &Path, request: &Request) -> Outcome {
     let mut outcome = Outcome::default();
     match converge(dir, request, &mut outcome) {
         Ok(()) => {}
@@ -806,6 +811,7 @@ where
     }
     let (backup, files) = save(&plan.dir, &plan.saved)?;
     let install_plan = install_plan_of(plan);
+    let scheduler_undo = super::compose::tls_scheduler_undo_for(&plan.dir, &install_plan.steps);
     // The record this run would leave is written beside the marker, not over
     // `install.json`: repair and every other reader keep seeing the install that
     // exists until the doctor proves the new one. The marker starts at the
@@ -904,12 +910,21 @@ where
                 record.profile
             )));
         }
-        let restored = restore(&plan.dir, &files, &backup);
+        let restored = restore(&files, &backup);
         if let Err(error) = restored {
             return Err(ReconfigureError::NeedsPerson(format!(
                 "reconfigure stopped at {failed}, and restoring the previous file failed too: \
                  {error}. The copy taken before the write is in {}. A later `marula reconfigure \
                  --apply` resumes the verification this run did not finish.",
+                backup.display()
+            )));
+        }
+        if let Err(error) = super::compose::run_scheduler_undo(&scheduler_undo) {
+            return Err(ReconfigureError::NeedsPerson(format!(
+                "reconfigure stopped at {failed}. The previous files are back in place, but \
+                 undoing the scheduler registration this run may have created failed: {error}. \
+                 Remove this install's TLS renewal timer or cron entry before applying again. \
+                 The copy taken before the write is in {}.",
                 backup.display()
             )));
         }
@@ -1025,53 +1040,18 @@ fn plan_start_services(plan: &ReconfigurePlan) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// An exclusive OS lock beside the install, held for the length of an apply.
-///
-/// The file is stable and the lock is the kernel's, taken with `try_lock` on an
-/// open descriptor. The kernel releases it when this process exits, however it
-/// exits, so a crashed run never blocks the next one and no owner probe has to
-/// decide whether a pid is still alive. The path is not unlinked on release: two
-/// runs locking different inodes of the same name would not exclude each other.
-/// A live contender's `try_lock` fails instead of waiting.
+/// The lifecycle lock shared with repair, update, removal and the installer
+/// session, held for the length of an apply.
 #[derive(Debug)]
 struct Lock {
-    file: std::fs::File,
+    _inner: super::lock::InstallLock,
 }
 
 impl Lock {
     fn take(dir: &Path) -> Result<Self, ReconfigureError> {
-        let path = dir.join(LOCK_NAME);
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|error| {
-                ReconfigureError::Refused(format!(
-                    "could not open the reconfigure lock at {}: {error}. Nothing was written.",
-                    path.display()
-                ))
-            })?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(ReconfigureError::Refused(format!(
-                "another reconfigure is running for {} ({} is locked). One apply at a time: wait \
-                 for it to finish.",
-                dir.display(),
-                path.display()
-            ))),
-            Err(std::fs::TryLockError::Error(error)) => Err(ReconfigureError::Refused(format!(
-                "could not take the reconfigure lock at {}: {error}. Nothing was written.",
-                path.display()
-            ))),
-        }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
+        super::lock::InstallLock::acquire(dir)
+            .map(|inner| Self { _inner: inner })
+            .map_err(ReconfigureError::Refused)
     }
 }
 
@@ -1692,6 +1672,9 @@ fn diagnose(
         });
     }
     let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if let Some(check) = doctor::tls_check(dir, &env) {
+        checks.push(check);
+    }
     if waive_floors {
         doctor::waive_floors(&mut checks);
     }
@@ -2179,7 +2162,25 @@ pub fn plan(
     // The same steps an install plan runs in front of the env write, so a
     // reconfigure that turns TLS on mints the CA and leaf instead of leaving
     // Postgres pointed at a directory with no certificate in it.
-    let mut steps = super::compose::tls_steps(&compose_state);
+    let mut steps = super::compose::tls_steps(
+        &compose_state,
+        Path::new(&record.dir),
+        &super::compose::TlsApply {
+            env_file: Path::new(&record.dir).join("marula.env"),
+            compose_file: PathBuf::from(&record.compose_file),
+            project: record.compose_project.clone(),
+            apply_now: Path::new(&record.dir).join("marula.env").is_file()
+                && super::compose::tls_switches_on(before),
+        },
+    );
+    for step in &steps {
+        if let StepKind::WriteFile { path, .. } = &step.kind {
+            let key = path.display().to_string();
+            if !saved.contains(&key) {
+                saved.push(key);
+            }
+        }
+    }
     next.files.insert(
         "marula.env".to_string(),
         record::sha256_hex(text.as_bytes()),
@@ -2641,7 +2642,8 @@ fn install_plan_of(plan: &ReconfigurePlan) -> Plan {
 /// from the backup, and a file the plan created is removed. Collapsing "absent"
 /// and "unreadable" would delete a live file whose backup could not be read.
 struct FileState {
-    name: String,
+    path: PathBuf,
+    backup_name: PathBuf,
     existed: bool,
 }
 
@@ -2670,11 +2672,27 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
             ReconfigureError::NeedsPerson(format!("{reason}. Nothing was written."))
         })?;
     let mut files = Vec::new();
-    for name in saved {
-        let source = dir.join(name);
+    for (index, name) in saved.iter().enumerate() {
+        let raw = Path::new(name);
+        let source = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            dir.join(raw)
+        };
+        let backup_name = match source.strip_prefix(dir) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
+            _ => PathBuf::from("external").join(format!(
+                "{index}-{}",
+                source
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+            )),
+        };
         if !source.exists() {
             files.push(FileState {
-                name: name.clone(),
+                path: source,
+                backup_name,
                 existed: false,
             });
             continue;
@@ -2685,7 +2703,16 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
                 source.display()
             ))
         })?;
-        let copy = leaf.join(name);
+        let copy = leaf.join(&backup_name);
+        if let Some(parent) = copy.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                ReconfigureError::NeedsPerson(format!(
+                    "could not back up {} to {}: {error}. Nothing was written.",
+                    source.display(),
+                    copy.display()
+                ))
+            })?;
+        }
         super::compose::write_bytes(&copy, &bytes).map_err(|error| {
             ReconfigureError::NeedsPerson(format!(
                 "could not back up {} to {}: {error}. Nothing was written.",
@@ -2694,7 +2721,8 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
             ))
         })?;
         files.push(FileState {
-            name: name.clone(),
+            path: source,
+            backup_name,
             existed: true,
         });
     }
@@ -2707,18 +2735,18 @@ fn save(dir: &Path, saved: &[String]) -> Result<(PathBuf, Vec<FileState>), Recon
 /// that reads the copy it just wrote also proves the copy is readable. A backup
 /// that cannot be read is a restore failure, never a reason to delete the live
 /// file.
-fn restore(dir: &Path, files: &[FileState], leaf: &Path) -> Result<(), String> {
+fn restore(files: &[FileState], leaf: &Path) -> Result<(), String> {
     for file in files {
-        let path = dir.join(&file.name);
+        let path = &file.path;
         if !file.existed {
-            match std::fs::remove_file(&path) {
+            match std::fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("{}: {error}", path.display())),
             }
             continue;
         }
-        let copy = leaf.join(&file.name);
+        let copy = leaf.join(&file.backup_name);
         let bytes = std::fs::read(&copy).map_err(|error| {
             format!(
                 "the copy at {} could not be read back ({error}); {} was left as it is",
@@ -2726,7 +2754,7 @@ fn restore(dir: &Path, files: &[FileState], leaf: &Path) -> Result<(), String> {
                 path.display()
             )
         })?;
-        super::compose::write_bytes(&path, &bytes)
+        super::compose::write_bytes(path, &bytes)
             .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
@@ -3207,9 +3235,6 @@ fn after_of(plan: &ReconfigurePlan) -> BTreeMap<String, String> {
 
 /// `--set` names that change the shape, which only `--profile` may do.
 const SHAPE_SELECTORS: &[&str] = &["MARULA_ALL_IN_ONE", "MARULA_DEMO_MODE"];
-
-/// The stable file whose OS lock keeps two applies off one install at once.
-const LOCK_NAME: &str = "marula.reconfigure.lock";
 
 fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
     let quoted = shell_quote(&dir.display().to_string());
@@ -4559,12 +4584,19 @@ mod tests {
         let dir = scratch("lock");
         installed(&dir);
         let first = Lock::take(&dir).expect("the first lock");
-        let error = Lock::take(&dir).expect_err("a live owner refuses the second");
-        assert!(error.to_string().contains("another reconfigure"), "{error}");
+        let second_dir = dir.clone();
+        let error = std::thread::spawn(move || Lock::take(&second_dir).err())
+            .join()
+            .expect("thread")
+            .expect("a live owner refuses the second");
+        assert!(
+            error.to_string().contains("another lifecycle operation"),
+            "{error}"
+        );
         drop(first);
         Lock::take(&dir).expect("the lock goes with the run");
         assert!(
-            dir.join(LOCK_NAME).exists(),
+            super::super::lock::lock_path(&dir).exists(),
             "the stable path stays; only the kernel lock is released"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4574,7 +4606,8 @@ mod tests {
     fn a_marker_left_by_a_dead_process_does_not_block_the_next_apply() {
         let dir = scratch("stale-lock");
         installed(&dir);
-        std::fs::write(dir.join(LOCK_NAME), "99999\n").expect("a marker no process holds");
+        std::fs::write(super::super::lock::lock_path(&dir), "99999\n")
+            .expect("a marker no process holds");
         let lock = Lock::take(&dir).expect("a file without a live lock is not a lock");
         drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
@@ -4679,6 +4712,9 @@ mod tests {
                         };
                     }
                     if let StepKind::WriteFile { path, contents } = &step.kind {
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent).expect("parent");
+                        }
                         std::fs::write(path, contents).expect("write");
                         done.push(format!("wrote {}", path.display()));
                     }
@@ -5210,6 +5246,9 @@ mod tests {
             |install_plan| {
                 for step in &install_plan.steps {
                     if let StepKind::WriteFile { path, contents } = &step.kind {
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent).expect("parent");
+                        }
                         std::fs::write(path, contents).expect("write");
                     }
                 }
@@ -6379,6 +6418,70 @@ mod tests {
         let code = run(&dir, &Request::default());
         assert_eq!(code, 2);
         assert!(!dir.join("install.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reconfigure_plan_saves_every_tls_file_it_rewrites() {
+        let dir = scratch("tls-saved");
+        installed(&dir);
+        let plan = built(
+            &dir,
+            &request(&["MARULA_HTTP_PORT=8090"], None),
+            plan::VolumeState::Absent,
+        )
+        .expect("plan");
+        assert!(
+            plan.saved
+                .iter()
+                .any(|name| name.ends_with("marula-tls-renew.sh")),
+            "{:?}",
+            plan.saved
+        );
+        assert!(
+            plan.saved
+                .iter()
+                .any(|name| name.ends_with("schedule.json")),
+            "{:?}",
+            plan.saved
+        );
+        assert!(
+            plan.saved.iter().any(|name| {
+                let file = Path::new(name)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                file.starts_with("marula-tls-renew-") && file.ends_with(".timer")
+            }),
+            "{:?}",
+            plan.saved
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_and_restore_handle_a_renewal_file_outside_the_install_directory() {
+        let dir = scratch("tls-external-restore");
+        std::fs::write(dir.join("marula.env"), "MARULA_SECRET_KEY=old\n").expect("env");
+        let external = std::env::temp_dir().join(format!(
+            "marula-external-schedule-{}.json",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::write(&external, "old schedule").expect("external schedule");
+        let saved = vec!["marula.env".to_string(), external.display().to_string()];
+        let (leaf, files) = save(&dir, &saved).expect("save");
+        std::fs::write(dir.join("marula.env"), "MARULA_SECRET_KEY=new\n").expect("new env");
+        std::fs::write(&external, "new schedule").expect("new external schedule");
+        restore(&files, &leaf).expect("restore");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marula.env")).expect("env"),
+            "MARULA_SECRET_KEY=old\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&external).expect("external schedule"),
+            "old schedule"
+        );
+        let _ = std::fs::remove_file(&external);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

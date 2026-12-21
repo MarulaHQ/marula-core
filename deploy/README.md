@@ -92,6 +92,15 @@ A checkout and the test stack have no CA, so the same URLs carry no parameters,
 the policy reads `host`, and the stack connects in plaintext. `docs/install.md`
 has the certificate layout and the switch.
 
+Valkey takes the same posture when `MARULA_REDIS_SSL=on`: the `valkey-tls`
+one-shot copies the leaf into a volume only `redis` mounts and writes a config
+that serves TLS 1.3 on 6380, the application clients dial
+`rediss://redis:6380/0` from `MARULA_REDIS_TLS_URL`, and their client verifies
+the leaf against `MARULA_REDIS_TLS_CA`. The plaintext listener on 6379 stays up
+for one release so an older client can still roll back; the published host
+port targets 6380 while the switch is on. A checkout and the test stack have no
+CA, so the switch reads off and Valkey starts on plaintext 6379.
+
 A URL you set yourself, `MARULA_APP_DATABASE_URL` or
 `MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same
 parameters. With the switch on, a connection it names without them still

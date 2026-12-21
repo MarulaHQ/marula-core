@@ -116,7 +116,7 @@ impl Verdict {
 
 /// What a run reached, so both renderers read one result.
 #[derive(Default)]
-struct Outcome {
+pub(crate) struct Outcome {
     record: Option<InstallRecord>,
     plan: Option<Plan>,
     /// The steps that ran, in the order they ran.
@@ -134,6 +134,11 @@ impl Outcome {
     }
 
     fn json(&self) -> String {
+        serde_json::to_string_pretty(&self.json_value()).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// The same object as `json`, as data for the installer's hosts.
+    pub(crate) fn json_value(&self) -> serde_json::Value {
         let steps: Vec<serde_json::Value> = self
             .plan
             .as_ref()
@@ -166,6 +171,7 @@ impl Outcome {
                 serde_json::json!({
                     "name": check.name,
                     "ok": check.ok,
+                    "warning": check.warning,
                     "detail": check.detail,
                 })
             })
@@ -177,7 +183,13 @@ impl Outcome {
                 "message": self.message.clone().unwrap_or_default(),
             }),
         };
-        let object = serde_json::json!({
+        let (drift, missing) = self.record.as_ref().map(file_gaps).unwrap_or_default();
+        let backups = self
+            .record
+            .as_ref()
+            .map(restorable_backup_paths)
+            .unwrap_or_default();
+        serde_json::json!({
             "schema": "marula.repair/1",
             "installed": installed,
             "target": self.plan.as_ref().map_or("compose", |plan| plan.target),
@@ -194,16 +206,37 @@ impl Outcome {
                 .as_ref()
                 .map(|plan| plan.manual.clone())
                 .unwrap_or_default(),
+            "notes": self
+                .plan
+                .as_ref()
+                .map(|plan| plan.notes.clone())
+                .unwrap_or_default(),
+            "drift": drift,
+            "missing": missing,
+            "backups": backups,
             "applied": self.applied,
             "doctor": checks,
             "error": error,
-        });
-        serde_json::to_string_pretty(&object).unwrap_or_else(|_| "{}".to_string())
+        })
     }
 }
 
-fn execute(dir: &Path, request: &Request) -> Outcome {
+pub(crate) fn execute(dir: &Path, request: &Request) -> Outcome {
     let mut outcome = Outcome::default();
+    // An apply holds the shared lifecycle lock across its plan and writes; a
+    // plan-only run reads and holds nothing.
+    let _lock = if request.apply {
+        match super::lock::InstallLock::acquire(dir) {
+            Ok(lock) => Some(lock),
+            Err(message) => {
+                outcome.verdict = Verdict::Refused;
+                outcome.message = Some(message);
+                return outcome;
+            }
+        }
+    } else {
+        None
+    };
     match converge(dir, request, &mut outcome) {
         Ok(()) => {}
         Err(error) => {
@@ -472,6 +505,9 @@ fn diagnose(
         )));
     }
     let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if let Some(check) = doctor::tls_check(dir, &env) {
+        checks.push(check);
+    }
     if allow_unfit {
         doctor::waive_floors(&mut checks);
     }
@@ -741,8 +777,11 @@ pub fn plan(
         installed
             .entry("MARULA_POSTGRES_SSL".to_string())
             .or_insert_with(|| "off".to_string());
+        installed
+            .entry(plan::REDIS_SSL_NAME.to_string())
+            .or_insert_with(|| "off".to_string());
         let tls = plan::ComposeState::resolve(&dir, &BTreeMap::new(), &installed);
-        if tls.postgres_tls && !tls.tls_dir.exists() {
+        if (tls.postgres_tls || tls.redis_tls) && !tls.tls_dir.exists() {
             steps.push(Step {
                 kind: StepKind::CreateDir {
                     path: tls.tls_dir.clone(),
@@ -1212,6 +1251,50 @@ fn print_human(plan: &Plan, record: &InstallRecord, dir: &Path) {
     }
 }
 
+/// The owned files missing or changed since the record was written.
+///
+/// The plan treats these differently: a missing file is rebuilt, a drifted one
+/// is named and left alone. The UI draws that distinction as two cards, so it
+/// reads them from the record directly rather than parsing the notes.
+fn file_gaps(record: &InstallRecord) -> (Vec<String>, Vec<String>) {
+    let dir = PathBuf::from(&record.dir);
+    let mut drift = Vec::new();
+    let mut missing = Vec::new();
+    for (name, hash) in &record.files {
+        if name == super::POOLER_MARKER {
+            continue;
+        }
+        let Ok(path) = record::owned_path(&dir, name) else {
+            continue;
+        };
+        if !path.exists() {
+            missing.push(name.clone());
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&path) {
+            if record::sha256_hex(&bytes) != *hash {
+                drift.push(name.clone());
+            }
+        }
+    }
+    (drift, missing)
+}
+
+/// Backup directories a restore would accept, newest first, as display paths.
+pub(crate) fn restorable_backup_paths(record: &InstallRecord) -> Vec<String> {
+    let dir = PathBuf::from(&record.dir);
+    let target = ComposeTarget::new(
+        crate::deploy::descriptor(),
+        PathBuf::from(&record.compose_file),
+    )
+    .with_env_file(dir.join("marula.env"))
+    .with_project(record.compose_project.clone());
+    restorable_backups(&target, &dir, record)
+        .into_iter()
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1609,6 +1692,10 @@ mod tests {
         assert!(value["manual"].is_array());
         assert!(value["applied"].is_array());
         assert!(value["doctor"].is_array());
+        assert!(value["notes"].is_array());
+        assert!(value["drift"].is_array());
+        assert!(value["missing"].is_array());
+        assert!(value["backups"].is_array());
         assert!(value["error"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2416,5 +2503,21 @@ mod tests {
         let message = no_install_message(Path::new("/srv/marula"));
         assert!(message.contains("install.json"), "{message}");
         assert!(!message.contains("marula status"), "{message}");
+    }
+
+    #[test]
+    fn a_warning_check_keeps_ok_and_serializes_its_warning_flag() {
+        let outcome = Outcome {
+            checks: vec![crate::install::doctor::Check {
+                name: "transport TLS".to_string(),
+                ok: true,
+                warning: true,
+                detail: "certificate expires soon".to_string(),
+            }],
+            ..Outcome::default()
+        };
+        let value: serde_json::Value = serde_json::from_str(&outcome.json()).expect("valid JSON");
+        assert_eq!(value["doctor"][0]["ok"], true);
+        assert_eq!(value["doctor"][0]["warning"], true);
     }
 }

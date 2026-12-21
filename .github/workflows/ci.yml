@@ -281,7 +281,7 @@ jobs:
           key: sqlx-cli-0.8.6-bins-${{ runner.os }}-${{ runner.arch }}
       - name: Install sqlx-cli (for the offline-metadata check)
         if: env.RUST_RELEVANT == 'true' && steps.sqlx-cli-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: sqlx-cli@0.8.6
       - name: sqlx offline metadata is current
