@@ -621,6 +621,7 @@ export function ConfigureScreen({
           <Field label="Shape" hint={shapeChanged ? "A shape change restarts or recreates services. Data does not move between shapes." : "The shape this install records."}>
             <Select
               value={profile}
+              disabled={working || loading || disabled}
               onChange={(event) => {
                 setProfile(event.target.value);
                 setPlan(null);
@@ -660,7 +661,7 @@ export function ConfigureScreen({
                 profile={profile}
                 overrides={overrides}
                 changed={changed.has(param.name)}
-                disabled={working || disabled}
+                disabled={working || loading || disabled}
                 onSet={setParam}
               />
             ))}
@@ -1384,6 +1385,7 @@ export function UpdateApplyPanel({
       const view = await transport.updateApply(request);
       setResult(view);
       if (!view.error && !view.rolled_back) {
+        setPlan(null);
         await onReload();
       }
     } catch (failure) {
@@ -1417,7 +1419,7 @@ export function UpdateApplyPanel({
               }}
               placeholder="/srv/marula-update/release.json"
               spellCheck={false}
-              disabled={working || disabled}
+              disabled={working || loading || disabled}
             />
           </Field>
           <Field label="Unpacked release directory" hint="The directory the release archive made: it holds deploy/docker-compose.yml and release.json.">
@@ -1429,7 +1431,7 @@ export function UpdateApplyPanel({
               }}
               placeholder="/srv/marula-update/marula-0.10.0-linux-x64"
               spellCheck={false}
-              disabled={working || disabled}
+              disabled={working || loading || disabled}
             />
           </Field>
           <div className="flex justify-end">

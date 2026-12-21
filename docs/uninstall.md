@@ -127,7 +127,9 @@ the run has something to say about what it did. An applied run ends with a
 receipt listing what was removed, what was kept and what is manual. `--receipt
 <path>` writes the same document to a new file; it defaults to stdout and
 refuses a path that already exists, so it cannot replace one of the install's
-files. `--json` prints one object after the outcome is known.
+files. `--json` prints one object after the outcome is known, carrying the
+plan, `kept`, `left`, `notes`, `refused`, `manual`, `removed`, `failed`,
+`backup` and `error`.
 
 A step that fails stops the run and names itself. Nothing after it runs. Running
 the same command again rebuilds the plan from what is left and finishes the work.
