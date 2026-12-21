@@ -156,6 +156,65 @@ describe("configure", () => {
     ]);
   });
 
+  it("accepts the old value as an override when a shape change drops a pinned preset", () => {
+    const current = state({
+      profiles: [
+        {
+          name: "split",
+          title: "Split",
+          description: "",
+          floors: { cores: 4, ram_mb: 4096, disk_gb: 40 },
+          services: [],
+          fits: true,
+          missing: [],
+          sets: [{ name: "MARULA_REPORTING_POOL_MAX", value: "8", secret: false }],
+        },
+        {
+          name: "all-in-one",
+          title: "All in one",
+          description: "",
+          floors: { cores: 4, ram_mb: 4096, disk_gb: 40 },
+          services: [],
+          fits: true,
+          missing: [],
+          sets: [],
+        },
+      ],
+      params: [
+        {
+          name: "MARULA_REPORTING_POOL_MAX",
+          group: "database",
+          kind: "integer",
+          required: false,
+          default: "8",
+          secret: false,
+          description: "pool",
+          consequence: "changes the pool",
+          default_rationale: null,
+          requires: [],
+          conflicts: [],
+          profile_value: "8 (split)",
+          values: [],
+          effect: "restart",
+        },
+      ],
+      env: [
+        {
+          name: "MARULA_REPORTING_POOL_MAX",
+          group: "database",
+          description: "pool",
+          value: "4",
+          secret: false,
+          present: true,
+          source: "kept",
+        },
+      ],
+    });
+    expect(
+      changedParamNames(current, "all-in-one", { MARULA_REPORTING_POOL_MAX: "4" }),
+    ).toEqual(["MARULA_REPORTING_POOL_MAX"]);
+  });
+
   it("groups a diff by effect class and keeps name order within a class", () => {
     const view = {
       changes: {

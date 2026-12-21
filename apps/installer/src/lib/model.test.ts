@@ -233,6 +233,36 @@ describe("effectiveValue", () => {
     expect(preset.value).toBe("8");
     expect(preset.source).toBe("profile");
   });
+
+  it("drops a shape-pinned installed value when the new shape does not set it", () => {
+    const split = {
+      ...profile("split", true),
+      sets: [{ name: "MARULA_REPORTING_POOL_MAX", value: "8", secret: false }],
+    };
+    const allInOne = profile("all-in-one", true);
+    const base = state({
+      profiles: [split, allInOne],
+      params: [param({ name: "MARULA_REPORTING_POOL_MAX", default: "8" })],
+      installation: {
+        ...state().installation,
+        profile: "split",
+      },
+      env: [
+        {
+          name: "MARULA_REPORTING_POOL_MAX",
+          group: "database",
+          description: "pool",
+          value: "4",
+          secret: false,
+          present: true,
+          source: "kept",
+        },
+      ],
+    });
+    const changed = effectiveValue("MARULA_REPORTING_POOL_MAX", base, "all-in-one", {});
+    expect(changed.value).toBe("8");
+    expect(changed.source).toBe("default");
+  });
 });
 
 describe("warningsFor", () => {

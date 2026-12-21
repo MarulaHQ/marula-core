@@ -109,9 +109,16 @@ export function effectiveValue(
   // even when it differs from the profile's preset.
   const shapeChanges =
     state.installation.profile !== null && state.installation.profile !== profileName;
+  // `carry_existing` drops every value a shipped profile pins when the shape
+  // changes, not only a value the selected shape pins: the engine then uses
+  // the selected profile's preset or the catalogue default. Match that here so
+  // an explicit override equal to the old value is not discarded.
+  const shapePreset = state.profiles.some((candidate) =>
+    candidate.sets.some((set) => set.name === name),
+  );
   if (shapeChanges) {
     if (preset) return { value: preset.value, source: "profile" };
-    if (kept) return { value: kept.value, source: "kept" };
+    if (!shapePreset && kept) return { value: kept.value, source: "kept" };
   } else {
     if (kept) return { value: kept.value, source: "kept" };
     if (preset) return { value: preset.value, source: "profile" };
