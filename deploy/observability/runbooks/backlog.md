@@ -20,7 +20,7 @@ the alert is talking about. `surface: pipeline` on the alert means the event pat
      "SELECT count(*) AS unpublished, max(now() - occurred_at) AS oldest
         FROM outbox_events WHERE published_at IS NULL;"
 
-   docker compose exec redis valkey-cli XINFO GROUPS marula:events
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XINFO GROUPS marula:events
 
    docker compose exec postgres psql -U marula -d marula -c \
      "SELECT status, count(*) FROM jobs GROUP BY status ORDER BY 2 DESC;"
@@ -46,7 +46,7 @@ the alert is talking about. `surface: pipeline` on the alert means the event pat
    docker compose exec postgres psql -U marula -d marula -c \
      "SELECT state, count(*) FROM pg_stat_activity GROUP BY state;"
 
-   docker compose exec redis valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 INFO memory | grep -E 'used_memory_human|maxmemory_human'
    ```
 
    A pile of `active` sessions means the database is the limit. Valkey memory at

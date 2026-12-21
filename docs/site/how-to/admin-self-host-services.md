@@ -30,7 +30,7 @@ Each row reports one check and one of four states: **up**, **down**,
 | --- | --- |
 | core-api | The process serving the pane. |
 | PostgreSQL | A `SELECT 1` on the API's own pool. |
-| Valkey (Redis) | A bounded `PING` over the wire. The row is up only when `+PONG` comes back. |
+| Valkey (Redis) | A bounded `PING` over the wire, using the same client and internal CA the data path uses. The row is up only when `+PONG` comes back. |
 | worker | `GET /healthz` at `WORKER_INTERNAL_URL`. The worker's per-loop flags (relay, email, queue, delivery, and the rest) ride the same payload. |
 
 **Not configured** means the URL variable for that service is unset on

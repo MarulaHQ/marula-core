@@ -282,7 +282,7 @@ and applies them.
 | `$TLS_DIR/generations/` | Active and previous complete generations | Host operator |
 | `$TLS_DIR/staging/` | Copies of `ca.crt` and the leaf pairs, never `ca.key` | The `postgres-tls` and `valkey-tls` one-shots, read-only at `/src` |
 | `postgres-tls` volume | Postgres leaf, CA, `pg_hba.conf`, plus the PgBouncer leaf in `poolertls` | Postgres uid 70. `poolertls` only PgBouncer uid 65532 |
-| `redistls` volume | Valkey leaf, CA and generated config, swapped by generation | Valkey uid 65532 only |
+| `redistls` volume | Valkey leaf, CA and generated TLS-only config (`port 0`), swapped by generation | Valkey uid 65532 only |
 | `poolertls` volume | PgBouncer leaf and CA | PgBouncer uid 65532 only |
 
 The copy one-shots mount only `$TLS_DIR/staging`, never `$TLS_DIR` itself, so
