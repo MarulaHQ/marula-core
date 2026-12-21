@@ -239,6 +239,7 @@ pub struct PlanView {
 pub struct CheckView {
     pub name: String,
     pub ok: bool,
+    pub warning: bool,
     pub detail: String,
 }
 
@@ -570,7 +571,10 @@ impl Session {
         }
         let status = self.target().status();
         let expect_free_ports = status.services.is_empty();
-        let checks = doctor::run_default(&descriptor, chosen, &facts, &env, expect_free_ports);
+        let mut checks = doctor::run_default(&descriptor, chosen, &facts, &env, expect_free_ports);
+        if let Some(check) = doctor::tls_check(&self.dir, &env) {
+            checks.push(check);
+        }
         Ok(DoctorView {
             ok: doctor::all_ok(&checks),
             checks: checks
@@ -578,6 +582,7 @@ impl Session {
                 .map(|check| CheckView {
                     name: check.name,
                     ok: check.ok,
+                    warning: check.warning,
                     detail: check.detail,
                 })
                 .collect(),
@@ -949,7 +954,10 @@ fn plan_view(
     let mut config = Vec::new();
     let mut generated = Vec::new();
     let writes = plan.writes();
-    if let Some(&(_, contents)) = writes.first() {
+    let env_write = writes
+        .iter()
+        .find(|(path, _)| path.file_name().is_some_and(|name| name == "marula.env"));
+    if let Some(&(_, contents)) = env_write {
         let env = doctor::parse_env_file(contents);
         // A credential can sit inside another value: `DATABASE_URL` carries the
         // application password in its URL. Mask by value, or the table shows the

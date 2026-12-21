@@ -385,6 +385,11 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
         // would report an undo it did not perform.
         "marula.images.yml",
         "marula.restart.yml",
+        "marula-tls-renew.sh",
+        "marula-tls-renew.service",
+        "marula-tls-renew.timer",
+        "marula-tls-renew.cron",
+        "tls/schedule.json",
     ] {
         let path = dir.join(name);
         if classify(&path)? {

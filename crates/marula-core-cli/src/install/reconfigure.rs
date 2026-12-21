@@ -377,6 +377,7 @@ impl Outcome {
                 serde_json::json!({
                     "name": check.name,
                     "ok": check.ok,
+                    "warning": check.warning,
                     "detail": check.detail,
                 })
             })
@@ -1692,6 +1693,9 @@ fn diagnose(
         });
     }
     let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if let Some(check) = doctor::tls_check(dir, &env) {
+        checks.push(check);
+    }
     if waive_floors {
         doctor::waive_floors(&mut checks);
     }
@@ -2179,7 +2183,15 @@ pub fn plan(
     // The same steps an install plan runs in front of the env write, so a
     // reconfigure that turns TLS on mints the CA and leaf instead of leaving
     // Postgres pointed at a directory with no certificate in it.
-    let mut steps = super::compose::tls_steps(&compose_state);
+    let mut steps = super::compose::tls_steps(
+        &compose_state,
+        Path::new(&record.dir),
+        &super::compose::TlsApply {
+            env_file: Path::new(&record.dir).join("marula.env"),
+            compose_file: PathBuf::from(&record.compose_file),
+            project: record.compose_project.clone(),
+        },
+    );
     next.files.insert(
         "marula.env".to_string(),
         record::sha256_hex(text.as_bytes()),
@@ -4679,6 +4691,9 @@ mod tests {
                         };
                     }
                     if let StepKind::WriteFile { path, contents } = &step.kind {
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent).expect("parent");
+                        }
                         std::fs::write(path, contents).expect("write");
                         done.push(format!("wrote {}", path.display()));
                     }
@@ -5210,6 +5225,9 @@ mod tests {
             |install_plan| {
                 for step in &install_plan.steps {
                     if let StepKind::WriteFile { path, contents } = &step.kind {
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent).expect("parent");
+                        }
                         std::fs::write(path, contents).expect("write");
                     }
                 }

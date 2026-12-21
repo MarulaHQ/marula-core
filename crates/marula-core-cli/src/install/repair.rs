@@ -472,6 +472,9 @@ fn diagnose(
         )));
     }
     let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if let Some(check) = doctor::tls_check(dir, &env) {
+        checks.push(check);
+    }
     if allow_unfit {
         doctor::waive_floors(&mut checks);
     }
