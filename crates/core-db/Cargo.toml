@@ -17,6 +17,7 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }
+url = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 # Dev-tool surface (`demo` module, the private build tracker DX1): demo org seeding seals

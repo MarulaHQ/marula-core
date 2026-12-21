@@ -1566,6 +1566,7 @@ mod hardening_tests {
                 "DATABASE_URL",
                 "MARULA_LISTEN_DATABASE_URL",
                 "MARULA_WORKER_DATABASE_URL",
+                "REDIS_URL",
                 "MARULA_REQUIRE_TRANSPORT_TLS",
                 "MARULA_INTERNAL_TOKEN",
                 "MARULA_ALL_IN_ONE",

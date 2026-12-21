@@ -114,15 +114,22 @@ fn require_one_redis(name: &str, url: &str) -> Result<(), String> {
         ));
     };
     let scheme = scheme.to_ascii_lowercase();
-    let target = redis_target(rest);
+    // Parse the whole URL before naming a target. A malformed authority with a
+    // `?` before the `@` puts credential bytes where a manual host split would
+    // look for a host, and the refusal must never echo them.
+    let target = redis_target(url);
     match scheme.as_str() {
         "rediss" | "valkeys" => {
             if rest
                 .split_once('#')
                 .is_some_and(|(_, fragment)| fragment.eq_ignore_ascii_case("insecure"))
             {
+                let at = target
+                    .as_deref()
+                    .map(|target| format!(" ({target})"))
+                    .unwrap_or_default();
                 return Err(format!(
-                    "{REQUIRE_ENV} is set, but {name} ({target}) asks for #insecure, which skips \
+                    "{REQUIRE_ENV} is set, but {name}{at} asks for #insecure, which skips \
                      certificate verification. Use a verified rediss:// URL with \
                      MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
                 ));
@@ -131,11 +138,17 @@ fn require_one_redis(name: &str, url: &str) -> Result<(), String> {
         }
         // A Unix socket is local IPC, not a network link.
         "redis+unix" | "valkey+unix" | "unix" => Ok(()),
-        "redis" | "valkey" => Err(format!(
-            "{REQUIRE_ENV} is set, but {name} ({target}) uses {scheme}://, which can send tenant \
-             data in plaintext. Use rediss:// with \
-             MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
-        )),
+        "redis" | "valkey" => {
+            let at = target
+                .as_deref()
+                .map(|target| format!(" ({target})"))
+                .unwrap_or_default();
+            Err(format!(
+                "{REQUIRE_ENV} is set, but {name}{at} uses {scheme}://, which can send tenant \
+                 data in plaintext. Use rediss:// with \
+                 MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
+            ))
+        }
         _ => Err(format!(
             "{REQUIRE_ENV} is set, but {name} is not a Redis URL this service can check; \
              fix the URL or unset {REQUIRE_ENV}"
@@ -144,18 +157,12 @@ fn require_one_redis(name: &str, url: &str) -> Result<(), String> {
 }
 
 /// The host:port a Redis URL names, without credentials, for a refusal that
-/// points at the link rather than echoing a password.
-fn redis_target(rest: &str) -> String {
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    if host_port.is_empty() {
-        return "<no host>".to_string();
-    }
-    if host_port.contains(':') {
-        host_port.to_string()
-    } else {
-        format!("{host_port}:6379")
-    }
+/// points at the link rather than echoing a password. A URL this parser cannot
+/// read yields no target at all.
+fn redis_target(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    Some(format!("{host}:{}", parsed.port().unwrap_or(6379)))
 }
 
 /// Reads the flag, and refuses an unrecognised value rather than treating it as
@@ -484,6 +491,16 @@ mod tests {
         assert!(!error.contains("sup3rsecret"), "{error}");
         let error = redis_refused("1", "http://cache:6379/0");
         assert!(error.contains("REDIS_URL"), "{error}");
+    }
+
+    #[test]
+    fn a_malformed_authority_does_not_leak_credential_bytes() {
+        let error = redis_refused("1", "redis://:demo-secret?@cache:6379/0");
+        assert!(error.contains("REDIS_URL"), "{error}");
+        assert!(
+            !error.contains("demo-secret"),
+            "the refusal must not name credential bytes: {error}"
+        );
     }
 
     #[test]

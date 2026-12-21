@@ -580,8 +580,7 @@ mod tests {
     fn a_rediss_url_with_no_readable_ca_names_the_path() {
         let missing = "/nonexistent/marula-ca.crt";
         let error = client_with_ca("rediss://redis:6380/0", Some(missing))
-            .err()
-            .expect("a missing CA must refuse the client");
+            .expect_err("a missing CA must refuse the client");
         let text = error.to_string();
         assert!(text.contains(missing), "{text}");
         assert!(text.contains("Redis CA certificate"), "{text}");
@@ -593,8 +592,7 @@ mod tests {
         let path = dir.path().join("ca.crt");
         std::fs::write(&path, "not a certificate\n").expect("write");
         let error = client_with_ca("rediss://redis:6380/0", path.to_str())
-            .err()
-            .expect("a malformed CA must refuse the client");
+            .expect_err("a malformed CA must refuse the client");
         let text = error.to_string();
         assert!(text.contains("CA certificate"), "{text}");
     }

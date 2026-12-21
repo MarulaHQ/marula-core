@@ -803,6 +803,17 @@ const FILE_OWNED: &[&str] = &[
     // so a shell copy would outrank the file the plan read.
     "MARULA_APP_DATABASE_URL",
     "MARULA_WORKER_APP_DATABASE_URL",
+    // The transport-TLS switches and the values `ComposeState::resolve` derives
+    // from them are written into the env file, not inherited from the shell: a
+    // shell copy of the switch could make the one-shot render a plaintext
+    // config while the derived client URL still points at the TLS listener.
+    "MARULA_TLS_DIR",
+    "MARULA_POSTGRES_SSL",
+    "MARULA_POSTGRES_TLS_PARAMS",
+    "MARULA_REDIS_SSL",
+    "MARULA_REDIS_TLS_URL",
+    "MARULA_REDIS_PUBLISH_PORT",
+    "MARULA_REQUIRE_TRANSPORT_TLS",
 ];
 
 /// Removes the shell's copies of the values the env file owns.
