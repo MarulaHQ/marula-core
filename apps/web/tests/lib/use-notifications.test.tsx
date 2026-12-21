@@ -49,8 +49,40 @@ function Probe() {
       >
         Patch setting
       </button>
+      <button type="button" onClick={() => void auth.refreshBootstrap()}>
+        Refresh bootstrap
+      </button>
     </>
   );
+}
+
+function bootstrapSnapshot(version: number, unread: number) {
+  return {
+    version,
+    principal: {
+      ...ME_FIXTURE,
+      subject: "user",
+      mcp_capabilities: [],
+      roles: ["owner"],
+    },
+    org: {
+      id: ME_FIXTURE.org_id,
+      name: "Marula",
+      slug: "marula",
+      ticket_prefix: "MAR",
+      base_currency: "USD",
+      default_cost_rate_minor: null,
+    },
+    org_settings: [],
+    user_settings: [],
+    brand: { name: "Marula", logo_url: null },
+    boards: [],
+    board_groups: [],
+    staff: { items: [], truncated: false },
+    clients: { items: [], limit: 200, offset: 0, next_offset: null },
+    counters: { open_tickets: 0, unread_notifications: unread },
+    working_timer: [],
+  };
 }
 
 function installApi() {
@@ -300,5 +332,61 @@ describe("useNotifications — per-user live frames", () => {
     });
     expect(screen.getByTestId("unread").textContent).toBe("1");
     expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
+  });
+
+  it("does not let a delayed older bootstrap count replace a newer unread reconciliation", async () => {
+    let release: ((value: { json: unknown; headers?: Record<string, string> }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let unread = 0;
+    let bootstrapCalls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => {
+      bootstrapCalls += 1;
+      if (bootstrapCalls === 2) {
+        markStarted?.();
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      return {
+        json: bootstrapSnapshot(1, 0),
+        headers: { etag: 'W/"bootstrap-1"' },
+      };
+    });
+    mock.on("GET", UNREAD_PATH, () => ({ json: { count: unread } }));
+    mock.on("GET", "/api/v1/notifications", () => ({
+      json: { items: [], next_cursor: null },
+    }));
+    mock.install();
+    await mount(mock);
+
+    // Background bootstrap starts while the badge is 0, then a live event
+    // reconciles the newer unread count before the bootstrap response lands.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh bootstrap" }));
+    await started;
+    unread = 1;
+    act(() => {
+      instantRuntime().bus.publish(
+        frame("notification.created", "n-late-bootstrap", ME_FIXTURE.user_id),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("unread").textContent).toBe("1");
+    });
+    expect(mock.callsTo("GET", UNREAD_PATH)).toHaveLength(1);
+
+    await act(async () => {
+      release?.({
+        json: bootstrapSnapshot(2, 0),
+        headers: { etag: 'W/"bootstrap-2"' },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("unread").textContent).toBe("1");
   });
 });

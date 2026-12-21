@@ -17,8 +17,8 @@
 //!   so instead of replaying a partial history.
 //! * **Cutoff** — a cursor further back than the replay buffer gets NO
 //!   replay (an explicit `resync` event marks it); the client falls back to
-//!   full snapshot rehydration. Unknown/presence uuids degrade the same
-//!   way, without the cutoff signal.
+//!   full snapshot rehydration. An unresolved cursor (unknown, retention-
+//!   deleted or presence uuid) reports the same cutoff signal.
 //! * **Per-user replay** — a replayed frame from a per-user family
 //!   (`notification.*`, `timer.*`) carries its `recipient_user_id` and is
 //!   served only to that user; a row addressed to another member of the
@@ -585,7 +585,7 @@ async fn cursor_past_the_replay_buffer_should_replay_nothing_and_mark_the_cutoff
 }
 
 #[tokio::test]
-async fn unknown_or_presence_cursor_should_degrade_to_no_replay_without_cutoff_mark() {
+async fn unknown_or_presence_cursor_should_degrade_to_no_replay_with_resync_cutoff() {
     let _serial = SERIAL.lock().await;
     let (_state, app, admin_url) = test_state().await;
     tokio::spawn(core_api::realtime::run_listener(admin_url));
@@ -593,20 +593,20 @@ async fn unknown_or_presence_cursor_should_degrade_to_no_replay_without_cutoff_m
     let org = register_org(&app, format!("rr-unknown-{}", Uuid::now_v7().simple())).await;
     let ticket = create_ticket(&app, &org.token, "Unknown cursor ticket").await;
 
-    // An id that never existed in this org's outbox: no replay, and NOT
-    // a buffer cutoff (a plain nothing-missed resume).
+    // An id that never existed in this org's outbox (or was retention-deleted):
+    // no replay, and an explicit cutoff so the client rehydrates snapshots.
     let unknown = Uuid::now_v7().to_string();
     let mut resumed = open_stream(&app, &org.token, ticket, Some(&unknown))
         .await
         .into_data_stream();
     let collected = drain(&mut resumed, Duration::from_millis(1200)).await;
     assert!(
-        !collected.contains("data: "),
-        "unknown cursor replays nothing: {collected}"
+        !collected.contains("\"type\":"),
+        "unknown cursor replays no contract frames: {collected}"
     );
     assert!(
-        !collected.contains("replay buffer"),
-        "an unknown cursor is not a buffer cutoff: {collected}"
+        collected.contains("event: resync") && collected.contains("replay buffer"),
+        "an unresolved cursor reports the cutoff: {collected}"
     );
 
     // A presence-frame uuid (ephemeral, never in the outbox): same
@@ -616,8 +616,12 @@ async fn unknown_or_presence_cursor_should_degrade_to_no_replay_without_cutoff_m
         .into_data_stream();
     let collected = drain(&mut resumed2, Duration::from_millis(800)).await;
     assert!(
-        !collected.contains("data: "),
-        "presence cursor: {collected}"
+        !collected.contains("\"type\":"),
+        "presence cursor replays no contract frames: {collected}"
+    );
+    assert!(
+        collected.contains("event: resync"),
+        "presence cursor reports the cutoff: {collected}"
     );
 
     // Streams stay live after both degradations.

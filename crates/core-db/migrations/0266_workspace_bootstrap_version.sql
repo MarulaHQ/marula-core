@@ -31,6 +31,12 @@
 
 ALTER TABLE outbox_events ADD COLUMN bootstrap_version bigint;
 
+-- Latest-cursor lookup and replay pages both order by the commit-order
+-- version for one org; without this index they would scan every retained
+-- outbox row of the org to satisfy LIMIT.
+CREATE INDEX idx_outbox_org_bootstrap_version
+  ON outbox_events (org_id, bootstrap_version, id);
+
 CREATE TABLE org_bootstrap_versions (
   org_id     uuid PRIMARY KEY REFERENCES orgs(id) ON DELETE CASCADE,
   version    bigint NOT NULL DEFAULT 0,

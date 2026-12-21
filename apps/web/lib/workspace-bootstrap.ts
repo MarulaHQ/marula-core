@@ -38,6 +38,14 @@ let cachedEventsCursor: string | null = null;
 let cacheGeneration = 0;
 let requestSequence = 0;
 let lastSnapshotStartedAt: number | null = null;
+let snapshotOrder = 0;
+
+/** Monotonic request-order stamp shared by bootstrap requests, working-set
+ *  refreshes and unread-count reconciliations, so competing responses can be
+ *  ordered by when their request started rather than by arrival time. */
+export function nextSnapshotOrder(): number {
+  return ++snapshotOrder;
+}
 
 /** Monotonic session generation for bootstrap requests. */
 export function bootstrapCacheGeneration(): number {
@@ -49,7 +57,7 @@ export function cachedBootstrapEventsCursor(): string | null {
   return cachedEventsCursor;
 }
 
-/** When the request that produced the current snapshot started (ms epoch).
+/** Request-order stamp of the request that produced the current snapshot.
  *  Hooks that also own a fresher independent read use this to avoid letting a
  *  delayed, older snapshot overwrite the newer state. */
 export function cachedBootstrapSnapshotStartedAt(): number | null {
@@ -91,7 +99,7 @@ export async function fetchWorkspaceBootstrap(
   if (options.clients_offset !== undefined) query.clients_offset = options.clients_offset;
   const key = queryKey(query);
   const generation = cacheGeneration;
-  const startedAt = Date.now();
+  const startedAt = nextSnapshotOrder();
   const sequence = ++requestSequence;
   const isSuperseded = () => sequence !== requestSequence;
   const generationChanged = () => generation !== cacheGeneration;

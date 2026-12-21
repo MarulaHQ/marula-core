@@ -12,7 +12,11 @@
 
 import { api, useAuth } from "./api";
 import { instantRuntime } from "./instant/runtime";
-import { cachedBootstrapEventsCursor } from "./workspace-bootstrap";
+import {
+  cachedBootstrapEventsCursor,
+  cachedBootstrapSnapshotStartedAt,
+  nextSnapshotOrder,
+} from "./workspace-bootstrap";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface NotificationItem {
@@ -74,10 +78,20 @@ export function useNotifications() {
   // patches preserve `version`; a changed version (or a new principal) is a
   // fresh server snapshot and may reseed, a patch may not.
   const seededBootstrapKey = useRef<string | null>(null);
+  // Request-order stamp of the latest badge source (bootstrap snapshot, live
+  // event, mark-read, or unread-count read) so a delayed older source cannot
+  // overwrite a newer reconciliation.
+  const badgeAppliedOrder = useRef(0);
+  const unreadSequence = useRef(0);
 
   const refreshUnread = useCallback(async () => {
+    const startedOrder = nextSnapshotOrder();
+    const sequence = ++unreadSequence.current;
+    badgeAppliedOrder.current = startedOrder;
     try {
       const count = await api.api.GET("/api/v1/notifications/unread-count");
+      if (sequence !== unreadSequence.current) return;
+      if (badgeAppliedOrder.current !== startedOrder) return;
       if (count.data) setUnread(count.data.count);
     } catch {
       // A failed badge read leaves the last known count in place.
@@ -143,17 +157,25 @@ export function useNotifications() {
   useEffect(() => {
     if (auth.status !== "authed") {
       seededBootstrapKey.current = null;
+      unreadSequence.current += 1;
+      badgeAppliedOrder.current = 0;
       return;
     }
     if (bootstrap !== null) {
       // The shell snapshot carries the unread count; no cold-load badge or
       // inbox request is needed. Only a new server snapshot reseeds the
-      // badge; a settings-only patch keeps the event-reconciled count.
+      // badge; a settings-only patch keeps the event-reconciled count. A
+      // delayed bootstrap whose request started before a newer unread
+      // reconciliation must not replace that newer count.
       const primed = bootstrap.counters.unread_notifications;
       const key = `${bootstrap.principal.org_id}:${bootstrap.principal.user_id}:${bootstrap.version}`;
       if (typeof primed === "number" && seededBootstrapKey.current !== key) {
         seededBootstrapKey.current = key;
-        setUnread(primed);
+        const snapshotOrder = cachedBootstrapSnapshotStartedAt();
+        if (snapshotOrder === null || snapshotOrder > badgeAppliedOrder.current) {
+          badgeAppliedOrder.current = snapshotOrder ?? nextSnapshotOrder();
+          setUnread(primed);
+        }
       }
       return;
     }
@@ -202,6 +224,7 @@ export function useNotifications() {
           if (oldest !== undefined) seenCreated.current.delete(oldest);
         }
       }
+      badgeAppliedOrder.current = nextSnapshotOrder();
       setUnread((n) => n + 1);
       void refresh();
     });
@@ -238,6 +261,7 @@ export function useNotifications() {
         ids.includes(n.id) ? { ...n, read_at: n.read_at ?? new Date().toISOString() } : n,
       ),
     );
+    badgeAppliedOrder.current = nextSnapshotOrder();
     setUnread((n) => Math.max(0, n - ids.length));
     void refresh();
   }, [refresh]);
@@ -247,6 +271,7 @@ export function useNotifications() {
     setItems((prev) =>
       (Array.isArray(prev) ? prev : []).map((n) => ({ ...n, read_at: n.read_at ?? new Date().toISOString() })),
     );
+    badgeAppliedOrder.current = nextSnapshotOrder();
     setUnread(0);
   }, []);
 

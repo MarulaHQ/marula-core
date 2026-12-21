@@ -18,6 +18,7 @@ import { instantRuntime } from "./instant/runtime";
 import {
   cachedBootstrapEventsCursor,
   cachedBootstrapSnapshotStartedAt,
+  nextSnapshotOrder,
 } from "./workspace-bootstrap";
 import type { components } from "@marula-core/sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -62,12 +63,12 @@ export function lastSegmentReason(session: TimerSession): string | null {
 // another surface already started or refreshed a timer.
 let sharedSessions: TimerSession[] | null = null;
 let lastReconciledBootstrapTimer: string | null = null;
-// Request ordering for working-set reads: the latest started refresh wins, so
-// a delayed older response cannot undo a newer reconciliation for every
-// subscriber. `lastWorkingSetRefreshStartedAt` also lets a later bootstrap
-// snapshot that read the server before that refresh avoid overwriting it.
+// Request ordering for both publication paths: working-set refreshes and
+// bootstrap snapshots share one monotonic request-order boundary, so a delayed
+// older response from either side cannot overwrite a newer reconciliation.
 let refreshSequence = 0;
-let lastWorkingSetRefreshStartedAt = 0;
+let lastPublishedOrder = 0;
+let sessionGeneration = 0;
 const sessionListeners = new Set<(sessions: TimerSession[] | null) => void>();
 
 function publishSessions(next: TimerSession[] | null): void {
@@ -80,7 +81,8 @@ export function __resetTimerCacheForTests(): void {
   sharedSessions = null;
   lastReconciledBootstrapTimer = null;
   refreshSequence = 0;
-  lastWorkingSetRefreshStartedAt = 0;
+  lastPublishedOrder = 0;
+  sessionGeneration = 0;
   sessionListeners.clear();
 }
 
@@ -98,17 +100,25 @@ export function useTimer() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const startedAt = Date.now();
+    const startedAt = nextSnapshotOrder();
     const sequence = ++refreshSequence;
+    const generation = sessionGeneration;
     const ws = await api.api.GET("/api/v1/timers/working-set");
-    if (!ws.data || sequence !== refreshSequence) return;
-    lastWorkingSetRefreshStartedAt = startedAt;
+    if (!ws.data) return;
+    if (sequence !== refreshSequence) return;
+    if (generation !== sessionGeneration) return;
+    if (startedAt < lastPublishedOrder) return;
+    lastPublishedOrder = startedAt;
     publishSessions(ws.data);
   }, []);
 
   useEffect(() => {
     if (auth.status === "anonymous") {
+      // Invalidate pending working-set reads so a response completing after
+      // logout cannot repopulate the shared set.
+      sessionGeneration += 1;
       lastReconciledBootstrapTimer = null;
+      lastPublishedOrder = 0;
       if (sharedSessions !== null) publishSessions(null);
       return;
     }
@@ -123,13 +133,14 @@ export function useTimer() {
       // reconciliation.
       const timerJson = JSON.stringify(bootstrap.working_timer ?? []);
       const snapshotStartedAt = cachedBootstrapSnapshotStartedAt();
-      const olderThanWorkingSet =
-        snapshotStartedAt !== null && snapshotStartedAt <= lastWorkingSetRefreshStartedAt;
+      const olderThanPublished =
+        snapshotStartedAt !== null && snapshotStartedAt <= lastPublishedOrder;
       if (
-        !olderThanWorkingSet &&
+        !olderThanPublished &&
         (sharedSessions === null || timerJson !== lastReconciledBootstrapTimer)
       ) {
         lastReconciledBootstrapTimer = timerJson;
+        if (snapshotStartedAt !== null) lastPublishedOrder = snapshotStartedAt;
         publishSessions(bootstrap.working_timer as TimerSession[]);
       }
       return;

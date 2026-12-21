@@ -55,8 +55,8 @@
 //! dedupes by seq, so replayed frames are idempotent alongside live
 //! frames. Cutoff: when more than [`REPLAY_BUFFER`] events separate the
 //! cursor from now, NO replay is served — the client falls back to its
-//! full snapshot rehydration (the pre-resume behavior); an unknown cursor
-//! id degrades the same way.
+//! full snapshot rehydration (the pre-resume behavior); an unresolved cursor
+//! id also reports the cutoff so the client reconciles from snapshots.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -806,7 +806,9 @@ async fn fetch_replay_page(
 /// makes it idempotent against live frames. Bounds, all measured over the
 /// frames this caller would actually receive:
 ///
-/// * Unknown cursor (never seen, or a presence-frame uuid): no replay.
+/// * Unresolved cursor (unknown/retention-deleted row, presence-frame uuid,
+///   failed lookup or unparseable id): no replay, reported as cutoff so the
+///   client rehydrates from snapshots.
 /// * More than [`replay_buffer()`] visible frames after the cursor: no replay
 ///   — the client fell past the buffer and rehydrates from snapshots.
 /// * The scan cannot prove it reached the end of the gap within
@@ -845,27 +847,21 @@ pub async fn replay_after(
     last_event_id: &str,
 ) -> (Vec<StreamFrame>, bool) {
     let Ok(cursor) = Uuid::parse_str(last_event_id) else {
-        return (Vec::new(), false);
+        return (Vec::new(), true);
     };
     // The cursor must resolve to an outbox row IN THIS ORG with a commit-order
-    // version. A miss (too old, foreign org, or an ephemeral presence uuid)
-    // degrades to no replay — the client's snapshot rehydration covers it.
-    let cursor_version: Option<Option<i64>> = sqlx::query_scalar(
+    // version. A miss (retention-deleted row, foreign org, or an ephemeral
+    // presence uuid), a failed lookup, or a missing version all mean the gap
+    // cannot be proven: report the cutoff so the client reconciles from
+    // snapshots instead of trusting an empty replay.
+    let cursor_version: Result<Option<Option<i64>>, sqlx::Error> = sqlx::query_scalar(
         "SELECT bootstrap_version FROM outbox_events WHERE id = $1 AND org_id = $2",
     )
     .bind(cursor)
     .bind(org_id)
     .fetch_optional(&mut *tx)
-    .await
-    .ok()
-    .flatten();
-    let Some(cursor_version) = cursor_version else {
-        return (Vec::new(), false);
-    };
-    // A cursor row without a version predates the backfill and cannot be
-    // ordered safely against newer traffic; treat it as a cutoff so the
-    // client reconciles from snapshots instead of trusting an empty replay.
-    let Some(after_version) = cursor_version else {
+    .await;
+    let Some(Some(after_version)) = cursor_version.ok().flatten() else {
         return (Vec::new(), true);
     };
 
