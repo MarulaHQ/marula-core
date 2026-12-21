@@ -205,9 +205,11 @@ export default function TicketsListPage() {
   const [rows, setRows] = useState<TicketRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const bootstrap = auth.bootstrap;
+  const viewerId = auth.status === "authed" ? auth.me?.user_id ?? null : null;
   // The staff directory is read only when a selection opens the bulk assign
   // picker; row names ride the summary payload itself. A shell snapshot
-  // already carries the bounded staff names, so no directory read is needed.
+  // carries the bounded staff names, and a truncated snapshot falls back to
+  // the directory read so the picker keeps the previous staff window.
   const [directoryPeople, setDirectoryPeople] = useState<Record<string, string>>({});
   const peopleRequested = useRef(false);
   // The optional columns' name maps. Each loads only while its column is
@@ -473,8 +475,14 @@ export default function TicketsListPage() {
     for (const row of rows ?? []) {
       if (row.assignee_id && row.assignee_name) map[row.assignee_id] = row.assignee_name;
     }
-    return { ...map, ...(bootstrapStaff ?? directoryPeople) };
-  }, [rows, bootstrapStaff, directoryPeople]);
+    if (bootstrapStaff !== null) {
+      Object.assign(map, bootstrapStaff);
+      if (bootstrap?.staff.truncated) Object.assign(map, directoryPeople);
+    } else {
+      Object.assign(map, directoryPeople);
+    }
+    return map;
+  }, [rows, bootstrap, bootstrapStaff, directoryPeople]);
   const clients = useMemo(() => {
     const map: Record<string, string> = {};
     for (const row of rows ?? []) {
@@ -484,30 +492,40 @@ export default function TicketsListPage() {
   }, [rows]);
 
   useEffect(() => {
+    peopleRequested.current = false;
+    setDirectoryPeople((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, [viewerId]);
+
+  const hasSelection = selected.size > 0;
+  useEffect(() => {
     if (
       auth.status !== "authed" ||
-      selected.size === 0 ||
+      !hasSelection ||
       peopleRequested.current ||
-      bootstrap !== null
+      (bootstrap !== null && !bootstrap.staff.truncated)
     ) {
       return;
     }
     peopleRequested.current = true;
+    let cancelled = false;
     void (async () => {
       try {
         const res = await api.api.GET("/api/v1/org/users", {
           params: { query: { limit: 200 } },
         });
-        if (res.data === undefined) return;
+        if (cancelled || res.data === undefined) return;
         const map: Record<string, string> = {};
         for (const user of res.data.users) map[user.id] = user.display_name;
-        setDirectoryPeople((prev) => ({ ...map, ...prev }));
+        if (!cancelled) setDirectoryPeople((prev) => ({ ...map, ...prev }));
       } catch {
         // The picker still lists names embedded on the rows; rows without a
         // name degrade to "You"/"Assigned" rather than breaking the surface.
       }
     })();
-  }, [auth.status, selected.size, bootstrap]);
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.status, hasSelection, bootstrap, viewerId]);
 
   // --- derived rows -------------------------------------------------------
 
