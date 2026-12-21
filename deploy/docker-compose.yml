@@ -236,9 +236,11 @@ services:
                 cp -p "/tls/$$f" "$$old/$$f"
               fi
             done
+            rm -f /tls/current
             ln -s "generations/legacy-$$gen" /tls/current
             for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
               if [ -e "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
+                rm -f "/tls/.$$f.link"
                 ln -s "current/$$f" "/tls/.$$f.link"
                 mv -Tf "/tls/.$$f.link" "/tls/$$f"
               fi
@@ -271,9 +273,11 @@ services:
                     cp -p "/tls-pooler/$$f" "$$oldp/$$f"
                   fi
                 done
+                rm -f /tls-pooler/current
                 ln -s "generations/legacy-$$gen" /tls-pooler/current
                 for f in ca.crt pgbouncer.crt pgbouncer.key; do
                   if [ -e "/tls-pooler/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
+                    rm -f "/tls-pooler/.$$f.link"
                     ln -s "current/$$f" "/tls-pooler/.$$f.link"
                     mv -Tf "/tls-pooler/.$$f.link" "/tls-pooler/$$f"
                   fi
@@ -285,14 +289,17 @@ services:
             install -m 0644 /src/ca.crt "$$newp/ca.crt"
             install -m 0644 -o 65532 -g 65532 /src/pgbouncer.crt "$$newp/pgbouncer.crt"
             install -m 0600 -o 65532 -g 65532 /src/pgbouncer.key "$$newp/pgbouncer.key"
+            rm -f /tls-pooler/.current.link
             ln -s "generations/$$gen" /tls-pooler/.current.link
             mv -Tf /tls-pooler/.current.link /tls-pooler/current
             for f in ca.crt pgbouncer.crt pgbouncer.key; do
               if [ -e "$$newp/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
+                rm -f "/tls-pooler/.$$f.link"
                 ln -s "current/$$f" "/tls-pooler/.$$f.link"
                 mv -Tf "/tls-pooler/.$$f.link" "/tls-pooler/$$f"
               fi
             done
+            ls -1t /tls-pooler/generations | tail -n +3 | while read -r old; do rm -rf "/tls-pooler/generations/$$old"; done
           fi
         elif [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
           echo "MARULA_POSTGRES_SSL is on but /src holds no postgres leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
@@ -313,14 +320,17 @@ services:
           /hba/pg_hba.conf > "$$new/pg_hba.conf.tmp"
         mv "$$new/pg_hba.conf.tmp" "$$new/pg_hba.conf"
         chmod 0644 "$$new/pg_hba.conf"
+        rm -f /tls/.current.link
         ln -s "generations/$$gen" /tls/.current.link
         mv -Tf /tls/.current.link /tls/current
         for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
           if [ -e "$$new/$$f" ] && [ ! -L "/tls/$$f" ]; then
+            rm -f "/tls/.$$f.link"
             ln -s "current/$$f" "/tls/.$$f.link"
             mv -Tf "/tls/.$$f.link" "/tls/$$f"
           fi
         done
+        ls -1t /tls/generations | tail -n +3 | while read -r old; do rm -rf "/tls/generations/$$old"; done
     restart: "no"
 
   postgres:

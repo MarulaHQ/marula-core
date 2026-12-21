@@ -84,6 +84,9 @@ if [ "${MARULA_REDIS_SSL:-off}" = "on" ]; then
       swap_link "current/$f" "$DST/$f"
     fi
   done
+  ls -1t "$DST/generations" | tail -n +3 | while read -r old; do
+    rm -rf "$DST/generations/$old"
+  done
 else
   rm -f "$DST/redis.crt" "$DST/redis.key" "$DST/ca.crt" "$DST/valkey-tls.conf" "$DST/current"
   rm -rf "$DST/generations"
