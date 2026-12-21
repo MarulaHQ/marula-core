@@ -820,6 +820,27 @@ pub const POSTGRES_TLS_PARAMS_NAME: &str = "MARULA_POSTGRES_TLS_PARAMS";
 /// The env name that arms the boot-time transport check.
 pub const REQUIRE_TRANSPORT_TLS_NAME: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
 
+/// The shipped Valkey URL when the stack serves transport TLS on the cache
+/// link. Valkey listens for TLS on 6380 beside the plaintext 6379 listener
+/// until enforcement lands.
+pub const REDIS_TLS_URL: &str = "rediss://redis:6380/0";
+
+/// The env name that carries [`REDIS_TLS_URL`] to the compose defaults.
+pub const REDIS_TLS_URL_NAME: &str = "MARULA_REDIS_TLS_URL";
+
+/// The env name that tells the published host port which container port to
+/// target: 6380 with Valkey TLS on, the compose default 6379 otherwise.
+pub const REDIS_PUBLISH_PORT_NAME: &str = "MARULA_REDIS_PUBLISH_PORT";
+
+/// The env name that turns Valkey TLS on.
+pub const REDIS_SSL_NAME: &str = "MARULA_REDIS_SSL";
+
+/// The switch that chooses the Valkey transport, and the values derived from
+/// it. Kept beside the Postgres ones so both links resolve the same way.
+fn shipped_redis_url(url: &str) -> bool {
+    matches!(url, "redis://redis:6379/0" | REDIS_TLS_URL)
+}
+
 /// The values the compose file interpolates for Postgres transport TLS.
 ///
 /// Install state, not application configuration: the descriptor does not
@@ -830,10 +851,12 @@ pub const REQUIRE_TRANSPORT_TLS_NAME: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
 /// process infer the posture from a URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposeState {
-    /// Where the internal CA and the Postgres leaf live on the host.
+    /// Where the internal CA and the service leaves live on the host.
     pub tls_dir: PathBuf,
     /// Whether the server command offers TLS.
     pub postgres_tls: bool,
+    /// Whether Valkey offers TLS on 6380 and the stack's clients dial it.
+    pub redis_tls: bool,
     /// The lines written into `marula.env`.
     pub values: BTreeMap<&'static str, String>,
 }
@@ -870,12 +893,10 @@ impl ComposeState {
             None => super::record::absolute_dir(dir).join("tls"),
         };
         let postgres_tls = pick("MARULA_POSTGRES_SSL")
-            .map(|value| {
-                !matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "off" | "0" | "false" | "no"
-                )
-            })
+            .map(|value| !is_off(&value))
+            .unwrap_or(true);
+        let redis_tls = pick(REDIS_SSL_NAME)
+            .map(|value| !is_off(&value))
             .unwrap_or(true);
         let mut values = BTreeMap::new();
         values.insert("MARULA_TLS_DIR", compose_path(&tls_dir));
@@ -883,27 +904,52 @@ impl ComposeState {
             "MARULA_POSTGRES_SSL",
             if postgres_tls { "on" } else { "off" }.to_string(),
         );
+        values.insert(
+            REDIS_SSL_NAME,
+            if redis_tls { "on" } else { "off" }.to_string(),
+        );
         // The clients read the same switch the server does. Empty is a real
         // value here: the compose defaults interpolate it into a URL, and an
         // install with no CA must produce an unmodified plaintext URL rather
         // than one that names a certificate file nobody wrote.
         if postgres_tls {
             values.insert(POSTGRES_TLS_PARAMS_NAME, POSTGRES_TLS_PARAMS.to_string());
-            // The posture follows the switch, so an install that turns TLS off
-            // does not keep a check that would refuse its own plaintext URLs.
-            // A new install starts with Postgres already refusing `host`
-            // connections; the clients had a release to migrate, and a
-            // hand-set URL is the operator's step.
+        }
+        // The Valkey URL has a scheme instead of a query string. A shipped or
+        // absent URL follows the switch; any other URL is the operator's and
+        // stays whole. The published host port follows the switch too, so a
+        // host-side client reaches the listener that is actually serving.
+        let redis_url = pick("REDIS_URL");
+        let custom_redis_url = redis_url.as_deref().filter(|url| !shipped_redis_url(url));
+        if redis_tls {
+            values.insert(REDIS_PUBLISH_PORT_NAME, "6380".to_string());
+        }
+        if redis_tls {
+            if let Some(custom) = custom_redis_url {
+                values.insert("REDIS_URL", custom.to_string());
+            } else {
+                values.insert(REDIS_TLS_URL_NAME, REDIS_TLS_URL.to_string());
+            }
+        } else if let Some(custom) = custom_redis_url {
+            values.insert("REDIS_URL", custom.to_string());
+        }
+        // The posture follows the switches, so an install that turns a link
+        // off does not keep a check that would refuse that link's own plaintext
+        // URL. A new install starts with Postgres already refusing `host`
+        // connections and Valkey's clients on rediss; the clients had a release
+        // to migrate, and a hand-set URL is the operator's step.
+        if postgres_tls && redis_tls {
             values.insert(REQUIRE_TRANSPORT_TLS_NAME, "1".to_string());
         }
-        // No entry when `postgres_tls` is false. `render_env_for` writes a new
-        // file and skips every `is_regenerated` name in the carried map, so a
-        // line an earlier apply wrote cannot survive; the
+        // No entry when a switch is false. `render_env_for` writes a new file
+        // and skips every `is_regenerated` name in the carried map, so a line
+        // an earlier apply wrote cannot survive; the
         // `turning_the_switch_off_drops_the_client_parameters_and_boot_check_an_earlier_apply_wrote`
         // test asserts that for both derived values.
         Self {
             tls_dir,
             postgres_tls,
+            redis_tls,
             values,
         }
     }
@@ -920,10 +966,22 @@ impl ComposeState {
             name,
             "MARULA_TLS_DIR"
                 | "MARULA_POSTGRES_SSL"
+                | REDIS_SSL_NAME
                 | POSTGRES_TLS_PARAMS_NAME
+                | REDIS_TLS_URL_NAME
+                | REDIS_PUBLISH_PORT_NAME
+                | "REDIS_URL"
                 | REQUIRE_TRANSPORT_TLS_NAME
         )
     }
+}
+
+/// Parses the two spellings every transport-TLS switch accepts.
+fn is_off(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "off" | "0" | "false" | "no"
+    )
 }
 
 /// The direct Postgres URL the `split` and `demo` presets write, with the app
@@ -970,16 +1028,28 @@ pub fn env_value_is_literal(value: &str) -> bool {
 fn compose_state_reason(name: &str) -> &'static str {
     match name {
         "MARULA_TLS_DIR" => {
-            "the internal CA and the Postgres leaf. Outside the unpacked release on purpose: an update replaces that directory, and the trust anchor must outlive it."
+            "the internal CA and the service leaves. Outside the unpacked release on purpose: an update replaces that directory, and the trust anchor must outlive it."
         }
         "MARULA_POSTGRES_SSL" => {
             "makes Postgres serve TLS on 5432 and requires it from every TCP client. Every client in this stack verifies the server against the internal CA when it is on; set it to off to keep the link unencrypted."
         }
+        REDIS_SSL_NAME => {
+            "makes Valkey serve TLS on 6380 beside its plaintext listener and switches the stack's clients to rediss:// with the internal CA. Set it to off to keep the cache link unencrypted."
+        }
         POSTGRES_TLS_PARAMS_NAME => {
             "appended to each Postgres URL: verify the server's certificate against the internal CA and refuse a plaintext connection. Derived from MARULA_POSTGRES_SSL and the in-container CA path."
         }
+        REDIS_TLS_URL_NAME => {
+            "the shipped Valkey URL when MARULA_REDIS_SSL is on: TLS on 6380. Derived from the switch; an operator's REDIS_URL wins whole."
+        }
+        REDIS_PUBLISH_PORT_NAME => {
+            "the container port the published 127.0.0.1:16379 host port targets: 6380 when Valkey serves TLS and the compose default 6379 otherwise. Derived from MARULA_REDIS_SSL."
+        }
+        "REDIS_URL" => {
+            "the Valkey URL the services dial. A value other than the shipped plaintext or TLS URL is kept whole and must use rediss:// when transport TLS is required."
+        }
         REQUIRE_TRANSPORT_TLS_NAME => {
-            "refuses to start core-api or the worker when one of its Postgres URLs would connect without TLS. Derived from MARULA_POSTGRES_SSL; a plaintext install does not carry it."
+            "refuses to start core-api or the worker when one of its Postgres or Valkey URLs would connect without TLS. Derived from the two switches; an install with either link plaintext does not carry it."
         }
         _ => "read by the compose file.",
     }
@@ -1207,6 +1277,8 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | "MARULA_WORKER_APP_DATABASE_URL"
                 | "MARULA_TLS_DIR"
                 | "MARULA_POSTGRES_SSL"
+                | REDIS_SSL_NAME
+                | "MARULA_REDIS_TLS_CA"
         )
 }
 

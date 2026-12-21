@@ -1,0 +1,57 @@
+name: Valkey transport TLS
+
+# Valkey serves TLS 1.3 with the hybrid X25519MLKEM768 group when the switch is
+# on, the stack's clients verify the leaf against the internal CA, the plaintext
+# default still boots without a certificate authority, and the leaf is only
+# readable by the server. All of that is a property of the shipped compose
+# file, the one-shot config and the image's OpenSSL build, so an image bump or a
+# command edit can take any of it away without a unit test noticing.
+#
+# Throwaway certificates are made by the script: this needs no `marula` binary
+# and no Rust build, so it stays cheap enough for every change to `deploy/`.
+
+on:
+  pull_request:
+    paths:
+      - "deploy/docker-compose.yml"
+      - "deploy/docker-compose.*.yml"
+      - "deploy/dev.env"
+      - "deploy/valkey/**"
+      - "crates/core-tls/src/cert.rs"
+      - ".github/workflows/valkey-tls.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: valkey-tls-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  valkey-tls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      # The one-shot renderer's behaviour is a shell script, so its unit test
+      # needs no images, certificates or Docker at all.
+      - name: Test the valkey-tls one-shot renderer
+        run: bash deploy/valkey/test-write-valkey-tls.sh
+
+      # dhi.io refuses anonymous manifest requests from CI addresses, and the
+      # compose file pins a DHI image. Same optional login the other jobs use:
+      # a fork without the secrets keeps whatever access the registry grants.
+      - name: Log in to Docker Hardened Images
+        if: ${{ env.DHI_USER != '' }}
+        env:
+          DHI_USER: ${{ secrets.DOCKER_USERNAME }}
+        uses: docker/login-action@v4
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PAT_TOKEN }}
+
+      - name: Prove Valkey TLS and the plaintext default
+        run: bash deploy/valkey/check-valkey-tls.sh

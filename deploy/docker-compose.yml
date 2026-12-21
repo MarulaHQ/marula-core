@@ -222,15 +222,17 @@ services:
       - -c
       - |
         set -eu
+        # The anchor every client verifies `postgres`, `pgbouncer` and
+        # `redis` against. Public material, so it keeps the volume's default
+        # owner and a world-readable mode. Copied even when the Postgres leaf
+        # is absent, because a stack that turns only Valkey TLS on still needs
+        # the applications to have the CA they name.
+        if [ -f /src/ca.crt ]; then
+          install -m 0644 /src/ca.crt /tls/ca.crt
+        fi
         if [ -f /src/postgres.crt ] && [ -f /src/postgres.key ]; then
           install -m 0644 -o 70 -g 70 /src/postgres.crt /tls/postgres.crt
           install -m 0600 -o 70 -g 70 /src/postgres.key /tls/postgres.key
-          # The anchor every client verifies `postgres` and `pgbouncer`
-          # against. Public material, so it keeps the volume's default owner and
-          # a world-readable mode.
-          if [ -f /src/ca.crt ]; then
-            install -m 0644 /src/ca.crt /tls/ca.crt
-          fi
           # The pooler's own leaf, read by uid 65532 in a volume nothing else
           # mounts. The CA goes beside it because PgBouncer loads it at start
           # and this image refuses to run without one. Absent only on an
@@ -376,6 +378,36 @@ services:
       timeout: 3s
       retries: 20
 
+  # Writes Valkey's TLS material and the config it starts with.
+  #
+  # Valkey 8 cannot expand an environment variable in its config, and the
+  # hardened image does not carry a shell to build command flags in, so the
+  # switch is resolved here: when `MARULA_REDIS_SSL=on` the one-shot copies the
+  # leaf into a volume only `redis` mounts and writes a config that listens for
+  # TLS on 6380; when it is off it writes an empty config and Valkey starts
+  # exactly as before. With no leaf and the switch on it fails here, naming the
+  # command that mints one, before the server starts.
+  valkey-tls:
+    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+    logging: *default-logging
+    <<: *cap-common
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "DAC_READ_SEARCH"]
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    environment:
+      MARULA_REDIS_SSL: ${MARULA_REDIS_SSL:-off}
+    volumes:
+      - ${MARULA_TLS_DIR:-./tls}:/src:ro
+      - redistls:/tls
+      # The renderer lives in deploy/valkey so the same script can be tested
+      # on a host without Docker (deploy/valkey/test-write-valkey-tls.sh).
+      - ./valkey/write-valkey-tls.sh:/valkey/write-valkey-tls.sh:ro
+    entrypoint:
+      - /bin/sh
+      - /valkey/write-valkey-tls.sh
+    restart: "no"
+
   redis:
     # Valkey (Redis 7 wire-compatible fork; drop-in for REDIS_URL). Service
     # keeps the `redis` name so REDIS_URL / depends_on references are
@@ -393,15 +425,35 @@ services:
     user: "65532:65532"
     tmpfs:
       - /tmp
+    # The switch travels in the environment too, not only in the config
+    # volume: Compose recreates a container when its environment changes, so
+    # flipping the switch restarts Valkey with the config the one-shot wrote.
+    environment:
+      MARULA_REDIS_SSL: ${MARULA_REDIS_SSL:-off}
     # Fail writes loudly (noeviction) rather than silently evicting queue
     # state; 192mb keeps the process inside its 384m ceiling. protected-mode
     # is OFF because the dev stack reaches Valkey through the published port
     # (Docker's proxy arrives from the gateway IP, which protected mode
     # denies — the DHI image enables it by default); the loopback bind keeps
-    # that reachable only from this host.
-    command: ["valkey-server", "--maxmemory", "192mb", "--maxmemory-policy", "noeviction", "--protected-mode", "no"]
+    # that reachable only from this host. The config file holds the TLS block
+    # when the switch is on and no `tls-port` when it is off, so the plaintext
+    # listener on 6379 stays the only one until enforcement lands.
+    command:
+      - valkey-server
+      - /etc/marula/tls/valkey-tls.conf
+      - --maxmemory
+      - 192mb
+      - --maxmemory-policy
+      - noeviction
+      - --protected-mode
+      - no
+    depends_on:
+      valkey-tls:
+        condition: service_completed_successfully
     ports:
-      - "127.0.0.1:16379:6379"
+      - "127.0.0.1:16379:${MARULA_REDIS_PUBLISH_PORT:-6379}"
+    volumes:
+      - redistls:/etc/marula/tls:ro
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 3s
@@ -814,7 +866,12 @@ services:
       # without TLS, instead of reading "we enabled TLS" from a file while the
       # pool falls back silently.
       MARULA_REQUIRE_TRANSPORT_TLS: ${MARULA_REQUIRE_TRANSPORT_TLS:-}
-      REDIS_URL: redis://redis:6379/0
+      # Valkey TLS: the installer writes `MARULA_REDIS_TLS_URL` from the
+      # switch, so a new or upgraded install gets `rediss://redis:6380/0`. An
+      # operator's `REDIS_URL` wins whole. The CA is the one `postgres-tls`
+      # copies into the volume this service mounts.
+      REDIS_URL: ${REDIS_URL:-${MARULA_REDIS_TLS_URL:-redis://redis:6379/0}}
+      MARULA_REDIS_TLS_CA: ${MARULA_REDIS_TLS_CA:-/etc/marula/tls/ca.crt}
       BIND_ADDR: 0.0.0.0:8080
       JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required - 64 hex chars (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}"
       # The at-rest seal key. from_env hard-fails without an explicit
@@ -958,7 +1015,9 @@ services:
       # its LISTEN connection are both Postgres clients, and either one would
       # otherwise fall back to plaintext when the parameter is lost.
       MARULA_REQUIRE_TRANSPORT_TLS: ${MARULA_REQUIRE_TRANSPORT_TLS:-}
-      REDIS_URL: redis://redis:6379/0
+      # Same Valkey TLS posture and trust anchor as core-api's.
+      REDIS_URL: ${REDIS_URL:-${MARULA_REDIS_TLS_URL:-redis://redis:6379/0}}
+      MARULA_REDIS_TLS_CA: ${MARULA_REDIS_TLS_CA:-/etc/marula/tls/ca.crt}
       BIND_ADDR: 0.0.0.0:8082
       # Must match core-api's MARULA_SECRET_KEY or sealed webhook secrets
       # are undecryptable by the delivery worker. Required, not defaulted:
@@ -1537,6 +1596,10 @@ volumes:
   # directory so the server reads the mode and owner it requires; the host
   # copy stays 0600 and operator-owned.
   postgres-tls:
+  # The Valkey leaf and the config `valkey-tls` renders. Mounted only by
+  # `redis`: core-api and the worker share uid 65532 and must not reach the
+  # server's private key.
+  redistls:
   # The local object store (OBJECT_STORE=local). Named so it survives a
   # `down`, is snapshotted by the backup runner, and is visible to the worker's
   # integrity pass — three things a directory inside the container cannot be.
