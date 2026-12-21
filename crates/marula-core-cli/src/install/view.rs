@@ -119,6 +119,8 @@ pub struct ParamView {
     /// The closed set this lever accepts. Empty means free text. A renderer
     /// shows a select when it is non-empty and never invents its own list.
     pub values: Vec<String>,
+    /// When a changed value takes effect, in the descriptor's own words.
+    pub effect: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -287,6 +289,10 @@ pub struct Session {
     /// one. The wizard never sets it; a test does, because a suite that reads
     /// the machine's free disk fails the day the disk is full.
     pinned_facts: Option<HostFacts>,
+    /// One lifecycle operation at a time in this process. The install apply
+    /// keeps its own polled view; the other four acts take this slot for the
+    /// length of the blocking call so two windows cannot run them together.
+    operation: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Session {
@@ -307,6 +313,7 @@ impl Session {
             image_base: None,
             image_manifest: None,
             pinned_facts: None,
+            operation: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -442,6 +449,7 @@ impl Session {
                     .iter()
                     .map(|value| (*value).to_string())
                     .collect(),
+                effect: param.effect.label().to_string(),
                 profile_value: profiles
                     .iter()
                     .flat_map(|view| view.sets.iter().map(move |set| (view.name.clone(), set)))
@@ -600,6 +608,40 @@ impl Session {
         write_guard(descriptor.core_version, &installation)
     }
 
+    /// Takes the single-operation slot for a lifecycle act.
+    ///
+    /// A second apply or removal while one is running is refused instead of
+    /// racing the same files and Compose project. Dropping the guard releases
+    /// the slot, so an early error cannot wedge the windows.
+    pub(crate) fn begin_operation(&self, kind: &'static str) -> Result<OperationGuard, String> {
+        let applying = self
+            .apply
+            .lock()
+            .map_err(|_| "apply state is poisoned".to_string())?
+            .running;
+        if applying {
+            return Err("an apply is already running in this installer".to_string());
+        }
+        let mut slot = self
+            .operation
+            .lock()
+            .map_err(|_| "operation state is poisoned".to_string())?;
+        if let Some(running) = *slot {
+            let article = if matches!(running, "install" | "update") {
+                "an"
+            } else {
+                "a"
+            };
+            return Err(format!(
+                "{article} {running} is already running in this installer"
+            ));
+        }
+        *slot = Some(kind);
+        Ok(OperationGuard {
+            slot: Arc::clone(&self.operation),
+        })
+    }
+
     /// Executes a plan on a worker thread and tracks it in [`Session::apply`].
     ///
     /// The engine's apply blocks until compose says the healthchecks pass, so
@@ -618,15 +660,7 @@ impl Session {
                 "this installer is older than the install, so it will not change it".to_string()
             }));
         }
-        {
-            let job = self
-                .apply
-                .lock()
-                .map_err(|_| "apply state is poisoned".to_string())?;
-            if job.running {
-                return Err("an apply is already running in this installer".to_string());
-            }
-        }
+        let operation = self.begin_operation("install")?;
 
         let facts = self.facts();
         let selection = selection(self, profile, overrides)?;
@@ -654,6 +688,7 @@ impl Session {
 
         let handle = Arc::clone(&self.apply);
         std::thread::spawn(move || {
+            let _operation = operation;
             let applied = target.apply(&plan);
             if let Ok(mut job) = handle.lock() {
                 job.running = false;
@@ -676,6 +711,153 @@ impl Session {
                 failed: Some("apply state is poisoned".to_string()),
                 manual: Vec::new(),
             })
+    }
+
+    /// Whether this app may remove the install here, and why not.
+    ///
+    /// An app older than the install may still remove it: removal is the escape
+    /// hatch from a version guard on repair and reconfigure. Only a record this
+    /// build cannot read at all refuses removal, because the engine cannot
+    /// prove which resources belong to it.
+    pub fn remove_guard(&self) -> (bool, Option<String>) {
+        let descriptor = deploy::descriptor();
+        let installation = record::view(
+            &record::detect(&self.dir, descriptor.core_version),
+            &self.dir,
+        );
+        if installation.source == "refused" {
+            return (
+                false,
+                Some(format!(
+                    "this directory holds a record this installer cannot read. {}",
+                    installation
+                        .reason
+                        .as_deref()
+                        .unwrap_or("No reason was given.")
+                )),
+            );
+        }
+        (true, None)
+    }
+
+    fn require_write(&self) -> Result<(), String> {
+        let (can_write, refusal) = self.write_guard();
+        if can_write {
+            Ok(())
+        } else {
+            Err(refusal.unwrap_or_else(|| {
+                "this installer is older than the install, so it will not change it".to_string()
+            }))
+        }
+    }
+
+    fn require_remove(&self) -> Result<(), String> {
+        let (can_remove, refusal) = self.remove_guard();
+        if can_remove {
+            Ok(())
+        } else {
+            Err(refusal.unwrap_or_else(|| {
+                "this installer cannot read the record, so it will not remove anything".to_string()
+            }))
+        }
+    }
+
+    /// The repair plan: what it will do, the doctor first, and any drift.
+    pub fn repair_plan(
+        &self,
+        request: &super::lifecycle::RepairActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_write()?;
+        Ok(super::lifecycle::repair_request(&self.dir, request, false))
+    }
+
+    /// Runs repair and returns its result and doctor.
+    pub fn repair_apply(
+        &self,
+        request: &super::lifecycle::RepairActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_write()?;
+        let _operation = self.begin_operation("repair")?;
+        Ok(super::lifecycle::repair_request(&self.dir, request, true))
+    }
+
+    /// The reviewed diff a reconfigure would apply.
+    pub fn reconfigure_plan(
+        &self,
+        request: &super::lifecycle::ReconfigureActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_write()?;
+        Ok(super::lifecycle::reconfigure_request(
+            &self.dir, request, false,
+        ))
+    }
+
+    /// Applies a reconfigure diff and returns the result and doctor.
+    pub fn reconfigure_apply(
+        &self,
+        request: &super::lifecycle::ReconfigureActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_write()?;
+        let _operation = self.begin_operation("reconfigure")?;
+        Ok(super::lifecycle::reconfigure_request(
+            &self.dir, request, true,
+        ))
+    }
+
+    /// The itemized ledger an uninstall would touch.
+    pub fn uninstall_plan(
+        &self,
+        request: &super::lifecycle::UninstallActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_remove()?;
+        Ok(super::lifecycle::uninstall_request(
+            &self.dir, request, false,
+        ))
+    }
+
+    /// Runs an uninstall and returns the receipt.
+    pub fn uninstall_apply(
+        &self,
+        request: &super::lifecycle::UninstallActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_remove()?;
+        let _operation = self.begin_operation("removal")?;
+        Ok(super::lifecycle::uninstall_request(
+            &self.dir, request, true,
+        ))
+    }
+
+    /// The update review for a signed local release.
+    pub fn update_apply_plan(
+        &self,
+        request: &super::lifecycle::UpdateActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_write()?;
+        Ok(super::lifecycle::update_plan_request(&self.dir, request))
+    }
+
+    /// Applies a signed local release through the engine's backup, doctor and
+    /// rollback contract.
+    pub fn update_apply_run(
+        &self,
+        request: &super::lifecycle::UpdateActRequest,
+    ) -> Result<serde_json::Value, String> {
+        self.require_write()?;
+        let _operation = self.begin_operation("update")?;
+        Ok(super::lifecycle::update_apply_request(&self.dir, request))
+    }
+}
+
+/// Holds the process-wide single-operation slot until an act finishes.
+pub(crate) struct OperationGuard {
+    slot: Arc<Mutex<Option<&'static str>>>,
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = None;
+        }
     }
 }
 

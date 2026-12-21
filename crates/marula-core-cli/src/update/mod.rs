@@ -14,6 +14,7 @@
 //! marker). It cannot restore a database or an object store, and the summary
 //! says so rather than implying a time machine.
 
+pub mod act;
 pub mod artifact;
 pub mod channel;
 pub mod manifest;

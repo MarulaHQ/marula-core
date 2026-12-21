@@ -306,6 +306,11 @@ impl Outcome {
     }
 
     fn json(&self) -> String {
+        serde_json::to_string_pretty(&self.json_value()).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// The same object as `json`, as data for the installer's hosts.
+    pub(crate) fn json_value(&self) -> serde_json::Value {
         let steps: Vec<serde_json::Value> = self
             .plan
             .as_ref()
@@ -388,7 +393,7 @@ impl Outcome {
                 "message": self.message.clone().unwrap_or_default(),
             }),
         };
-        let object = serde_json::json!({
+        serde_json::json!({
             "schema": "marula.reconfigure/1",
             "installed": installed,
             "target": "compose",
@@ -419,12 +424,11 @@ impl Outcome {
             "applied": self.applied,
             "doctor": checks,
             "error": error,
-        });
-        serde_json::to_string_pretty(&object).unwrap_or_else(|_| "{}".to_string())
+        })
     }
 }
 
-fn execute(dir: &Path, request: &Request) -> Outcome {
+pub(crate) fn execute(dir: &Path, request: &Request) -> Outcome {
     let mut outcome = Outcome::default();
     match converge(dir, request, &mut outcome) {
         Ok(()) => {}

@@ -40,6 +40,7 @@ function param(overrides: Partial<Param> & Pick<Param, "name">): Param {
     conflicts: [],
     profile_value: null,
     values: [],
+    effect: "restart",
     ...overrides,
   };
 }

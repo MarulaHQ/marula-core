@@ -10,11 +10,13 @@
 //! inspected, which is the CLI's contract, not a button that fetches an opaque
 //! bundle.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::update::{self, channel, Availability, Severity};
+use crate::update::{self, act as update_act, channel, Availability, Severity};
+
+use super::{reconfigure, removal, repair};
 
 /// One advisory, as the screen names it.
 #[derive(Debug, Clone, Serialize)]
@@ -135,6 +137,137 @@ pub async fn check_update(dir: &Path) -> UpdateCheckView {
         sentence,
         error: None,
     }
+}
+
+/// What the Repair screen asks for. A plan and an apply share the shape; the
+/// host decides whether the call writes.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RepairActRequest {
+    /// Restore owned files from this backup directory. The only way repair
+    /// overwrites drift, and a person confirms it in the screen first.
+    #[serde(default)]
+    pub restore_from: Option<String>,
+    /// Report the host floors as waived instead of failing on them.
+    #[serde(default)]
+    pub allow_unfit: bool,
+}
+
+/// What the Configure screen sends: the changed values and, optionally, the
+/// shape to move to.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ReconfigureActRequest {
+    #[serde(default)]
+    pub sets: Vec<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub allow_unfit: bool,
+}
+
+/// What the Remove screen sends. `confirm` is the typed directory name or
+/// `delete`; the engine refuses a purge without a matching one.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UninstallActRequest {
+    #[serde(default)]
+    pub purge: bool,
+    #[serde(default)]
+    pub remove_images: bool,
+    #[serde(default)]
+    pub confirm: Option<String>,
+    #[serde(default)]
+    pub no_backup: bool,
+}
+
+/// What the Update screen sends when a person points it at a signed release
+/// document and the unpacked release directory.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateActRequest {
+    pub manifest: String,
+    pub release: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+/// Runs repair as a plan or an apply and returns the same object the terminal
+/// prints with `--json`.
+pub fn repair_request(dir: &Path, request: &RepairActRequest, apply: bool) -> serde_json::Value {
+    let restore = request.restore_from.as_ref().map(PathBuf::from);
+    let repair = repair::Request {
+        apply,
+        plan_only: false,
+        json: true,
+        restore_files: restore.is_some(),
+        from: restore,
+        // The screen asks for confirmation before it submits a restore; the
+        // engine still refuses an unconfirmed restore from any other caller.
+        yes: apply,
+        no_input: true,
+        allow_unfit: request.allow_unfit,
+    };
+    repair::execute(dir, &repair).json_value()
+}
+
+/// Runs reconfigure as a plan (the reviewed diff) or an apply.
+pub fn reconfigure_request(
+    dir: &Path,
+    request: &ReconfigureActRequest,
+    apply: bool,
+) -> serde_json::Value {
+    let reconfigure = reconfigure::Request {
+        apply,
+        plan_only: false,
+        json: true,
+        sets: request.sets.clone(),
+        profile: request.profile.clone(),
+        allow_unfit: request.allow_unfit,
+    };
+    reconfigure::execute(dir, &reconfigure).json_value()
+}
+
+/// Runs uninstall as a ledger preview or an applied removal.
+pub fn uninstall_request(
+    dir: &Path,
+    request: &UninstallActRequest,
+    apply: bool,
+) -> serde_json::Value {
+    let uninstall = removal::Request {
+        apply,
+        plan_only: false,
+        json: true,
+        purge: request.purge,
+        remove_images: request.remove_images,
+        yes: false,
+        confirm: request.confirm.clone(),
+        no_input: true,
+        no_backup: request.no_backup,
+        receipt: None,
+    };
+    let mut seam = removal::ProcessSeam;
+    removal::execute(dir, &uninstall, &mut seam).json_value()
+}
+
+fn local_update(dir: &Path, request: &UpdateActRequest) -> update_act::LocalRequest {
+    let mut local = update_act::LocalRequest::app(
+        dir,
+        PathBuf::from(&request.manifest),
+        PathBuf::from(&request.release),
+    );
+    local.profile = request.profile.clone();
+    local
+}
+
+/// The update review: what applying these paths would change, without writing.
+#[must_use]
+pub fn update_plan_request(dir: &Path, request: &UpdateActRequest) -> serde_json::Value {
+    let local = local_update(dir, request);
+    update_act::plan_view(&local).unwrap_or_else(|error| update_act::error_view(&error))
+}
+
+/// Applies a signed local release from the unpacked directory.
+#[must_use]
+pub fn update_apply_request(dir: &Path, request: &UpdateActRequest) -> serde_json::Value {
+    let local = local_update(dir, request);
+    update_act::apply_view(&local).unwrap_or_else(|error| update_act::error_view(&error))
 }
 
 fn severity_word(severity: Severity) -> &'static str {

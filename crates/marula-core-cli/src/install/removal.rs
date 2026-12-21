@@ -839,7 +839,7 @@ impl Verdict {
 
 /// What a run reached, so both renderers read one result.
 #[derive(Default)]
-struct Outcome {
+pub(crate) struct Outcome {
     record: Option<InstallRecord>,
     plan: Option<RemovalPlan>,
     /// The steps that ran, in the order they ran.
@@ -857,6 +857,11 @@ impl Outcome {
     }
 
     fn json(&self) -> String {
+        self.json_value().to_string()
+    }
+
+    /// The same object as `json`, as data for the installer's hosts.
+    pub(crate) fn json_value(&self) -> serde_json::Value {
         let plan = self.plan.as_ref();
         let steps: Vec<serde_json::Value> = plan
             .map(|plan| {
@@ -887,6 +892,7 @@ impl Outcome {
             "plan": steps,
             "kept": plan.map(|plan| plan.kept.clone()).unwrap_or_default(),
             "left": plan.map(|plan| plan.left.clone()).unwrap_or_default(),
+            "notes": plan.map(|plan| plan.notes.clone()).unwrap_or_default(),
             "refused": plan.map(|plan| plan.refused.clone()).unwrap_or_default(),
             "manual": plan.map(|plan| plan.manual.clone()).unwrap_or_default(),
             "removed": self.applied,
@@ -894,7 +900,6 @@ impl Outcome {
             "backup": plan.and_then(|plan| plan.backup.as_ref()).map(|path| path.display().to_string()),
             "error": error,
         })
-        .to_string()
     }
 }
 
@@ -1005,7 +1010,7 @@ fn emit(outcome: &Outcome, request: &Request) -> bool {
     receipt_ok
 }
 
-fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome {
+pub(crate) fn execute(dir: &Path, request: &Request, seam: &mut dyn CommandSeam) -> Outcome {
     let mut outcome = Outcome::default();
     let descriptor = crate::deploy::descriptor();
     let record = match record::detect(dir, descriptor.core_version) {
