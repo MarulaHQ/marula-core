@@ -506,7 +506,7 @@ pub async fn run_reconcile<S: IndexSink>(
         // 4. The gap probe. Its own connection, because it is a read of the
         // whole stream and must not be behind the writer's backoff.
         if gap_conn.is_none() {
-            match core_events::client(&redis_url) {
+            match core_events::client(&redis_url).await {
                 Ok(client) => match client.get_multiplexed_async_connection().await {
                     Ok(conn) => gap_conn = Some(conn),
                     Err(error) => {

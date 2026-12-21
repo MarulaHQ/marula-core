@@ -943,7 +943,7 @@ pub async fn run<L: DeliveryLedger, H: EntryHandler>(
     handler: &H,
     shutdown: &mut watch::Receiver<bool>,
 ) {
-    let client = match core_events::client(redis_url) {
+    let client = match core_events::client(redis_url).await {
         Ok(client) => client,
         Err(error) => {
             tracing::error!(group = spec.group, %error, "redis client failed; consumer exiting");
