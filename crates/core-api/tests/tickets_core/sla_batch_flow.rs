@@ -188,7 +188,8 @@ async fn batch_returns_visible_clocks_in_order_and_nulls_hidden_ids() {
     let other_board = default_board_id(&app, &other_token).await;
     let foreign = create_ticket(&app, &other_token, &other_board, "Foreign ticket", None).await;
     let foreign_id = foreign["id"].as_str().unwrap().to_string();
-    let (cross_status, cross_body) = batch_sla(&app, &token, &[foreign_id.clone()]).await;
+    let (cross_status, cross_body) =
+        batch_sla(&app, &token, std::slice::from_ref(&foreign_id)).await;
     assert_eq!(cross_status, 200);
     assert!(
         cross_body["statuses"][0]["status"].is_null(),

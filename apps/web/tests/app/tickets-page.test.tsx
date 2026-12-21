@@ -112,7 +112,22 @@ function setupApi(
 /** The endpoint is a typed empty state, never a 404 (docs: TicketSlaStatus). */
 const TYPED_EMPTY_SLA = { applied: false, breached: false, minutes_remaining: null, paused: false, state: null };
 
+const WIDE_VIEWPORT_MATCH_MEDIA = ((query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  addListener: () => {},
+  removeListener: () => {},
+  dispatchEvent: () => false,
+})) as unknown as typeof window.matchMedia;
+
 beforeEach(() => {
+  // The ledger drops the client column below the xl breakpoint through
+  // matchMedia. jsdom's shim normally answers false, but pin it here so the
+  // full-column assertions do not depend on the environment's viewport shim.
+  window.matchMedia = WIDE_VIEWPORT_MATCH_MEDIA;
   // The SLA cache is module-level by design (one read per ticket per session),
   // so each case starts from an empty cache or it would inherit the last one's.
   clearTicketSlaCache();
