@@ -589,12 +589,15 @@ mode `starttls` requires the server to advertise `STARTTLS` after `EHLO`,
 upgrades the connection, and sends `EHLO` again before any `AUTH` or mail
 command. `implicit` performs the TLS handshake before the server greeting, as
 a port 465 listener expects. In both TLS modes the client verifies the server
-certificate and the `SMTP_HOST` name against the PEM bundle at `SMTP_TLS_CA`
-and sends credentials only over the verified connection. A server without
-`STARTTLS`, a certificate from an unknown CA, a hostname the certificate does
-not carry, or a bundle that cannot be read fails the send and leaves the
-message queued with the reason on the delivery log. Verification is never
-disabled.
+certificate and the configured relay hostname (`SMTP_HOST` for the environment
+transport, or the workspace's SMTP host from Settings) against the PEM bundle
+at `SMTP_TLS_CA` and sends credentials only over the verified connection. A
+server without `STARTTLS`, a certificate from an unknown CA, a hostname the
+certificate does not carry, an unrecognised `SMTP_TLS_MODE`, or a bundle that
+cannot be read fails the send. The message stays queued with the reason on the
+delivery log and reaches `dead` after the usual eight failed attempts if the
+TLS problem persists. Verification is never disabled, and an unrecognised
+`SMTP_TLS_MODE` is refused at service startup.
 
 A new install writes `SMTP_TLS_MODE=none` because the bundled Mailpit sink on
 port 1025 serves plaintext, and the dev stack and test stack keep working

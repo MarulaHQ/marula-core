@@ -9,9 +9,10 @@ The email edge for Marula: trait boundaries plus adapters, no database.
     (`deploy/docker-compose.yml` stage2 profile), and TLS submission relays.
     `SMTP_TLS_MODE` selects `none` (default, plaintext), `starttls` (required
     after `EHLO`) or `implicit` (TLS first, port 465 style). The client
-    verifies the certificate chain and `SMTP_HOST` against `SMTP_TLS_CA`
-    (default `/etc/marula/tls/ca.crt`). Verification is never disabled, and
-    `AUTH PLAIN` is sent only after TLS in the two encrypted modes.
+    verifies the certificate chain and the configured relay hostname against
+    `SMTP_TLS_CA` (default `/etc/marula/tls/ca.crt`). Verification is never
+    disabled, and `AUTH PLAIN` is sent only after TLS in the two encrypted
+    modes.
   - **`postmark`** — hosted API adapter, the production default.
   - **`recording`** / **flaky** — test doubles backing the CI mail harness.
 - `ScanProvider` — malware scanning between inbound webhook and persistence:

@@ -166,12 +166,15 @@ provider's log for them.
 
 `AUTH PLAIN` is sent only after the connection reaches the security state the
 mode requires. The client verifies the server certificate chain and the
-hostname in `SMTP_HOST` against the PEM bundle at `SMTP_TLS_CA` (default
-`/etc/marula/tls/ca.crt`, the internal CA the stack mounts). Certificate
-verification cannot be turned off. A missing or unreadable bundle, an unknown
-CA, a hostname the certificate does not carry, or a failed `STARTTLS`
-negotiation fails the send. The message stays queued and the delivery log
-names the host and reason without the password.
+hostname of the configured relay (`SMTP_HOST` for the environment transport,
+or the workspace's SMTP host from Settings) against the PEM bundle at
+`SMTP_TLS_CA` (default `/etc/marula/tls/ca.crt`, the internal CA the stack
+mounts). Certificate verification cannot be turned off. A missing or
+unreadable bundle, an unknown CA, a hostname the certificate does not carry,
+an unrecognised `SMTP_TLS_MODE`, or a failed `STARTTLS` negotiation fails the
+send. The message stays queued, the delivery log names the host and reason
+without the password, and repeated failures reach `dead` after the usual
+eight attempts.
 
 Leave `SMTP_TLS_CA` at its default for the internal leaf. For a public
 submission relay, point `SMTP_TLS_CA` at a mounted PEM file that holds that
