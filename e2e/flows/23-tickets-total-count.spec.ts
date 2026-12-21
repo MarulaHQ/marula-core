@@ -37,14 +37,21 @@ test.describe("tickets list x-total-count", { tag: "@surface:tickets" }, () => {
     expect(exposed.toLowerCase()).toContain("x-total-count");
     expect(exposed.toLowerCase()).toContain("x-total-capped");
 
-    // Under the 1,000-row cap the total is exact and no cap marker is sent;
-    // asking for exact_total returns the same denominator.
-    expect(response.headers()["x-total-capped"]).toBeUndefined();
+    // A dirty demo org may already sit past the 1,000-row cap. The bounded
+    // answer then reports 1,000 with the cap marker, and exact_total reports
+    // the true count with no marker. Below the cap the two agree and no
+    // marker is sent.
+    const capped = response.headers()["x-total-capped"] === "true";
+    if (capped) expect(Number(total)).toBe(1000);
     const exact = await request.get(`${API_URL}/api/v1/tickets?limit=1&offset=0&exact_total=1`, {
       headers: { authorization: `Bearer ${ownerTokens.access_token}` },
     });
     expect(exact.status()).toBe(200);
-    expect(exact.headers()["x-total-count"]).toBe(total);
     expect(exact.headers()["x-total-capped"]).toBeUndefined();
+    if (capped) {
+      expect(Number(exact.headers()["x-total-count"])).toBeGreaterThanOrEqual(Number(total));
+    } else {
+      expect(exact.headers()["x-total-count"]).toBe(total);
+    }
   });
 });
