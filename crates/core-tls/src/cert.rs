@@ -347,6 +347,7 @@ pub fn init(dir: &Path, force: bool) -> Result<Generation, Error> {
         });
     }
     ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
     if force && dir_has_tls_files(dir) {
         let _ = ensure_layout(dir)?;
     }
@@ -389,6 +390,16 @@ pub fn rotate_generation(dir: &Path) -> Result<Rotation, Error> {
 /// The same rotation with an explicit issuance clock, so a renewal driven by a
 /// fixed clock issues leaves valid from that clock.
 pub fn rotate_generation_at(dir: &Path, now: time::OffsetDateTime) -> Result<Rotation, Error> {
+    ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
+    rotate_generation_at_locked(dir, now)
+}
+
+/// Rotation body for a caller that already holds the generation lock.
+pub(crate) fn rotate_generation_at_locked(
+    dir: &Path,
+    now: time::OffsetDateTime,
+) -> Result<Rotation, Error> {
     let ca_cert = ca_cert_path(dir);
     let ca_key = ca_key_path(dir);
     match (ca_cert.exists(), ca_key.exists()) {
@@ -405,7 +416,6 @@ pub fn rotate_generation_at(dir: &Path, now: time::OffsetDateTime) -> Result<Rot
         }
     }
 
-    ensure_private_dir(dir)?;
     let migrated_or_current = ensure_layout(dir)?;
     let previous = migrated_or_current.or_else(|| current_generation_id(dir));
     let ca = load_ca(dir)?;
@@ -442,9 +452,20 @@ pub fn rotate_generation_at(dir: &Path, now: time::OffsetDateTime) -> Result<Rot
     })
 }
 
+/// Rotate while the caller already holds [`TlsLock`] for `dir`.
+pub fn rotate_generation_locked(dir: &Path) -> Result<Rotation, Error> {
+    rotate_generation_at_locked(dir, time::OffsetDateTime::now_utc())
+}
+
 /// Restore the active symlink to a retained generation. Used when a reload or
 /// health check rejects the new leaves.
 pub fn rollback_generation(dir: &Path, previous_id: &str) -> Result<(), Error> {
+    let _lock = lock_generations(dir)?;
+    rollback_generation_locked(dir, previous_id)
+}
+
+/// The rollback body for a caller that already holds [`TlsLock`] for `dir`.
+pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), Error> {
     let gen_dir = dir.join(GENERATIONS_DIR).join(previous_id);
     if !gen_dir.is_dir() {
         return Err(Error::MissingGeneration {
@@ -532,7 +553,7 @@ fn generations_dir(dir: &Path) -> PathBuf {
     dir.join(GENERATIONS_DIR)
 }
 
-fn current_generation_id(dir: &Path) -> Option<String> {
+pub(crate) fn current_generation_id(dir: &Path) -> Option<String> {
     let target = fs::read_link(dir.join(CURRENT_LINK)).ok()?;
     target
         .file_name()
@@ -967,6 +988,7 @@ pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
 /// without reissuing leaves.
 pub fn sync_staging(dir: &Path) -> Result<(), Error> {
     ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
     let _ = ensure_layout(dir)?;
     if current_generation_id(dir).is_some() {
         let live = dir.join(CURRENT_LINK);
@@ -1025,6 +1047,42 @@ fn leaf_params_at(
 /// Create `dir` if needed. A directory this call creates is `0700`; an
 /// existing one keeps its mode and is refused when group or others can write
 /// to it.
+/// Holds the per-directory advisory lock across generation selection,
+/// publication and pruning so two rotations cannot delete each other's active
+/// generation.
+pub struct TlsLock {
+    _file: fs::File,
+}
+
+/// Hold the per-directory generation lock across a multi-step operation such
+/// as a rotation followed by service application.
+pub fn lock_dir(dir: &Path) -> Result<TlsLock, Error> {
+    lock_generations(dir)
+}
+
+pub(crate) fn lock_generations(dir: &Path) -> Result<TlsLock, Error> {
+    ensure_private_dir(dir)?;
+    let path = dir.join(".generation.lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(|source| Error::Io {
+        action: "open the generation lock",
+        path: path.clone(),
+        source,
+    })?;
+    file.lock().map_err(|source| Error::Io {
+        action: "lock the generation directory",
+        path,
+        source,
+    })?;
+    Ok(TlsLock { _file: file })
+}
+
 /// Create a private directory if it does not exist yet.
 pub(crate) fn create_private_dir(path: &Path) -> Result<(), Error> {
     if path.exists() {

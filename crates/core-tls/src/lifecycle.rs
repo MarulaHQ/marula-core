@@ -15,12 +15,13 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::cert::{
-    self, bundle_pem, ca_cert_path, ca_key_path, cert_public_raw, ensure_private_dir,
-    generate_ca_at, issue_all_into_at, leaf_cert_path, leaf_key_path, load_ca, pem_cert_blocks,
-    prune_generations, public_root_count, rotate_generation_at, stage_generation, to_generation,
-    write_certificate, write_private, write_staging, Error, Generation, BUNDLE_FILE, CA_CERT_FILE,
-    CA_KEY_FILE, DEFAULT_RENEW_WITHIN_DAYS, PREVIOUS_CA_FILE, RENEWAL_FILE, ROLLOVER_FILE,
-    SCHEDULE_FILE, SERVICES,
+    bundle_pem, ca_cert_path, ca_key_path, cert_public_raw, current_generation_id,
+    ensure_private_dir, generate_ca_at, issue_all_into_at, leaf_cert_path, leaf_key_path, load_ca,
+    lock_generations, pem_cert_blocks, prune_generations, public_root_count,
+    rotate_generation_at_locked, stage_generation, to_generation, write_certificate, write_private,
+    write_staging, Error, Generation, Rotation, BUNDLE_FILE, CA_CERT_FILE, CA_KEY_FILE,
+    DEFAULT_RENEW_WITHIN_DAYS, PREVIOUS_CA_FILE, RENEWAL_FILE, ROLLOVER_FILE, SCHEDULE_FILE,
+    SERVICES,
 };
 use rcgen::{Issuer, KeyPair};
 
@@ -80,6 +81,7 @@ pub struct LeafStatus {
     pub key_path: String,
     pub present: bool,
     pub key_present: bool,
+    pub key_matches_cert: bool,
     pub subject: Option<String>,
     pub dns_names: Vec<String>,
     pub expected_dns_names: Vec<String>,
@@ -106,6 +108,7 @@ impl LeafStatus {
     fn needs_renewal(&self, within_days: i64) -> bool {
         !self.present
             || !self.key_present
+            || !self.key_matches_cert
             || self.error.is_some()
             || self.expired
             || self.not_yet_valid
@@ -196,6 +199,11 @@ impl Status {
                 reasons.push(format!("{}: leaf is missing", leaf.service));
             } else if !leaf.key_present {
                 reasons.push(format!("{}: private key is missing", leaf.service));
+            } else if !leaf.key_matches_cert {
+                reasons.push(format!(
+                    "{}: private key does not match the certificate",
+                    leaf.service
+                ));
             } else if leaf.error.is_some() {
                 reasons.push(format!(
                     "{}: unreadable ({})",
@@ -554,6 +562,7 @@ fn leaf_statuses(
             key_path: key_path.display().to_string(),
             present: false,
             key_present: key_path.is_file(),
+            key_matches_cert: false,
             subject: None,
             dns_names: Vec::new(),
             expected_dns_names: expected,
@@ -607,6 +616,17 @@ fn leaf_statuses(
         };
         let der = blocks[0].1.clone();
         leaf.fingerprint_sha256 = Some(sha256_hex(&der));
+        if leaf.key_present {
+            leaf.key_matches_cert = fs::read_to_string(&key_path)
+                .ok()
+                .and_then(|text| KeyPair::from_pem(&text).ok())
+                .and_then(|key| {
+                    cert_public_raw(&der)
+                        .ok()
+                        .map(|raw| key.public_key_raw().to_vec() == raw)
+                })
+                .unwrap_or(false);
+        }
         let parsed = match x509_parser::parse_x509_certificate(&der) {
             Ok((_, cert)) => cert,
             Err(error) => {
@@ -650,6 +670,12 @@ fn leaf_statuses(
         if !leaf.key_present {
             severity = Severity::Failure;
             problems.push(format!("{} leaf private key is missing", service.name));
+        } else if !leaf.key_matches_cert {
+            severity = Severity::Failure;
+            problems.push(format!(
+                "{} leaf private key does not match the certificate or is not a usable key",
+                service.name
+            ));
         }
         if !leaf.verifies_against_ca {
             severity = Severity::Failure;
@@ -840,6 +866,22 @@ pub struct RenewOutcome {
 /// leaves. Never replaces the root. When a staged rollover's overlap has
 /// elapsed, the old root is retired as part of the run.
 pub fn renew(dir: &Path, within_days: i64, now: OffsetDateTime) -> Result<RenewOutcome, Error> {
+    if !dir.is_dir() {
+        return Err(Error::MissingCa {
+            dir: dir.to_path_buf(),
+        });
+    }
+    ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
+    renew_locked(dir, within_days, now)
+}
+
+/// The renewal body for a caller that already holds the directory lock.
+pub fn renew_locked(
+    dir: &Path,
+    within_days: i64,
+    now: OffsetDateTime,
+) -> Result<RenewOutcome, Error> {
     let status = status_at(dir, now, within_days);
     if !status.ca.present {
         return Err(Error::MissingCa {
@@ -866,7 +908,7 @@ pub fn renew(dir: &Path, within_days: i64, now: OffsetDateTime) -> Result<RenewO
     let mut renewed = false;
     let mut previous_generation = None;
     if !reasons.is_empty() {
-        let rotation = rotate_generation_at(dir, now)?;
+        let rotation = rotate_generation_at_locked(dir, now)?;
         previous_generation = rotation.previous;
         renewed = true;
     }
@@ -877,7 +919,8 @@ pub fn renew(dir: &Path, within_days: i64, now: OffsetDateTime) -> Result<RenewO
     if let Some(record) = record {
         if record.state == "staged" && parse_time(&record.commit_after).is_some_and(|at| now >= at)
         {
-            commit_ca_rollover(dir, now, false)?;
+            let rotation = commit_ca_rollover_locked(dir, now, false)?;
+            previous_generation = rotation.previous;
             ca_committed = true;
         }
     }
@@ -897,27 +940,28 @@ pub fn renew(dir: &Path, within_days: i64, now: OffsetDateTime) -> Result<RenewO
     } else {
         format!("no-op: every leaf is valid beyond {within_days} day(s) and matches the inventory")
     };
-    let outcome = RenewOutcome {
-        renewed,
+    let record = RenewalRecord {
+        last_run: format_time(now),
+        result: "ok".to_string(),
         summary: summary.clone(),
+        renewed,
+        ca_committed,
+    };
+    let mut outcome = RenewOutcome {
+        renewed,
+        summary,
         reasons,
         leaves: SERVICES.iter().map(|s| s.name.to_string()).collect(),
         ca_committed,
         previous_generation,
     };
-    let record = RenewalRecord {
-        last_run: format_time(now),
-        result: "ok".to_string(),
-        summary,
-        renewed,
-        ca_committed,
-    };
-    let _ = ensure_private_dir(dir);
-    write_json_file(&dir.join(RENEWAL_FILE), &record)?;
-    if renewed {
-        // The staging copy is part of every generation write; sync as well so a
-        // legacy flat directory is refreshed too.
-        let _ = cert::sync_staging(dir);
+    if let Err(error) = write_json_file(&dir.join(RENEWAL_FILE), &record) {
+        // The leaves or rollover are already published; keep that outcome so
+        // the caller can still apply it and report the metadata failure.
+        outcome.summary = format!(
+            "{} (could not write {}: {error})",
+            outcome.summary, RENEWAL_FILE
+        );
     }
     Ok(outcome)
 }
@@ -926,6 +970,19 @@ pub fn renew(dir: &Path, within_days: i64, now: OffsetDateTime) -> Result<RenewO
 pub fn renew_now(dir: &Path, within_days: i64) -> Result<RenewOutcome, Error> {
     let now = OffsetDateTime::now_utc();
     match renew(dir, within_days, now) {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => {
+            record_renewal_failure(dir, now, &error.to_string());
+            Err(error)
+        }
+    }
+}
+
+/// Renewal at the current clock for a caller that already holds the directory
+/// lock, recording a failure for status and doctor.
+pub fn renew_now_locked(dir: &Path, within_days: i64) -> Result<RenewOutcome, Error> {
+    let now = OffsetDateTime::now_utc();
+    match renew_locked(dir, within_days, now) {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             record_renewal_failure(dir, now, &error.to_string());
@@ -972,6 +1029,7 @@ pub fn stage_ca_rollover(
         }
     }
     ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
     let old = load_ca(dir)?;
     let old_active_pem = old.active_cert_pem.clone();
     let old_all_pem = old.all_cert_pem.clone();
@@ -1004,17 +1062,39 @@ pub fn stage_ca_rollover(
         committed_at: None,
     };
     write_json_file(&dir.join(ROLLOVER_FILE), &record)?;
+    // The old root key is retired now; the dual-trust certificate carries the
+    // old public root through the overlap without keeping its private key.
+    prune_generations(dir, &[&staged.id]);
     Ok(to_generation(dir, &staged))
 }
 
 /// Retire the old root after the overlap: rewrite the bundle and `ca.crt` to
-/// the active root alone, keep the current leaves, and remove older
-/// generations (including the retired root key).
+/// the active root alone, keep the current leaves, and prune generations older
+/// than the active one and the dual-trust generation kept for rollback.
 pub fn commit_ca_rollover(
     dir: &Path,
     now: OffsetDateTime,
     force: bool,
 ) -> Result<Generation, Error> {
+    Ok(commit_ca_rollover_rotation(dir, now, force)?.generation)
+}
+
+/// The same commit returning the active and retained previous generation names.
+pub fn commit_ca_rollover_rotation(
+    dir: &Path,
+    now: OffsetDateTime,
+    force: bool,
+) -> Result<Rotation, Error> {
+    ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
+    commit_ca_rollover_locked(dir, now, force)
+}
+
+fn commit_ca_rollover_locked(
+    dir: &Path,
+    now: OffsetDateTime,
+    force: bool,
+) -> Result<Rotation, Error> {
     let record = read_rollover(dir)
         .filter(|record| record.state == "staged")
         .ok_or_else(|| Error::RolloverNotStaged {
@@ -1034,6 +1114,7 @@ pub fn commit_ca_rollover(
     let active_pem = ca.active_cert_pem.clone();
     let key_pem = ca.key_pem.clone();
     let live = dir.to_path_buf();
+    let previous = current_generation_id(dir);
     let staged = stage_generation(dir, |gen_dir| {
         write_private(&gen_dir.join(CA_KEY_FILE), key_pem.as_bytes())?;
         write_certificate(&gen_dir.join(CA_CERT_FILE), &active_pem)?;
@@ -1064,14 +1145,22 @@ pub fn commit_ca_rollover(
         write_staging(gen_dir)?;
         Ok(())
     })?;
-    prune_generations(dir, &[&staged.id]);
+    let mut keep: Vec<&str> = vec![&staged.id];
+    if let Some(previous) = &previous {
+        keep.push(previous);
+    }
+    prune_generations(dir, &keep);
     let committed = RolloverRecord {
         state: "committed".to_string(),
         committed_at: Some(format_time(now)),
         ..record
     };
     write_json_file(&dir.join(ROLLOVER_FILE), &committed)?;
-    Ok(to_generation(dir, &staged))
+    Ok(Rotation {
+        generation: to_generation(dir, &staged),
+        previous,
+        current: staged.id,
+    })
 }
 
 fn leaves_ready_for_active_ca(dir: &Path, active_pem: &str) -> Result<bool, Error> {
@@ -1094,6 +1183,19 @@ fn leaves_ready_for_active_ca(dir: &Path, active_pem: &str) -> Result<bool, Erro
         let Ok((_, leaf)) = x509_parser::parse_x509_certificate(der) else {
             return Ok(false);
         };
+        let key_text = match fs::read_to_string(leaf_key_path(dir, service.name)) {
+            Ok(text) => text,
+            Err(_) => return Ok(false),
+        };
+        let Ok(key) = KeyPair::from_pem(&key_text) else {
+            return Ok(false);
+        };
+        let Ok(cert_raw) = cert_public_raw(der) else {
+            return Ok(false);
+        };
+        if key.public_key_raw() != cert_raw.as_slice() {
+            return Ok(false);
+        }
         if leaf.verify_signature(Some(ca.public_key())).is_err() {
             return Ok(false);
         }
@@ -1169,6 +1271,7 @@ pub fn restore_ca(dir: &Path, cert_pem: &str, key_pem: &str) -> Result<Generatio
         });
     }
     ensure_private_dir(dir)?;
+    let _lock = lock_generations(dir)?;
     let bundle = bundle_pem(cert_pem);
     let staged = stage_generation(dir, |gen_dir| {
         write_private(&gen_dir.join(CA_KEY_FILE), key_pem.as_bytes())?;
@@ -1463,6 +1566,7 @@ mod tests {
         let leaf_key = KeyPair::generate().expect("leaf key");
         let cert: Certificate = params.signed_by(&leaf_key, &issuer).expect("signed");
         fs::write(leaf_cert_path(dir, service), cert.pem()).expect("write leaf");
+        fs::write(leaf_key_path(dir, service), leaf_key.serialize_pem()).expect("write leaf key");
     }
 
     #[test]
@@ -1724,6 +1828,11 @@ mod tests {
         let after_overlap = staged_at + time::Duration::days(8);
         let outcome = renew(dir.path(), DEFAULT_RENEW_WITHIN_DAYS, after_overlap).expect("renew");
         assert!(outcome.ca_committed);
+        let previous = outcome
+            .previous_generation
+            .clone()
+            .expect("rollback generation retained");
+        assert!(dir.path().join("generations").join(&previous).is_dir());
         let status = status_at(dir.path(), after_overlap, DEFAULT_RENEW_WITHIN_DAYS);
         assert!(status.ok);
         assert_eq!(status.rollover.state, "committed");
@@ -1868,5 +1977,99 @@ mod tests {
         let restored = tempdir();
         let error = restore_ca(restored.path(), &leaf_cert, &leaf_key).expect_err("leaf restore");
         assert!(matches!(error, Error::Malformed { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_expired_root_is_replaced_through_the_staged_rollover() {
+        let dir = tempdir();
+        init(dir.path(), false).expect("init");
+        let old_key = fs::read_to_string(ca_key_path(dir.path())).expect("old key");
+        let later = now() + time::Duration::days(4000);
+        stage_ca_rollover(dir.path(), later, 0).expect("stage replaces an expired root");
+        let status = status_at(dir.path(), later, DEFAULT_RENEW_WITHIN_DAYS);
+        assert!(status.ok, "{:?}", status.problems);
+        assert_eq!(status.rollover.state, "staged");
+        assert!(status.ca.days_remaining.unwrap() > 3000);
+        commit_ca_rollover(dir.path(), later, true).expect("commit");
+        let status = status_at(dir.path(), later, DEFAULT_RENEW_WITHIN_DAYS);
+        assert_eq!(status.rollover.state, "committed");
+        assert!(status.ok);
+        // The retired root key does not survive in any retained generation.
+        let generations = dir.path().join("generations");
+        for entry in fs::read_dir(&generations).expect("generations").flatten() {
+            let key = entry.path().join("ca.key");
+            if key.is_file() {
+                let retained = fs::read_to_string(&key).unwrap_or_default();
+                assert_ne!(
+                    retained,
+                    old_key,
+                    "old CA key survived in {}",
+                    key.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_mismatched_or_corrupt_leaf_key_is_reported_and_renewed() {
+        let dir = tempdir();
+        init(dir.path(), false).expect("init");
+        fs::write(leaf_key_path(dir.path(), "redis"), "not a private key\n").expect("corrupt key");
+        let status = status_at(dir.path(), now(), DEFAULT_RENEW_WITHIN_DAYS);
+        assert!(!status.ok);
+        let redis = status
+            .leaves
+            .iter()
+            .find(|leaf| leaf.service == "redis")
+            .expect("redis leaf");
+        assert!(redis.key_present);
+        assert!(!redis.key_matches_cert);
+        assert_eq!(redis.severity, Severity::Failure);
+        assert!(status.needs_renewal(DEFAULT_RENEW_WITHIN_DAYS));
+        let outcome = renew(dir.path(), DEFAULT_RENEW_WITHIN_DAYS, now()).expect("renew");
+        assert!(outcome.renewed);
+        assert!(outcome
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("private key")));
+        let status = status_at(dir.path(), now(), DEFAULT_RENEW_WITHIN_DAYS);
+        assert!(status.ok, "{:?}", status.problems);
+    }
+
+    #[test]
+    fn commit_refuses_a_corrupt_leaf_key() {
+        let dir = tempdir();
+        init(dir.path(), false).expect("init");
+        let staged_at = now();
+        stage_ca_rollover(dir.path(), staged_at, 0).expect("stage");
+        fs::write(leaf_key_path(dir.path(), "postgres"), "not a private key\n").expect("key");
+        let error = commit_ca_rollover(dir.path(), staged_at, true).expect_err("bad key");
+        assert!(matches!(error, Error::LeavesNotReady { .. }), "{error}");
+    }
+
+    #[test]
+    fn concurrent_rotations_do_not_prune_the_active_generation() {
+        let dir = tempdir();
+        init(dir.path(), false).expect("init");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let path = dir.path().to_path_buf();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                crate::cert::rotate_generation(&path).map(|rotation| rotation.current)
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("thread").expect("rotation");
+        }
+        let current = crate::cert::current_generation_id(dir.path()).expect("current");
+        assert!(
+            dir.path().join("generations").join(&current).is_dir(),
+            "the active generation survived concurrent pruning"
+        );
+        let status = status_at(dir.path(), now(), DEFAULT_RENEW_WITHIN_DAYS);
+        assert!(status.ok, "{:?}", status.problems);
     }
 }
