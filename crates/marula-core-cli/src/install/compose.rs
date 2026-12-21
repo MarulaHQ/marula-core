@@ -831,6 +831,218 @@ pub fn scrub_environment(command: &mut Command) {
     }
 }
 
+/// Runs one plan step, retrying a Compose start that failed while pulling an
+/// image once, scoped to the services the step names.
+///
+/// A registry can answer a transient 404 for a digest it served a moment ago.
+/// `docker compose up` pulls every missing image in one command, so one bad
+/// answer stops the whole start, and a second attempt usually passes. The retry
+/// runs `docker compose pull` for the same files and services and then the
+/// start again. When the pull itself fails, its stderr names the image the
+/// start's parallel progress output can bury.
+///
+/// Returns the arguments of the command whose output this is, so a failed pull
+/// reports the pull rather than the start.
+fn run_step(
+    program: &str,
+    args: &[String],
+) -> (Vec<String>, std::io::Result<std::process::Output>) {
+    let first = run_command(program, args);
+    let retry = match &first {
+        Ok(output) if !output.status.success() && program == "docker" => {
+            retry_pull_args(args, &output.stderr)
+        }
+        _ => None,
+    };
+    let Some(pull_args) = retry else {
+        return (args.to_vec(), first);
+    };
+    match run_command(program, &pull_args) {
+        Ok(pull) if pull.status.success() => (args.to_vec(), run_command(program, args)),
+        other => (pull_args, other),
+    }
+}
+
+fn run_command(program: &str, args: &[String]) -> std::io::Result<std::process::Output> {
+    let mut command = Command::new(program);
+    scrub_environment(&mut command);
+    command.args(args).output()
+}
+
+/// The pull that retries a failed Compose start, when the failure is one a
+/// retry can fix.
+fn retry_pull_args(args: &[String], stderr: &[u8]) -> Option<Vec<String>> {
+    if !pull_failure(&String::from_utf8_lossy(stderr)) {
+        return None;
+    }
+    compose_pull_args(args)
+}
+
+/// Whether a failed Compose start failed while resolving or pulling an image.
+///
+/// Only this class is retried: a configuration error, a port conflict or a
+/// healthcheck timeout fails again for the same reason. The list stays narrow
+/// on purpose; a bare `not found` counts only when it comes from the daemon or
+/// names an image, because Compose uses the same words for other mistakes.
+fn pull_failure(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    const PULL: &[&str] = &[
+        "failed to resolve reference",
+        "error pulling image",
+        "pull access denied",
+        "manifest unknown",
+        "toomanyrequests",
+        "i/o timeout",
+        "tls handshake timeout",
+        "connection reset",
+    ];
+    if PULL.iter().any(|needle| lower.contains(needle)) {
+        return true;
+    }
+    // A bare `not found` is how Docker also reports a missing network, volume
+    // or container. Count it only when an image is named or the daemon answers
+    // the registry lookup with its bare `unknown: Not Found`.
+    lower.contains("not found")
+        && (lower.contains("image")
+            || lower.contains("error response from daemon: unknown: not found"))
+}
+
+/// The index of the Compose subcommand: the first argument that is not an
+/// option or an option's value.
+///
+/// Scanning for the literal `up` is not enough: `--project-name up` is a
+/// valid project name, and the first `up` in the command would be its value.
+fn compose_subcommand_index(args: &[String]) -> Option<usize> {
+    if args.first().map(String::as_str) != Some("compose") {
+        return None;
+    }
+    let mut rest = args.iter().enumerate().skip(1);
+    while let Some((index, arg)) = rest.next() {
+        if arg.starts_with('-') {
+            if matches!(
+                arg.as_str(),
+                "--project-name"
+                    | "-p"
+                    | "--profile"
+                    | "--env-file"
+                    | "-f"
+                    | "--file"
+                    | "--project-directory"
+                    | "--ansi"
+                    | "--progress"
+            ) {
+                let _ = rest.next();
+            }
+            continue;
+        }
+        return Some(index);
+    }
+    None
+}
+
+/// The index of `up` in a Compose command, when the command is one.
+fn compose_up_index(args: &[String]) -> Option<usize> {
+    let index = compose_subcommand_index(args)?;
+    (args.get(index).map(String::as_str) == Some("up")).then_some(index)
+}
+
+/// The `docker compose pull` that retries a failed Compose start.
+///
+/// The prefix is the start's own, so the project name, profiles, env file and
+/// every `-f` overlay (including the digest pins) stay identical. The service
+/// list is the start's own trailing arguments, so the pull asks only for the
+/// services this step was starting.
+fn compose_pull_args(args: &[String]) -> Option<Vec<String>> {
+    let up = compose_up_index(args)?;
+    let mut pull = args[..up].to_vec();
+    // `--ignore-buildable` keeps a source install from asking a registry for a
+    // service it builds. A registry install's `marula.images.yml` resets the
+    // build section, so its application images are still pulled.
+    pull.extend(["pull".to_string(), "--ignore-buildable".to_string()]);
+    pull.extend(compose_up_services(args));
+    Some(pull)
+}
+
+/// The service names a Compose `up` command starts.
+fn compose_up_services(args: &[String]) -> Vec<String> {
+    let Some(up) = compose_up_index(args) else {
+        return Vec::new();
+    };
+    let mut services = Vec::new();
+    let mut rest = args[up + 1..].iter();
+    while let Some(arg) = rest.next() {
+        if arg.starts_with('-') {
+            // Flags that take a value would otherwise name the value as a
+            // service. The plan writes none of these today; the guard keeps a
+            // future one from turning into a pull for the wrong name.
+            if matches!(
+                arg.as_str(),
+                "--wait-timeout" | "-t" | "--timeout" | "--scale"
+            ) {
+                let _ = rest.next();
+            }
+            continue;
+        }
+        services.push(arg.clone());
+    }
+    services
+}
+
+/// The lines of a failed command's stderr worth showing in a one-line error.
+///
+/// The last three lines alone can be `Service Error ... / Service Interrupted /
+/// Error response from daemon: ...` with the image that failed already scrolled
+/// past. Keep the lines that name an image or an error plus the last three
+/// lines as context, deduplicated and capped so one failure cannot flood the
+/// terminal.
+pub(crate) fn failure_tail(stderr: &str) -> String {
+    const SCAN: usize = 40;
+    const TAIL: usize = 3;
+    const KEEP: usize = 12;
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let start = lines.len().saturating_sub(SCAN);
+    let meaningful = |line: &str| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("image")
+            || lower.contains("error")
+            || lower.contains("failed")
+            || lower.contains("not found")
+            || lower.contains("denied")
+            || lower.contains("timeout")
+            || lower.contains("interrupted")
+    };
+    // Keep the matched diagnostics and the terminal lines, in the order the
+    // command printed them. Deduplicate before the cap, so repeated generic
+    // daemon lines cannot push a distinct image line out.
+    let mut selected: Vec<usize> = (start..lines.len())
+        .filter(|&index| meaningful(lines[index]))
+        .collect();
+    for index in lines.len().saturating_sub(TAIL)..lines.len() {
+        if !selected.contains(&index) {
+            selected.push(index);
+        }
+    }
+    selected.sort_unstable();
+    let mut kept: Vec<&str> = Vec::new();
+    for index in selected {
+        let line = lines[index];
+        if !kept.contains(&line) {
+            kept.push(line);
+        }
+    }
+    if kept.len() > KEEP {
+        kept = kept[kept.len() - KEEP..].to_vec();
+    }
+    kept.join(" / ")
+}
+
 impl ComposeTarget {
     /// Whether the effective env dials the bundled pooler.
     pub(crate) fn uses_bundled_pooler(
@@ -1557,23 +1769,13 @@ impl DeploymentTarget for ComposeTarget {
                     done.push(format!("created {}", path.display()));
                 }
                 StepKind::Run { program, args } => {
-                    let mut command = Command::new(program);
-                    scrub_environment(&mut command);
-                    let output = command.args(args).output();
+                    let (args, output) = run_step(program, args);
                     match output {
                         Ok(output) if output.status.success() => {
                             done.push(format!("{program} {}", args.join(" ")));
                         }
                         Ok(output) => {
-                            let tail = String::from_utf8_lossy(&output.stderr)
-                                .lines()
-                                .rev()
-                                .take(3)
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .rev()
-                                .collect::<Vec<_>>()
-                                .join(" / ");
+                            let tail = failure_tail(&String::from_utf8_lossy(&output.stderr));
                             return Applied {
                                 done,
                                 failed: Some(format!(
@@ -3948,5 +4150,237 @@ mod tests {
         let output = "core-api running\nworker running\npostgres paused\ncache exited\n";
         assert_eq!(running_services(output), vec!["core-api", "worker"]);
         assert!(running_services("").is_empty());
+    }
+
+    fn compose_up_args() -> Vec<String> {
+        [
+            "compose",
+            "--project-name",
+            "marula",
+            "--profile",
+            "pooler",
+            "--env-file",
+            "/opt/marula/marula.env",
+            "-f",
+            "/opt/marula/docker-compose.yml",
+            "-f",
+            "/opt/marula/docker-compose.tls.yml",
+            "-f",
+            "/opt/marula/marula.images.yml",
+            "up",
+            "-d",
+            "--wait",
+            "core-api",
+            "worker",
+            "postgres-tls",
+            "dev-posture",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    #[test]
+    fn a_failed_pull_is_retried_with_the_starts_own_files_and_services() {
+        let args = compose_up_args();
+        let retry = compose_pull_args(&args).expect("a pull for the start");
+        assert_eq!(
+            retry,
+            [
+                "compose",
+                "--project-name",
+                "marula",
+                "--profile",
+                "pooler",
+                "--env-file",
+                "/opt/marula/marula.env",
+                "-f",
+                "/opt/marula/docker-compose.yml",
+                "-f",
+                "/opt/marula/docker-compose.tls.yml",
+                "-f",
+                "/opt/marula/marula.images.yml",
+                "pull",
+                "--ignore-buildable",
+                "core-api",
+                "worker",
+                "postgres-tls",
+                "dev-posture",
+            ]
+            .map(String::from)
+            .to_vec(),
+            "the pull keeps the project, profiles, env file and digest pins"
+        );
+    }
+
+    #[test]
+    fn a_force_recreate_start_retries_with_the_services_it_names() {
+        let args = [
+            "compose",
+            "--project-name",
+            "marula",
+            "-f",
+            "/opt/marula/docker-compose.yml",
+            "up",
+            "-d",
+            "--force-recreate",
+            "--wait",
+            "core-api",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            compose_pull_args(&args).expect("a pull"),
+            [
+                "compose",
+                "--project-name",
+                "marula",
+                "-f",
+                "/opt/marula/docker-compose.yml",
+                "pull",
+                "--ignore-buildable",
+                "core-api",
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+    }
+
+    #[test]
+    fn a_project_named_up_does_not_shift_the_pull_off_the_subcommand() {
+        let args = [
+            "compose",
+            "--project-name",
+            "up",
+            "-f",
+            "/opt/marula/docker-compose.yml",
+            "up",
+            "-d",
+            "--wait",
+            "core-api",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            compose_pull_args(&args).expect("a pull"),
+            [
+                "compose",
+                "--project-name",
+                "up",
+                "-f",
+                "/opt/marula/docker-compose.yml",
+                "pull",
+                "--ignore-buildable",
+                "core-api",
+            ]
+            .map(String::from)
+            .to_vec()
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_not_a_pull_is_not_retried() {
+        let args = compose_up_args();
+        for stderr in [
+            "Error response from daemon: driver failed programming external connectivity on endpoint: port is already allocated",
+            "no configuration file provided: not found",
+            "Error response from daemon: network deadbeef not found",
+            "Error response from daemon: volume marula_pgdata not found",
+            "Error: service \"core-api\" depends on undefined service \"db\": invalid compose project",
+            "dependency failed to start: container marula-core-api-1 is unhealthy",
+        ] {
+            assert!(
+                retry_pull_args(&args, stderr.as_bytes()).is_none(),
+                "{stderr}"
+            );
+        }
+        // The same words from a command that is not a Compose start do not
+        // trigger a pull either.
+        let tls = ["tls", "init", "--dir", "/opt/marula/tls"]
+            .map(String::from)
+            .to_vec();
+        let not_found = "Error response from daemon: unknown: Not Found";
+        assert!(retry_pull_args(&tls, not_found.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn a_registry_not_found_on_the_start_is_retried() {
+        let args = compose_up_args();
+        // The shape the CI daemon returned for a pinned digest (issue #358).
+        let stderr = " postgres-tls Error unknown: Not Found \n dev-posture Interrupted \nError response from daemon: unknown: Not Found \n";
+        assert_eq!(
+            retry_pull_args(&args, stderr.as_bytes()).expect("a retry"),
+            compose_pull_args(&args).expect("a pull")
+        );
+    }
+
+    #[test]
+    fn a_pull_failure_message_names_the_image_that_could_not_be_pulled() {
+        // Compose prints a line per service in parallel. The last three lines
+        // are the services that noticed the failure, not the image that caused
+        // it; the image line scrolled past above them.
+        let stderr = "\
+ Image dhi.io/pgvector:0.8-pg18@sha256:069119d1 Pulling
+ Image dhi.io/valkey:8.1.10@sha256:3caa5e36 Pulled
+ Image dhi.io/pgvector:0.8-pg18@sha256:069119d1 Error failed to resolve reference \"dhi.io/pgvector:0.8-pg18@sha256:069119d1\": dhi.io/pgvector:0.8-pg18@sha256:069119d1: not found
+ postgres-tls Error unknown: Not Found
+ dev-posture Interrupted
+Error response from daemon: failed to resolve reference \"dhi.io/pgvector:0.8-pg18@sha256:069119d1\": dhi.io/pgvector:0.8-pg18@sha256:069119d1: not found
+Error response from daemon: failed to resolve reference \"dhi.io/pgvector:0.8-pg18@sha256:069119d1\": dhi.io/pgvector:0.8-pg18@sha256:069119d1: not found
+";
+        let tail = failure_tail(stderr);
+        assert!(
+            tail.contains("dhi.io/pgvector:0.8-pg18@sha256:069119d1"),
+            "the image is named: {tail}"
+        );
+        assert!(
+            tail.contains("postgres-tls Error"),
+            "the service that failed is named: {tail}"
+        );
+        assert_eq!(
+            tail.matches("failed to resolve reference").count(),
+            2,
+            "the repeated daemon line is kept once: {tail}"
+        );
+    }
+
+    #[test]
+    fn repeated_daemon_lines_do_not_push_the_image_out_of_the_tail() {
+        let mut stderr = String::from(
+            " Image dhi.io/pgvector:0.8-pg18@sha256:069119d1 Error failed to resolve reference: not found\n",
+        );
+        for _ in 0..20 {
+            stderr.push_str("Error response from daemon: unknown: Not Found\n");
+        }
+        let tail = failure_tail(&stderr);
+        assert!(
+            tail.contains("dhi.io/pgvector:0.8-pg18@sha256:069119d1"),
+            "the image survives the repeated daemon lines: {tail}"
+        );
+        assert_eq!(
+            tail.matches("Error response from daemon").count(),
+            1,
+            "the repeated line is kept once: {tail}"
+        );
+    }
+
+    #[test]
+    fn a_failure_tail_keeps_the_terminal_context_beside_matched_lines() {
+        let stderr = "Image dhi.io/valkey:8.1.10 Pulled\ncontainer marula-web-1 is unhealthy\n";
+        let tail = failure_tail(stderr);
+        assert!(
+            tail.contains("container marula-web-1 is unhealthy"),
+            "the line that says what failed is kept: {tail}"
+        );
+        assert!(
+            tail.contains("Image dhi.io/valkey"),
+            "the image line is kept too: {tail}"
+        );
+    }
+
+    #[test]
+    fn a_failure_tail_without_error_words_falls_back_to_the_last_three_lines() {
+        let stderr = "one\ntwo\nthree\nfour\n";
+        assert_eq!(failure_tail(stderr), "two / three / four");
+        assert_eq!(failure_tail("   \n"), "");
     }
 }
