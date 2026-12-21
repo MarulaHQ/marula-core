@@ -487,14 +487,13 @@ On the 50k fixture the index had `idx_scan = 0` and occupied 11 MB. Two thousand
 
 Measured on 2026-12-21 on the Apple Silicon dev box against a release
 `core-api` booted by `scripts/e2e-stack.sh`. The ledger request count uses
-the seeded demo org; the route sizes, SLA timing and journey use the 50k
+the seeded demo org; the route sizes, SLA timing and session run use the 50k
 fixture (`perf-harness seed --tickets 50000 --clients 1000 --users 25`).
 
 Opening `/tickets` in Chromium drew 71 `/api/v1` GETs (50 of them per-ticket
 SLA reads) and 131,591 bytes of response bodies. With the workspace snapshot
-and batched SLA read the same page drew 3 GETs — bootstrap, ticket list,
-SLA batch — and 24,159 bytes, a 95.8% cut in requests and an 81.6% cut in
-bodies.
+and batched SLA read the same page drew 3 GETs (bootstrap, ticket list, SLA
+batch) and 24,159 bytes, a 95.8% cut in requests and an 81.6% cut in bodies.
 
 | Metric | Before | After | Change | Command |
 |---|---|---|---|---|
@@ -516,7 +515,7 @@ patches and on outbox-writing mutations such as ticket creation.
 
 ### Guardrail
 
-`perf-harness journey --users 16 --think-ms 500 --duration 30s` on the 50k
+The session harness (`--users 16 --think-ms 500 --duration 30s`) on the 50k
 fixture after the batch SLA and bootstrap changes completed 912 requests
 with 0 errors: p50 17.3 ms, p95 52.1 ms, p99 66.7 ms, within the 150 ms
 budget (30.4 rps, 1.9 req/user/s). The earlier compression guardrail run
