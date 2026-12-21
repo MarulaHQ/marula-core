@@ -144,7 +144,8 @@ Add `--apply` to copy and load the leaves on the running stack:
 ```
 
 One command performs the contract below and proves each running service serves
-the new leaf:
+the new leaf. It also includes the install's generated `marula.images.yml` and
+`marula.restart.yml` overrides when they sit beside the env file:
 
 | Service | Copy | Load | Proof |
 |---|---|---|---|
@@ -180,7 +181,13 @@ Replace the root in two steps instead of replacing every file at once.
    `ca.crt` and `bundle.crt` carry the new root and the old root, so leaves
    issued from either root verify. The new root is listed first, and `ca.key`
    is the new root's key. `ca.previous.crt` and `ca.rollover.json` record the
-   staged state. Apply the new leaves and roots to the running services:
+   staged state.
+
+   Give outside clients that verify against `ca.crt` or `bundle.crt` the staged
+   `ca.crt` before you apply the new leaves. That file now carries both roots,
+   so those clients keep verifying old leaves and accept the new-root leaves
+   during the overlap. Then apply the new leaves and roots to the running
+   services:
 
    ```sh
    ./marula tls rotate --dir "$TLS_DIR" --apply \
@@ -200,14 +207,20 @@ Replace the root in two steps instead of replacing every file at once.
 
    Commit refuses if any inventory leaf does not verify under the new root or
    its SANs do not match. On success `ca.crt` and `bundle.crt` carry the new
-   root alone, older generations and the old root key are removed, and
-   `ca.rollover.json` records the committed state.
+   root alone, the dual-trust generation is kept for rollback, and
+   `ca.rollover.json` records the committed state. The retired root private key
+   was already removed when the stage pruned the old generation.
+
+   Commit changes the host files. Run the apply command again so the service
+   volumes replace their dual-trust `ca.crt` with the new-root-only file and
+   reload. A scheduled renewal that commits a due rollover runs that apply step
+   for you.
 
 Confirm both states with `marula tls status`. During the window the rollover
 line says `staged` with the old and new fingerprints and the commit date. After
-commit it says `committed`. A host using the old `ca.crt` stops verifying the
-new leaves once you commit, so distribute the new `ca.crt` or `bundle.crt` to
-outside clients before that point.
+commit it says `committed`. After commit, a host that still uses the dual-trust
+`ca.crt` or an older copy stops trusting the retired root once its copy is
+replaced, so update outside clients to the new-root-only `ca.crt` at cutover.
 
 `marula tls init --force` refuses to replace a live root unless you also pass
 `--replace-root`. Prefer the staged rollover. `--replace-root` is the deliberate
@@ -283,18 +296,21 @@ A leaked or expiring root key is replaced through the staged path, not by
 deleting the directory:
 
 1. Stage a new root immediately: `marula tls ca rotate --stage --dir "$TLS_DIR"`.
-2. Apply the new leaves and dual-trust root to the running services with
+2. Give outside clients that verify against `ca.crt` or `bundle.crt` the staged
+   `ca.crt`, which carries both roots, so they accept the new leaves during the
+   overlap.
+3. Apply the new leaves and dual-trust root to the running services with
    `marula tls rotate --dir "$TLS_DIR" --apply ...` as above.
-3. Commit as soon as the services serve the new leaf:
+4. Commit as soon as the services serve the new leaf:
    `marula tls ca rotate --commit --force --dir "$TLS_DIR"`. Commit removes the
-   old root from `ca.crt` and `bundle.crt` and removes older generations,
-   including the old root key.
-4. Destroy old offline backups of the compromised CA key and replace them with
+   old root from the host `ca.crt` and `bundle.crt` and keeps the dual-trust
+   generation only for rollback.
+5. Run `marula tls rotate --dir "$TLS_DIR" --apply ...` again so the service
+   volumes replace their dual-trust copies with the new-root-only file and
+   reload, and give outside clients the new-root-only `ca.crt`.
+6. Destroy old offline backups of the compromised CA key and replace them with
    a fresh encrypted backup.
-5. Give outside clients that verify against `ca.crt` or `bundle.crt` the new
-   root file. Internal services read the copies the one-shots install. Host-side
-   `psql`, `valkey-cli` and `openssl` users need the new `$TLS_DIR/ca.crt`.
-6. Revoke or reissue anything outside this host that trusted the old root for
+7. Revoke or reissue anything outside this host that trusted the old root for
    authentication, and reissue any leaf key you copied to another system. The
    public reverse proxy certificate in `docs/site/reference/reverse-proxy-tls.md`
    is a separate trust chain and does not change here.
