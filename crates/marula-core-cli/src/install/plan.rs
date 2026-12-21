@@ -205,6 +205,7 @@ pub enum PlanError {
     },
     UnknownLever {
         name: String,
+        suggestion: Option<String>,
     },
     /// A published lever whose value is outside the set the process accepts.
     ///
@@ -305,9 +306,12 @@ impl std::fmt::Display for PlanError {
             Self::UnknownProfile { asked, known } => {
                 write!(f, "unknown profile {asked:?} — known: {}", known.join(", "))
             }
-            Self::UnknownLever { name } => {
-                write!(f, "{name} is not a lever this build publishes")
-            }
+            Self::UnknownLever { name, suggestion } => match suggestion {
+                Some(suggestion) => {
+                    write!(f, "unknown lever {name} — did you mean {suggestion}?")
+                }
+                None => write!(f, "{name} is not a lever this build publishes"),
+            },
             // The value is deliberately not printed: a lever with a closed
             // vocabulary is not a secret today, and an error message is the
             // wrong place for a future one to start leaking.
@@ -1280,6 +1284,56 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | REDIS_SSL_NAME
                 | "MARULA_REDIS_TLS_CA"
         )
+}
+
+/// The closest published lever when an operator's `--set` names something this
+/// build does not publish. A name missing the `MARULA_` prefix, or one edit
+/// away, is a suggestion; anything less related returns `None` so the refusal
+/// does not guess.
+#[must_use]
+pub fn suggest_lever(desc: &DeployDescriptor, name: &str) -> Option<String> {
+    let mut candidates: Vec<&str> = desc.params.iter().map(|param| param.name).collect();
+    candidates.extend(infra_requirements().iter().map(|(name, _, _)| *name));
+    candidates.extend(optional_image_vars().iter().map(|(name, _)| *name));
+    candidates.extend([
+        "MARULA_DEMO_MODE",
+        "MARULA_APP_DATABASE_URL",
+        "MARULA_WORKER_APP_DATABASE_URL",
+        "MARULA_TLS_DIR",
+        "MARULA_POSTGRES_SSL",
+        REDIS_SSL_NAME,
+        "MARULA_REDIS_TLS_CA",
+    ]);
+    let upper = name.to_ascii_uppercase();
+    let normalized = upper.strip_prefix("MARULA_").unwrap_or(&upper);
+    if let Some(exact) = candidates
+        .iter()
+        .find(|candidate| candidate.strip_prefix("MARULA_").unwrap_or(candidate) == normalized)
+    {
+        return Some((*exact).to_string());
+    }
+    candidates
+        .into_iter()
+        .map(|candidate| (levenshtein(&upper, candidate), candidate))
+        .filter(|(distance, _)| *distance <= 3)
+        .min_by_key(|(distance, candidate)| (*distance, *candidate))
+        .map(|(_, candidate)| candidate.to_string())
+}
+
+fn levenshtein(left: &str, right: &str) -> usize {
+    let right_chars: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right_chars.len()).collect();
+    for (left_index, left_char) in left.chars().enumerate() {
+        let mut current = vec![left_index + 1; right_chars.len() + 1];
+        for (right_index, right_char) in right_chars.iter().enumerate() {
+            let cost = usize::from(left_char != *right_char);
+            current[right_index + 1] = (previous[right_index + 1] + 1)
+                .min(current[right_index] + 1)
+                .min(previous[right_index] + cost);
+        }
+        previous = current;
+    }
+    previous[right_chars.len()]
 }
 
 /// Checks an explicit `--set` value against the descriptor's closed vocabulary.
@@ -2739,5 +2793,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_unknown_lever_suggests_the_closest_published_name() {
+        let descriptor = crate::deploy::descriptor();
+        assert_eq!(
+            suggest_lever(&descriptor, "HTTP_PORT"),
+            Some("MARULA_HTTP_PORT".to_string()),
+            "a name missing the MARULA_ prefix is suggested"
+        );
+        assert_eq!(
+            suggest_lever(&descriptor, "MARULA_HTTP_PROT"),
+            Some("MARULA_HTTP_PORT".to_string()),
+            "one edit away is suggested"
+        );
+        assert_eq!(
+            suggest_lever(&descriptor, "NOT_A_REAL_LEVER_ANYWHERE"),
+            None
+        );
+        let error = PlanError::UnknownLever {
+            name: "HTTP_PORT".to_string(),
+            suggestion: suggest_lever(&descriptor, "HTTP_PORT"),
+        }
+        .to_string();
+        assert_eq!(
+            error,
+            "unknown lever HTTP_PORT — did you mean MARULA_HTTP_PORT?"
+        );
     }
 }

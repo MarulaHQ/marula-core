@@ -251,8 +251,12 @@ byte for byte.
 
 ## Output and exit codes
 
-`--plan` prints the numbered steps and the plan's notes without the surrounding
-prose. `--json` prints exactly one object after the outcome is known, carrying
+Human output starts with the shared `Marula` header and `Health` line, uses
+`What changes`, `What stays` and `After this` in that order, and ends with the
+next command to run. `--plan` prints the numbered steps and the plan's notes
+without the surrounding prose. `--quiet` drops progress lines, `--verbose` adds
+each step's descriptor field and the record path, and `--no-color` turns colour
+off. `--json` prints exactly one object after the outcome is known, carrying
 `schema`, `installed`, `target`, `profile`, `changes`, `services`, `plan`,
 `keeps`, `manual`, `notes`, `applied`, `doctor` and `error`. The notes are the
 same safety sentences the human preview prints. Progress text stays off stdout,

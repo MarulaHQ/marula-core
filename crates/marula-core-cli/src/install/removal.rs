@@ -23,6 +23,7 @@ use std::process::Command;
 use thiserror::Error;
 
 use super::compose;
+use super::grammar::{self, Document, Output};
 use super::record::{self, Detection, InstallRecord};
 
 /// How far a removal goes.
@@ -70,6 +71,8 @@ pub struct Request {
     pub no_backup: bool,
     /// Write the receipt here instead of stdout.
     pub receipt: Option<PathBuf>,
+    /// Output switches shared by the lifecycle verbs.
+    pub output: Output,
 }
 
 /// A refusal, a failure, or a result that needs a person.
@@ -894,6 +897,7 @@ impl Outcome {
             .message
             .as_ref()
             .map(|message| serde_json::json!({ "kind": self.verdict.name(), "message": message }));
+        let kept = plan.map(|plan| plan.kept.clone()).unwrap_or_default();
         serde_json::json!({
             "schema": 1,
             "installed": self.record.is_some(),
@@ -901,7 +905,9 @@ impl Outcome {
             "reach": plan.map(|plan| plan.reach.name()).unwrap_or("keep-data"),
             "dir": self.record.as_ref().map(|record| record.dir.clone()),
             "plan": steps,
-            "kept": plan.map(|plan| plan.kept.clone()).unwrap_or_default(),
+            "changes": steps,
+            "kept": kept,
+            "keeps": kept,
             "left": plan.map(|plan| plan.left.clone()).unwrap_or_default(),
             "notes": plan.map(|plan| plan.notes.clone()).unwrap_or_default(),
             "refused": plan.map(|plan| plan.refused.clone()).unwrap_or_default(),
@@ -928,11 +934,17 @@ pub fn run(dir: &Path, request: &Request) -> i32 {
                 serde_json::json!({
                     "schema": 1,
                     "installed": false,
+                    "target": "compose",
+                    "plan": [],
+                    "changes": [],
+                    "kept": [],
+                    "keeps": [],
+                    "manual": [],
                     "error": { "kind": "refused", "message": message },
                 })
             );
         } else {
-            eprintln!("{message}");
+            eprintln!("{}", request.output.failure(&message));
         }
         return 2;
     }
@@ -970,9 +982,55 @@ fn receipt_text(outcome: &Outcome, request: &Request) -> String {
     // is what says what ran, what was kept and what is manual, so `--plan
     // --apply` keeps the receipt rather than replacing it with the plan.
     if request.plan_only && !request.apply {
-        return outcome.plan.as_ref().map(plan_preview).unwrap_or_default();
+        return outcome
+            .record
+            .as_ref()
+            .and_then(|record| {
+                let health = grammar::health_sentence(Path::new(&record.dir));
+                let mut doc = Document::new(
+                    request.output,
+                    &record.version,
+                    Path::new(&record.dir),
+                    &record.profile,
+                    &health,
+                );
+                let plan = outcome.plan.as_ref()?;
+                doc.section(
+                    grammar::REMOVE_WILL_REMOVE,
+                    &plan_steps(plan, request.output),
+                );
+                let mut keep = if plan.kept.is_empty() {
+                    "  nothing".to_string()
+                } else {
+                    plan.kept
+                        .iter()
+                        .map(|item| format!("  - {item}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                if !plan.left.is_empty() {
+                    keep.push_str("\n  left alone (ownership not proved):");
+                    for item in &plan.left {
+                        keep.push_str(&format!("\n    - {item}"));
+                    }
+                }
+                doc.section(grammar::REMOVE_WILL_KEEP, &keep);
+                if !plan.manual.is_empty() {
+                    doc.section(
+                        grammar::AFTER_THIS,
+                        &plan
+                            .manual
+                            .iter()
+                            .map(|item| format!("  - {item}"))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                }
+                Some(doc.finish(Some(&uninstall_next(Path::new(&record.dir), request))))
+            })
+            .unwrap_or_default();
     }
-    render_human(outcome)
+    render_human(outcome, request)
 }
 
 /// The plan as a numbered list, with the notes and the manual items.
@@ -982,22 +1040,61 @@ fn receipt_text(outcome: &Outcome, request: &Request) -> String {
 /// items, and the object-store warning is a manual item: without them an
 /// operator could confirm a purge without seeing that a volume's contents are
 /// not in the dump.
-fn plan_preview(plan: &RemovalPlan) -> String {
-    let mut text = String::from("What uninstall will do\n");
+fn plan_steps(plan: &RemovalPlan, output: Output) -> String {
     if plan.steps.is_empty() {
-        text.push_str("  nothing: no resource of this install is left.\n");
+        return "  nothing: no resource of this install is left.".to_string();
     }
-    for (index, step) in plan.steps.iter().enumerate() {
-        text.push_str(&format!("  {:02}  {}\n", index + 1, step.headline()));
-    }
-    if !plan.notes.is_empty() {
-        text.push_str("\nNotes\n");
-        for note in &plan.notes {
-            text.push_str(&format!("  - {note}\n"));
+    let mut body = plan
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            grammar::step_line(
+                output,
+                index,
+                &step.headline(),
+                &step.reason,
+                &step.resource,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !plan.refused.is_empty() {
+        body.push_str("\n  refused, because ownership is not proved:");
+        for item in &plan.refused {
+            body.push_str(&format!("\n    - {item}"));
         }
     }
+    if !plan.notes.is_empty() {
+        body.push_str("\n  notes:");
+        for note in &plan.notes {
+            body.push_str(&format!("\n    - {note}"));
+        }
+    }
+    body
+}
+
+fn uninstall_next(dir: &Path, request: &Request) -> String {
+    if request.apply {
+        grammar::status_next(dir)
+    } else {
+        let mut command = format!("marula uninstall --dir {}", dir.display());
+        if request.purge {
+            command.push_str(" --purge");
+        }
+        if request.remove_images {
+            command.push_str(" --remove-images");
+        }
+        command.push_str(" --apply");
+        format!("Run `{command}` to remove it.")
+    }
+}
+
+fn plan_preview(plan: &RemovalPlan, output: Output) -> String {
+    let mut text = format!("{}\n", grammar::REMOVE_WILL_REMOVE);
+    text.push_str(&plan_steps(plan, output));
     if !plan.manual.is_empty() {
-        text.push_str("\nAfter this\n");
+        text.push_str(&format!("\n\n{}\n", grammar::AFTER_THIS));
         for item in &plan.manual {
             text.push_str(&format!("  - {item}\n"));
         }
@@ -1018,7 +1115,7 @@ fn emit(outcome: &Outcome, request: &Request) -> bool {
         println!("{text}");
     }
     if let Some(message) = &outcome.message {
-        eprintln!("{message}");
+        eprintln!("{}", request.output.failure(message));
     }
     receipt_ok
 }
@@ -1114,7 +1211,7 @@ fn converge(
         // steps, the notes and the manual items, the object-store warning
         // among them — goes to stderr first, so the operator confirms what
         // will run. Stdout stays clear for the one final receipt.
-        eprintln!("{}", plan_preview(&plan));
+        eprintln!("{}", plan_preview(&plan, request.output));
         eprintln!();
         confirm(record, request)?;
     }
@@ -1366,8 +1463,10 @@ fn owner_of(target: &str) -> &'static str {
 fn no_record_message(dir: &Path, adopted: Option<&str>) -> String {
     let mut message = format!(
         "No install record in {}, so uninstall cannot prove which containers and volumes are \
-         this install's. Nothing was removed. A directory from before `install.json` can be \
-         adopted first: `marula install --dir {} --apply`, then run this again.",
+         this install's. Nothing was removed. Run `marula status --dir {}` to check; a directory \
+         from before `install.json` can be adopted first with `marula install --dir {} --apply`, \
+         then run this again.",
+        dir.display(),
         dir.display(),
         dir.display()
     );
@@ -1386,121 +1485,101 @@ fn no_record_message(dir: &Path, adopted: Option<&str>) -> String {
     message
 }
 
-fn render_human(outcome: &Outcome) -> String {
-    let mut text = String::new();
+fn render_human(outcome: &Outcome, request: &Request) -> String {
     let Some(record) = &outcome.record else {
         return String::new();
     };
-    text.push_str(&format!(
-        "Marula {} at {} ({})\n\n",
-        record.version, record.dir, record.profile
-    ));
+    let output = request.output;
+    let dir = PathBuf::from(&record.dir);
+    let health = grammar::health_sentence(&dir);
+    let mut doc = Document::new(output, &record.version, &dir, &record.profile, &health);
     if let Some(plan) = &outcome.plan {
         let refused = !plan.refused.is_empty();
-        if plan.steps.is_empty() {
-            text.push_str(
-                "What uninstall will do\n  nothing: no resource of this install is left.\n",
-            );
-        } else if refused {
-            text.push_str(
-                "What uninstall would do, if every resource were proved this install's\n",
-            );
-            for (index, step) in plan.steps.iter().enumerate() {
-                text.push_str(&format!(
-                    "  {:02}  {}  ({})\n",
-                    index + 1,
-                    step.headline(),
-                    step.reason
-                ));
-            }
-        } else {
-            text.push_str("What uninstall will do\n");
-            for (index, step) in plan.steps.iter().enumerate() {
-                text.push_str(&format!(
-                    "  {:02}  {}  ({})\n",
-                    index + 1,
-                    step.headline(),
-                    step.reason
-                ));
-            }
-        }
+        let mut removed = plan_steps(plan, output);
         if refused {
-            text.push('\n');
-            text.push_str("What it refused, because ownership is not proved\n");
-            for item in &plan.refused {
-                text.push_str(&format!("  - {item}\n"));
-            }
+            removed = format!(
+                "  (every resource below is proved this install's before it is touched)\n{removed}"
+            );
         }
-        text.push('\n');
-        text.push_str("What it will keep\n");
-        if plan.kept.is_empty() {
-            text.push_str("  nothing\n");
-        }
-        for item in &plan.kept {
-            text.push_str(&format!("  - {item}\n"));
-        }
+        doc.section(grammar::REMOVE_WILL_REMOVE, &removed);
+
+        let mut keep = if plan.kept.is_empty() {
+            "  nothing".to_string()
+        } else {
+            plan.kept
+                .iter()
+                .map(|item| format!("  - {item}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         if !plan.left.is_empty() {
-            text.push('\n');
-            text.push_str("What it could not prove, and left alone\n");
+            keep.push_str("\n  left alone (ownership not proved):");
             for item in &plan.left {
-                text.push_str(&format!("  - {item}\n"));
+                keep.push_str(&format!("\n    - {item}"));
             }
         }
-        if !plan.notes.is_empty() {
-            text.push('\n');
-            text.push_str("Notes\n");
-            for item in &plan.notes {
-                text.push_str(&format!("  - {item}\n"));
-            }
-        }
+        doc.section(grammar::REMOVE_WILL_KEEP, &keep);
+
         let done = !outcome.applied.is_empty();
         if !done {
-            text.push('\n');
-            text.push_str("After this\n");
-            if plan.manual.is_empty() {
-                text.push_str("  nothing\n");
+            let mut after = if plan.manual.is_empty() {
+                "  nothing".to_string()
+            } else {
+                plan.manual
+                    .iter()
+                    .map(|item| format!("  - {item}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            if !plan.notes.is_empty() {
+                after.push_str("\n  notes:");
+                for note in &plan.notes {
+                    after.push_str(&format!("\n    - {note}"));
+                }
             }
-            for item in &plan.manual {
-                text.push_str(&format!("  - {item}\n"));
-            }
+            doc.section(grammar::AFTER_THIS, &after);
         }
     }
     if !outcome.applied.is_empty() {
-        text.push('\n');
-        text.push_str("Receipt\n");
-        text.push_str("  what ran:\n");
+        let mut receipt = String::new();
+        receipt.push_str("  what ran:");
         for line in &outcome.applied {
-            text.push_str(&format!("    - {line}\n"));
+            receipt.push_str(&format!("\n    - {line}"));
         }
         if let Some(failed) = &outcome.failed {
-            text.push_str(&format!("  stopped at: {failed}\n"));
+            receipt.push_str(&format!("\n  stopped at: {failed}"));
         }
         if !outcome.residual.is_empty() {
-            text.push_str("  residual (not removed):\n");
+            receipt.push_str("\n  residual (not removed):");
             for item in &outcome.residual {
-                text.push_str(&format!("    - {item}\n"));
+                receipt.push_str(&format!("\n    - {item}"));
             }
         }
         if let Some(backup) = &outcome.backup {
-            text.push_str(&format!("  backup (verified): {}\n", backup.display()));
+            receipt.push_str(&format!("\n  backup (verified): {}", backup.display()));
         }
         if let Some(plan) = &outcome.plan {
-            text.push_str("  kept:\n");
+            receipt.push_str("\n  kept:");
             for item in &plan.kept {
-                text.push_str(&format!("    - {item}\n"));
+                receipt.push_str(&format!("\n    - {item}"));
             }
-            text.push_str("  manual:\n");
+            receipt.push_str("\n  manual:");
             for item in &plan.manual {
-                text.push_str(&format!("    - {item}\n"));
+                receipt.push_str(&format!("\n    - {item}"));
             }
         }
+        doc.section(grammar::RECEIPT, &receipt);
     }
     if let Some(message) = &outcome.message {
-        text.push('\n');
-        text.push_str(message);
-        text.push('\n');
+        doc.blank();
+        doc.line(message);
     }
-    text.trim_end().to_string()
+    let next = if request.apply || outcome.plan.is_none() {
+        grammar::status_next(&dir)
+    } else {
+        uninstall_next(&dir, request)
+    };
+    doc.finish(Some(&next))
 }
 
 #[cfg(test)]
@@ -2523,7 +2602,7 @@ mod tests {
             plan: Some(plan),
             ..Outcome::default()
         };
-        let text = render_human(&outcome);
+        let text = render_human(&outcome, &Request::default());
         let json = outcome.json();
 
         for secret in ["ownerpassword", "apppassword"] {
@@ -3560,7 +3639,7 @@ mod tests {
             },
         );
         assert!(!preview.contains("Receipt"), "{preview}");
-        assert!(preview.contains("What uninstall will do"), "{preview}");
+        assert!(preview.contains("What will be removed"), "{preview}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3588,9 +3667,9 @@ mod tests {
             )
             .expect("a plan");
 
-        let text = plan_preview(&plan);
+        let text = plan_preview(&plan, Output::default());
 
-        assert!(text.contains("What uninstall will do"), "{text}");
+        assert!(text.contains("What will be removed"), "{text}");
         assert!(text.contains("01  "), "the steps are numbered: {text}");
         assert!(
             text.contains("holds stored objects"),

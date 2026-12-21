@@ -131,7 +131,12 @@ bytes during a restore, the live file otherwise.
 
 ## Output and exit codes
 
-`--plan` prints the numbered steps without the surrounding prose.
+Human output starts with the shared `Marula` header and `Health` line, uses the
+numbered plan in `What repair will do`, and ends with the next command to run.
+`--plan` prints the numbered steps without the surrounding prose. `--quiet`
+drops progress lines, `--verbose` adds each step's descriptor field and the
+record path, and `--no-color` turns colour off; colour is used only for a
+failure or warning word and never for structure.
 
 `--allow-unfit` reports the host floors as waived instead of failing on them.
 It is the same waiver `install` and `doctor` take, for a deliberately

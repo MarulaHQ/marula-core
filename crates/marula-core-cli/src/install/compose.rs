@@ -1312,7 +1312,10 @@ impl DeploymentTarget for ComposeTarget {
         // value the plan keeps is a value `--set` can replace.
         for name in selection.overrides.keys() {
             if !crate::install::plan::is_published(&self.descriptor, name) {
-                return Err(PlanError::UnknownLever { name: name.clone() });
+                return Err(PlanError::UnknownLever {
+                    name: name.clone(),
+                    suggestion: crate::install::plan::suggest_lever(&self.descriptor, name),
+                });
             }
         }
         // A published name is not yet a value the process accepts, and it is

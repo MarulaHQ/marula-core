@@ -29,6 +29,7 @@ use thiserror::Error;
 
 use super::compose::{ComposeTarget, PinsValidated};
 use super::doctor;
+use super::grammar::{self, Document, Output};
 use super::plan::{self, ImageSource, Plan, Selection, Step, StepKind};
 use super::record::{self, Detection, InstallRecord};
 use super::target::{Applied, DeploymentTarget as _};
@@ -50,6 +51,8 @@ pub struct Request {
     pub profile: Option<String>,
     /// Plan a shape this host's floors forbid. A developer install only.
     pub allow_unfit: bool,
+    /// Output switches shared by the lifecycle verbs.
+    pub output: Output,
 }
 
 /// A refusal, a failure, or a result that needs a person.
@@ -232,19 +235,19 @@ pub fn run(dir: &Path, request: &Request) -> i32 {
         println!("{}", outcome.json());
     }
     if let Some(message) = &outcome.message {
-        eprintln!("{message}");
+        eprintln!("{}", request.output.failure(message));
     }
     outcome.code()
 }
 
 /// Reports a request the verb cannot run (conflicting flags) in the same shape
 /// as every other refusal, so a `--json` caller still reads one object.
-pub fn refusal(json: bool, message: &str) -> i32 {
+pub fn refusal(json: bool, output: Output, message: &str) -> i32 {
     let outcome = refusal_outcome(message);
     if json {
         println!("{}", outcome.json());
     }
-    eprintln!("{message}");
+    eprintln!("{}", output.failure(message));
     outcome.code()
 }
 
@@ -532,26 +535,31 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
 
     if !request.json {
         if request.plan_only {
-            print_plan(&planned);
+            print_plan(&planned, request.output);
         } else {
             let suggestion =
                 (!request.apply).then(|| rerun(&descriptor, request, &planned, &credentials));
-            print_human(&planned, &record, &before, suggestion.as_deref());
+            println!(
+                "{}",
+                render_human(
+                    &planned,
+                    &record,
+                    &before,
+                    suggestion.as_deref(),
+                    request.output,
+                    request.apply,
+                )
+            );
         }
     }
     outcome.plan = Some(planned.clone());
 
     if !request.apply {
-        if !request.json {
-            if !planned.has_work() {
-                println!("\nnothing to change.");
-            }
-            if marker_present(&record_dir)? {
-                println!(
-                    "\na previous reconfigure wrote its values but did not finish verifying the \
-                     stack; the next --apply resumes that check."
-                );
-            }
+        if !request.json && marker_present(&record_dir)? && request.output.progress() {
+            eprintln!(
+                "\na previous reconfigure wrote its values but did not finish verifying the \
+                 stack; the next --apply resumes that check."
+            );
         }
         return Ok(());
     }
@@ -578,12 +586,18 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             // exiting zero here would report a result this run never observed.
             let result = resume_verification(&target, &planned, &descriptor, outcome);
             if !request.json {
-                println!("\nverifying the previous reconfigure:");
-                for check in &outcome.checks {
-                    println!("{}", check.render());
+                if request.output.progress() {
+                    eprintln!("\nverifying the previous reconfigure:");
+                    for check in &outcome.checks {
+                        eprintln!("{}", check.render());
+                    }
                 }
                 if result.is_ok() {
-                    println!("\nverified {} (no values changed).", planned.dir.display());
+                    println!(
+                        "verified {} (no values changed).\n\n{}",
+                        planned.dir.display(),
+                        grammar::status_next(&planned.dir)
+                    );
                 }
             }
             return result;
@@ -593,7 +607,10 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         // A profile that moves with an unchanged env is not this case: the shape
         // is part of what reconfigure changes.
         if !request.json {
-            println!("\nnothing to change.");
+            println!(
+                "nothing to change.\n\n{}",
+                grammar::status_next(&planned.dir)
+            );
         }
         return Ok(());
     }
@@ -605,18 +622,21 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         outcome,
     )?;
     if !request.json {
-        for line in &outcome.applied {
-            println!("  + {line}");
-        }
-        println!("\ndoctor:");
-        for check in &outcome.checks {
-            println!("{}", check.render());
+        if request.output.progress() {
+            for line in &outcome.applied {
+                eprintln!("  + {line}");
+            }
+            eprintln!("\ndoctor:");
+            for check in &outcome.checks {
+                eprintln!("{}", check.render());
+            }
         }
         println!(
-            "\nreconfigured {} ({} step{}).",
+            "reconfigured {} ({} step{}).\n\n{}",
             planned.dir.display(),
             outcome.applied.len(),
-            if outcome.applied.len() == 1 { "" } else { "s" }
+            if outcome.applied.len() == 1 { "" } else { "s" },
+            grammar::status_next(&planned.dir)
         );
     }
     Ok(())
@@ -1870,7 +1890,11 @@ pub fn plan(
         }
         if !plan::is_published(descriptor, name) {
             return Err(ReconfigureError::Refused(
-                plan::PlanError::UnknownLever { name: name.clone() }.to_string(),
+                plan::PlanError::UnknownLever {
+                    name: name.clone(),
+                    suggestion: plan::suggest_lever(descriptor, name),
+                }
+                .to_string(),
             ));
         }
         // A published name is not yet a value the process accepts. The levers
@@ -3255,9 +3279,10 @@ fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
 
 fn no_install_message(dir: &Path) -> String {
     format!(
-        "no install at {} — reconfigure needs a recorded install. Pass --dir with the directory \
+        "no install at {} — run `marula status --dir {}` to check, pass --dir with the directory \
          that holds install.json, or create one here with `marula install --dir {} --apply`.",
         dir.display(),
+        shell_quote(&dir.display().to_string()),
         shell_quote(&dir.display().to_string())
     )
 }
@@ -3278,13 +3303,16 @@ fn ensure_same_dir(dir: &Path, record: &InstallRecord) -> Result<(), Reconfigure
     Ok(())
 }
 
-fn print_plan(plan: &ReconfigurePlan) {
+fn print_plan(plan: &ReconfigurePlan, output: Output) {
     if !plan.has_work() {
         println!("nothing to change.");
         return;
     }
     for (index, step) in plan.steps.iter().enumerate() {
-        println!("{:02}  {}", index + 1, step.headline());
+        println!(
+            "{}",
+            grammar::step_line(output, index, &step.headline(), "", &step.source)
+        );
     }
     // A numbered plan is still read by a person: leaving out the note that the
     // new port is still named elsewhere would make the steps look complete.
@@ -3313,31 +3341,35 @@ fn service_lines(services: &Services) -> Vec<String> {
     lines
 }
 
-fn print_human(
+fn render_human(
     plan: &ReconfigurePlan,
     record: &InstallRecord,
     before: &BTreeMap<String, String>,
     suggestion: Option<&str>,
-) {
-    println!(
-        "Marula {} at {} ({})",
-        record.version,
-        plan.dir.display(),
-        plan.from_profile
+    output: Output,
+    apply: bool,
+) -> String {
+    let health = grammar::health_sentence(&plan.dir);
+    let mut doc = Document::new(
+        output,
+        &record.version,
+        &plan.dir,
+        &plan.from_profile,
+        &health,
     );
-    println!();
 
-    println!("What changes");
+    let mut changes = String::new();
     if plan.diff.is_empty() {
         if plan.from_profile == plan.to_profile {
-            println!("  nothing: every value in marula.env already matches this plan.");
+            changes.push_str("  nothing: every value in marula.env already matches this plan.");
         } else {
-            println!(
+            changes.push_str(&format!(
                 "  the profile, {0} -> {1}, and no value.",
                 plan.from_profile, plan.to_profile
-            );
+            ));
         }
     } else {
+        let mut rows = Vec::new();
         for row in plan.diff.ordered() {
             let marker = match (&row.before, &row.after) {
                 (Some(_), Some(_)) => "~",
@@ -3362,73 +3394,100 @@ fn print_human(
                     row.after.as_deref().unwrap_or("(unset)")
                 )
             };
-            println!(
-                "  {marker} {:<32} {shown}  [{}]",
+            rows.push(format!(
+                "  {marker} {:<32} {shown}  [{}]\n      {}",
                 row.name,
-                row.effect.label()
-            );
-            println!("      {}", row.consequence);
+                row.effect.label(),
+                row.consequence
+            ));
         }
+        changes.push_str(&rows.join("\n"));
     }
     // The service lines do not depend on a value row: a profile-only move can
     // stop the worker and recreate the API with an empty diff, and a preview
     // that showed no services would hide the largest part of that change.
     for line in service_lines(&plan.services) {
-        println!("{line}");
+        changes.push_str(&format!("\n{line}"));
     }
     for note in &plan.notes {
-        println!("  note: {note}");
+        changes.push_str(&format!("\n  note: {note}"));
     }
+    if output.verbose {
+        let steps = plan
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                grammar::step_line(output, index, &step.headline(), &step.reason, &step.source)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !steps.is_empty() {
+            changes.push_str(&format!("\n  plan:\n{steps}"));
+        }
+    }
+    doc.section(grammar::WHAT_CHANGES, &changes);
 
-    println!();
-    println!("What stays");
-    if plan.from_profile == plan.to_profile {
-        println!(
+    let stays = if plan.from_profile == plan.to_profile {
+        format!(
             "  the profile ({}), the version {}, the volumes and their data, and {} values in \
              marula.env that do not change.",
             plan.from_profile,
             record.version,
             plan.unchanged(before)
-        );
+        )
     } else {
-        println!(
+        format!(
             "  the version {}, the volumes and their data, and {} values in marula.env that do not \
              change.",
             record.version,
             plan.unchanged(before)
-        );
-    }
+        )
+    };
+    doc.section(grammar::WHAT_STAYS, &stays);
 
-    println!();
-    println!("After this");
+    let mut after = String::new();
     if !plan.has_work() {
-        println!("  nothing: there is no file to write.");
+        after.push_str("  nothing: there is no file to write.");
     } else if let Some(command) = suggestion {
-        println!("  this writes the values, starts the stack and runs the doctor:");
-        println!("    {command}");
+        after.push_str("  this writes the values, starts the stack and runs the doctor:\n    ");
+        after.push_str(command);
         if command.contains('…') {
-            println!(
-                "  replace … with the value; reconfigure never prints a credential, and this is \
-                 the only place it is left out."
+            after.push_str(
+                "\n  replace … with the value; reconfigure never prints a credential, and this is \
+                 the only place it is left out.",
+            );
+        }
+        after.push_str(
+            "\n  marula.env is copied to backups/reconfigure-<stamp>/ before it is written.",
+        );
+        for item in &plan.manual {
+            after.push_str(&format!("\n  {item}"));
+        }
+    } else {
+        after.push_str("  this run writes the values, starts the stack and runs the doctor.");
+        if plan.has_work() {
+            after.push_str(
+                "\n  marula.env is copied to backups/reconfigure-<stamp>/ before it is written.",
             );
         }
         for item in &plan.manual {
-            println!("  {item}");
-        }
-    } else {
-        println!("  this run writes the values, starts the stack and runs the doctor.");
-        for item in &plan.manual {
-            println!("  {item}");
+            after.push_str(&format!("\n  {item}"));
         }
     }
+    doc.section(grammar::AFTER_THIS, &after);
 
-    println!();
-    println!("Backup");
-    if !plan.has_work() {
-        println!("  no file is written, so nothing is backed up.");
+    let next = if apply {
+        grammar::status_next(&plan.dir)
+    } else if plan.has_work() {
+        suggestion.map_or_else(
+            || grammar::status_next(&plan.dir),
+            |command| format!("Run `{command}` to apply these changes."),
+        )
     } else {
-        println!("  marula.env is copied to backups/reconfigure-<stamp>/ before it is written.");
-    }
+        grammar::status_next(&plan.dir)
+    };
+    doc.finish(Some(&next))
 }
 
 #[cfg(test)]

@@ -11,6 +11,16 @@ marula artifact verify --sums SHA256SUMS --signature SHA256SUMS.sig --key releas
 marula artifact checksum marula
 ```
 
+`update --dry-run` and `update --plan` build the same update plan without writing
+anything; `--plan` prints only the numbered steps. `update --json` prints one
+stable object with `schema`, `installed`, `target`, `plan`, `changes`, `keeps`,
+`manual` and `error`, plus the check result. Human output uses the shared
+`Marula` header and `Health` line, `Update`, `What changes`, `What stays` and
+`After this` in that order, and ends with the next command to run. `--quiet`
+drops progress lines, `--verbose` adds each step's descriptor field and the
+record path, and `--no-color` turns colour off. `--help` lists examples, the
+exit codes, what the command will not do and the docs link.
+
 ## `--channel` asks the project, without a hand-copied manifest
 
 `marula update --check --channel stable` sends one request to
