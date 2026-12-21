@@ -47,7 +47,7 @@ fn signing_header(config: &Config) -> Header {
 fn encoding_key(config: &Config) -> Result<EncodingKey, jsonwebtoken::errors::Error> {
     match &config.jwt_signing {
         Some(key) => EncodingKey::from_ed_pem(key.private_pem.as_bytes()),
-        None => Ok(EncodingKey::from_secret(config.jwt_secret.as_bytes())),
+        None => EncodingKey::from_secret(config.jwt_secret.as_bytes()),
     }
 }
 
@@ -67,13 +67,10 @@ fn decode_claims<T: serde::de::DeserializeOwned>(
             }
         }
     }
-    decode::<T>(
-        token,
-        &DecodingKey::from_secret(config.jwt_secret.as_bytes()),
-        &configure(Algorithm::HS256),
-    )
-    .ok()
-    .map(|data| data.claims)
+    let decoding = DecodingKey::from_secret(config.jwt_secret.as_bytes()).ok()?;
+    decode::<T>(token, &decoding, &configure(Algorithm::HS256))
+        .ok()
+        .map(|data| data.claims)
 }
 
 /// The default validation (exp required, default leeway) bound to `alg`.

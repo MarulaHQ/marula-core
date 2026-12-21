@@ -588,7 +588,7 @@ mod tests {
         let encoded = jsonwebtoken::encode(
             &jsonwebtoken::Header::default(),
             &payload,
-            &jsonwebtoken::EncodingKey::from_secret(b"x"),
+            &jsonwebtoken::EncodingKey::from_secret(b"x").expect("HS256 key"),
         )
         .expect("encode");
         // `encode` HS256s; only the segment split matters here.

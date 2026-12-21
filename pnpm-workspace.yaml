@@ -31,16 +31,25 @@ packageExtensions:
 # Security overrides (Dependabot cannot open these: every one is transitive, so
 # the only manifest naming it is the lockfile). Each key is scoped to the
 # vulnerable range, so only the affected copies move — nothing else in the graph
-# is touched. All four resolve inside the Expo prebuild/config toolchain
-# (@expo/plist, @expo/fingerprint, @bacons/*, xcode), which runs at build time
-# and ships in no bundle; `deepmerge` has no fixed release upstream and is left
-# alone deliberately.
+# is touched. They resolve in the Expo/Babel/eslint/Metro build toolchain, the
+# React Native webpack analyzer, and react-native-svg's selector helper; none of
+# them accepts untrusted input in this tree. `deepmerge` has no fixed release
+# upstream and is left alone deliberately.
 overrides:
   # 13 advisories (XML injection, quadratic parsing) — fixed across 0.8.12-0.8.15
   "@xmldom/xmldom@<0.8.12": "0.8.15"
-  # DoS via AbortSignal cancellation bypass; glob 14 brings minimatch 11 with it
-  "glob@<14": "14.0.2"
-  "minimatch@<11": "11.0.1"
+  # DoS advisories fixed in glob 14.0.6 / minimatch 11.0.10 (same majors)
+  "glob@<14.0.6": "14.0.6"
+  "minimatch@<11.0.10": "11.0.10"
+  # Memory-exhaustion DoS via unbounded automatic pong responses
+  "ws@>=7.0.0 <7.5.14": "7.5.14"
+  "ws@>=8.0.0 <8.23.0": "8.23.0"
+  # ReDoS in range parsing (6.3.2 and 7.8.6 patch their own majors)
+  "semver@>=6.0.0 <6.3.2": "6.3.2"
+  "semver@>=7.0.0 <7.8.6": "7.8.6"
+  # Deeply nested selector ASTs / raw CSS delimiter re-emission; 8.1.0 is the
+  # only copy named by react-native-svg 15.16.2 -> css-select 5.2.2
+  "css-what@<8.1.0": "8.1.0"
   # Missing buffer bounds check in v3/v5/v6 when a buffer is supplied
   "uuid@<11": "11.1.1"
   # maxTotalMergeKeys does not limit CPU for empty merge sources; @redocly's copy

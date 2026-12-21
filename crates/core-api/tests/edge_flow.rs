@@ -14,6 +14,7 @@ use axum::{routing::get, Json, Router};
 use core_api::{config::Config, state::AppState};
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
+use rsa::Generate;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -136,18 +137,17 @@ fn b64(bytes: &[u8]) -> String {
 }
 
 async fn spawn_jwks() -> (String, String, Arc<JwksState>) {
-    // `rsa` 0.9 key generation takes a `rand_core` 0.6 generator, so the
-    // OS source comes from rsa's own re-export rather than `rand` 0.10.
-    let mut rng = rsa::rand_core::OsRng;
-    let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen (test-only)");
-    let public = rsa::RsaPublicKey::from(&private);
+    // rsa 0.10 generates a key with its OS-backed default provider; the test
+    // only needs a throwaway signing key for the in-process JWKS.
+    let private = rsa::PrivateKey::generate();
+    let public = rsa::PublicKey::from(&private);
     let signing_pem = private
         .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
         .expect("pem")
         .to_string();
     let state = Arc::new(JwksState {
-        n_b64: b64(&public.n().to_bytes_be()),
-        e_b64: b64(&public.e().to_bytes_be()),
+        n_b64: b64(&public.n_bytes()),
+        e_b64: b64(&public.e_bytes()),
         kid: "edge-test-key",
     });
 
