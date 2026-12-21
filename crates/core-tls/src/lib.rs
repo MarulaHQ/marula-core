@@ -96,6 +96,9 @@ mod tests {
     /// `install_default` returns the provider it was asked to install, so
     /// reading that error would report aws-lc-rs even when ring is the
     /// installed one.
+    // rustls deprecated the ring provider because it lacks post-quantum support;
+    // this test installs ring deliberately to prove the rejection names the winner.
+    #[allow(deprecated)]
     #[test]
     fn error_names_the_installed_provider() {
         let provider = rustls::crypto::ring::default_provider();
