@@ -67,6 +67,8 @@ export interface Param {
   profile_value: string | null;
   /** The closed set this lever accepts. Empty means free text. */
   values: string[];
+  /** When a changed value takes effect: restart, recreate, first boot, signs out. */
+  effect: string;
 }
 
 export interface ConfigRow {
@@ -217,4 +219,130 @@ export interface PlanRequest {
 export interface Credentials {
   /** A one-time token redeemed from the terminal's URL, browser host only. */
   token?: string;
+}
+
+/** One step of a lifecycle act, as the engine's JSON reports it. */
+export interface ActStep {
+  number: number;
+  step: string;
+  reason: string;
+  source: string;
+}
+
+export interface ActError {
+  kind: "ok" | "refused" | "failed" | "needs-person" | string;
+  message: string;
+}
+
+export interface InstalledRef {
+  dir: string;
+  profile: string;
+  version: string;
+}
+
+/** `marula repair` plan or result. */
+export interface RepairView {
+  schema: string;
+  installed: InstalledRef | null;
+  target: string;
+  plan: ActStep[];
+  changes: ActStep[];
+  keeps: string[];
+  manual: string[];
+  notes: string[];
+  drift: string[];
+  missing: string[];
+  backups: string[];
+  applied: string[];
+  doctor: Check[];
+  error: ActError | null;
+}
+
+export interface ReconfigureRow {
+  name: string;
+  effect: string;
+  consequence: string;
+  before: string | null;
+  after: string | null;
+  secret: boolean;
+}
+
+/** `marula reconfigure` diff or result. */
+export interface ReconfigureView {
+  schema: string;
+  installed: InstalledRef | null;
+  target: string;
+  profile: { from: string; to: string } | null;
+  changes: {
+    added: ReconfigureRow[];
+    changed: ReconfigureRow[];
+    removed: ReconfigureRow[];
+  };
+  services: { restart: string[]; recreate: string[]; added: string[]; removed: string[] };
+  plan: ActStep[];
+  keeps: string[];
+  manual: string[];
+  notes: string[];
+  applied: string[];
+  doctor: Check[];
+  error: ActError | null;
+}
+
+export interface RemovalStepView {
+  step: number;
+  action: string;
+  resource: string;
+  reason: string;
+}
+
+/** `marula uninstall` ledger or receipt. */
+export interface UninstallView {
+  schema: number;
+  installed: boolean;
+  target: string;
+  reach: string;
+  dir: string | null;
+  plan: RemovalStepView[];
+  kept: string[];
+  left: string[];
+  notes: string[];
+  refused: string[];
+  manual: string[];
+  removed: string[];
+  /** Resources Compose or Docker reported but could not remove. */
+  residual: string[];
+  failed: string | null;
+  /** A backup whose dump exists after the run. */
+  backup: string | null;
+  /** The backup path a purge plan will write; null for keep-data. */
+  backup_planned: string | null;
+  error: ActError | null;
+}
+
+/** `marula update --apply` review or result for a signed local release. */
+export interface UpdateActView {
+  schema: string;
+  installed: string;
+  version: string;
+  profile: string;
+  advisories: {
+    id: string;
+    severity: string;
+    summary: string;
+    fixed_in: string;
+  }[];
+  plan: ActStep[];
+  changes: ActStep[];
+  keeps: string[];
+  manual: string[];
+  notes: string[];
+  backup: string | null;
+  backup_files?: number;
+  applied: string[];
+  failed?: string | null;
+  rolled_back?: string | null;
+  restored?: string[];
+  restore_error?: string | null;
+  doctor: Check[];
+  error: ActError | null;
 }

@@ -140,7 +140,7 @@ failed file, service or readiness check.
 
 `--json` prints exactly one object, after the outcome is known. It carries
 `schema`, `installed`, `target`, `plan`, `changes`, `keeps`, `manual`,
-`applied`, `doctor` and `error`. A refusal or a failure prints the same object
+`notes`, `drift`, `missing`, `backups`, `applied`, `doctor` and `error`. A refusal or a failure prints the same object
 once, with `error` as `{ "kind": "refused" | "failed" | "needs-person",
 "message": … }`, and progress text stays off stdout so the stream is always one
 valid document.

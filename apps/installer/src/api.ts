@@ -15,7 +15,11 @@ import type {
   Doctor,
   Plan,
   PlanRequest,
+  ReconfigureView,
+  RepairView,
   State,
+  UninstallView,
+  UpdateActView,
   UpdateCheck,
 } from "./types";
 
@@ -28,8 +32,41 @@ export interface Transport {
   doctor(profile: string): Promise<Doctor>;
   /** The explicit update check; never called on a timer. */
   updateCheck(): Promise<UpdateCheck>;
+  /** The repair plan, or the repair result when `apply` is true. */
+  repairPlan(request: RepairActRequest): Promise<RepairView>;
+  repairApply(request: RepairActRequest): Promise<RepairView>;
+  reconfigurePlan(request: ReconfigureActRequest): Promise<ReconfigureView>;
+  reconfigureApply(request: ReconfigureActRequest): Promise<ReconfigureView>;
+  uninstallPlan(request: UninstallActRequest): Promise<UninstallView>;
+  uninstallApply(request: UninstallActRequest): Promise<UninstallView>;
+  updatePlan(request: UpdateActRequest): Promise<UpdateActView>;
+  updateApply(request: UpdateActRequest): Promise<UpdateActView>;
   /** Opens the installed product in the operator's browser. */
   open(url: string): Promise<void>;
+}
+
+export interface RepairActRequest {
+  restore_from?: string | null;
+  allow_unfit?: boolean;
+}
+
+export interface ReconfigureActRequest {
+  sets: string[];
+  profile?: string | null;
+  allow_unfit?: boolean;
+}
+
+export interface UninstallActRequest {
+  purge: boolean;
+  remove_images: boolean;
+  confirm?: string | null;
+  no_backup?: boolean;
+}
+
+export interface UpdateActRequest {
+  manifest: string;
+  release: string;
+  profile?: string | null;
 }
 
 declare global {
@@ -60,6 +97,14 @@ const tauriTransport: Transport = {
   applyState: () => invoke<ApplyState>("installer_apply_state"),
   doctor: (profile) => invoke<Doctor>("installer_doctor", { profile }),
   updateCheck: () => invoke<UpdateCheck>("installer_update_check"),
+  repairPlan: (request) => invoke<RepairView>("installer_repair_plan", { request }),
+  repairApply: (request) => invoke<RepairView>("installer_repair_apply", { request }),
+  reconfigurePlan: (request) => invoke<ReconfigureView>("installer_reconfigure_plan", { request }),
+  reconfigureApply: (request) => invoke<ReconfigureView>("installer_reconfigure_apply", { request }),
+  uninstallPlan: (request) => invoke<UninstallView>("installer_uninstall_plan", { request }),
+  uninstallApply: (request) => invoke<UninstallView>("installer_uninstall_apply", { request }),
+  updatePlan: (request) => invoke<UpdateActView>("installer_update_plan", { request }),
+  updateApply: (request) => invoke<UpdateActView>("installer_update_apply", { request }),
   open: async (url) => {
     await invoke<null>("installer_open", { url });
   },
@@ -105,6 +150,19 @@ const httpTransport: Transport = {
   applyState: () => request<ApplyState>("/api/apply"),
   doctor: (profile) => request<Doctor>(`/api/doctor?profile=${encodeURIComponent(profile)}`),
   updateCheck: () => request<UpdateCheck>("/api/update/check"),
+  repairPlan: (body) => request<RepairView>("/api/repair/plan", { method: "POST", body: JSON.stringify(body) }),
+  repairApply: (body) => request<RepairView>("/api/repair/apply", { method: "POST", body: JSON.stringify(body) }),
+  reconfigurePlan: (body) =>
+    request<ReconfigureView>("/api/reconfigure/plan", { method: "POST", body: JSON.stringify(body) }),
+  reconfigureApply: (body) =>
+    request<ReconfigureView>("/api/reconfigure/apply", { method: "POST", body: JSON.stringify(body) }),
+  uninstallPlan: (body) =>
+    request<UninstallView>("/api/uninstall/plan", { method: "POST", body: JSON.stringify(body) }),
+  uninstallApply: (body) =>
+    request<UninstallView>("/api/uninstall/apply", { method: "POST", body: JSON.stringify(body) }),
+  updatePlan: (body) => request<UpdateActView>("/api/update/plan", { method: "POST", body: JSON.stringify(body) }),
+  updateApply: (body) =>
+    request<UpdateActView>("/api/update/apply", { method: "POST", body: JSON.stringify(body) }),
   open: async (url) => {
     window.open(url, "_blank", "noopener,noreferrer");
   },

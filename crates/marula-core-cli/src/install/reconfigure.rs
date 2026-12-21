@@ -306,6 +306,11 @@ impl Outcome {
     }
 
     fn json(&self) -> String {
+        serde_json::to_string_pretty(&self.json_value()).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// The same object as `json`, as data for the installer's hosts.
+    pub(crate) fn json_value(&self) -> serde_json::Value {
         let steps: Vec<serde_json::Value> = self
             .plan
             .as_ref()
@@ -388,7 +393,7 @@ impl Outcome {
                 "message": self.message.clone().unwrap_or_default(),
             }),
         };
-        let object = serde_json::json!({
+        serde_json::json!({
             "schema": "marula.reconfigure/1",
             "installed": installed,
             "target": "compose",
@@ -419,12 +424,11 @@ impl Outcome {
             "applied": self.applied,
             "doctor": checks,
             "error": error,
-        });
-        serde_json::to_string_pretty(&object).unwrap_or_else(|_| "{}".to_string())
+        })
     }
 }
 
-fn execute(dir: &Path, request: &Request) -> Outcome {
+pub(crate) fn execute(dir: &Path, request: &Request) -> Outcome {
     let mut outcome = Outcome::default();
     match converge(dir, request, &mut outcome) {
         Ok(()) => {}
@@ -1025,53 +1029,18 @@ fn plan_start_services(plan: &ReconfigurePlan) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// An exclusive OS lock beside the install, held for the length of an apply.
-///
-/// The file is stable and the lock is the kernel's, taken with `try_lock` on an
-/// open descriptor. The kernel releases it when this process exits, however it
-/// exits, so a crashed run never blocks the next one and no owner probe has to
-/// decide whether a pid is still alive. The path is not unlinked on release: two
-/// runs locking different inodes of the same name would not exclude each other.
-/// A live contender's `try_lock` fails instead of waiting.
+/// The lifecycle lock shared with repair, update, removal and the installer
+/// session, held for the length of an apply.
 #[derive(Debug)]
 struct Lock {
-    file: std::fs::File,
+    _inner: super::lock::InstallLock,
 }
 
 impl Lock {
     fn take(dir: &Path) -> Result<Self, ReconfigureError> {
-        let path = dir.join(LOCK_NAME);
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|error| {
-                ReconfigureError::Refused(format!(
-                    "could not open the reconfigure lock at {}: {error}. Nothing was written.",
-                    path.display()
-                ))
-            })?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(ReconfigureError::Refused(format!(
-                "another reconfigure is running for {} ({} is locked). One apply at a time: wait \
-                 for it to finish.",
-                dir.display(),
-                path.display()
-            ))),
-            Err(std::fs::TryLockError::Error(error)) => Err(ReconfigureError::Refused(format!(
-                "could not take the reconfigure lock at {}: {error}. Nothing was written.",
-                path.display()
-            ))),
-        }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
+        super::lock::InstallLock::acquire(dir)
+            .map(|inner| Self { _inner: inner })
+            .map_err(ReconfigureError::Refused)
     }
 }
 
@@ -3208,9 +3177,6 @@ fn after_of(plan: &ReconfigurePlan) -> BTreeMap<String, String> {
 /// `--set` names that change the shape, which only `--profile` may do.
 const SHAPE_SELECTORS: &[&str] = &["MARULA_ALL_IN_ONE", "MARULA_DEMO_MODE"];
 
-/// The stable file whose OS lock keeps two applies off one install at once.
-const LOCK_NAME: &str = "marula.reconfigure.lock";
-
 fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
     let quoted = shell_quote(&dir.display().to_string());
     match detected {
@@ -4559,12 +4525,19 @@ mod tests {
         let dir = scratch("lock");
         installed(&dir);
         let first = Lock::take(&dir).expect("the first lock");
-        let error = Lock::take(&dir).expect_err("a live owner refuses the second");
-        assert!(error.to_string().contains("another reconfigure"), "{error}");
+        let second_dir = dir.clone();
+        let error = std::thread::spawn(move || Lock::take(&second_dir).err())
+            .join()
+            .expect("thread")
+            .expect("a live owner refuses the second");
+        assert!(
+            error.to_string().contains("another lifecycle operation"),
+            "{error}"
+        );
         drop(first);
         Lock::take(&dir).expect("the lock goes with the run");
         assert!(
-            dir.join(LOCK_NAME).exists(),
+            super::super::lock::lock_path(&dir).exists(),
             "the stable path stays; only the kernel lock is released"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4574,7 +4547,8 @@ mod tests {
     fn a_marker_left_by_a_dead_process_does_not_block_the_next_apply() {
         let dir = scratch("stale-lock");
         installed(&dir);
-        std::fs::write(dir.join(LOCK_NAME), "99999\n").expect("a marker no process holds");
+        std::fs::write(super::super::lock::lock_path(&dir), "99999\n")
+            .expect("a marker no process holds");
         let lock = Lock::take(&dir).expect("a file without a live lock is not a lock");
         drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
