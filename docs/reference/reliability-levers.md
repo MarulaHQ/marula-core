@@ -19,7 +19,7 @@ check. Second, a default in the table is the value the process uses when nothing
 the variable; a profile can preset a different one, and the profiles are listed in
 `docs/deploy-descriptor.md`.
 
-Counts at this commit: 182 levers in 14 groups, and
+Counts at this commit: 184 levers in 14 groups, and
 28 retry budgets (7 subsystems across
 4 presets).
 
@@ -159,7 +159,7 @@ why only four are required.
 | `S3_ACCESS_KEY_ID` | secret | none | S3 access key id. |
 | `S3_SECRET_ACCESS_KEY` | secret | none | S3 secret access key. |
 
-### email (18)
+### email (20)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
@@ -169,6 +169,8 @@ why only four are required.
 | `POSTMARK_SERVER_TOKEN` | secret | none | Postmark server token. |
 | `SMTP_HOST` | string | none | SMTP host. |
 | `SMTP_PORT` | integer | `25` | SMTP port. |
+| `SMTP_TLS_MODE` | string | `none` | SMTP transport TLS: none, starttls or implicit. |
+| `SMTP_TLS_CA` | string | `/etc/marula/tls/ca.crt` | SMTP TLS trust bundle PEM path. |
 | `SMTP_USERNAME` | string | none | SMTP username. |
 | `SMTP_PASSWORD` | secret | none | SMTP password. |
 | `AWS_SES_ACCESS_KEY_ID` | secret | none | SES access key id. |

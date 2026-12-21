@@ -35,7 +35,7 @@ impl std::fmt::Debug for JwtSigningKey {
     }
 }
 
-use core_mail::{TransportCredentials, TransportKind};
+use core_mail::{SmtpCredentials, SmtpTlsConfig, SmtpTlsMode, TransportCredentials, TransportKind};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -712,7 +712,15 @@ impl Config {
             ),
             ("MARULA_WORKER_DATABASE_URL", worker_url),
         ])?;
-        core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(self.redis_url.as_str()))])
+        core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(self.redis_url.as_str()))])?;
+        if let TransportKind::Smtp { host, tls, .. } = &self.email_transport {
+            core_db::transport_tls::require_smtp_tls(
+                "smtp",
+                Some(tls.mode.as_str()),
+                Some(host.as_str()),
+            )?;
+        }
+        Ok(())
     }
 
     /// The machine-seam precondition (Wave 54 lane S3d, both token halves from
@@ -1469,18 +1477,26 @@ impl Config {
     }
 }
 
-fn smtp_from_env() -> Option<(String, u16, Option<String>, Option<String>)> {
+fn smtp_from_env() -> Option<SmtpCredentials> {
     let host = std::env::var("SMTP_HOST").ok()?;
     let port = std::env::var("SMTP_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(25);
-    Some((
+    let tls = SmtpTlsConfig {
+        mode: SmtpTlsMode::parse(std::env::var("SMTP_TLS_MODE").ok().as_deref()),
+        ca_file: std::env::var("SMTP_TLS_CA")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()),
+    };
+    Some(SmtpCredentials {
         host,
         port,
-        std::env::var("SMTP_USERNAME").ok(),
-        std::env::var("SMTP_PASSWORD").ok(),
-    ))
+        username: std::env::var("SMTP_USERNAME").ok(),
+        password: std::env::var("SMTP_PASSWORD").ok(),
+        tls,
+    })
 }
 
 fn postmark_from_env() -> Option<(String, String)> {
@@ -1568,6 +1584,13 @@ mod hardening_tests {
                 "MARULA_WORKER_DATABASE_URL",
                 "REDIS_URL",
                 "MARULA_REQUIRE_TRANSPORT_TLS",
+                "EMAIL_TRANSPORT",
+                "SMTP_HOST",
+                "SMTP_PORT",
+                "SMTP_USERNAME",
+                "SMTP_PASSWORD",
+                "SMTP_TLS_MODE",
+                "SMTP_TLS_CA",
                 "MARULA_INTERNAL_TOKEN",
                 "MARULA_ALL_IN_ONE",
             ] {
@@ -1683,6 +1706,39 @@ mod hardening_tests {
         assert!(error.contains("REDIS_URL"), "{error}");
         assert!(error.contains("redis:6379"), "{error}");
         assert!(!error.contains("redissecret"), "{error}");
+    }
+
+    #[test]
+    fn the_transport_flag_refuses_a_plaintext_smtp_transport_at_boot() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
+        std::env::set_var("EMAIL_TRANSPORT", "smtp");
+        std::env::set_var("SMTP_HOST", "smtp.internal");
+        std::env::set_var("SMTP_PORT", "587");
+        std::env::set_var("SMTP_PASSWORD", "smtpsecret");
+        std::env::remove_var("SMTP_TLS_MODE");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+
+        let error = Config::from_env().expect_err("plaintext SMTP must refuse boot");
+        assert!(error.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{error}");
+        assert!(error.contains("SMTP_TLS_MODE"), "{error}");
+        assert!(error.contains("smtp.internal"), "{error}");
+        assert!(!error.contains("smtpsecret"), "{error}");
+
+        std::env::set_var("SMTP_TLS_MODE", "starttls");
+        Config::from_env().expect("starttls satisfies the transport posture");
     }
 
     #[test]

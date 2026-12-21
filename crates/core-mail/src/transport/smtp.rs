@@ -1,18 +1,121 @@
 //! SMTP adapter: a minimal RFC 5321 client over tokio TCP — EHLO, optional
 //! AUTH PLAIN, MAIL/RCPT/DATA. Targets local relays and Mailpit (dev) plus
-//! self-host smarthosts on trusted networks.
+//! self-host smarthosts and public submission relays.
+//!
+//! Transport TLS is selected by `SMTP_TLS_MODE` (and per-transport
+//! [`SmtpTlsConfig`]):
+//! - `none` (default) speaks plain SMTP for the dev stack at `mailpit:1025`.
+//! - `starttls` requires the server to advertise `STARTTLS` after `EHLO`,
+//!   negotiates it, and re-issues `EHLO` before any `AUTH` or mail command.
+//! - `implicit` performs the TLS handshake before the server greeting, for
+//!   port 465 style listeners.
+//!
+//! Certificates are verified against the PEM trust bundle named by
+//! `SMTP_TLS_CA` (default `/etc/marula/tls/ca.crt`, the internal CA the
+//! shipped stack mounts), with hostname verification against `SMTP_HOST`.
+//! Public relays use a bundle that carries their public roots, such as the
+//! generated `bundle.crt`. Verification is never disabled: an untrusted
+//! chain, a name the leaf does not carry or a missing trust file fails the
+//! send.
 //!
 //! None-mode note: this adapter has no implicit none mode; configure
 //! `EMAIL_TRANSPORT=none` to keep mail queued without sending.
-//! Known v1 limitation (documented): STARTTLS/TLS is not implemented —
-//! production internet-facing delivery should use the Postmark adapter
-//! (HTTPS); use SMTP only against relays on a private network.
 
 use crate::transport::{MailTransport, OutboundEmail, SendReceipt, TransportError};
 use async_trait::async_trait;
 use base64::Engine;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
+use std::sync::Arc;
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf,
+};
 use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+/// Environment variable choosing the SMTP transport security: `none`,
+/// `starttls` or `implicit`.
+pub const SMTP_TLS_MODE_ENV: &str = "SMTP_TLS_MODE";
+
+/// Environment variable naming the PEM trust bundle the SMTP client verifies
+/// the server against.
+pub const SMTP_TLS_CA_ENV: &str = "SMTP_TLS_CA";
+
+/// Container path of the internal CA the shipped stack mounts. Used when
+/// [`SMTP_TLS_CA_ENV`] is unset or blank.
+pub const DEFAULT_SMTP_TLS_CA: &str = "/etc/marula/tls/ca.crt";
+
+/// Environment variable that arms the process-wide transport TLS posture.
+const REQUIRE_TRANSPORT_TLS_ENV: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
+
+/// How the SMTP client protects the TCP connection.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SmtpTlsMode {
+    /// Plain SMTP. The dev stack's default against Mailpit.
+    #[default]
+    None,
+    /// Require `STARTTLS` after `EHLO`, then re-issue `EHLO` over TLS.
+    StartTls,
+    /// TLS from the first byte, for port 465 style listeners.
+    Implicit,
+    /// An unreadable value. Kept as a distinct state so a typo in
+    /// `SMTP_TLS_MODE` fails the send instead of silently downgrading to
+    /// plaintext.
+    Invalid(String),
+}
+
+impl SmtpTlsMode {
+    /// Parses the env-shaped value. Unset or blank means `none`.
+    #[must_use]
+    pub fn parse(value: Option<&str>) -> Self {
+        let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Self::None;
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "starttls" => Self::StartTls,
+            "implicit" => Self::Implicit,
+            _ => Self::Invalid(value.to_string()),
+        }
+    }
+
+    /// The mode as an operator wrote it, for logs and refusals.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::None => "none",
+            Self::StartTls => "starttls",
+            Self::Implicit => "implicit",
+            Self::Invalid(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this mode requires TLS before credentials or mail are sent.
+    #[must_use]
+    pub fn requires_tls(&self) -> bool {
+        matches!(self, Self::StartTls | Self::Implicit)
+    }
+}
+
+/// The SMTP transport's TLS settings: a mode plus an optional trust-bundle
+/// override. `ca_file == None` uses [`DEFAULT_SMTP_TLS_CA`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SmtpTlsConfig {
+    pub mode: SmtpTlsMode,
+    pub ca_file: Option<String>,
+}
+
+impl SmtpTlsConfig {
+    /// Resolves the trust-bundle path this config verifies against.
+    #[must_use]
+    pub fn ca_path(&self) -> &str {
+        self.ca_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .unwrap_or(DEFAULT_SMTP_TLS_CA)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SmtpTransport {
@@ -20,6 +123,7 @@ pub struct SmtpTransport {
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub tls: SmtpTlsConfig,
 }
 
 impl SmtpTransport {
@@ -94,24 +198,103 @@ impl SmtpTransport {
         let raw = format!("\u{0}{user}\u{0}{pass}");
         Some(base64::engine::general_purpose::STANDARD.encode(raw))
     }
-}
 
-#[async_trait]
-impl MailTransport for SmtpTransport {
-    fn name(&self) -> &'static str {
-        "smtp"
+    fn endpoint(&self) -> String {
+        format!("{}:{}", self.host, self.port)
     }
 
-    async fn send(&self, message: &OutboundEmail) -> Result<SendReceipt, TransportError> {
-        let stream = TcpStream::connect((self.host.as_str(), self.port))
+    /// Connects the TCP transport, naming the target without credentials.
+    async fn connect_tcp(&self) -> Result<TcpStream, TransportError> {
+        TcpStream::connect((self.host.as_str(), self.port))
+            .await
+            .map_err(|e| TransportError::Unavailable(format!("{}: {e}", self.endpoint())))
+    }
+
+    /// Builds the rustls client configuration from the process provider and
+    /// the configured trust bundle. Verification is never disabled.
+    async fn tls_config(&self) -> Result<Arc<ClientConfig>, TransportError> {
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .ok_or_else(|| {
+                TransportError::Unavailable(format!(
+                    "{}: no process TLS provider is installed; start through a binary that \
+                     calls core_tls::install()",
+                    self.endpoint()
+                ))
+            })?;
+        let path = self.tls.ca_path().to_string();
+        let pem = tokio::fs::read(&path).await.map_err(|e| {
+            TransportError::Unavailable(format!(
+                "{}: reading SMTP trust bundle {path} ({SMTP_TLS_CA_ENV}): {e}",
+                self.endpoint()
+            ))
+        })?;
+        let roots = roots_from_pem(&pem).map_err(|reason| {
+            TransportError::Unavailable(format!(
+                "{}: SMTP trust bundle {path} ({SMTP_TLS_CA_ENV}) is not usable: {reason}",
+                self.endpoint()
+            ))
+        })?;
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| {
+                TransportError::Unavailable(format!(
+                    "{}: building SMTP TLS configuration: {e}",
+                    self.endpoint()
+                ))
+            })?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Arc::new(config))
+    }
+
+    fn server_name(&self) -> Result<ServerName<'static>, TransportError> {
+        ServerName::try_from(self.host.clone()).map_err(|e| {
+            TransportError::Unavailable(format!(
+                "{}: SMTP host is not a valid TLS server name: {e}",
+                self.endpoint()
+            ))
+        })
+    }
+
+    async fn upgrade_tls<S>(
+        &self,
+        stream: S,
+        config: Arc<ClientConfig>,
+        server_name: ServerName<'static>,
+    ) -> Result<tokio_rustls::client::TlsStream<S>, TransportError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        TlsConnector::from(config)
+            .connect(server_name, stream)
             .await
             .map_err(|e| {
-                TransportError::Unavailable(format!("{}:{}: {e}", self.host, self.port))
-            })?;
-        let mut conn = SmtpConn::new(stream);
-        conn.expect_code(220, "greeting").await?;
+                TransportError::Unavailable(format!(
+                    "{}: SMTP TLS handshake failed: {e}",
+                    self.endpoint()
+                ))
+            })
+    }
+
+    async fn ehlo<S>(&self, conn: &mut SmtpConn<S>) -> Result<(), TransportError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send,
+    {
         conn.cmd("EHLO marula.local").await?;
-        conn.expect_code(250, "EHLO").await?;
+        conn.expect_code(250, "EHLO").await
+    }
+
+    /// Sends the envelope and DATA payload once the connection is in its
+    /// required security state (plaintext only in `none` mode).
+    async fn deliver<S>(
+        &self,
+        conn: &mut SmtpConn<S>,
+        message: &OutboundEmail,
+    ) -> Result<SendReceipt, TransportError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send,
+    {
         if let Some(token) = self.auth_plain() {
             conn.cmd(&format!("AUTH PLAIN {token}")).await?;
             conn.expect_code(235, "AUTH").await?;
@@ -135,19 +318,149 @@ impl MailTransport for SmtpTransport {
     }
 }
 
-/// One SMTP conversation over a single connection.
-struct SmtpConn {
-    reader: BufReader<tokio::io::ReadHalf<TcpStream>>,
-    writer: tokio::io::WriteHalf<TcpStream>,
+#[async_trait]
+impl MailTransport for SmtpTransport {
+    fn name(&self) -> &'static str {
+        "smtp"
+    }
+
+    async fn send(&self, message: &OutboundEmail) -> Result<SendReceipt, TransportError> {
+        let mode = match &self.tls.mode {
+            SmtpTlsMode::Invalid(value) => {
+                return Err(TransportError::Unavailable(format!(
+                    "{}: {SMTP_TLS_MODE_ENV}={value:?} is not recognised (use none, starttls or \
+                     implicit)",
+                    self.endpoint()
+                )));
+            }
+            valid => valid.clone(),
+        };
+        if !mode.requires_tls() && transport_tls_required() {
+            return Err(TransportError::Unavailable(format!(
+                "{}: {REQUIRE_TRANSPORT_TLS_ENV} is set, but {SMTP_TLS_MODE_ENV} is none; \
+                 plaintext SMTP is refused",
+                self.endpoint()
+            )));
+        }
+
+        match mode {
+            SmtpTlsMode::None => {
+                let stream = self.connect_tcp().await?;
+                let mut conn = SmtpConn::new(stream);
+                conn.expect_code(220, "greeting").await?;
+                self.ehlo(&mut conn).await?;
+                self.deliver(&mut conn, message).await
+            }
+            SmtpTlsMode::StartTls => {
+                let config = self.tls_config().await?;
+                let server_name = self.server_name()?;
+                let stream = self.connect_tcp().await?;
+                let mut conn = SmtpConn::new(stream);
+                conn.expect_code(220, "greeting").await?;
+                conn.cmd("EHLO marula.local").await?;
+                let capabilities = conn.expect_code_text(250, "EHLO").await?;
+                if !advertises_starttls(&capabilities) {
+                    return Err(TransportError::Unavailable(format!(
+                        "{}: server does not advertise STARTTLS, and {SMTP_TLS_MODE_ENV}=starttls \
+                         requires encryption; refusing to continue in plaintext",
+                        self.endpoint()
+                    )));
+                }
+                conn.cmd("STARTTLS").await?;
+                conn.expect_code(220, "STARTTLS").await?;
+                let stream = conn.into_stream();
+                let tls = self.upgrade_tls(stream, config, server_name).await?;
+                let mut conn = SmtpConn::new(tls);
+                // RFC 3207 §4.2: the server discards prior EHLO state, so the
+                // client must issue EHLO again before AUTH and MAIL.
+                conn.cmd("EHLO marula.local").await?;
+                conn.expect_code(250, "EHLO after STARTTLS").await?;
+                self.deliver(&mut conn, message).await
+            }
+            SmtpTlsMode::Implicit => {
+                let config = self.tls_config().await?;
+                let server_name = self.server_name()?;
+                let stream = self.connect_tcp().await?;
+                let tls = self.upgrade_tls(stream, config, server_name).await?;
+                let mut conn = SmtpConn::new(tls);
+                conn.expect_code(220, "greeting").await?;
+                self.ehlo(&mut conn).await?;
+                self.deliver(&mut conn, message).await
+            }
+            SmtpTlsMode::Invalid(_) => {
+                return Err(TransportError::Unavailable(format!(
+                    "{}: {SMTP_TLS_MODE_ENV} is not recognised (use none, starttls or implicit)",
+                    self.endpoint()
+                )));
+            }
+        }
+    }
 }
 
-impl SmtpConn {
-    fn new(stream: TcpStream) -> Self {
+/// Whether the process posture refuses plaintext SMTP at send time. The boot
+/// check catches the env-configured transport; this closes the same hole for
+/// a per-org SMTP selection resolved later from database settings.
+fn transport_tls_required() -> bool {
+    std::env::var(REQUIRE_TRANSPORT_TLS_ENV)
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+/// Parses a PEM trust bundle into rustls roots. An empty or malformed bundle
+/// is an error; it is never treated as "trust everything".
+fn roots_from_pem(pem: &[u8]) -> Result<RootCertStore, String> {
+    use rustls::pki_types::pem::PemObject as _;
+    let certificates: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls::pki_types::CertificateDer::pem_slice_iter(pem)
+            .collect::<Result<_, _>>()
+            .map_err(|error| format!("invalid PEM: {error}"))?;
+    if certificates.is_empty() {
+        return Err("no CERTIFICATE block".to_string());
+    }
+    let mut roots = RootCertStore::empty();
+    for certificate in certificates {
+        roots
+            .add(certificate)
+            .map_err(|error| format!("rejected a trust anchor: {error}"))?;
+    }
+    Ok(roots)
+}
+
+/// Whether an EHLO capability list advertises `STARTTLS` as a capability
+/// token (never as a substring of some other token).
+fn advertises_starttls(capabilities: &str) -> bool {
+    capabilities.lines().any(|line| {
+        line.split_whitespace()
+            .next()
+            .is_some_and(|token| token.eq_ignore_ascii_case("STARTTLS"))
+    })
+}
+
+/// One SMTP conversation over a single connection.
+struct SmtpConn<S> {
+    reader: BufReader<ReadHalf<S>>,
+    writer: WriteHalf<S>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> SmtpConn<S> {
+    fn new(stream: S) -> Self {
         let (r, w) = tokio::io::split(stream);
         Self {
             reader: BufReader::new(r),
             writer: w,
         }
+    }
+
+    /// Reunites the read and write halves before a STARTTLS upgrade. Any
+    /// plaintext the reader buffered past the `220` reply is deliberately
+    /// dropped: it must not be carried into the TLS session.
+    fn into_stream(self) -> S {
+        self.reader.into_inner().unsplit(self.writer)
     }
 
     /// Sends one command line (CRLF-terminated).
@@ -174,23 +487,23 @@ impl SmtpConn {
             .map_err(|e| TransportError::Unavailable(format!("flush: {e}")))
     }
 
-    /// Reads a (possibly multiline) reply and asserts its final code.
-    ///
-    /// A reply that is not a reply (missing, truncated, no numeric code) is the
-    /// server misbehaving, not the message being refused, so it takes the
-    /// unavailable path and retries. A well-formed refusal is classified by the
-    /// reply code: RFC 5321 §4.2.1 makes `4yz` a transient negative completion
-    /// ("try again later") and `5yz` a permanent one. That is a different
-    /// alphabet from HTTP's 4xx/5xx split — a 421 here means "come back", not
-    /// "bad request" — so the classification is written here, beside the
-    /// protocol that defines it, rather than borrowed from the HTTP helper.
-    async fn expect_code(&mut self, want: u16, step: &str) -> Result<(), TransportError> {
-        let code = loop {
+    /// Reads a (possibly multiline) reply, returning its code and collected
+    /// text lines. A malformed reply is the server misbehaving, not the
+    /// message being refused, so it takes the unavailable path and retries.
+    async fn read_reply(&mut self, step: &str) -> Result<(u16, String), TransportError> {
+        let mut text = String::new();
+        loop {
             let mut line = String::new();
-            self.reader
+            let read = self
+                .reader
                 .read_line(&mut line)
                 .await
                 .map_err(|e| TransportError::Unavailable(format!("read {step}: {e}")))?;
+            if read == 0 {
+                return Err(TransportError::Unavailable(format!(
+                    "{step}: connection closed before a reply"
+                )));
+            }
             let line = line.trim_end();
             if line.len() < 3 {
                 return Err(TransportError::Unavailable(format!(
@@ -202,12 +515,46 @@ impl SmtpConn {
                 .and_then(|c| c.parse().ok())
                 .ok_or_else(|| TransportError::Unavailable(format!("{step}: bad code {line:?}")))?;
             // Fourth char '-' means continuation lines follow.
-            if line.as_bytes().get(3) != Some(&b'-') {
-                break code;
+            let continues = line.as_bytes().get(3) == Some(&b'-');
+            let body_start = if continues || line.as_bytes().get(3) == Some(&b' ') {
+                4
+            } else {
+                3
+            };
+            if let Some(body) = line.get(body_start..) {
+                if !body.is_empty() {
+                    text.push_str(body);
+                    text.push('\n');
+                }
             }
-        };
+            if !continues {
+                return Ok((code, text));
+            }
+        }
+    }
+
+    /// Reads a (possibly multiline) reply and asserts its final code.
+    ///
+    /// A well-formed refusal is classified by the reply code: RFC 5321
+    /// §4.2.1 makes `4yz` a transient negative completion ("try again
+    /// later") and `5yz` a permanent one. That is a different alphabet from
+    /// HTTP's 4xx/5xx split — a 421 here means "come back", not "bad
+    /// request" — so the classification is written here, beside the protocol
+    /// that defines it, rather than borrowed from the HTTP helper.
+    async fn expect_code(&mut self, want: u16, step: &str) -> Result<(), TransportError> {
+        let (code, _) = self.read_reply(step).await?;
         if code == want {
             return Ok(());
+        }
+        Err(smtp_reply_error(step, want, code))
+    }
+
+    /// Like [`Self::expect_code`], returning the reply text (the EHLO
+    /// capability lines).
+    async fn expect_code_text(&mut self, want: u16, step: &str) -> Result<String, TransportError> {
+        let (code, text) = self.read_reply(step).await?;
+        if code == want {
+            return Ok(text);
         }
         Err(smtp_reply_error(step, want, code))
     }
@@ -274,6 +621,44 @@ fn trim_id(raw: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_mode_parses_the_closed_vocabulary_and_keeps_typos_invalid() {
+        assert_eq!(SmtpTlsMode::parse(None), SmtpTlsMode::None);
+        assert_eq!(SmtpTlsMode::parse(Some("  ")), SmtpTlsMode::None);
+        assert_eq!(SmtpTlsMode::parse(Some("NONE")), SmtpTlsMode::None);
+        assert_eq!(
+            SmtpTlsMode::parse(Some(" STARTTLS ")),
+            SmtpTlsMode::StartTls
+        );
+        assert_eq!(SmtpTlsMode::parse(Some("implicit")), SmtpTlsMode::Implicit);
+        assert_eq!(
+            SmtpTlsMode::parse(Some("startls")),
+            SmtpTlsMode::Invalid("startls".into())
+        );
+        assert_eq!(SmtpTlsMode::parse(Some("startls")).as_str(), "startls");
+        assert!(!SmtpTlsMode::parse(Some("startls")).requires_tls());
+    }
+
+    #[test]
+    fn starttls_must_be_a_capability_token_not_a_substring() {
+        assert!(advertises_starttls("mailpit ESMTP\nSTARTTLS\nSIZE 1024\n"));
+        assert!(advertises_starttls("test\nstarttls\n"));
+        assert!(!advertises_starttls("mailpit ESMTP\nXSTARTTLS\n"));
+        assert!(!advertises_starttls("mailpit ESMTP\nSIZE 1024\n"));
+    }
+
+    #[test]
+    fn the_internal_bundle_loads_as_a_rustls_trust_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        core_tls::cert::init(dir.path(), false).expect("certificate init");
+        let bundle = std::fs::read(core_tls::cert::bundle_path(dir.path())).expect("bundle");
+        let roots = roots_from_pem(&bundle).expect("the internal bundle is usable");
+        assert!(
+            roots.len() > 1,
+            "bundle holds public roots plus internal CA"
+        );
+    }
 
     #[test]
     fn dot_stuffing_only_touches_leading_dots() {
@@ -443,6 +828,7 @@ mod tests {
             port: addr.port(),
             username: Some("u".into()),
             password: Some("p".into()),
+            tls: SmtpTlsConfig::default(),
         };
         let receipt = t
             .send(&OutboundEmail {
@@ -482,6 +868,7 @@ mod tests {
             port: 1,
             username: None,
             password: None,
+            tls: SmtpTlsConfig::default(),
         };
         let err = t
             .send(&OutboundEmail {

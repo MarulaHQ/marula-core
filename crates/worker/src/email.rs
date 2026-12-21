@@ -234,6 +234,7 @@ mod tests {
             core_api_url: format!("http://{addr}"),
             internal_token: token.map(str::to_string),
             transport_kind: core_mail::TransportKind::None,
+            smtp_tls: core_mail::SmtpTlsConfig::default(),
             claim_batch: 10,
             lease_secs: 300,
             poll_secs: 2,
