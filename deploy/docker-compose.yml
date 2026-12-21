@@ -1463,12 +1463,16 @@ services:
       # derived URL is absent because the image refuses to start a plaintext
       # connection when the named CA file does not exist. The CA comes from the
       # postgres-tls volume; its server key is 0600 owned by uid 70 and
-      # unreadable to this service's uid 5000. GLITCHTIP_DATABASE_URL and
+      # unreadable to this service's uid 5000. The postgres-tls one-shot copies
+      # ca.crt even when the Postgres leaf is absent, so a Valkey-only TLS
+      # install still gives GlitchTip its trust anchor. GLITCHTIP_DATABASE_URL
+      # and
       # GLITCHTIP_REDIS_URL override whole; set GLITCHTIP_VALKEY_SSL_CA_CERTS
       # empty when an overridden cache URL uses the platform roots or no TLS;
       # the outer `-` keeps an explicit empty override empty. The pinned
       # GlitchTip 6.2.6 image reads VALKEY_SSL_CA_CERTS in its settings module
-      # and passes it to the Valkey cache and task driver. A direct Compose
+      # and passes it to the Valkey cache and task driver; an empty value
+      # leaves the driver on its default roots. A direct Compose
       # operator sets MARULA_GLITCHTIP_REDIS_URL beside MARULA_REDIS_SSL=on;
       # the installer derives it.
     environment:

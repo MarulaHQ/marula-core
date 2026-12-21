@@ -597,14 +597,20 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn a_tls_only_valkey_with_the_internal_ca_is_up() {
-        let _ = core_tls::install();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let generation = core_tls::cert::init(dir.path(), false).expect("certificate generation");
-        let ca = generation.ca_cert.to_str().expect("ca path");
-        let cert = core_tls::cert::leaf_cert_path(dir.path(), "redis");
-        let key = core_tls::cert::leaf_key_path(dir.path(), "redis");
-        let (url, server) = tls_resp_server(&cert, &key);
-        let _restore = EnvRestore::set(core_events::REDIS_TLS_CA_ENV, ca);
+        let (_dir, ca, url, server) = tokio::task::spawn_blocking(|| {
+            let _ = core_tls::install();
+            let dir = tempfile::tempdir().expect("tempdir");
+            let generation =
+                core_tls::cert::init(dir.path(), false).expect("certificate generation");
+            let ca = generation.ca_cert.to_str().expect("ca path").to_owned();
+            let cert = core_tls::cert::leaf_cert_path(dir.path(), "redis");
+            let key = core_tls::cert::leaf_key_path(dir.path(), "redis");
+            let (url, server) = tls_resp_server(&cert, &key);
+            (dir, ca, url, server)
+        })
+        .await
+        .expect("fixture thread");
+        let _restore = EnvRestore::set(core_events::REDIS_TLS_CA_ENV, &ca);
 
         let probe = tokio::time::timeout(Duration::from_secs(5), probe_valkey(&url))
             .await
