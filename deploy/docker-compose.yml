@@ -400,31 +400,12 @@ services:
     volumes:
       - ${MARULA_TLS_DIR:-./tls}:/src:ro
       - redistls:/tls
+      # The renderer lives in deploy/valkey so the same script can be tested
+      # on a host without Docker (deploy/valkey/test-write-valkey-tls.sh).
+      - ./valkey/write-valkey-tls.sh:/valkey/write-valkey-tls.sh:ro
     entrypoint:
       - /bin/sh
-      - -c
-      - |
-        set -eu
-        if [ "$${MARULA_REDIS_SSL:-off}" = "on" ]; then
-          if [ ! -f /src/redis.crt ] || [ ! -f /src/redis.key ] || [ ! -f /src/ca.crt ]; then
-            echo "MARULA_REDIS_SSL is on but /src holds no redis leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
-            exit 1
-          fi
-          install -m 0644 -o 65532 -g 65532 /src/redis.crt /tls/redis.crt
-          install -m 0600 -o 65532 -g 65532 /src/redis.key /tls/redis.key
-          install -m 0644 /src/ca.crt /tls/ca.crt
-          printf '%s\n' \
-            'tls-port 6380' \
-            'tls-cert-file /etc/marula/tls/redis.crt' \
-            'tls-key-file /etc/marula/tls/redis.key' \
-            'tls-ca-cert-file /etc/marula/tls/ca.crt' \
-            'tls-auth-clients no' \
-            'tls-protocols "TLSv1.3"' > /tls/valkey-tls.conf
-        else
-          rm -f /tls/redis.crt /tls/redis.key /tls/ca.crt /tls/valkey-tls.conf
-          printf '' > /tls/valkey-tls.conf
-        fi
-        chmod 0644 /tls/valkey-tls.conf
+      - /valkey/write-valkey-tls.sh
     restart: "no"
 
   redis:

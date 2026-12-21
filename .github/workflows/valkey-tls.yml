@@ -35,6 +35,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The one-shot renderer's behaviour is a shell script, so its unit test
+      # needs no images, certificates or Docker at all.
+      - name: Test the valkey-tls one-shot renderer
+        run: bash deploy/valkey/test-write-valkey-tls.sh
+
       # dhi.io refuses anonymous manifest requests from CI addresses, and the
       # compose file pins a DHI image. Same optional login the other jobs use:
       # a fork without the secrets keeps whatever access the registry grants.
