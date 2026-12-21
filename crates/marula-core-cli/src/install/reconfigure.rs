@@ -2190,6 +2190,8 @@ pub fn plan(
             env_file: Path::new(&record.dir).join("marula.env"),
             compose_file: PathBuf::from(&record.compose_file),
             project: record.compose_project.clone(),
+            apply_now: Path::new(&record.dir).join("marula.env").is_file()
+                && super::compose::tls_switches_on(before),
         },
     );
     next.files.insert(

@@ -1321,6 +1321,7 @@ impl DeploymentTarget for ComposeTarget {
                 env_file: env_path.clone(),
                 compose_file: self.compose_file.clone(),
                 project: self.project.clone(),
+                apply_now: env_path.is_file() && tls_switches_on(&existing),
             },
         );
         steps.push(Step {
@@ -2033,6 +2034,54 @@ pub(crate) struct TlsApply {
     pub env_file: PathBuf,
     pub compose_file: PathBuf,
     pub project: String,
+    /// Apply through compose only when the running install already serves TLS
+    /// and its env file exists; a fresh or plaintext install lets `up` load the
+    /// new leaves instead of restarting a plaintext server.
+    pub apply_now: bool,
+}
+
+/// Whether either transport TLS switch in an env map is on.
+pub(crate) fn tls_switches_on(env: &BTreeMap<String, String>) -> bool {
+    ["MARULA_POSTGRES_SSL", "MARULA_REDIS_SSL"]
+        .iter()
+        .any(|name| {
+            env.get(*name).is_some_and(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "off" | "0" | "false" | "no"
+                )
+            })
+        })
+}
+
+/// Resolve the `marula` CLI that accepts `tls` subcommands. The desktop
+/// installer binary is not the CLI; use the `marula` binary the install
+/// exposes (or on PATH) instead.
+fn cli_executable() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.file_name().and_then(|name| name.to_str()) == Some("marula") {
+            return exe.display().to_string();
+        }
+        let sibling = exe.with_file_name("marula");
+        if sibling.is_file() {
+            return std::fs::canonicalize(&sibling)
+                .unwrap_or(sibling)
+                .display()
+                .to_string();
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join("marula");
+            if candidate.is_file() {
+                return std::fs::canonicalize(&candidate)
+                    .unwrap_or(candidate)
+                    .display()
+                    .to_string();
+            }
+        }
+    }
+    "marula".to_string()
 }
 
 fn shell_quote(value: &str) -> String {
@@ -2232,9 +2281,7 @@ pub(crate) fn tls_steps(
             source: "MARULA_TLS_DIR".to_string(),
         });
     }
-    let exe = std::env::current_exe()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|_| "marula".to_string());
+    let exe = cli_executable();
     if compose_state.postgres_tls || compose_state.redis_tls {
         let tls_dir = &compose_state.tls_dir;
         let anchor = core_tls::cert::ca_cert_path(tls_dir).exists();
@@ -2275,26 +2322,36 @@ pub(crate) fn tls_steps(
                 } else {
                     vec!["a leaf the enabled switches name is missing".to_string()]
                 };
-                let reason = format!(
-                    "reissues the transport TLS leaves and applies them through the same verified reload and rollback the CLI uses: {}",
-                    reasons.join("; ")
-                );
+                let mut args = vec![
+                    "tls".to_string(),
+                    "rotate".to_string(),
+                    "--dir".to_string(),
+                    tls_dir.display().to_string(),
+                ];
+                let reason = if apply.apply_now {
+                    args.extend([
+                        "--apply".to_string(),
+                        "--compose-file".to_string(),
+                        apply.compose_file.display().to_string(),
+                        "--env-file".to_string(),
+                        apply.env_file.display().to_string(),
+                        "--project".to_string(),
+                        apply.project.clone(),
+                    ]);
+                    format!(
+                        "reissues the transport TLS leaves and applies them through the same verified reload and rollback the CLI uses: {}",
+                        reasons.join("; ")
+                    )
+                } else {
+                    format!(
+                        "reissues the transport TLS leaves before the start loads them; no running TLS services are reloaded yet: {}",
+                        reasons.join("; ")
+                    )
+                };
                 steps.push(Step {
                     kind: StepKind::Run {
                         program: exe.clone(),
-                        args: vec![
-                            "tls".to_string(),
-                            "rotate".to_string(),
-                            "--dir".to_string(),
-                            tls_dir.display().to_string(),
-                            "--apply".to_string(),
-                            "--compose-file".to_string(),
-                            apply.compose_file.display().to_string(),
-                            "--env-file".to_string(),
-                            apply.env_file.display().to_string(),
-                            "--project".to_string(),
-                            apply.project.clone(),
-                        ],
+                        args,
                     },
                     reason,
                     source: "transport TLS renewal window, SAN drift or missing leaf".to_string(),
@@ -4429,6 +4486,13 @@ mod tests {
         assert!(schedule.1.contains("\"command\""), "{}", schedule.1);
         assert!(schedule.1.contains("tls renew"), "{}", schedule.1);
         assert!(schedule.1.contains("\"runner\""), "{}", schedule.1);
+        let owned = record::owned_files(&dir, &plan.steps);
+        assert!(
+            !owned
+                .keys()
+                .any(|name| name.starts_with("marula-tls-renew")),
+            "the renewal runner is not an install-owned file repair refuses to rebuild: {owned:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4437,6 +4501,14 @@ mod tests {
         let dir = temp("tls-drift");
         let tls_dir = dir.join("tls");
         core_tls::cert::init(&tls_dir, false).expect("init");
+        std::fs::write(
+            dir.join("marula.env"),
+            format!(
+                "MARULA_TLS_DIR={}\nMARULA_POSTGRES_SSL=on\nMARULA_REDIS_SSL=on\n",
+                tls_dir.display()
+            ),
+        )
+        .expect("existing env");
         std::fs::remove_file(core_tls::leaf_cert_path(&tls_dir, "redis")).expect("remove leaf");
         let plan = target(&dir)
             .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
@@ -4499,5 +4571,34 @@ mod tests {
                 "{service} swaps the current generation atomically"
             );
         }
+    }
+
+    #[test]
+    fn a_ca_with_a_missing_leaf_and_no_env_file_reissues_without_apply() {
+        let dir = temp("tls-no-env");
+        let tls_dir = dir.join("tls");
+        core_tls::cert::init(&tls_dir, false).expect("init");
+        std::fs::remove_file(core_tls::leaf_cert_path(&tls_dir, "redis")).expect("remove leaf");
+        let plan = target(&dir)
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let rotate = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::Run { args, .. }
+                    if args.first().map(String::as_str) == Some("tls")
+                        && args.get(1).map(String::as_str) == Some("rotate") =>
+                {
+                    Some(args.clone())
+                }
+                _ => None,
+            })
+            .expect("a rotate step");
+        assert!(
+            !rotate.iter().any(|arg| arg == "--apply"),
+            "a fresh install has no env file to apply against; up loads the new leaves: {rotate:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
