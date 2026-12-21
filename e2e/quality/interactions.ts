@@ -220,7 +220,8 @@ export async function enumerateControls(page: Page, limit = CONTROL_LIMIT): Prom
         const label = labelOf(el);
         if (!label || destructive.test(label)) return false;
         const href = el.getAttribute("href") ?? "";
-        if (href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) return false;
+        const nonNavigable = /^(?:mailto|tel|javascript|data|vbscript):/i;
+        if (nonNavigable.test(href)) return false;
         if (href && !href.startsWith("/") && !href.startsWith("#")) {
           try {
             const url = new URL(href, location.origin);
