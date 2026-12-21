@@ -168,6 +168,8 @@ export interface Plan {
 export interface Check {
   name: string;
   ok: boolean;
+  /** True for a non-blocking warning, such as a certificate nearing expiry. */
+  warning?: boolean;
   detail: string;
 }
 

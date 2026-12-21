@@ -1628,9 +1628,16 @@ dependencies = [
 name = "core-tls"
 version = "0.8.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
+ "hex",
  "pem",
+ "rand 0.10.5",
  "rcgen",
  "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -4437,6 +4444,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sqlx 0.8.6",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tower",

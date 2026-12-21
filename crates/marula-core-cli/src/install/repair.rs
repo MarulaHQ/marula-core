@@ -171,6 +171,7 @@ impl Outcome {
                 serde_json::json!({
                     "name": check.name,
                     "ok": check.ok,
+                    "warning": check.warning,
                     "detail": check.detail,
                 })
             })
@@ -504,6 +505,9 @@ fn diagnose(
         )));
     }
     let mut checks = doctor::run_default(descriptor, profile, &facts, &env, states.is_empty());
+    if let Some(check) = doctor::tls_check(dir, &env) {
+        checks.push(check);
+    }
     if allow_unfit {
         doctor::waive_floors(&mut checks);
     }
@@ -2499,5 +2503,21 @@ mod tests {
         let message = no_install_message(Path::new("/srv/marula"));
         assert!(message.contains("install.json"), "{message}");
         assert!(!message.contains("marula status"), "{message}");
+    }
+
+    #[test]
+    fn a_warning_check_keeps_ok_and_serializes_its_warning_flag() {
+        let outcome = Outcome {
+            checks: vec![crate::install::doctor::Check {
+                name: "transport TLS".to_string(),
+                ok: true,
+                warning: true,
+                detail: "certificate expires soon".to_string(),
+            }],
+            ..Outcome::default()
+        };
+        let value: serde_json::Value = serde_json::from_str(&outcome.json()).expect("valid JSON");
+        assert_eq!(value["doctor"][0]["ok"], true);
+        assert_eq!(value["doctor"][0]["warning"], true);
     }
 }

@@ -616,6 +616,19 @@ fn is_sha256_digest(value: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// The TLS renewal runner files are rewritten by a re-apply and can be rebuilt
+/// from the plan, so repair does not own them.
+fn is_renewal_runner_file(name: &str) -> bool {
+    matches!(
+        name,
+        "marula-tls-renew.sh"
+            | "marula-tls-renew.service"
+            | "marula-tls-renew.timer"
+            | "marula-tls-renew.cron"
+    ) || (name.starts_with("marula-tls-renew-")
+        && (name.ends_with(".service") || name.ends_with(".timer")))
+}
+
 /// The files a plan wrote under `dir`, as a relative path and a hash.
 ///
 /// The record is always the last write, so it cannot include itself.
@@ -632,7 +645,7 @@ pub fn owned_files(dir: &Path, steps: &[Step]) -> BTreeMap<String, String> {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if name == FILE_NAME {
+        if name == FILE_NAME || is_renewal_runner_file(name) {
             continue;
         }
         files.insert(name.to_string(), sha256_hex(contents.as_bytes()));

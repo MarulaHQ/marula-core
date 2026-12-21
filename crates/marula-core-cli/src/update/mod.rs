@@ -309,6 +309,8 @@ pub struct Backup {
     /// them, so an adopted install does not keep a record or a version marker
     /// the update wrote and then failed to keep.
     absent: Vec<PathBuf>,
+    /// Scheduler cleanup commands for a registration this update would create.
+    scheduler_undo: Vec<(String, Vec<String>)>,
 }
 
 impl Backup {
@@ -365,29 +367,55 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
     })?;
 
     let mut files = Vec::new();
-    let mut candidates = vec![env];
+    let mut candidates = vec![env.clone()];
     let mut absent = Vec::new();
     // A rollback removes only a file this update could have created. The plan's
     // writes are that set; a file that is merely absent (an overlay this shape
     // never writes) is not something the failed apply created, and removing it
     // would delete the operator's own file.
-    let written: std::collections::BTreeSet<PathBuf> = plan
-        .writes()
-        .into_iter()
+    let plan_writes = plan.writes();
+    let written: std::collections::BTreeSet<PathBuf> = plan_writes
+        .iter()
         .map(|(path, _)| path.to_path_buf())
         .collect();
-    for name in [
-        "deploy/docker-compose.yml",
-        "deploy/docker-compose.all-in-one.yml",
-        "VERSION",
-        crate::install::record::FILE_NAME,
+    let mut paths: Vec<PathBuf> = vec![
+        dir.join("deploy/docker-compose.yml"),
+        dir.join("deploy/docker-compose.all-in-one.yml"),
+        dir.join("VERSION"),
+        dir.join(crate::install::record::FILE_NAME),
         // The plan rewrites these on every apply. A rollback that restored the
         // env and the record but left the new digests or restart policy in place
         // would report an undo it did not perform.
-        "marula.images.yml",
-        "marula.restart.yml",
-    ] {
-        let path = dir.join(name);
+        dir.join("marula.images.yml"),
+        dir.join("marula.restart.yml"),
+        dir.join("marula-tls-renew.sh"),
+        dir.join("marula-tls-renew.service"),
+        dir.join("marula-tls-renew.timer"),
+        dir.join("marula-tls-renew.cron"),
+    ];
+    // The renewal runner and schedule can carry an installation key or live
+    // outside the install directory under a custom MARULA_TLS_DIR. Take their
+    // actual paths from the plan instead of assuming `<dir>/tls/schedule.json`.
+    for (path, _) in &plan_writes {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if name.starts_with("marula-tls-renew") || name == core_tls::SCHEDULE_FILE {
+            paths.push(path.to_path_buf());
+        }
+    }
+    let default_schedule = dir.join("tls").join(core_tls::SCHEDULE_FILE);
+    if !paths.contains(&default_schedule) {
+        paths.push(default_schedule);
+    }
+    let mut unique_paths: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !unique_paths.contains(&path) {
+            unique_paths.push(path);
+        }
+    }
+    for path in unique_paths {
         if classify(&path)? {
             candidates.push(path);
         } else if written.contains(&path) {
@@ -403,11 +431,17 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
     let marker = dir.join(crate::install::POOLER_MARKER);
     classify(&marker)?;
     absent.push(marker);
-    for original in candidates {
-        let relative = original
-            .strip_prefix(dir)
-            .unwrap_or(&original)
-            .to_path_buf();
+    for (index, original) in candidates.into_iter().enumerate() {
+        let relative = match original.strip_prefix(dir) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
+            _ => PathBuf::from("external").join(format!(
+                "{index}-{}",
+                original
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+            )),
+        };
         let copy = target.join(&relative);
         if let Some(parent) = copy.parent() {
             std::fs::create_dir_all(parent).map_err(|error| UpdateError::Io {
@@ -421,11 +455,13 @@ pub fn backup(dir: &Path, version: &str, plan: &Plan) -> Result<Backup, UpdateEr
         })?;
         files.push((original, copy));
     }
+    let scheduler_undo = crate::install::compose::tls_scheduler_undo_for(dir, &plan.steps);
 
     Ok(Backup {
         dir: target,
         files,
         absent,
+        scheduler_undo,
     })
 }
 
@@ -447,6 +483,13 @@ pub fn restore(backup: &Backup) -> Result<(), UpdateError> {
             }
         }
     }
+    crate::install::compose::run_scheduler_undo(&backup.scheduler_undo).map_err(|error| {
+        UpdateError::Refused(format!(
+            "the files were restored, but undoing the TLS renewal scheduler registration \
+                 failed: {error}. Remove this install's renewal timer or cron entry before \
+                 updating again."
+        ))
+    })?;
     Ok(())
 }
 
@@ -1261,5 +1304,41 @@ mod tests {
         assert!(record.contains("\"core-api\": \"sha256:1111"), "{record}");
         let _ = std::fs::remove_dir_all(&install_dir);
         let _ = std::fs::remove_dir_all(&release);
+    }
+
+    #[test]
+    fn an_update_backs_up_the_schedule_at_its_resolved_tls_directory() {
+        let dir = scratch();
+        let external_dir =
+            std::env::temp_dir().join(format!("marula-update-schedule-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&external_dir).expect("external tls dir");
+        let schedule = external_dir.join(core_tls::SCHEDULE_FILE);
+        std::fs::write(&schedule, "old-schedule").expect("schedule");
+        let mut custom = plan_at(&dir);
+        custom.steps.push(Step {
+            kind: crate::install::plan::StepKind::WriteFile {
+                path: schedule.clone(),
+                contents: "new-schedule".to_string(),
+            },
+            reason: "test schedule".to_string(),
+            source: "test".to_string(),
+        });
+        let backup = backup(&dir, "0.9.0", &custom).expect("backup");
+        assert!(
+            backup
+                .files()
+                .iter()
+                .any(|path| path == &schedule.display().to_string()),
+            "the custom schedule path is backed up: {:?}",
+            backup.files()
+        );
+        std::fs::write(&schedule, "new-schedule").expect("overwrite schedule");
+        restore(&backup).expect("restore");
+        assert_eq!(
+            std::fs::read_to_string(&schedule).expect("restored schedule"),
+            "old-schedule"
+        );
+        let _ = std::fs::remove_dir_all(&external_dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
