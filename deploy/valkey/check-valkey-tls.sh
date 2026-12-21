@@ -17,6 +17,7 @@ cd "$ROOT"
 PROJECT="marula-valkey-tls-gate"
 TLS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/marula-valkey-tls.XXXXXX")"
 export MARULA_TLS_DIR="$TLS_DIR"
+mkdir -p "$TLS_DIR/staging"
 PORT_OVERRIDE="$(mktemp "${TMPDIR:-/tmp}/marula-valkey-tls-ports.XXXXXX")"
 OUT="$(mktemp "${TMPDIR:-/tmp}/marula-valkey-tls-out.XXXXXX")"
 
@@ -60,12 +61,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The copy one-shots mount only the public staging directory, so it carries the
+# CA certificate and the service leaves, never `ca.key`.
+stage_tls() {
+  mkdir -p "$TLS_DIR/staging"
+  rm -f "$TLS_DIR/staging/"*
+  for f in ca.crt redis.crt redis.key; do
+    if [ -f "$TLS_DIR/$f" ]; then
+      cp "$TLS_DIR/$f" "$TLS_DIR/staging/$f"
+    fi
+  done
+}
+
 mint_ca() {
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.crt" \
     -days 2 -subj "/CN=marula-valkey-gate-ca" \
     -addext "basicConstraints=critical,CA:TRUE" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+  stage_tls
 }
 
 # Signs a leaf: `mint <subject> <file base>`. The leaf covers `redis` and
@@ -82,6 +96,7 @@ mint() {
     -out "$TLS_DIR/$name.crt" -days 2 \
     -extfile "$TLS_DIR/.$name.ext" >/dev/null 2>&1
   rm -f "$TLS_DIR/.$name.csr" "$TLS_DIR/.$name.ext"
+  stage_tls
 }
 
 redis_tls() {
@@ -229,6 +244,7 @@ echo "   the restart serves the new certificate"
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 unset MARULA_REDIS_SSL MARULA_REDIS_TLS_URL MARULA_REDIS_PUBLISH_PORT
 rm -f "$TLS_DIR/redis.crt" "$TLS_DIR/redis.key"
+stage_tls
 
 echo "== 4. the switch on with no leaf: the copy fails before the server"
 export MARULA_REDIS_SSL=on

@@ -208,10 +208,11 @@ services:
     environment:
       MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
     volumes:
-      # The whole directory, because a leaf may be absent and a file bind
-      # mount of a missing source becomes a directory. The copy reads only the
-      # names below; the CA key beside them is never opened.
-      - ${MARULA_TLS_DIR:-./tls}:/src:ro
+      # Only the public staging copy: the CA certificate and the service
+      # leaves, never `ca.key`. A missing leaf can still be detected because
+      # the staging directory itself always exists, and a file bind mount of a
+      # missing source would become a directory.
+      - ${MARULA_TLS_DIR:-./tls}/staging:/src:ro
       - postgres-tls:/tls
       - poolertls:/tls-pooler
       # The one authentication policy, shipped in the repository. The copy
@@ -222,27 +223,76 @@ services:
       - -c
       - |
         set -eu
+        gen="$$(date +%s)-$$"
+        # Stable top-level names are symlinks through `current`; swapping the
+        # current symlink changes every certificate and key together, so a
+        # reader never sees a new certificate beside an old key.
+        if [ ! -e /tls/current ] && [ ! -L /tls/current ]; then
+          if [ -e /tls/ca.crt ] || [ -e /tls/postgres.crt ] || [ -e /tls/postgres.key ] || [ -e /tls/pg_hba.conf ]; then
+            old="/tls/generations/legacy-$$gen"
+            mkdir -p "$$old"
+            for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
+              if [ -f "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
+                cp -p "/tls/$$f" "$$old/$$f"
+              fi
+            done
+            ln -s "generations/legacy-$$gen" /tls/current
+            for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
+              if [ -e "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
+                ln -s "current/$$f" "/tls/.$$f.link"
+                mv -Tf "/tls/.$$f.link" "/tls/$$f"
+              fi
+            done
+          fi
+        fi
+        new="/tls/generations/$$gen"
+        mkdir -p "$$new"
         # The anchor every client verifies `postgres`, `pgbouncer` and
         # `redis` against. Public material, so it keeps the volume's default
         # owner and a world-readable mode. Copied even when the Postgres leaf
         # is absent, because a stack that turns only Valkey TLS on still needs
         # the applications to have the CA they name.
         if [ -f /src/ca.crt ]; then
-          install -m 0644 /src/ca.crt /tls/ca.crt
+          install -m 0644 /src/ca.crt "$$new/ca.crt"
         fi
         if [ -f /src/postgres.crt ] && [ -f /src/postgres.key ]; then
-          install -m 0644 -o 70 -g 70 /src/postgres.crt /tls/postgres.crt
-          install -m 0600 -o 70 -g 70 /src/postgres.key /tls/postgres.key
+          install -m 0644 -o 70 -g 70 /src/postgres.crt "$$new/postgres.crt"
+          install -m 0600 -o 70 -g 70 /src/postgres.key "$$new/postgres.key"
           # The pooler's own leaf, read by uid 65532 in a volume nothing else
           # mounts. The CA goes beside it because PgBouncer loads it at start
-          # and this image refuses to run without one. Absent only on an
-          # install whose CA predates the leaf inventory; the pooler then fails
-          # to start with a certificate error rather than serving a plaintext
-          # listener.
+          # and this image refuses to run without one.
           if [ -f /src/pgbouncer.crt ] && [ -f /src/pgbouncer.key ] && [ -f /src/ca.crt ]; then
-            install -m 0644 /src/ca.crt /tls-pooler/ca.crt
-            install -m 0644 -o 65532 -g 65532 /src/pgbouncer.crt /tls-pooler/pgbouncer.crt
-            install -m 0600 -o 65532 -g 65532 /src/pgbouncer.key /tls-pooler/pgbouncer.key
+            if [ ! -e /tls-pooler/current ] && [ ! -L /tls-pooler/current ]; then
+              if [ -e /tls-pooler/ca.crt ] || [ -e /tls-pooler/pgbouncer.crt ] || [ -e /tls-pooler/pgbouncer.key ]; then
+                oldp="/tls-pooler/generations/legacy-$$gen"
+                mkdir -p "$$oldp"
+                for f in ca.crt pgbouncer.crt pgbouncer.key; do
+                  if [ -f "/tls-pooler/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
+                    cp -p "/tls-pooler/$$f" "$$oldp/$$f"
+                  fi
+                done
+                ln -s "generations/legacy-$$gen" /tls-pooler/current
+                for f in ca.crt pgbouncer.crt pgbouncer.key; do
+                  if [ -e "/tls-pooler/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
+                    ln -s "current/$$f" "/tls-pooler/.$$f.link"
+                    mv -Tf "/tls-pooler/.$$f.link" "/tls-pooler/$$f"
+                  fi
+                done
+              fi
+            fi
+            newp="/tls-pooler/generations/$$gen"
+            mkdir -p "$$newp"
+            install -m 0644 /src/ca.crt "$$newp/ca.crt"
+            install -m 0644 -o 65532 -g 65532 /src/pgbouncer.crt "$$newp/pgbouncer.crt"
+            install -m 0600 -o 65532 -g 65532 /src/pgbouncer.key "$$newp/pgbouncer.key"
+            ln -s "generations/$$gen" /tls-pooler/.current.link
+            mv -Tf /tls-pooler/.current.link /tls-pooler/current
+            for f in ca.crt pgbouncer.crt pgbouncer.key; do
+              if [ -e "$$newp/$$f" ] && [ ! -L "/tls-pooler/$$f" ]; then
+                ln -s "current/$$f" "/tls-pooler/.$$f.link"
+                mv -Tf "/tls-pooler/.$$f.link" "/tls-pooler/$$f"
+              fi
+            done
           fi
         elif [ "$${MARULA_POSTGRES_SSL:-off}" = "on" ]; then
           echo "MARULA_POSTGRES_SSL is on but /src holds no postgres leaf; run marula tls init --dir <install>/tls once, or marula tls rotate --dir <install>/tls when the CA is already there" >&2
@@ -260,9 +310,17 @@ services:
         # `awk`, not `sed`: the hardened postgres image carries awk (the pooler
         # config step already uses it) and does not ship sed.
         awk -v type="$$host_type" '{ gsub(/@TYPE@/, type); print }' \
-          /hba/pg_hba.conf > /tls/pg_hba.conf.tmp
-        mv /tls/pg_hba.conf.tmp /tls/pg_hba.conf
-        chmod 0644 /tls/pg_hba.conf
+          /hba/pg_hba.conf > "$$new/pg_hba.conf.tmp"
+        mv "$$new/pg_hba.conf.tmp" "$$new/pg_hba.conf"
+        chmod 0644 "$$new/pg_hba.conf"
+        ln -s "generations/$$gen" /tls/.current.link
+        mv -Tf /tls/.current.link /tls/current
+        for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
+          if [ -e "$$new/$$f" ] && [ ! -L "/tls/$$f" ]; then
+            ln -s "current/$$f" "/tls/.$$f.link"
+            mv -Tf "/tls/.$$f.link" "/tls/$$f"
+          fi
+        done
     restart: "no"
 
   postgres:
@@ -398,7 +456,9 @@ services:
     environment:
       MARULA_REDIS_SSL: ${MARULA_REDIS_SSL:-off}
     volumes:
-      - ${MARULA_TLS_DIR:-./tls}:/src:ro
+      # The staging copy carries the CA certificate and service leaves only;
+      # `ca.key` stays on the host and is not reachable from this container.
+      - ${MARULA_TLS_DIR:-./tls}/staging:/src:ro
       - redistls:/tls
       # The renderer lives in deploy/valkey so the same script can be tested
       # on a host without Docker (deploy/valkey/test-write-valkey-tls.sh).
