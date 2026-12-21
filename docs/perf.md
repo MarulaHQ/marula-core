@@ -483,6 +483,42 @@ The client directory is still the number to watch. It is fetched whole to name t
 
 On the 50k fixture the index had `idx_scan = 0` and occupied 11 MB. Two thousand body updates, after 200 warmup updates, ran in 80.1 ms with the index and 60.6 ms without it, a 24% reduction. Page-1's plan is unchanged either way: a sequential scan, a top-N sort, and a limit. The change is write amplification and storage, not read latency.
 
+### Batch SLA reads and the workspace bootstrap
+
+Measured on 2026-12-21 on the Apple Silicon dev box against a release
+`core-api` booted by `scripts/e2e-stack.sh`. The ledger request count uses
+the seeded demo org; the route sizes, SLA timing and journey use the 50k
+fixture (`perf-harness seed --tickets 50000 --clients 1000 --users 25`).
+
+Opening `/tickets` in Chromium drew 71 `/api/v1` GETs (50 of them per-ticket
+SLA reads) and 131,591 bytes of response bodies. With the workspace snapshot
+and batched SLA read the same page drew 3 GETs — bootstrap, ticket list,
+SLA batch — and 24,159 bytes, a 95.8% cut in requests and an 81.6% cut in
+bodies.
+
+| Metric | Before | After | Change | Command |
+|---|---|---|---|---|
+| ledger cold-load requests | 71 | 3 | -95.8% | Playwright `page.on("request")` count |
+| ledger cold-load response bytes | 131,591 B | 24,159 B | -81.6% | Playwright response bodies |
+| 50 SLA reads (50k fixture) | 50 requests, 745.5 ms | 1 request, 5.0 ms | 50x fewer requests | `curl /api/v1/tickets/{id}/sla` vs `/api/v1/tickets/sla?ids=` |
+| ticket list, 50 rows | 59,772 B | 28,618 B | -52.1% | `curl /api/v1/tickets?limit=50` vs `fields=summary` |
+| workspace bootstrap | — | 22,444 B | new route | `curl /api/v1/workspace/bootstrap` |
+
+The batch SLA query is one SQL statement over `tickets LEFT JOIN
+ticket_sla_state` with `t.id = ANY($2)`: `EXPLAIN (ANALYZE, BUFFERS)` at 50
+ids plans in 0.72 ms and executes in 0.49 ms, with a bitmap index scan on
+`tickets_pkey` and 152 shared buffer hits. The single-ticket route remains
+for the workbench and portal.
+
+The workspace bootstrap answers a second load with `304` and an empty body
+when `If-None-Match` matches its weak `ETag`; the revision moves on profile
+patches and on outbox-writing mutations such as ticket creation.
+
 ### Guardrail
 
-`perf-harness journey --users 16 --think-ms 500 --duration 30s` ran three times: p95 55.9 ms cold, then 50.7 ms and 50.3 ms warm, with zero errors and a 150 ms budget. The §7 reference at the same concurrency is 47.2 ms p95, so the warm figure is 6.6% above a baseline measured on 2026-10-17. That reference was taken months earlier on a different build, and the comparison cannot separate this change from host and build drift: the cause of the 3.1 ms gap is unverified. The session client sends no `Accept-Encoding`, so nothing in this run was encoded, though every request still crosses the added middleware. Follow-up: run the §7 sweep twice on one box with one build, once with the compression layer removed, so the runs differ only by the change.
+`perf-harness journey --users 16 --think-ms 500 --duration 30s` on the 50k
+fixture after the batch SLA and bootstrap changes completed 912 requests
+with 0 errors: p50 17.3 ms, p95 52.1 ms, p99 66.7 ms, within the 150 ms
+budget (30.4 rps, 1.9 req/user/s). The earlier compression guardrail run
+recorded p95 55.9 ms cold, then 50.7 ms and 50.3 ms warm, with zero errors
+and a 150 ms budget. The §7 reference at the same concurrency is 47.2 ms p95, so the warm figure is 6.6% above a baseline measured on 2026-10-17. That reference was taken months earlier on a different build, and the comparison cannot separate this change from host and build drift: the cause of the 3.1 ms gap is unverified. The session client sends no `Accept-Encoding`, so nothing in this run was encoded, though every request still crosses the added middleware. Follow-up: run the §7 sweep twice on one box with one build, once with the compression layer removed, so the runs differ only by the change.
