@@ -897,7 +897,6 @@ fn retry_pull_args(args: &[String], stderr: &[u8]) -> Option<Vec<String>> {
 /// on purpose; a bare `not found` counts only when it comes from the daemon or
 /// names an image, because Compose uses the same words for other mistakes.
 fn pull_failure(stderr: &str) -> bool {
-    let lower = stderr.to_ascii_lowercase();
     const PULL: &[&str] = &[
         "failed to resolve reference",
         "error pulling image",
@@ -908,15 +907,17 @@ fn pull_failure(stderr: &str) -> bool {
         "tls handshake timeout",
         "connection reset",
     ];
-    if PULL.iter().any(|needle| lower.contains(needle)) {
-        return true;
-    }
     // A bare `not found` is how Docker also reports a missing network, volume
-    // or container. Count it only when an image is named or the daemon answers
-    // the registry lookup with its bare `unknown: Not Found`.
-    lower.contains("not found")
-        && (lower.contains("image")
-            || lower.contains("error response from daemon: unknown: not found"))
+    // or container. Count it only on a line that also names an image or ends in
+    // the daemon's registry answer: an `Image ... Pulled` progress line beside
+    // an unrelated network error must not look like a pull failure.
+    stderr.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        PULL.iter().any(|needle| lower.contains(needle))
+            || (lower.contains("not found")
+                && (lower.contains("image")
+                    || lower.contains("error response from daemon: unknown: not found")))
+    })
 }
 
 /// The index of the Compose subcommand: the first argument that is not an
@@ -5226,6 +5227,7 @@ mod tests {
             "Error response from daemon: volume marula_pgdata not found",
             "Error: service \"core-api\" depends on undefined service \"db\": invalid compose project",
             "dependency failed to start: container marula-core-api-1 is unhealthy",
+            "Image dhi.io/valkey:8.1.10 Pulled\nError response from daemon: network deadbeef not found",
         ] {
             assert!(
                 retry_pull_args(&args, stderr.as_bytes()).is_none(),
