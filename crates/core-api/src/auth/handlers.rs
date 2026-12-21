@@ -1225,7 +1225,7 @@ pub async fn patch_me(
         // The bootstrap snapshot carries the caller's profile name/timezone;
         // move the org's revision with the write so a revalidation does not
         // answer `304` from a stale cached shell.
-        core_db::workspace::bump_bootstrap_version(&mut *ctx.tx, org_id)
+        core_db::workspace::bump_bootstrap_version(&mut ctx.tx, org_id)
             .await
             .map_err(ApiError::from)?;
         core_db::audit::insert(

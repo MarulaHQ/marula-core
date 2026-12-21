@@ -171,7 +171,7 @@ pub async fn bootstrap(
         .await
         .map_err(ApiError::from)?;
 
-    let version = core_db::workspace::bootstrap_version(&mut *tx, org_id).await?;
+    let version = core_db::workspace::bootstrap_version(&mut tx, org_id).await?;
     // The body is caller-scoped: include the user, credential kind and
     // effective access in the opaque tag so two members (or two credentials
     // with different permissions) cannot revalidate each other's snapshot.
@@ -237,10 +237,10 @@ pub async fn bootstrap(
     };
 
     let org_settings =
-        super::settings::effective_values(&mut *tx, org_id, SettingScope::Org, org_id).await?;
+        super::settings::effective_values(&mut tx, org_id, SettingScope::Org, org_id).await?;
     let user_settings =
-        super::settings::effective_values(&mut *tx, org_id, SettingScope::User, user_id).await?;
-    let brand = crate::email::resolve_brand(&mut *tx, org_id).await?;
+        super::settings::effective_values(&mut tx, org_id, SettingScope::User, user_id).await?;
+    let brand = crate::email::resolve_brand(&mut tx, org_id).await?;
 
     let (boards, board_groups) = if has_permission(
         principal,
@@ -269,7 +269,7 @@ pub async fn bootstrap(
     };
 
     let (staff_items, staff_truncated) =
-        core_db::workspace::list_staff_names(&mut *tx, org_id, core_db::workspace::STAFF_LIMIT)
+        core_db::workspace::list_staff_names(&mut tx, org_id, core_db::workspace::STAFF_LIMIT)
             .await?;
     let visibility = core_db::tickets::ClientVisibility {
         user_id,
@@ -278,7 +278,7 @@ pub async fn bootstrap(
     let (client_items, next_offset) =
         if has_permission(principal, super::clients::client_view_permission()) {
             core_db::workspace::list_visible_client_page(
-                &mut *tx,
+                &mut tx,
                 org_id,
                 visibility,
                 clients_limit,
@@ -298,7 +298,7 @@ pub async fn bootstrap(
             action: Action::View,
         },
     ) {
-        Some(core_db::workspace::open_ticket_count(&mut *tx, org_id, visibility).await?)
+        Some(core_db::workspace::open_ticket_count(&mut tx, org_id, visibility).await?)
     } else {
         None
     };

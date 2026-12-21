@@ -529,17 +529,20 @@ fn parse_include(raw: Option<&str>) -> ApiResult<bool> {
     Ok(fields)
 }
 
+/// Sort key of a full list page's last row.
+type PageAnchor = (
+    Priority,
+    Option<chrono::DateTime<chrono::Utc>>,
+    chrono::DateTime<chrono::Utc>,
+    Uuid,
+);
+
 /// The keyset anchor for a full page's last row, or `None` when the page is
 /// short. Shared by both projections so the cursor contract cannot drift.
 fn page_next_cursor(
     returned: usize,
     limit: i64,
-    last: Option<(
-        Priority,
-        Option<chrono::DateTime<chrono::Utc>>,
-        chrono::DateTime<chrono::Utc>,
-        Uuid,
-    )>,
+    last: Option<PageAnchor>,
 ) -> Option<core_db::tickets::TicketCursor> {
     if (returned as i64) < limit {
         return None;
