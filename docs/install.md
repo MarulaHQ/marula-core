@@ -520,6 +520,8 @@ paths below.
 | What | Where |
 |---|---|
 | Root CA and its key | `$INSTALL/tls/ca.crt`, `ca.key` (mode `0600`) |
+| Public staging copy for the copy one-shots | `$INSTALL/tls/staging/` (leaves and CA certificate, never `ca.key`) |
+| Renewal schedule and last result | `$INSTALL/marula-tls-renew.*`, `$INSTALL/tls/schedule.json`, `renewal.json` |
 | Postgres leaf | `$INSTALL/tls/postgres.crt`, `postgres.key` |
 | PgBouncer leaf | `$INSTALL/tls/pgbouncer.crt`, `pgbouncer.key` |
 | Valkey leaf | `$INSTALL/tls/redis.crt`, `redis.key` |
@@ -533,7 +535,8 @@ paths below.
 
 The host keys stay `0600` and owned by the installing user. The `postgres-tls`
 one-shot copies the CA and each leaf into the volumes their readers mount, with
-the owner and mode each reader needs. The Postgres key is `0600` owned by uid
+the owner and mode each reader needs. It mounts only `$INSTALL/tls/staging`, so
+the CA private key beside it is not reachable from the container. The Postgres key is `0600` owned by uid
 70, because PostgreSQL refuses a key that group or others can read. The
 pooler's key and the Valkey key are `0600` owned by uid 65532 and sit in
 volumes of their own, since core-api and the worker run as that same uid: a key
@@ -639,32 +642,28 @@ switch on, its own hop to Postgres is `verify-full` against the same CA, and its
 application hop requires TLS, so neither side can fall back. A pooled URL that
 asks for no TLS is refused the same way the direct one is.
 
-To rotate, read the directory the install configured, rotate it from the
-release directory, re-copy the leaves, and reload the server:
+Check the certificates and renew them without a manual copy and restart:
 
 ```sh
 TLS_DIR="$(sed -n 's/^MARULA_TLS_DIR=//p' "$INSTALL/marula.env")"
-./marula tls rotate --dir "$TLS_DIR"
-marula_compose up -d postgres
-marula_compose exec postgres psql -U marula -d marula -c 'select pg_reload_conf()'
+./marula tls status --dir "$TLS_DIR"
+./marula tls renew --dir "$TLS_DIR" --apply \
+  --env-file "$INSTALL/marula.env" \
+  --compose-file deploy/docker-compose.yml --project marula
 ```
 
-A rotation replaces only the leaves; the root stays, so every client keeps its
-trust anchor. A leaf issued before this release does not name `localhost`; one
-rotation after the update gives every leaf the current inventory, which is what
-a host-side `verify-full` needs. The pooler and Valkey read their certificates
-at start, so an install restarts each after the copy to load the new leaf;
-Valkey also re-copies its leaf through the one-shot first:
-
-```sh
-marula_compose restart pgbouncer
-marula_compose run --rm valkey-tls
-marula_compose restart redis
-```
-
-Do not add `pgbouncer` to the `up` line instead. Naming a service starts it even
-when its profile is off, so that line would run the pooler on an install that
-does not use one.
+A rotation replaces only the leaves. The root stays, so every client keeps its
+trust anchor. The leaves are staged as a complete generation and swapped in
+atomically, copied into the service volumes through the one-shots, and applied
+by reloading Postgres and restarting PgBouncer and Valkey. The command proves
+each service serves the new certificate fingerprint and rolls the previous
+generation back if any service fails.
+`./marula tls rotate --dir "$TLS_DIR" --dry-run` names every service and action
+first. A new install writes a daily renewal timer or cron entry, and
+`marula update` reissues leaves that are inside the renewal window or whose SAN
+inventory changed. Root rollover, CA backup and restore, status fields and the
+compromise runbook are in
+[the transport TLS lifecycle guide](site/how-to/tls-lifecycle.md).
 
 To keep the Postgres link plaintext, pass `--set MARULA_POSTGRES_SSL=off` to an
 install, `marula update`, or `marula reconfigure --apply`. That rewrites the

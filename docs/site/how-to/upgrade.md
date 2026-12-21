@@ -86,3 +86,10 @@ billing, automation, or reporting behavior.
 Roll back to your backup, then open an issue with your customization
 manifest attached. The manifest is a canonical, versioned export of
 everything your org customized — it doubles as backup documentation.
+
+## Transport TLS after an update
+
+An update reissues the internal transport TLS leaves when a leaf is inside the
+renewal window, missing or drifted, and applies them with a verified reload.
+Check the result with `marula doctor` or `marula tls status`; the full lifecycle
+is in [Keep the transport TLS certificates healthy](tls-lifecycle.md).
