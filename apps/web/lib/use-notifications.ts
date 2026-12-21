@@ -132,6 +132,11 @@ export function useNotifications() {
   // set is bounded so a long-lived tab does not hoard ids.
   const runtime = instantRuntime();
   const seenCreated = useRef<Set<string>>(new Set());
+  // The snapshot's unread count predates the stream's first open, so the
+  // opening event is not new information; a reconnect still reconciles.
+  const skipOpeningRefresh = useRef(true);
+  const hasBootstrap = useRef(bootstrap !== null);
+  hasBootstrap.current = bootstrap !== null;
   useEffect(() => {
     if (auth.status !== "authed" || !auth.me) return;
     const meId = auth.me.user_id;
@@ -156,7 +161,12 @@ export function useNotifications() {
       void refresh();
     });
     const offStatus = runtime.stream.onStatus((status) => {
-      if (status === "open") void refresh();
+      if (status !== "open") return;
+      if (skipOpeningRefresh.current) {
+        skipOpeningRefresh.current = false;
+        if (hasBootstrap.current) return;
+      }
+      void refresh();
     });
     const offScope = runtime.stream.subscribeOrg();
     return () => {
