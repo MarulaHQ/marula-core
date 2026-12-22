@@ -25,7 +25,7 @@ pub mod contract;
 /// payload here would only introduce a second source of truth.
 pub const NOTIFY_CHANNEL: &str = "marula_events";
 
-/// The channel migration `0266_jobs_notify.sql` fires on every `jobs` insert
+/// The channel migration `0267_jobs_notify.sql` fires on every `jobs` insert
 /// (efficiency epic #321). The worker's queue runner LISTENs on it so an idle
 /// worker claims the job at once; the payload is only the job id and the
 /// worker never reads it — the `jobs` row is the queue.

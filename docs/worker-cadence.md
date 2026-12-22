@@ -55,7 +55,7 @@ reconnect costs one safety poll. That is why the listener needs no cursor.
 
 ## The job queue is woken, not polled
 
-`0266_jobs_notify.sql` fires `pg_notify` on the `jobs` insert on channel
+`0267_jobs_notify.sql` fires `pg_notify` on the `jobs` insert on channel
 `marula_jobs`, inside the committing transaction. The worker holds one
 `PgListener` on both `marula_events` and `marula_jobs` (one direct connection
 for both loops); a notification on `marula_jobs` wakes `queue_runner`, which
