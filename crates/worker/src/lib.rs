@@ -137,6 +137,14 @@ pub async fn run(
         core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])
             .map_err(anyhow::Error::msg)?;
     }
+    if let core_mail::TransportKind::Smtp { host, tls, .. } = &config.email.transport_kind {
+        core_db::transport_tls::require_smtp_tls(
+            "smtp",
+            Some(tls.mode.as_str()),
+            Some(host.as_str()),
+        )
+        .map_err(anyhow::Error::msg)?;
+    }
     install_retry(&config);
     // The embedding model is an instance choice (Wave 52 lane R14). Resolving it
     // here is not the worker's job — core-api embeds — but both processes read
@@ -344,6 +352,7 @@ pub async fn run(
             pool.clone(),
             config.webhook_secret_key,
             config.email.transport_kind.clone(),
+            config.email.smtp_tls.clone(),
         ));
     if config.roles.realtime() {
         let email_alive = Arc::clone(&email_alive);

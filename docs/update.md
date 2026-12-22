@@ -120,11 +120,12 @@ be told apart, so the update refuses and asks for `--profile` rather than
 guessing. A value the new release dropped is kept in `marula.env` and named in
 the update's output, not removed.
 
-The transport check is the other value an update can arm. When all three
-transport switches are on, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1`
-beside them, and core-api and the worker refuse to start when a Postgres URL
-would connect without TLS, a Valkey URL uses a plaintext scheme or an S3
-endpoint is not HTTPS. The preset URLs are rewritten in the same apply. A
+The transport check is the other value an update can arm. When the Postgres,
+Valkey and S3 transport switches are on, the new plan writes
+`MARULA_REQUIRE_TRANSPORT_TLS=1` beside them, and core-api and the worker
+refuse to start when a Postgres URL would connect without TLS, a Valkey URL
+uses a plaintext scheme, an S3 endpoint is not HTTPS, or the configured SMTP
+transport is plaintext. The preset URLs are rewritten in the same apply. A
 hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
 `MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
 `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,

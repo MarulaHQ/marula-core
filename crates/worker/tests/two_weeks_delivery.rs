@@ -392,6 +392,7 @@ async fn two_simulated_weeks_with_zero_lost_slots_then_none_mode() {
         port: 2525,
         username: None,
         password: None,
+        tls: core_mail::SmtpTlsConfig::default(),
     };
     run_sim(&pool, &reporting, &transport, &kind).await;
 

@@ -1386,16 +1386,17 @@ pub fn check_closed_value(
 
 /// Whether a closed lever accepts a value, following the parser that reads it.
 ///
-/// `EMAIL_TRANSPORT` is the one lever whose runtime parser trims and lowercases
-/// before it matches (`core_mail::TransportKind::parse`), so `SES` selects the
-/// `ses` transport. `MARULA_EMBEDDING_TIER` goes through
+/// `EMAIL_TRANSPORT` and `SMTP_TLS_MODE` are the levers whose runtime parsers
+/// trim and lowercase before they match (`core_mail::TransportKind::parse` and
+/// `core_mail::SmtpTlsMode::parse`), so `SES` selects `ses` and `STARTTLS`
+/// selects `starttls`. `MARULA_EMBEDDING_TIER` goes through
 /// `EmbeddingTier::parse`, the same case-insensitive parser the fit calculation
 /// and the boot path use, so `MINIMAL` is the tier the process selects. Every
 /// other closed lever compares exactly, because its parser does.
 #[must_use]
 pub fn value_is_allowed(name: &str, allowed: &[&str], value: &str) -> bool {
     match name {
-        "EMAIL_TRANSPORT" => {
+        "EMAIL_TRANSPORT" | "SMTP_TLS_MODE" => {
             let value = value.trim();
             allowed
                 .iter()

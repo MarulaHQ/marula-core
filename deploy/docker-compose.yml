@@ -1021,6 +1021,11 @@ services:
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
+      # SMTP TLS defaults to none so the plaintext Mailpit dev sink keeps
+      # working without a CA; set starttls or implicit (with SMTP_TLS_CA) for
+      # a relay that serves a certificate.
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
+      SMTP_TLS_CA: ${SMTP_TLS_CA:-/etc/marula/tls/ca.crt}
       # Object storage (the private build tracker 2.14). Default stays the local-fs none
       # mode so `up` without the stage2 profile needs no garage; flipping
       # OBJECT_STORE=s3 (stage2 profile) points at the garage slot below.
@@ -1161,6 +1166,10 @@ services:
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
+      # Same SMTP TLS default as core-api: none for Mailpit; starttls or
+      # implicit against the internal CA or a configured public bundle.
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
+      SMTP_TLS_CA: ${SMTP_TLS_CA:-/etc/marula/tls/ca.crt}
       # OpenTelemetry (the private build tracker 2.18): empty ⇒ none mode; see header.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       # GlitchTip DSN presence for the self-host pane (Wave 36 lane 3);

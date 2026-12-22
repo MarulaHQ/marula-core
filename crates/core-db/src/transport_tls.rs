@@ -2,10 +2,12 @@
 //!
 //! `MARULA_REQUIRE_TRANSPORT_TLS=1` makes a service refuse to start when one of
 //! its Postgres URLs can complete in plaintext, its Valkey URL uses a
-//! plaintext scheme, or its S3 endpoint is not HTTPS. The URL is the
+//! plaintext scheme, its S3 endpoint is not HTTPS, or its configured SMTP
+//! transport has `SMTP_TLS_MODE=none`. The URL (and SMTP mode) is the
 //! deployment's claim; this check reads it the way the client will, and names
 //! the variable and the host without the credential, so a refusal is
-//! actionable rather than a handshake error from inside the pool.
+//! actionable rather than a handshake error from inside the pool or a silent
+//! plaintext send.
 //!
 //! Non-purpose: this is not the enforcement. Postgres refuses a plaintext
 //! client through `hostssl` in `pg_hba.conf`, PgBouncer refuses one through
@@ -170,6 +172,22 @@ where
     check_s3(flag.as_deref(), endpoints)
 }
 
+/// Refuses boot when the flag is set and the SMTP transport resolves to a
+/// plaintext mode.
+///
+/// Only an active `smtp` transport is a link to check: `none`, `postmark` and
+/// `ses` do not open an SMTP socket. `SMTP_TLS_MODE` must be `starttls` or
+/// `implicit`; `none`, blank and an unrecognised value are refused. The host
+/// is named without credentials.
+pub fn require_smtp_tls(
+    transport: &str,
+    tls_mode: Option<&str>,
+    host: Option<&str>,
+) -> Result<(), String> {
+    let flag = std::env::var(REQUIRE_ENV).ok();
+    check_smtp(flag.as_deref(), transport, tls_mode, host)
+}
+
 /// The same gate with the flag supplied, so a test never mutates the process
 /// environment and every branch is exercised in isolation.
 pub fn check_s3<'a, I>(flag: Option<&str>, endpoints: I) -> Result<(), String>
@@ -218,6 +236,48 @@ fn require_one_s3(name: &str, endpoint: &str) -> Result<(), String> {
         _ => Err(format!(
             "{REQUIRE_ENV} is set, but {name} is not an http(s) URL this service can check; \
              fix the URL or unset {REQUIRE_ENV}"
+        )),
+    }
+}
+
+pub fn check_smtp(
+    flag: Option<&str>,
+    transport: &str,
+    tls_mode: Option<&str>,
+    host: Option<&str>,
+) -> Result<(), String> {
+    if !transport.trim().eq_ignore_ascii_case("smtp") {
+        return Ok(());
+    }
+    let target = host
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(|host| format!(" ({host})"))
+        .unwrap_or_default();
+    let mode = tls_mode
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_ascii_lowercase);
+    if let Some(other) = mode
+        .as_deref()
+        .filter(|mode| !matches!(*mode, "none" | "starttls" | "implicit"))
+    {
+        return Err(format!(
+            "EMAIL_TRANSPORT=smtp{target} has SMTP_TLS_MODE={other}, which is not a recognised \
+             mode (use none, starttls or implicit); a value the gate cannot read must not be \
+             treated as encryption"
+        ));
+    }
+    if !flag_is_on(flag)? {
+        return Ok(());
+    }
+    match mode.as_deref() {
+        Some("starttls" | "implicit") => Ok(()),
+        _ => Err(format!(
+            "{REQUIRE_ENV} is set, but EMAIL_TRANSPORT=smtp{target} uses SMTP_TLS_MODE=none, \
+             which sends credentials and message bodies in plaintext. Set SMTP_TLS_MODE=starttls \
+             (port 587) or SMTP_TLS_MODE=implicit (port 465) with \
+             SMTP_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
         )),
     }
 }
@@ -620,4 +680,60 @@ mod tests {
             check_s3(flag, [("S3_ENDPOINT", Some("http://garage:3900"))]).expect("the gate is off");
         }
     }
+
+    fn smtp_refused(transport: &str, mode: Option<&str>, host: Option<&str>) -> String {
+        check_smtp(Some("1"), transport, mode, host).expect_err("the SMTP link must be refused")
+    }
+
+    #[test]
+    fn a_plaintext_smtp_transport_is_refused_and_names_host_and_mode() {
+        for mode in [None, Some(""), Some("none"), Some("NONE")] {
+            let error = smtp_refused("smtp", mode, Some("smtp.internal:587"));
+            assert!(error.contains(REQUIRE_ENV), "{error}");
+            assert!(error.contains("EMAIL_TRANSPORT=smtp"), "{error}");
+            assert!(error.contains("smtp.internal:587"), "{error}");
+            assert!(error.contains("SMTP_TLS_MODE"), "{error}");
+            assert!(!error.contains("sup3rsecret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_encrypted_smtp_mode_is_admitted() {
+        for mode in ["starttls", "STARTTLS", " implicit "] {
+            check_smtp(Some("1"), "smtp", Some(mode), Some("smtp"))
+                .expect("starttls and implicit encrypt the link");
+        }
+    }
+
+    #[test]
+    fn an_unknown_smtp_mode_is_refused_rather_than_treated_as_encrypted() {
+        let error = smtp_refused("smtp", Some("startls"), Some("smtp"));
+        assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
+        assert!(error.contains("not a recognised mode"), "{error}");
+        // A typo is refused even when the optional flag is off, so the
+        // process fails at boot instead of failing every later send.
+        let error = check_smtp(None, "smtp", Some("startls"), Some("smtp"))
+            .expect_err("an invalid mode must fail closed regardless of the flag");
+        assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
+        assert!(!error.contains(REQUIRE_ENV), "{error}");
+    }
+
+    #[test]
+    fn non_smtp_transports_are_not_smtp_links() {
+        for transport in ["none", "postmark", "ses", "POSTMARK", ""] {
+            check_smtp(Some("1"), transport, Some("none"), Some("smtp"))
+                .expect("only an active smtp transport opens an SMTP socket");
+        }
+    }
+
+    #[test]
+    fn the_smtp_gate_obeys_the_same_off_flag_and_bad_flag_value() {
+        for flag in [None, Some(""), Some("0"), Some("off")] {
+            check_smtp(flag, "smtp", Some("none"), Some("smtp")).expect("the gate is off");
+        }
+        let error = check_smtp(Some("ture"), "smtp", Some("none"), Some("smtp"))
+            .expect_err("a typo in the flag must refuse, not disable the gate");
+        assert!(error.contains("recognised boolean"), "{error}");
+    }
 }
+
