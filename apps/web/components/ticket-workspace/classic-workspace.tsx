@@ -92,6 +92,7 @@ import {
   getOrgUsers,
   getTags,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../lib/directory-cache";
 
 type BoardStatus = components["schemas"]["BoardStatus"];
@@ -191,13 +192,15 @@ export function TicketWorkspaceClassic(): ReactNode {
 
   // --- org directory (author names for notes/timeline) -----------------------
   const [namesByUser, setNamesByUser] = useState<Map<string, string>>(new Map());
+  const { begin: beginNames, isCurrent: namesCurrent } = useLatestRequest();
   const loadNames = useCallback(async () => {
+    const token = beginNames();
     const { data } = await getOrgUsers({ limit: 200 });
-    if (data === undefined) return;
+    if (!namesCurrent(token) || data === undefined) return;
     const map = new Map<string, string>();
     for (const u of data.users) map.set(u.id, u.display_name);
     setNamesByUser(map);
-  }, []);
+  }, [beginNames, namesCurrent]);
   useEffect(() => {
     if (auth.status !== "authed") return;
     void loadNames();
@@ -1215,14 +1218,25 @@ function MyWorkList({ selectedId, onSelect }: { selectedId: string; onSelect(id:
   const [tagLoading, setTagLoading] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
 
+  const { begin: beginTags, isCurrent: tagsCurrent } = useLatestRequest();
   const loadOrgTags = useCallback(async () => {
+    const token = beginTags();
     try {
       const { data } = await getTags();
-      if (data !== undefined) setOrgTags(data.map((tv) => tv.tag));
+      if (!tagsCurrent(token) || data === undefined) return;
+      const tags = data.map((tv) => tv.tag);
+      setOrgTags(tags);
+      // A deleted tag must leave the active filter too; the empty-selection
+      // effect then restores the normal list.
+      const ids = new Set(tags.map((tag) => tag.id));
+      setPickedTags((previous) => {
+        const next = previous.filter((id) => ids.has(id));
+        return next.length === previous.length ? previous : next;
+      });
     } catch {
       // The filter stays empty when the directory read fails.
     }
-  }, []);
+  }, [beginTags, tagsCurrent]);
 
   useEffect(() => {
     void loadOrgTags();

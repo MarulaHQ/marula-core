@@ -27,7 +27,7 @@
 "use client";
 
 import { Button, Card, Spinner, SurfaceHeader } from "@marula-core/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ReportWidget } from "../../components/dashboards/report-widget";
 import { ReportDefinitionCard, type DefinitionView } from "../../components/dashboards/report-definition-card";
@@ -122,6 +122,10 @@ export default function DashboardsPage() {
   // per-widget path.
   const [snapshotPages, setSnapshotPages] = useState<Record<string, ReportPage>>({});
   const [snapshotSettled, setSnapshotSettled] = useState(false);
+  // Every arrangement write moves this revision. A snapshot that was in
+  // flight while the arrangement changed may describe a removed or replaced
+  // placement, so its pages are ignored rather than restored under that id.
+  const arrangementRevision = useRef(0);
   const router = useRouter();
 
   const refreshDefinitions = useCallback(async () => {
@@ -190,12 +194,15 @@ export default function DashboardsPage() {
     let cancelled = false;
     let released = false;
     const controller = new AbortController();
+    const revisionAtStart = arrangementRevision.current;
     setSnapshotPages({});
     setSnapshotSettled(false);
     const release = (pages: Record<string, ReportPage>): void => {
       if (cancelled || released) return;
       released = true;
-      setSnapshotPages(pages);
+      setSnapshotPages(
+        arrangementRevision.current === revisionAtStart ? pages : {},
+      );
       setSnapshotSettled(true);
     };
     // A stalled snapshot must not hold every card in loading forever: after
@@ -278,6 +285,7 @@ export default function DashboardsPage() {
 
   const persist = useCallback(
     (next: WidgetPlacement[]) => {
+      arrangementRevision.current += 1;
       setPlacements(next);
       setSaveError(null);
       void (async () => {

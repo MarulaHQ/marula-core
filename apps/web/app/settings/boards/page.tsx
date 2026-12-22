@@ -46,6 +46,7 @@ import {
   getBoardsNav,
   getOrgUsers,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type Board = components["schemas"]["Board"];
@@ -83,14 +84,17 @@ export default function BoardAdminPage() {
 
   // Org-user directory (0047): the member picker reads the same paged
   // directory the Team page uses; read access covers manage_boards.
+  const { begin: beginDirectory, isCurrent: directoryCurrent } = useLatestRequest();
   const loadDirectory = useCallback(async () => {
+    const token = beginDirectory();
     try {
       const { data } = await getOrgUsers({ limit: 200 });
-      if (data !== undefined) setDirectory(data.users);
+      if (!directoryCurrent(token) || data === undefined) return;
+      setDirectory(data.users);
     } catch {
       // The picker falls back to the member id when the directory is unavailable.
     }
-  }, []);
+  }, [beginDirectory, directoryCurrent]);
 
   useEffect(() => {
     if (auth.status !== "authed" || !canAdmin) return;

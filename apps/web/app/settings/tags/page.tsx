@@ -40,6 +40,7 @@ import {
   getTags,
   refreshTags,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type TagView = components["schemas"]["TagView"];
@@ -90,15 +91,18 @@ export default function TagsSettingsPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const { begin: beginTags, isCurrent: tagsCurrent } = useLatestRequest();
   const refresh = useCallback(async (fresh = false) => {
+    const token = beginTags();
     const { data, error } = fresh ? await refreshTags() : await getTags();
+    if (!tagsCurrent(token)) return;
     if (error !== undefined || data === undefined) {
       setLoadError("Failed to load tags.");
       return;
     }
     setLoadError(null);
     setTags(data);
-  }, []);
+  }, [beginTags, tagsCurrent]);
 
   useEffect(() => {
     if (auth.status === "authed") void refresh();

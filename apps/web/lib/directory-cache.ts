@@ -14,7 +14,7 @@
 "use client";
 
 import type { components } from "@marula-core/sdk";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { api } from "./api";
 import {
   fetchCachedQuery,
@@ -57,10 +57,12 @@ const TAGS_KEY = TAGS_PATH;
 
 export function getOrgUsers(
   query?: OrgUsersQuery,
+  options?: { fresh?: boolean },
 ): Promise<CachedResult<OrgUsersPayload>> {
-  return fetchCachedQuery(ORG_USERS_KEY(query), () =>
-    api.api.GET(ORG_USERS_PATH, { params: { query: query ?? {} } }),
-  );
+  const request = () =>
+    api.api.GET(ORG_USERS_PATH, { params: { query: query ?? {} } });
+  if (options?.fresh === true) return request();
+  return fetchCachedQuery(ORG_USERS_KEY(query), request);
 }
 
 /** Caller-permission reads: excluded from the shared cache (issue 315). */
@@ -128,12 +130,42 @@ export function useDirectoryInvalidation(
   latest.current = listener;
   useEffect(() => {
     if (!enabled) return undefined;
-    return subscribeQueryInvalidation((key) => {
-      if (family === "orgUsers" ? isOrgUsersKey(key) : isTagsKey(key)) {
-        latest.current();
-      }
+    let active = true;
+    let queued = false;
+    const schedule = (): void => {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (active) latest.current();
+      });
+    };
+    const off = subscribeQueryInvalidation((key) => {
+      if (family === "orgUsers" ? isOrgUsersKey(key) : isTagsKey(key)) schedule();
     });
+    return () => {
+      active = false;
+      off();
+    };
   }, [family, enabled]);
+}
+
+/** One guard per local directory state: every async read that can write the
+ *  state takes a token, and only the newest token may commit its result or
+ *  error. Prevents a superseded read from overwriting a newer answer. */
+export interface LatestRequestGuard {
+  begin(): number;
+  isCurrent(token: number): boolean;
+}
+
+export function useLatestRequest(): LatestRequestGuard {
+  const sequence = useRef(0);
+  const begin = useCallback(() => {
+    sequence.current += 1;
+    return sequence.current;
+  }, []);
+  const isCurrent = useCallback((token: number) => sequence.current === token, []);
+  return useMemo(() => ({ begin, isCurrent }), [begin, isCurrent]);
 }
 
 /** Drops the directory entries the event family can have changed. Only the

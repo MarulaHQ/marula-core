@@ -25,7 +25,12 @@ import { useTimeFormat } from "../../../lib/use-time-format";
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { DispatchFooter } from "../dispatch-footer";
-import { getOrgUsers, useDirectoryInvalidation } from "../../../lib/directory-cache";
+import {
+  getOrgUsers,
+  refreshOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type TravelDraftView = components["schemas"]["TravelDraftView"] & {
   /** Wave 32 lane 7 links; the SDK gains them on the next openapi re-pin. */
@@ -164,13 +169,17 @@ export default function TravelDraftsPage() {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [expensingId, setExpensingId] = useState<string | null>(null);
 
-  const loadUsers = useCallback(async () => {
-    const u = await getOrgUsers({ limit: 200 });
-    if (u.error !== undefined || u.data === undefined) return;
+  const { begin: beginUsers, isCurrent: usersCurrent } = useLatestRequest();
+  const loadUsers = useCallback(async (fresh = false) => {
+    const token = beginUsers();
+    const u = fresh
+      ? await refreshOrgUsers({ limit: 200 })
+      : await getOrgUsers({ limit: 200 });
+    if (!usersCurrent(token) || u.error !== undefined || u.data === undefined) return;
     setUsersById(new Map(u.data.users.map((x) => [x.id, x.display_name])));
-  }, []);
+  }, [beginUsers, usersCurrent]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (fresh = false) => {
     const { data, error } = await api.api.GET("/api/v1/dispatch/travel-drafts");
     if (error !== undefined || data === undefined) {
       setLoadError("Failed to load travel drafts.");
@@ -182,7 +191,7 @@ export default function TravelDraftsPage() {
     // array (`{ total, users }`), so a bare-array read would silently leave
     // every name empty. A failure here costs a column of em dashes and nothing
     // else, so it never blocks the list.
-    void loadUsers();
+    void loadUsers(fresh);
     const to = new Date();
     const from = new Date(to.getTime() - 14 * 24 * 60 * 60 * 1000);
     const reconciliation = (await api.api.GET(
@@ -194,7 +203,7 @@ export default function TravelDraftsPage() {
     if (reconciliation.error === undefined && reconciliation.data !== undefined) {
       setRollup(reconciliation.data as ReconciliationView);
     }
-  }, []);
+  }, [loadUsers]);
 
   useEffect(() => {
     if (auth.status === "authed") void refresh();
@@ -496,7 +505,7 @@ export default function TravelDraftsPage() {
         <button type="button" className="dp-btn" onClick={openCreate}>
           New travel draft
         </button>
-        <button type="button" className="dp-btn" onClick={() => void refresh()}>
+        <button type="button" className="dp-btn" onClick={() => void refresh(true)}>
           Refresh
         </button>
       </div>

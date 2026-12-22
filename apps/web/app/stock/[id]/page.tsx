@@ -76,6 +76,7 @@ import {
   getClients,
   getOrgUsers,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
@@ -145,7 +146,9 @@ export default function StockItemDetailPage(): ReactNode {
 
   const [checkinId, setCheckinId] = useState<string | null>(null);
 
+  const { begin: beginActorNames, isCurrent: actorNamesCurrent } = useLatestRequest();
   const loadActorNames = useCallback(async () => {
+    const token = beginActorNames();
     const names = new Map<string, string>();
     const me = await api.api.GET("/api/v1/me");
     if (me.data !== undefined) names.set(me.data.user_id, me.data.display_name);
@@ -153,8 +156,8 @@ export default function StockItemDetailPage(): ReactNode {
     if (dir.data !== undefined) {
       for (const member of dir.data.users) names.set(member.id, member.display_name);
     }
-    if (names.size > 0) setActorNames(names);
-  }, []);
+    if (actorNamesCurrent(token) && names.size > 0) setActorNames(names);
+  }, [beginActorNames, actorNamesCurrent]);
 
   async function refresh(): Promise<void> {
     const itemRes = await api.api.GET("/api/v1/stock-items/{id}", { params: { path: { id: itemId } } });

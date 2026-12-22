@@ -73,6 +73,7 @@ import {
   getBoardsNav,
   getOrgUsers,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type BoardMemberView = components["schemas"]["BoardMemberView"];
@@ -1035,14 +1036,17 @@ function AssigneeFilter({
 }) {
   const [directory, setDirectory] = useState<OrgUser[] | null>(null);
   const auth = useAuth();
+  const { begin: beginDirectory, isCurrent: directoryCurrent } = useLatestRequest();
   const loadDirectory = useCallback(async () => {
+    const token = beginDirectory();
     try {
       const { data } = await getOrgUsers({ limit: 200 });
-      if (data !== undefined) setDirectory(data.users);
+      if (!directoryCurrent(token) || data === undefined) return;
+      setDirectory(data.users);
     } catch {
       // The filter simply omits directory names when the read fails.
     }
-  }, []);
+  }, [beginDirectory, directoryCurrent]);
   useEffect(() => {
     if (auth.status !== "authed") return;
     void loadDirectory();

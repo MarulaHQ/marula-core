@@ -83,7 +83,11 @@ import { useDataSurfacePrefs } from "../../lib/data-surface-prefs";
 import { SurfaceTabs } from "../../components/insight/surface-tabs";
 import { InsightState } from "../../components/insight/insight-state";
 import "../../components/insight/insight-table.css";
-import { getOrgUsers, useDirectoryInvalidation } from "../../lib/directory-cache";
+import {
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../lib/directory-cache";
 
 type DeepLinkSeed =
   | { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number }
@@ -501,11 +505,14 @@ function ReportsInner() {
    * its own handler — a programmatic `open` flip does not fire Radix's callback,
    * so the recipients would otherwise never load on that path.
    */
+  const { begin: beginOrgUsers, isCurrent: orgUsersCurrent } = useLatestRequest();
   const loadOrgUsers = useCallback(
     (force = false) => {
       if (!force && orgUsers !== null) return;
+      const token = beginOrgUsers();
       void getOrgUsers()
         .then(({ data }) => {
+          if (!orgUsersCurrent(token)) return;
           if (data) {
             setOrgUsers(
               data.users
@@ -514,9 +521,11 @@ function ReportsInner() {
             );
           }
         })
-        .catch(() => setOrgUsers([]));
+        .catch(() => {
+          if (orgUsersCurrent(token)) setOrgUsers([]);
+        });
     },
-    [orgUsers],
+    [orgUsers, beginOrgUsers, orgUsersCurrent],
   );
 
   // Once the lazy directory has loaded, a directory event or TTL expiry must

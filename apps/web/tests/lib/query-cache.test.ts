@@ -40,7 +40,7 @@ const USER = {
   display_name: "Owner",
   email: "owner@marula.test",
 };
-const TAG = { name: "vip", color: "#123456" };
+const TAG = { name: "vip", color: null };
 
 function frame(type: string, entity: string): string {
   return JSON.stringify({

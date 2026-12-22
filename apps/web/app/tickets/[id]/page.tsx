@@ -99,6 +99,7 @@ import {
   getOrgUsers,
   getStockItems,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type BoardStatus = components["schemas"]["BoardStatus"];
@@ -233,13 +234,15 @@ export default function TicketWorkbenchPage() {
 
   // Org directory (author names).
   const [namesByUser, setNamesByUser] = useState<Map<string, string>>(new Map());
+  const { begin: beginNames, isCurrent: namesCurrent } = useLatestRequest();
   const loadNames = useCallback(async () => {
+    const token = beginNames();
     const { data } = await getOrgUsers({ limit: 200 });
-    if (data === undefined) return;
+    if (!namesCurrent(token) || data === undefined) return;
     const map = new Map<string, string>();
     for (const u of data.users) map.set(u.id, u.display_name);
     setNamesByUser(map);
-  }, []);
+  }, [beginNames, namesCurrent]);
   useEffect(() => {
     if (auth.status !== "authed") return;
     void loadNames();

@@ -27,7 +27,11 @@ import type { TimerSession } from "../../lib/use-timer";
 import { ModelPicker, useLazySurfacePick } from "../ai/model-picker";
 import { NoteComposer, type NoteComposerHandle } from "./note-composer";
 import { LocalTime } from "../local-time";
-import { getOrgUsers, useDirectoryInvalidation } from "../../lib/directory-cache";
+import {
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../lib/directory-cache";
 
 type TicketComment = components["schemas"]["TicketComment"];
 type ChecklistItem = components["schemas"]["ChecklistItem"];
@@ -115,8 +119,11 @@ export function WorkbarNotesPanel({
     });
   }, [open, ticketId]);
 
+  const { begin: beginUsers, isCurrent: usersCurrent } = useLatestRequest();
   const loadUsers = useCallback(async () => {
+    const token = beginUsers();
     const u = await getOrgUsers({ limit: 200 });
+    if (!usersCurrent(token)) return;
     setUsers(
       new Map(
         ((u.data as { users?: OrgUser[] } | undefined)?.users ?? [])
@@ -124,7 +131,7 @@ export function WorkbarNotesPanel({
           .map((x) => [x.id as string, x.display_name as string]),
       ),
     );
-  }, []);
+  }, [beginUsers, usersCurrent]);
 
   const hydrate = useCallback(async () => {
     const [c, k] = await Promise.all([

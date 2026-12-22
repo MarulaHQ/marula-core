@@ -48,6 +48,7 @@ import {
   getOrgUsers,
   getStockItems,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
@@ -107,7 +108,9 @@ export function DayPackPanel({ date, meUserId, meName }: DayPackPanelProps): Rea
     void load();
   }, [load]);
 
+  const { begin: beginReference, isCurrent: referenceCurrent } = useLatestRequest();
   const loadReference = useCallback(async (): Promise<ReferenceData> => {
+    const token = beginReference();
     const [itemsRes, locationsRes, kitsRes, usersRes] = await Promise.all([
       getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
@@ -126,20 +129,36 @@ export function DayPackPanel({ date, meUserId, meName }: DayPackPanelProps): Rea
         ? holders
         : [{ id: meUserId, label: meName }, ...holders],
     };
-    setReference(data);
+    if (referenceCurrent(token)) setReference(data);
     return data;
-  }, [meUserId, meName]);
+  }, [meUserId, meName, beginReference, referenceCurrent]);
 
   const ensureReference = useCallback(async (): Promise<ReferenceData> => {
     if (reference !== null) return reference;
     return loadReference();
   }, [reference, loadReference]);
 
-  // The reference data is loaded lazily; once it exists, directory events and
-  // TTL expiry reload it so open pickers do not keep a stale holder list.
+  // Only holders depend on org/users. Reload them without touching the
+  // inventory reference lists; a failed read keeps the previous holders.
+  const loadHolders = useCallback(async () => {
+    const token = beginReference();
+    const usersRes = await getOrgUsers({ limit: 200 });
+    if (!referenceCurrent(token) || usersRes.data === undefined) return;
+    const holders: HolderOption[] = usersRes.data.users.map((user) => ({
+      id: user.id,
+      label: user.display_name,
+    }));
+    const nextHolders = holders.some((h) => h.id === meUserId)
+      ? holders
+      : [{ id: meUserId, label: meName }, ...holders];
+    setReference((previous) =>
+      previous === null ? previous : { ...previous, holders: nextHolders },
+    );
+  }, [meUserId, meName, beginReference, referenceCurrent]);
+
   useDirectoryInvalidation(
     "orgUsers",
-    () => { void loadReference(); },
+    () => { void loadHolders(); },
     reference !== null,
   );
 

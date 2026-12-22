@@ -47,6 +47,7 @@ import {
   getClients,
   getOrgUsers,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type PmSchedule = components["schemas"]["PmSchedule"];
@@ -207,7 +208,9 @@ export default function PmSchedulesSettingsPage() {
   const [runs, setRuns] = useState<PmRun[] | null>(null);
   const [runsError, setRunsError] = useState<string | null>(null);
 
+  const { begin: beginDirectory, isCurrent: directoryCurrent } = useLatestRequest();
   const refresh = useCallback(async () => {
+    const directoryToken = beginDirectory();
     const [s, b, c, u] = await Promise.all([
       api.api.GET("/api/v1/pm-schedules"),
       api.api.GET("/api/v1/boards"),
@@ -221,18 +224,19 @@ export default function PmSchedulesSettingsPage() {
     setSchedules(s.data);
     if (b.data !== undefined) setBoards(b.data);
     if (c.data !== undefined) setClients(c.data);
-    if (u.data !== undefined) setDirectory(u.data.users);
+    if (directoryCurrent(directoryToken) && u.data !== undefined) setDirectory(u.data.users);
     setLoadError(null);
-  }, []);
+  }, [beginDirectory, directoryCurrent]);
 
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status, refresh]);
 
   const reloadDirectory = useCallback(async () => {
+    const token = beginDirectory();
     const u = await getOrgUsers({ limit: 200 });
-    if (u.data !== undefined) setDirectory(u.data.users);
-  }, []);
+    if (directoryCurrent(token) && u.data !== undefined) setDirectory(u.data.users);
+  }, [beginDirectory, directoryCurrent]);
   useDirectoryInvalidation(
     "orgUsers",
     () => { void reloadDirectory(); },

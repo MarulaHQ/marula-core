@@ -515,7 +515,7 @@ export default function TicketsListPage() {
       directoryLoaded.current = true;
       const map: Record<string, string> = {};
       for (const user of res.data.users) map[user.id] = user.display_name;
-      setDirectoryPeople((prev) => ({ ...map, ...prev }));
+      setDirectoryPeople(map);
     } catch {
       // The picker still lists names embedded on the rows; rows without a
       // name degrade to "You"/"Assigned" rather than breaking the surface.

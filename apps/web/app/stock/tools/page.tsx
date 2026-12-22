@@ -63,6 +63,7 @@ import {
   getOrgUsers,
   getStockItems,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
@@ -204,8 +205,11 @@ export default function StockToolsPage(): ReactNode {
     await loadHolders();
   }
 
+  const { begin: beginHolders, isCurrent: holdersCurrent } = useLatestRequest();
   const loadHolders = useCallback(async () => {
+    const token = beginHolders();
     const usersRes = await getOrgUsers({ limit: 200 });
+    if (!holdersCurrent(token)) return;
     if (usersRes.data !== undefined) {
       setHolders(usersRes.data.users.map((user) => ({ id: user.id, label: user.display_name })));
       setDirectoryDenied(false);
@@ -215,7 +219,7 @@ export default function StockToolsPage(): ReactNode {
       setDirectoryDenied(true);
       setHolders(me === null ? [] : [{ id: me.user_id, label: me.display_name }]);
     }
-  }, [me]);
+  }, [me, beginHolders, holdersCurrent]);
 
   useEffect(() => {
     if (auth.status !== "authed") return;

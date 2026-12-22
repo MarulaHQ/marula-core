@@ -122,6 +122,7 @@ import {
   getBoardsNav,
   getOrgUsers,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../lib/directory-cache";
 
 type AutomationAction = components["schemas"]["AutomationAction"];
@@ -420,10 +421,13 @@ export default function AutomationsPage() {
     setTestRun(data);
   };
 
+  const { begin: beginUsers, isCurrent: usersCurrent } = useLatestRequest();
   const refreshUsers = useCallback(async () => {
+    const token = beginUsers();
     const { data } = await getOrgUsers({ limit: 200 });
-    if (data !== undefined) setUsers(data.users);
-  }, []);
+    if (!usersCurrent(token) || data === undefined) return;
+    setUsers(data.users);
+  }, [beginUsers, usersCurrent]);
 
   const refreshRules = useCallback(async () => {
     setLoading(true);

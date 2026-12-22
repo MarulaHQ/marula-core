@@ -43,7 +43,7 @@ import {
 } from "@marula-core/ui";
 import { LocalTime } from "../../../components/local-time";
 import type { components } from "@marula-core/sdk";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useRequireAuth } from "../../../lib/api";
 import { RoleMatrixEditor, type EditableRole } from "./role-editor";
 import { ConfirmDestructive, SettingsHeader } from "../../../components/settings/settings-shell";
@@ -55,6 +55,7 @@ import {
   getOrgUsers,
   refreshOrgUsers,
   useDirectoryInvalidation,
+  useLatestRequest,
 } from "../../../lib/directory-cache";
 
 type OrgUser = components["schemas"]["OrgUser"];
@@ -128,13 +129,23 @@ export default function TeamSettingsPage() {
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
   const [roleActionError, setRoleActionError] = useState<string | null>(null);
 
+  const usersRef = useRef<OrgUser[] | null>(null);
+  usersRef.current = users;
+  const pagingGeneration = useRef(0);
+  const { begin: beginFetch, isCurrent: fetchCurrent } = useLatestRequest();
+
   const fetchPage = useCallback(
     async (offset: number, replace: boolean, fresh = false) => {
+      const token = beginFetch();
+      const generation = replace
+        ? ++pagingGeneration.current
+        : pagingGeneration.current;
       setLoadError(null);
       const read = fresh
         ? refreshOrgUsers({ limit: PAGE_SIZE, offset })
         : getOrgUsers({ limit: PAGE_SIZE, offset });
       const { data, error, response } = await read;
+      if (!fetchCurrent(token) || generation !== pagingGeneration.current) return;
       if (error !== undefined || data === undefined) {
         if (response?.status === 403) {
           setForbidden(true);
@@ -150,8 +161,50 @@ export default function TeamSettingsPage() {
         replace || prev === null ? page.users : [...prev, ...page.users.filter((u) => !prev.some((p) => p.id === u.id))],
       );
     },
-    [],
+    [beginFetch, fetchCurrent],
   );
+
+  // Refresh every page the administrator already loaded, keeping the later
+  // rows visible until the full replacement lands.
+  const revalidateLoadedPages = useCallback(async () => {
+    const loaded = usersRef.current;
+    if (loaded === null) return;
+    const pages = Math.max(1, Math.ceil(loaded.length / PAGE_SIZE));
+    const token = beginFetch();
+    const generation = ++pagingGeneration.current;
+    const results = await Promise.all(
+      Array.from({ length: pages }, (_, index) =>
+        getOrgUsers(
+          { limit: PAGE_SIZE, offset: index * PAGE_SIZE },
+          { fresh: true },
+        ),
+      ),
+    );
+    if (!fetchCurrent(token) || generation !== pagingGeneration.current) return;
+    const failed = results.find((result) => result.error !== undefined || result.data === undefined);
+    if (failed !== undefined) {
+      if (failed.response?.status === 403) {
+        setForbidden(true);
+        return;
+      }
+      setLoadError("Failed to load the directory.");
+      return;
+    }
+    const merged: OrgUser[] = [];
+    const seen = new Set<string>();
+    for (const result of results) {
+      const page = result.data as OrgUserListResponse;
+      for (const user of page.users) {
+        if (seen.has(user.id)) continue;
+        seen.add(user.id);
+        merged.push(user);
+      }
+    }
+    setForbidden(false);
+    setLoadError(null);
+    setTotal((results[0]?.data as OrgUserListResponse | undefined)?.total ?? merged.length);
+    setUsers(merged);
+  }, [beginFetch, fetchCurrent]);
 
   useEffect(() => {
     if (auth.status === "authed" && canRead) void fetchPage(0, true);
@@ -159,7 +212,7 @@ export default function TeamSettingsPage() {
 
   useDirectoryInvalidation(
     "orgUsers",
-    () => { void fetchPage(0, true); },
+    () => { void revalidateLoadedPages(); },
     auth.status === "authed" && canRead && users !== null,
   );
 

@@ -356,6 +356,51 @@ describe("/dashboards integration", () => {
     cleanup();
   });
 
+  it("ignores a pending snapshot after the arrangement changes", async () => {
+    const mock = setupApi(MANAGER_ME);
+    let releaseSnapshot: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", async () => {
+      await gate;
+      return {
+        json: {
+          id: "me",
+          order: [
+            "time_by_user:self",
+            "ticket_throughput:self",
+            "ticket_aging:self",
+            "first_response:self",
+          ],
+          widgets: {
+            "time_by_user:self": TIME_SELF,
+            "ticket_throughput:self": THROUGHPUT,
+            "ticket_aging:self": AGING,
+            "first_response:self": FIRST_RESPONSE,
+          },
+          truncated: false,
+        },
+      };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByTestId("dashboard-grid", {}, { timeout: 5000 });
+
+    // Move away and back while the snapshot is still pending; it describes
+    // the old arrangement and must not restore pages under these ids.
+    fireEvent.click(screen.getByRole("tab", { name: "Apply Team load preset" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Apply My day preset" }));
+    releaseSnapshot?.();
+
+    expect(await screen.findByText("Alice", {}, { timeout: 8000 })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/reports/time_by_user").length).toBeGreaterThan(0),
+    );
+    cleanup();
+  });
+
   it("draws each card at the span and height the payload defaults to", async () => {
     setupApi(MANAGER_ME);
     render(
