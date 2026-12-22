@@ -224,16 +224,23 @@ fn catalog_widget(id: &str) -> Option<(ReportKind, bool)> {
     }
 }
 
+/// The window and clock one snapshot request shares across every widget.
+#[derive(Debug, Clone, Copy)]
+struct SnapshotWindow {
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    now: DateTime<Utc>,
+}
+
 async fn run_catalogue_widget(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     manager: bool,
     caller_id: Uuid,
     kind: ReportKind,
     self_lens: bool,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
-    now: DateTime<Utc>,
+    window: &SnapshotWindow,
 ) -> ApiResult<ReportPage> {
+    let (from, to, now) = (window.from, window.to, window.now);
     let user_id = self_lens.then_some(caller_id);
     let q = ReportQuery {
         from,
@@ -277,10 +284,9 @@ async fn run_definition_widget(
     manager: bool,
     org_id: Uuid,
     definition_id: Uuid,
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
-    now: DateTime<Utc>,
+    window: &SnapshotWindow,
 ) -> ApiResult<Option<ReportPage>> {
+    let (from, to, now) = (window.from, window.to, window.now);
     let row = match core_db::report_defs::get(&mut **tx, org_id, definition_id).await {
         Ok(row) => row,
         Err(core_db::DbError::NotFound) => return Ok(None),
@@ -373,6 +379,11 @@ pub async fn snapshot(
         return Err(ApiError::NotFound);
     };
 
+    let window = SnapshotWindow {
+        from: q.from,
+        to: q.to,
+        now,
+    };
     let (capped, truncated) = bounded_ids(ids);
     let mut order = Vec::new();
     let mut widgets: BTreeMap<String, ReportPage> = BTreeMap::new();
@@ -387,9 +398,7 @@ pub async fn snapshot(
                 manager,
                 org_id,
                 definition_id,
-                q.from,
-                q.to,
-                now,
+                &window,
             )
             .await?
             {
@@ -406,10 +415,8 @@ pub async fn snapshot(
         if !self_lens && !manager {
             continue;
         }
-        let page = run_catalogue_widget(
-            &mut tx, manager, caller_id, kind, self_lens, q.from, q.to, now,
-        )
-        .await?;
+        let page =
+            run_catalogue_widget(&mut tx, manager, caller_id, kind, self_lens, &window).await?;
         order.push(widget_id.clone());
         widgets.insert(widget_id, page);
     }
