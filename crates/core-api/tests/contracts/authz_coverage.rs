@@ -23,9 +23,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const ROUTES_DIR: &str = "src/routes";
-const BASELINE: &str = include_str!("fixtures/authz_unguarded_baseline.txt");
-const MATRIX: &str = include_str!("fixtures/authz_matrix.json");
-const OPENAPI: &str = include_str!("../../../fixtures/openapi/v1/openapi.json");
+const BASELINE: &str = include_str!("../fixtures/authz_unguarded_baseline.txt");
+const MATRIX: &str = include_str!("../fixtures/authz_matrix.json");
+const OPENAPI: &str = include_str!("../../../../fixtures/openapi/v1/openapi.json");
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).expect("routes dir readable") {

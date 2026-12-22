@@ -9,6 +9,9 @@
 //!
 //! Non-purpose: SQL-level RLS probes and view fixture math (core-db
 //! db_suite), compiler internals + proptests (core-reports unit tests).
+//!
+//! Stays a top-level target (#323): its `static RESET` drops and recreates
+//! the `public`/`ops` schema once per process.
 
 use axum::Router;
 use chrono::Utc;
