@@ -147,6 +147,12 @@ screen shows **manifest signed** when a trusted key verifies it. A local zip or 
 cannot show that, because neither carries a publisher statement. The digest still proves the bytes
 have not changed since they were fetched.
 
+To add the optional ML-DSA-65 second signature, pass `--mldsa-key` with a secret key file and
+`--mldsa-helper` when `marula` is not on `PATH`. Node has no native ML-DSA binding, so the kit
+invokes the `marula` CLI to sign the same statement message. The host checks it when the
+operator's trust set includes an `mldsa65:` public key. Formats and custody are in
+[release signing with ML-DSA-65](../reference/release-signing.md).
+
 ## 7. Watch it run
 
 Install the bundle through [the consent flow](admin-plugin-consent.md), grant the capability, and

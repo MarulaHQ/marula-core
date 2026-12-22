@@ -157,6 +157,7 @@
         "reference/db-observability",
         "reference/pg18-upgrade",
         "reference/upgrade-matrix",
+        "reference/release-signing",
         "reference/embedding-model-catalogue"
       ]
     },
