@@ -27,8 +27,11 @@ names the retained backup.
 `marula update --check --dir /srv/marula --manifest release.json --key <allowed_signers>`
 reports whether an update exists. The
 `marula update --apply --dir /srv/marula --manifest release.json --release <unpacked release directory> --key <allowed_signers>`
-command applies it. The Update screen takes the same signed document and unpacked
-directory and shows the doctor and rollback result.
+command applies it for a registry install. A build install updates from its
+checkout and passes the checkout's Compose file instead:
+`marula update --apply --dir /srv/marula --manifest release.json --compose-file <checkout>/deploy/docker-compose.yml --key <allowed_signers>`.
+The Update screen takes the same signed document and unpacked directory and
+shows the doctor and rollback result.
 
 When you are installing from an unpacked release archive instead, the archive's
 own installer can replace the release over the existing directory:
@@ -38,12 +41,15 @@ own installer can replace the release over the existing directory:
 ```
 
 That path reads `install.json` and keeps the shape and values, and also
-preserves the restart policy. For a build install, `--images registry` switches
-it to registry images, overriding its recorded image source. Omit `--images
-registry` to keep the current source. Use the signed update path for an install that follows a
-release's update document, and the archive path when you are placing a release
-archive by hand. Whichever path you use, the preflight and backup below still
-apply. Rollback restores files, not the database or object store.
+preserves the restart policy. `--images registry` switches a build install to
+registry images, overriding its recorded image source. Leaving the flag off
+does not preserve a build install: when `release.json` exists and no image
+source is supplied, the archive's `install.sh` adds `--images registry`. To keep
+building from the checkout, use the checkout-based signed update command with
+`--compose-file` instead. Use the signed update path for an install that follows
+a release's update document, and the archive path when you are placing a
+release archive by hand. Whichever path you use, the preflight and backup below
+still apply. Rollback restores files, not the database or object store.
 [`docs/update.md`](../../update.md) has the signature and release directory
 details.
 
@@ -62,14 +68,19 @@ machinery sequentially — upgrade one release at a time.
 
 ## 2. Run the upgrade preflight
 
+Export your organization's [customization
+manifest](../explanation/customizations-are-data.md) from
+`GET /api/v1/org/manifest`, or with `marula fixture --manifest --org-id
+<org-uuid> --out customization-manifest.json` in a checkout. Then run the
+preflight with that file:
+
 ```sh
-marula upgrade --check
+marula upgrade --check --manifest customization-manifest.json
 ```
 
-The preflight runs offline against your [customization
-manifest](../explanation/customizations-are-data.md) + a database copy and
-reports exactly which customizations touch constructs deprecated in the
-target version. Deprecated constructs are listed in
+The preflight runs offline against the customization manifest and, when you
+pass `--database-url`, a database copy. It reports exactly which customizations
+touch constructs deprecated in the target version. Deprecated constructs are listed in
 [`deprecations.json`](../../../deprecations.json) with their
 `removal_target`.
 

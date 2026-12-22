@@ -840,11 +840,20 @@ fn write_panic_log(info: &str) -> Option<std::path::PathBuf> {
                 .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
         })?;
     dir.push("marula");
-    std::fs::create_dir_all(&dir).ok()?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(&dir).ok()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir).ok()?;
+    }
+    let metadata = std::fs::symlink_metadata(&dir).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
     }
     let path = dir.join(format!("panic-{}.log", uuid::Uuid::now_v7()));
     let mut options = std::fs::OpenOptions::new();
@@ -858,6 +867,45 @@ fn write_panic_log(info: &str) -> Option<std::path::PathBuf> {
     use std::io::Write as _;
     file.write_all(info.as_bytes()).ok()?;
     Some(path)
+}
+
+fn redact_url_userinfo(value: &str) -> Option<String> {
+    let scheme_end = value.find("://")?;
+    let rest = &value[scheme_end + 3..];
+    let at = rest.find('@')?;
+    let slash = rest.find('/').unwrap_or(rest.len());
+    if at > slash {
+        return None;
+    }
+    Some(format!("{}…@{}", &value[..scheme_end + 3], &rest[at + 1..]))
+}
+
+fn mask_update_set_assignment(assignment: &str) -> String {
+    let Some((raw_name, value)) = assignment.split_once('=') else {
+        return assignment.to_string();
+    };
+    let name = raw_name.trim();
+    let upper = name.to_ascii_uppercase();
+    let sensitive_name = [
+        "PASSWORD",
+        "SECRET",
+        "TOKEN",
+        "KEY",
+        "CREDENTIAL",
+        "AUTH",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "VALKEY_URL",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle));
+    if sensitive_name {
+        return format!("{name}=…");
+    }
+    match redact_url_userinfo(value.trim()) {
+        Some(redacted) => format!("{name}={redacted}"),
+        None => assignment.to_string(),
+    }
 }
 
 #[tokio::main]
@@ -1061,7 +1109,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let failure = error.downcast_ref::<UpdateFailure>();
                 let (kind, code) = match failure {
                     Some(failure) => (failure.kind, failure.code),
-                    None if message.to_ascii_lowercase().contains("backup") => ("needs-person", 3),
                     None => ("refused", 2),
                 };
                 if json {
@@ -1552,20 +1599,8 @@ async fn update_command(
                 );
             }
             for assignment in &set_arg {
-                let label = assignment
-                    .split_once('=')
-                    .map_or(assignment.as_str(), |(name, _)| name.trim());
-                let upper = label.to_ascii_uppercase();
-                let value = if ["PASSWORD", "SECRET", "TOKEN", "KEY"]
-                    .iter()
-                    .any(|needle| upper.contains(needle))
-                {
-                    format!("{label}=…")
-                } else {
-                    assignment.clone()
-                };
                 parts.push("--set".to_string());
-                parts.push(grammar::shell_arg(&value));
+                parts.push(grammar::shell_arg(&mask_update_set_assignment(assignment)));
             }
             if allow_unfit {
                 parts.push("--allow-unfit".to_string());
@@ -4408,5 +4443,21 @@ mod tests {
         );
         assert_eq!(value["error"]["backup"], "/srv/marula/backups/0.9.0");
         assert_eq!(value["manual"][0], "restore from backup");
+    }
+
+    #[test]
+    fn update_suggestions_mask_credentials_but_keep_plain_overrides() {
+        assert_eq!(
+            mask_update_set_assignment("MARULA_APP_DATABASE_URL=postgres://user:secret@db/marula"),
+            "MARULA_APP_DATABASE_URL=…"
+        );
+        assert_eq!(
+            mask_update_set_assignment("EXTRA_DSN=postgres://user:secret@db/marula"),
+            "EXTRA_DSN=postgres://…@db/marula"
+        );
+        assert_eq!(
+            mask_update_set_assignment("MARULA_HTTP_PORT=8090"),
+            "MARULA_HTTP_PORT=8090"
+        );
     }
 }

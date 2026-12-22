@@ -344,8 +344,17 @@ mod tests {
     #[test]
     fn shell_arguments_with_spaces_and_quotes_stay_one_argument() {
         assert_eq!(shell_arg("/srv/marula"), "/srv/marula");
-        assert_eq!(shell_arg("/srv/Marula Install"), "'/srv/Marula Install'");
-        assert_eq!(shell_arg("it's here"), "'it'\\''s here'");
+        #[cfg(unix)]
+        {
+            assert_eq!(shell_arg("/srv/Marula Install"), "'/srv/Marula Install'");
+            assert_eq!(shell_arg("it's here"), "'it'\\''s here'");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(shell_arg("/srv/Marula Install"), "\"/srv/Marula Install\"");
+            assert_eq!(shell_arg("it's here"), "\"it's here\"");
+            assert_eq!(shell_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+        }
     }
 
     #[test]

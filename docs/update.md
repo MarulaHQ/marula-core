@@ -15,10 +15,11 @@ marula artifact checksum marula
 anything; `--plan` prints only the numbered steps. `update --json` prints one
 stable object with `schema`, `installed`, `target`, `plan`, `changes`, `keeps`,
 `manual` and `error`, plus the check result. A failed apply keeps its recovery
-facts in that object: `rolled_back`, `restored`, `restore_error`,
-`needs_operator` and `backup`. A refusal before writing exits `2`, a failed
-apply exits `1` when the files were restored, and it exits `3` when restoration
-was incomplete and a person must recover from the backup. Human output uses the shared
+facts under `error`: `error.rolled_back`, `error.restored`,
+`error.restore_error`, `error.needs_operator` and `error.backup`. A refusal
+before writing exits `2`, a failed apply exits `1` when the files were
+restored, and it exits `3` when restoration was incomplete and a person must
+recover from the backup. Human output uses the shared
 `Marula` header and `Health` line, `Update`, `What changes`, `What stays` and
 `After this` in that order, and ends with the next command to run. `--quiet`
 drops progress lines, `--verbose` adds each step's descriptor field and the
