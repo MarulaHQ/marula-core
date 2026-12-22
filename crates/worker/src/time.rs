@@ -90,7 +90,7 @@ pub async fn run_time_loop(
         );
         return;
     }
-    let client = reqwest::Client::new();
+    let client = crate::internal_http::client_for(&config.core_api_url);
     let poll = Duration::from_secs(config.poll_secs);
     tracing::info!(api = %config.core_api_url, poll_secs = config.poll_secs, "missing-time nudge loop started");
     loop {

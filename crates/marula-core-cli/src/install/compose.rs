@@ -149,7 +149,12 @@ impl ComposeTarget {
     /// core-api, so starting the merged file's `worker` as well gives two
     /// processes fighting for port 8082. The override's own header says to
     /// start only its listed services, and this is that list.
-    pub(crate) fn service_list(&self, profile: &Profile, pooled: bool) -> Vec<String> {
+    pub(crate) fn service_list(
+        &self,
+        profile: &Profile,
+        pooled: bool,
+        http_tls: bool,
+    ) -> Vec<String> {
         let mut services: Vec<String> = Vec::new();
         let mut push = |name: &str| {
             if !services.iter().any(|kept| kept == name) {
@@ -161,6 +166,12 @@ impl ComposeTarget {
             for need in &service.needs {
                 push(need);
             }
+        }
+        // The TLS terminator is a long-running service only when the HTTP seam
+        // switch is on. Off, it is not part of the expected set and exits 0 if
+        // someone starts the whole base file.
+        if http_tls {
+            push("http-proxy");
         }
         // The pooler is two services: a one-shot that renders the auth file and
         // the pooler that reads it. A pooled install keeps both, because the
@@ -225,6 +236,9 @@ const ONE_SHOTS: &[&str] = &[
     "migrate",
     "postgres-tls",
     "valkey-tls",
+    "garage-init",
+    "garage-tls",
+    "http-tls",
     "pooler-auth",
     "dev-posture",
     "app-role-password",
@@ -293,7 +307,7 @@ impl ComposeTarget {
     ) -> Result<Vec<String>, PlanError> {
         let profile = self.recorded_profile(record)?;
         let pooled = self.recorded_pooled(profile, env);
-        Ok(self.long_running_in(profile, pooled))
+        Ok(self.long_running_in(profile, pooled, http_tls_enabled(env)))
     }
 
     /// The services that stay up for a shape, without needing a record.
@@ -302,8 +316,13 @@ impl ComposeTarget {
     /// list from the descriptor rather than from `install.json`. One rule, one
     /// place: [`Self::recorded_long_running_in`] is this function for a shape the
     /// record does name.
-    pub(crate) fn long_running_in(&self, profile: &Profile, pooled: bool) -> Vec<String> {
-        self.service_list(profile, pooled)
+    pub(crate) fn long_running_in(
+        &self,
+        profile: &Profile,
+        pooled: bool,
+        http_tls: bool,
+    ) -> Vec<String> {
+        self.service_list(profile, pooled, http_tls)
             .into_iter()
             .filter(|name| !ONE_SHOTS.contains(&name.as_str()))
             .collect()
@@ -492,7 +511,7 @@ impl ComposeTarget {
         let pooled = self.recorded_pooled(profile, env);
         let mut args = self.start_file_args(record, env, planned, pins)?;
         args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
-        args.extend(self.service_list(profile, pooled));
+        args.extend(self.service_list(profile, pooled, http_tls_enabled(env)));
         Ok(Step {
             kind: StepKind::Run {
                 program: "docker".to_string(),
@@ -689,7 +708,7 @@ impl ComposeTarget {
             "marula.restart.yml" => {
                 let profile = self.recorded_profile(record)?;
                 let pooled = self.recorded_pooled(profile, env);
-                let mut services = long_running(profile);
+                let mut services = long_running(profile, http_tls_enabled(env));
                 if pooled && !services.contains(&"pgbouncer") {
                     services.push("pgbouncer");
                 }
@@ -812,8 +831,18 @@ const FILE_OWNED: &[&str] = &[
     "MARULA_POSTGRES_TLS_PARAMS",
     "MARULA_REDIS_SSL",
     "MARULA_REDIS_TLS_URL",
+    "MARULA_GLITCHTIP_REDIS_URL",
     "MARULA_REDIS_PUBLISH_PORT",
+    "MARULA_S3_SSL",
+    "MARULA_S3_TLS_URL",
+    "MARULA_S3_TLS_CA",
     "MARULA_REQUIRE_TRANSPORT_TLS",
+    "MARULA_HTTP_TLS",
+    "MARULA_HTTP_TLS_CA",
+    "MARULA_CORE_API_TLS_URL",
+    "MARULA_WORKER_INTERNAL_TLS_URL",
+    "MARULA_OLLAMA_TLS_URL",
+    "MARULA_OTEL_TLS_ENDPOINT",
 ];
 
 /// Removes the shell's copies of the values the env file owns.
@@ -1433,6 +1462,7 @@ impl DeploymentTarget for ComposeTarget {
         // same carried set the env file will write. This is what decides
         // whether the plan mints a CA, so the step and the file agree.
         let compose_state = crate::install::plan::ComposeState::resolve(
+            profile.name,
             &selection.dir,
             &selection.overrides,
             &selection.carried,
@@ -1504,7 +1534,12 @@ impl DeploymentTarget for ComposeTarget {
                 profile.name
             ));
         }
-        if compose_state.postgres_tls || compose_state.redis_tls || compose_state.tls_dir.exists() {
+        if compose_state.postgres_tls
+            || compose_state.redis_tls
+            || compose_state.s3_tls
+            || compose_state.http_tls
+            || compose_state.tls_dir.exists()
+        {
             let tls_status = core_tls::lifecycle::status(&compose_state.tls_dir);
             if tls_status.ca.present || tls_status.leaves.iter().any(|leaf| leaf.present) {
                 if !tls_status.ok {
@@ -1571,7 +1606,7 @@ impl DeploymentTarget for ComposeTarget {
         let restart_path = selection.dir.join("marula.restart.yml");
         // The pooler is part of a pooled stack, so the operator's restart policy
         // applies to it too. `pooler-auth` is a one-shot and never gets one.
-        let mut restarted = long_running(profile);
+        let mut restarted = long_running(profile, compose_state.http_tls);
         if pooled && !restarted.contains(&"pgbouncer") {
             restarted.push("pgbouncer");
         }
@@ -1710,7 +1745,7 @@ impl DeploymentTarget for ComposeTarget {
             args.push(overlay.display().to_string());
         }
         args.extend(["up".to_string(), "-d".to_string(), "--wait".to_string()]);
-        args.extend(self.service_list(profile, pooled));
+        args.extend(self.service_list(profile, pooled, compose_state.http_tls));
         steps.push(Step {
             kind: StepKind::Run {
                 program: "docker".to_string(),
@@ -1941,7 +1976,7 @@ fn running_services(stdout: &str) -> Vec<String> {
 /// values the compose file requires.
 /// The services that stay up. A one-shot (`migrate`, `app-role-password`) is
 /// excluded on purpose: restarting it repeats work, or fails forever.
-fn long_running(profile: &Profile) -> Vec<&'static str> {
+fn long_running(profile: &Profile, http_tls: bool) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = vec!["core-api"];
     if profile
         .services
@@ -1957,6 +1992,9 @@ fn long_running(profile: &Profile) -> Vec<&'static str> {
         .any(|service| service.role == "pooler")
     {
         names.push("pgbouncer");
+    }
+    if http_tls {
+        names.push("http-proxy");
     }
     names
 }
@@ -1983,13 +2021,24 @@ fn is_bundled_pooler(value: &str) -> bool {
     host.eq_ignore_ascii_case("pgbouncer") && port == "6432"
 }
 
+/// Whether the install's env turns the internal HTTP seam TLS on. An absent
+/// switch reads as off here, matching the compose default and an older install.
+pub(crate) fn http_tls_enabled(env: &BTreeMap<String, String>) -> bool {
+    env.get("MARULA_HTTP_TLS").is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "on" | "1" | "true" | "yes"
+        )
+    })
+}
+
 /// Whether a set of values names this stack's own pooler.
 ///
 /// The install plan, the repair path and the uninstall all have to agree on
 /// this: the pooler pair is a Compose profile, so a verb that does not pass
 /// `--profile pooler` addresses a stack with no pooler in it — and a `down`
 /// that skips it leaves the containers and the network they hold behind.
-pub(crate) fn env_dials_bundled_pooler(env: &BTreeMap<String, String>) -> bool {
+fn env_dials_bundled_pooler(env: &BTreeMap<String, String>) -> bool {
     ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
         .into_iter()
         .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
@@ -2256,18 +2305,23 @@ pub(crate) struct TlsApply {
     pub apply_now: bool,
 }
 
-/// Whether either transport TLS switch in an env map is on.
+/// Whether any transport TLS switch in an env map is on.
 pub(crate) fn tls_switches_on(env: &BTreeMap<String, String>) -> bool {
-    ["MARULA_POSTGRES_SSL", "MARULA_REDIS_SSL"]
-        .iter()
-        .any(|name| {
-            env.get(*name).is_some_and(|value| {
-                !matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "off" | "0" | "false" | "no"
-                )
-            })
+    [
+        "MARULA_POSTGRES_SSL",
+        "MARULA_REDIS_SSL",
+        "MARULA_S3_SSL",
+        "MARULA_HTTP_TLS",
+    ]
+    .iter()
+    .any(|name| {
+        env.get(*name).is_some_and(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "off" | "0" | "false" | "no"
+            )
         })
+    })
 }
 
 /// Resolve the `marula` CLI that accepts `tls` subcommands. The desktop
@@ -2655,6 +2709,12 @@ fn staging_is_current(tls_dir: &Path) -> bool {
     ) {
         return false;
     }
+    if !same(
+        &core_tls::bundle_path(tls_dir),
+        &staging.join(core_tls::BUNDLE_FILE),
+    ) {
+        return false;
+    }
     for service in core_tls::cert::SERVICES {
         let cert = core_tls::leaf_cert_path(tls_dir, service.name);
         let key = core_tls::leaf_key_path(tls_dir, service.name);
@@ -2698,7 +2758,11 @@ pub(crate) fn tls_steps(
         });
     }
     let exe = cli_executable();
-    if compose_state.postgres_tls || compose_state.redis_tls {
+    if compose_state.postgres_tls
+        || compose_state.redis_tls
+        || compose_state.s3_tls
+        || compose_state.http_tls
+    {
         let tls_dir = &compose_state.tls_dir;
         let anchor = core_tls::cert::ca_cert_path(tls_dir).exists();
         let leaf = |service: &str| {
@@ -2706,7 +2770,12 @@ pub(crate) fn tls_steps(
                 && core_tls::cert::leaf_key_path(tls_dir, service).exists()
         };
         let has_leaves = (!compose_state.postgres_tls || leaf("postgres"))
-            && (!compose_state.redis_tls || leaf("redis"));
+            && (!compose_state.redis_tls || leaf("redis"))
+            && (!compose_state.s3_tls || leaf("garage"))
+            && (!compose_state.http_tls
+                || ["core-api", "worker", "ollama", "otel-collector"]
+                    .iter()
+                    .all(|service| leaf(service)));
         if !anchor {
             steps.push(Step {
                 kind: StepKind::Run {
@@ -2721,7 +2790,7 @@ pub(crate) fn tls_steps(
                 reason: "mints the internal CA and the service leaves the switches name, before the environment that points at it and the start that reads it"
                     .to_string(),
                 source:
-                    "MARULA_POSTGRES_SSL=on or MARULA_REDIS_SSL=on with no complete leaf in MARULA_TLS_DIR"
+                    "MARULA_POSTGRES_SSL=on, MARULA_REDIS_SSL=on, MARULA_S3_SSL=on or MARULA_HTTP_TLS=on with no complete leaf in MARULA_TLS_DIR"
                         .to_string(),
             });
         } else {
@@ -2948,8 +3017,20 @@ mod tests {
             "the cache clients dial the TLS listener: {env}"
         );
         assert!(
+            env.contains("MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1"),
+            "the optional GlitchTip cache follows the switch on its own database: {env}"
+        );
+        assert!(
             env.contains("MARULA_REDIS_PUBLISH_PORT=6380"),
             "the published host port follows the listener: {env}"
+        );
+        assert!(
+            env.contains("MARULA_S3_SSL=on"),
+            "a new install serves S3 TLS by default: {env}"
+        );
+        assert!(
+            env.contains("MARULA_S3_TLS_URL=https://garage:3900"),
+            "the S3 clients dial the HTTPS terminator: {env}"
         );
         assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
         assert!(
@@ -2957,6 +3038,68 @@ mod tests {
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "the TLS directory is created as the operator before Docker can make it root-owned"
+        );
+        assert!(
+            env.contains("MARULA_HTTP_TLS=on"),
+            "a new install serves the internal HTTP seams over TLS: {env}"
+        );
+        assert!(
+            env.contains("MARULA_CORE_API_TLS_URL=https://core-api-tls:8443"),
+            "the API and worker loops dial the HTTPS alias: {env}"
+        );
+        assert!(
+            env.contains("MARULA_WORKER_INTERNAL_TLS_URL=https://worker-tls:8443"),
+            "the split shape dials the worker alias: {env}"
+        );
+        assert!(
+            env.contains("MARULA_OLLAMA_TLS_URL=https://ollama-tls:8443"),
+            "the local model dials the HTTPS alias: {env}"
+        );
+        assert!(
+            env.contains("MARULA_OTEL_TLS_ENDPOINT=https://otel-collector-tls:8443"),
+            "the collector endpoint defaults to HTTPS: {env}"
+        );
+        assert!(
+            env.contains("MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt"),
+            "the HTTP seam clients name the in-container CA when the switch is on: {env}"
+        );
+        let up = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::Run { program, args }
+                    if program == "docker" && args.contains(&"up".to_string()) =>
+                {
+                    Some(args.clone())
+                }
+                _ => None,
+            })
+            .expect("the start step");
+        assert!(
+            up.iter().any(|arg| arg == "http-proxy"),
+            "the start brings the terminator up with the stack: {up:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_all_in_one_install_dials_the_embedded_worker_on_its_own_https_port() {
+        let dir = temp("all-in-one-http-tls");
+        let target = target(&dir);
+        let plan = target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("all-in-one", &dir),
+            )
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("MARULA_WORKER_INTERNAL_TLS_URL=https://core-api-tls:8444"),
+            "the all-in-one worker health seam uses the second proxy port: {env}"
+        );
+        assert!(
+            env.contains("MARULA_CORE_API_TLS_URL=https://core-api-tls:8443"),
+            "{env}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3049,6 +3192,16 @@ mod tests {
             "postgres.key",
             "redis.crt",
             "redis.key",
+            "garage.crt",
+            "garage.key",
+            "core-api.crt",
+            "core-api.key",
+            "worker.crt",
+            "worker.key",
+            "ollama.crt",
+            "ollama.key",
+            "otel-collector.crt",
+            "otel-collector.key",
         ] {
             std::fs::write(dir.join("tls").join(name), "an existing file\n").expect("file");
         }
@@ -3160,6 +3313,8 @@ mod tests {
         let mut selection = Selection::new("split", &dir);
         selection.set("MARULA_POSTGRES_SSL=off").expect("a boolean");
         selection.set("MARULA_REDIS_SSL=off").expect("a boolean");
+        selection.set("MARULA_S3_SSL=off").expect("a boolean");
+        selection.set("MARULA_HTTP_TLS=off").expect("a boolean");
 
         let plan = target
             .plan(&facts(8, 16384, 100, true), &selection)
@@ -3168,6 +3323,24 @@ mod tests {
         let env = env_contents(&plan);
         assert!(env.contains("MARULA_POSTGRES_SSL=off"));
         assert!(env.contains("MARULA_REDIS_SSL=off"));
+        assert!(env.contains("MARULA_S3_SSL=off"));
+        assert!(
+            !env.contains("MARULA_S3_TLS_URL"),
+            "a plaintext S3 install names no TLS terminator URL: {env}"
+        );
+        assert!(env.contains("MARULA_HTTP_TLS=off"));
+        assert!(
+            !env.contains("MARULA_HTTP_TLS_CA"),
+            "a plaintext HTTP install leaves the HTTP CA unset so a public collector uses public roots: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_CORE_API_TLS_URL"),
+            "a plaintext HTTP install names no TLS URLs: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_OTEL_TLS_ENDPOINT"),
+            "a plaintext HTTP install arms no TLS endpoint: {env}"
+        );
         assert!(
             !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
             "a plaintext install names no certificate file: {env}"
@@ -3175,6 +3348,10 @@ mod tests {
         assert!(
             !env.contains("MARULA_REDIS_TLS_URL"),
             "a plaintext cache install names no TLS URL: {env}"
+        );
+        assert!(
+            !env.contains("MARULA_GLITCHTIP_REDIS_URL"),
+            "a plaintext cache install names no GlitchTip TLS URL: {env}"
         );
         assert!(
             !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
@@ -3190,6 +3367,55 @@ mod tests {
     }
 
     #[test]
+    fn http_ca_follows_the_switch_and_keeps_an_explicit_path() {
+        let dir = temp("http-ca-follows");
+        let compose_target = target(&dir);
+
+        // A previous install wrote the derived path; turning HTTP TLS off drops
+        // it instead of leaving a private CA path for a plaintext stack.
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_HTTP_TLS=on\n\
+             MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt\n",
+        )
+        .expect("an existing env");
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_HTTP_TLS=off").expect("a boolean");
+        let plan = compose_target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_HTTP_TLS=off"), "{env}");
+        assert!(
+            !env.contains("MARULA_HTTP_TLS_CA"),
+            "the derived CA path must not survive the switch off: {env}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // An explicit path is the operator's and is kept whether the switch is
+        // off or on.
+        let dir = temp("http-ca-explicit");
+        let compose_target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_HTTP_TLS=off\n\
+             MARULA_HTTP_TLS_CA=/etc/marula/public-bundle.pem\n",
+        )
+        .expect("an existing env");
+        let plan = compose_target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("MARULA_HTTP_TLS_CA=/etc/marula/public-bundle.pem"),
+            "an explicit CA path is never replaced: {env}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn turning_valkey_tls_off_drops_its_url_and_the_boot_check_but_keeps_postgres_tls() {
         let dir = temp("valkey-tls-turn-off");
         let target = target(&dir);
@@ -3200,6 +3426,7 @@ mod tests {
              MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
              MARULA_REDIS_SSL=on\n\
              MARULA_REDIS_TLS_URL=rediss://redis:6380/0\n\
+             MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1\n\
              MARULA_REDIS_PUBLISH_PORT=6380\n\
              MARULA_REQUIRE_TRANSPORT_TLS=1\n",
         )
@@ -3213,6 +3440,7 @@ mod tests {
         let env = env_contents(&plan);
         assert!(env.contains("MARULA_REDIS_SSL=off"), "{env}");
         assert!(!env.contains("MARULA_REDIS_TLS_URL"), "{env}");
+        assert!(!env.contains("MARULA_GLITCHTIP_REDIS_URL"), "{env}");
         assert!(!env.contains("MARULA_REDIS_PUBLISH_PORT"), "{env}");
         assert!(
             !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
@@ -3280,6 +3508,96 @@ mod tests {
             "a plaintext install must not carry a check that refuses its own URLs: {env}"
         );
         assert!(env.contains("MARULA_POSTGRES_SSL=off"), "{env}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_postgres_or_valkey_off_keeps_s3_tls_and_a_hand_set_s3_endpoint_wins() {
+        let dir = temp("s3-tls-endpoint");
+        let split_target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_REDIS_SSL=on\n\
+             MARULA_S3_SSL=on\n\
+             MARULA_S3_TLS_URL=https://garage:3900\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
+        )
+        .expect("an existing env");
+        let plan = split_target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_S3_SSL=on"), "{env}");
+        assert!(
+            env.contains("MARULA_S3_TLS_URL=https://garage:3900"),
+            "{env}"
+        );
+        assert_eq!(env.matches("MARULA_S3_TLS_URL=").count(), 1, "{env}");
+        assert_eq!(
+            env.matches("MARULA_REQUIRE_TRANSPORT_TLS=").count(),
+            1,
+            "{env}"
+        );
+
+        let custom_dir = temp("s3-tls-custom");
+        let custom_target = target(&custom_dir);
+        std::fs::write(
+            custom_dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=appsecret\n\
+             S3_ENDPOINT=https://s3.internal:9000\n",
+        )
+        .expect("an existing env");
+        let custom = custom_target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("split", &custom_dir),
+            )
+            .expect("a plan");
+        let custom_env = env_contents(&custom);
+        assert!(
+            custom_env.contains("S3_ENDPOINT=https://s3.internal:9000"),
+            "the operator's endpoint is kept whole: {custom_env}"
+        );
+        assert!(
+            !custom_env.contains("MARULA_S3_TLS_URL"),
+            "no derived URL is written over the operator's: {custom_env}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&custom_dir);
+    }
+
+    #[test]
+    fn turning_s3_tls_off_drops_its_url_and_the_boot_check() {
+        let dir = temp("s3-tls-turn-off");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
+             MARULA_REDIS_SSL=on\n\
+             MARULA_REDIS_TLS_URL=rediss://redis:6380/0\n\
+             MARULA_REDIS_PUBLISH_PORT=6380\n\
+             MARULA_S3_SSL=on\n\
+             MARULA_S3_TLS_URL=https://garage:3900\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
+        )
+        .expect("an existing env");
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_S3_SSL=off").expect("a boolean");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_S3_SSL=off"), "{env}");
+        assert!(!env.contains("MARULA_S3_TLS_URL"), "{env}");
+        assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "the boot check would refuse the plaintext S3 URL: {env}"
+        );
+        assert!(env.contains("MARULA_REDIS_TLS_URL"), "{env}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4306,6 +4624,11 @@ mod tests {
         assert!(restart.1.contains("core-api:"), "{}", restart.1);
         assert!(restart.1.contains("worker:"), "{}", restart.1);
         assert!(restart.1.contains("web:"), "{}", restart.1);
+        assert!(
+            restart.1.contains("http-proxy:"),
+            "the enabled HTTP proxy keeps the stack's restart policy: {}",
+            restart.1
+        );
         assert!(restart.1.contains("restart: no"), "{}", restart.1);
         assert!(
             !restart.1.contains("migrate:"),
@@ -4982,7 +5305,7 @@ mod tests {
             "/../../deploy/docker-compose.yml"
         ))
         .expect("the base compose file is part of the release");
-        for service in ["postgres-tls", "valkey-tls"] {
+        for service in ["postgres-tls", "valkey-tls", "garage-tls", "http-tls"] {
             let block = service_block(&compose, service);
             assert!(
                 block.contains("${MARULA_TLS_DIR:-./tls}/staging:/src:ro"),
@@ -4997,22 +5320,39 @@ mod tests {
                     block.contains("/tls/current"),
                     "postgres-tls swaps the current generation atomically"
                 );
-            } else {
+            } else if service == "valkey-tls" {
                 assert!(
                     block.contains("/valkey/write-valkey-tls.sh"),
                     "valkey-tls runs the extracted renderer: {block}"
                 );
+            } else if service == "garage-tls" {
+                assert!(
+                    block.contains("/garage/write-garage-tls.sh"),
+                    "garage-tls runs the extracted renderer: {block}"
+                );
+            } else {
+                assert!(
+                    block.contains("/http/write-http-tls.sh"),
+                    "http-tls runs the extracted renderer: {block}"
+                );
+                assert!(
+                    !block.contains("ca.crt"),
+                    "http-tls copies leaves from staging, not the CA private key"
+                );
             }
         }
-        let valkey = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../deploy/valkey/write-valkey-tls.sh"
-        ))
-        .expect("the Valkey renderer is part of the release");
-        assert!(
-            valkey.contains("current") && valkey.contains("generations"),
-            "the Valkey renderer swaps a generation directory through current"
-        );
+        for (service, script) in [
+            ("valkey-tls", "deploy/valkey/write-valkey-tls.sh"),
+            ("garage-tls", "deploy/garage/write-garage-tls.sh"),
+        ] {
+            let renderer =
+                std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), script))
+                    .expect("the renderer is part of the release");
+            assert!(
+                renderer.contains("current") && renderer.contains("generations"),
+                "{service} swaps a generation directory through current"
+            );
+        }
     }
 
     #[test]

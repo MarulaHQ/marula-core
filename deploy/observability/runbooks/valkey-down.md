@@ -20,16 +20,19 @@ symptom in the worker log is a write error rather than a timeout.
 1. Is it answering at all:
 
    ```sh
-   docker compose exec redis valkey-cli PING
-   docker compose exec redis valkey-cli DBSIZE
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 PING
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 DBSIZE
    ```
+
+   On a checkout or test stack with `MARULA_REDIS_SSL=off`, drop the TLS
+   flags and port and use `valkey-cli PING` on plaintext 6379.
 
 2. Is it full, and is the stream what filled it:
 
    ```sh
-   docker compose exec redis valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human|maxmemory_policy'
-   docker compose exec redis valkey-cli XLEN marula:events
-   docker compose exec redis valkey-cli XINFO GROUPS marula:events
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 INFO memory | grep -E 'used_memory_human|maxmemory_human|maxmemory_policy'
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XLEN marula:events
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XINFO GROUPS marula:events
    ```
 
    Compare `used_memory_human` against the 192 MB ceiling, and `XLEN` against
@@ -42,8 +45,8 @@ symptom in the worker log is a write error rather than a timeout.
    starts, which means the entries in between are skipped:
 
    ```sh
-   docker compose exec redis valkey-cli XINFO GROUPS marula:events
-   docker compose exec redis valkey-cli XPENDING marula:events <group>
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XINFO GROUPS marula:events
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XPENDING marula:events <group>
    ```
 
 ## Escape hatch

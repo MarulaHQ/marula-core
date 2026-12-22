@@ -17,7 +17,7 @@
 
 use crate::config::AtRestKey;
 use core_domain::settings as registry;
-use core_mail::{MailTransport, TransportKind};
+use core_mail::{MailTransport, SmtpTlsConfig, TransportKind};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -40,15 +40,22 @@ pub struct DbOrgMailResolver {
     pool: PgPool,
     key: Option<AtRestKey>,
     env_fallback: TransportKind,
+    smtp_tls: SmtpTlsConfig,
 }
 
 impl DbOrgMailResolver {
     #[must_use]
-    pub fn new(pool: PgPool, key: Option<AtRestKey>, env_fallback: TransportKind) -> Self {
+    pub fn new(
+        pool: PgPool,
+        key: Option<AtRestKey>,
+        env_fallback: TransportKind,
+        smtp_tls: SmtpTlsConfig,
+    ) -> Self {
         Self {
             pool,
             key,
             env_fallback,
+            smtp_tls,
         }
     }
 
@@ -152,6 +159,7 @@ impl DbOrgMailResolver {
                     port: u16::try_from(port).unwrap_or(587),
                     username,
                     password,
+                    tls: self.smtp_tls.clone(),
                 }
             }
             Some("ses") => {

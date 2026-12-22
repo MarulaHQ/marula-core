@@ -1,13 +1,14 @@
 #!/bin/sh
 # Resolve Valkey's TLS material and the config it starts with.
 #
-# Valkey 8 cannot expand an environment variable in its config, and the
-# hardened image does not carry a shell to build command flags in, so the
-# compose `valkey-tls` one-shot runs this script before the server starts:
+# Valkey 8 cannot expand an environment variable in its config and the compose
+# command is exec-form, so the compose `valkey-tls` one-shot runs this script
+# before the server starts:
 # when `MARULA_REDIS_SSL=on` it copies the leaf into a volume only `redis`
-# mounts and writes a config that listens for TLS on 6380; when it is off it
-# writes an empty config and Valkey starts exactly as before. With no leaf and
-# the switch on it fails here, naming the command that mints one, before the
+# mounts and writes a TLS-only config: TLS 1.3 on 6380 with `port 0`, which
+# closes the plaintext listener. When the switch is off it writes an empty
+# config and Valkey starts plaintext on 6379 as before. With no leaf and the
+# switch on it fails here, naming the command that mints one, before the
 # server starts.
 #
 # Each switch-on run writes a new generation directory and swaps the `current`
@@ -72,6 +73,7 @@ if [ "${MARULA_REDIS_SSL:-off}" = "on" ]; then
   install -m 0600 -o "$OWNER_UID" -g "$OWNER_GID" "$SRC/redis.key" "$DST/$new/redis.key"
   install -m 0644 "$SRC/ca.crt" "$DST/$new/ca.crt"
   printf '%s\n' \
+    'port 0' \
     'tls-port 6380' \
     'tls-cert-file /etc/marula/tls/redis.crt' \
     'tls-key-file /etc/marula/tls/redis.key' \

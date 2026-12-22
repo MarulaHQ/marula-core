@@ -218,9 +218,11 @@ services:
   # these lines cost nothing on a plain `--profile edge` bring-up.
   garage:
     ports: !override
-      - "127.0.0.1:3900:3900"   # S3 API
       - "127.0.0.1:3901:3901"   # inter-node RPC
       - "127.0.0.1:3903:3903"   # admin API
+  s3-tls:
+    ports: !override
+      - "127.0.0.1:3900:3900"   # S3 API terminator
   mailpit:
     ports: !override
       - "127.0.0.1:1025:1025"   # SMTP sink

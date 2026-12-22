@@ -99,7 +99,7 @@ pub struct HttpBackfillClient {
 impl HttpBackfillClient {
     pub fn new(base_url: &str, token: &str) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: crate::internal_http::client_for(base_url),
             base_url: base_url.trim_end_matches('/').to_string(),
             token: token.to_string(),
         }

@@ -33,7 +33,7 @@
 #   docker compose -f deploy/docker-compose.yml up --build
 #
 # Ports: 15432 pg · 16379 valkey · 8080 api · 8082 worker-health
-#        · 3000 web · (stage2 profile) 3900-3903 garage · 1025/8025 mailpit
+#        · 3000 web · (stage2 profile) 3900 s3-tls · 3901/3903 garage · 1025/8025 mailpit
 #        · (observability profile) 4317/4318 otel-collector · 3200 tempo
 #        · 3100 loki · 9090 prometheus · 3001 grafana · 8010 glitchtip
 #        · 3002 uptime-kuma · 18899 metrics exposition
@@ -228,18 +228,18 @@ services:
         # current symlink changes every certificate and key together, so a
         # reader never sees a new certificate beside an old key.
         if [ ! -e /tls/current ] && [ ! -L /tls/current ]; then
-          if [ -e /tls/ca.crt ] || [ -e /tls/postgres.crt ] || [ -e /tls/postgres.key ] || [ -e /tls/pg_hba.conf ]; then
+          if [ -e /tls/ca.crt ] || [ -e /tls/bundle.crt ] || [ -e /tls/postgres.crt ] || [ -e /tls/postgres.key ] || [ -e /tls/pg_hba.conf ]; then
             old_dir="$$(mktemp -d /tls/generations/legacy-XXXXXX)"
             chmod 0755 "$$old_dir"
             old_target="generations/$$(basename "$$old_dir")"
-            for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
+            for f in ca.crt bundle.crt postgres.crt postgres.key pg_hba.conf; do
               if [ -f "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
                 cp -p "/tls/$$f" "$$old_dir/$$f"
               fi
             done
             rm -f /tls/current
             ln -s "$$old_target" /tls/current
-            for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
+            for f in ca.crt bundle.crt postgres.crt postgres.key pg_hba.conf; do
               if [ -e "/tls/$$f" ] && [ ! -L "/tls/$$f" ]; then
                 rm -f "/tls/.$$f.link"
                 ln -s "current/$$f" "/tls/.$$f.link"
@@ -252,13 +252,19 @@ services:
         chmod 0755 "$$new_dir"
         new="$$new_dir"
         new_target="generations/$$(basename "$$new_dir")"
-        # The anchor every client verifies `postgres`, `pgbouncer` and
-        # `redis` against. Public material, so it keeps the volume's default
-        # owner and a world-readable mode. Copied even when the Postgres leaf
-        # is absent, because a stack that turns only Valkey TLS on still needs
-        # the applications to have the CA they name.
+        # The anchor every client verifies `postgres`, `pgbouncer`, `redis`
+        # and `garage` against. Public material, so it keeps the volume's
+        # default owner and a world-readable mode. Copied even when the
+        # Postgres leaf is absent, because a stack that turns only Valkey or
+        # S3 TLS on still needs the applications to have the CA they name.
         if [ -f /src/ca.crt ]; then
           install -m 0644 /src/ca.crt "$$new/ca.crt"
+        fi
+        # The public roots followed by the internal CA. Backup tools that
+        # replace their trust store with one file name this bundle, so public
+        # S3 endpoints keep verifying while the internal one is trusted.
+        if [ -f /src/bundle.crt ]; then
+          install -m 0644 /src/bundle.crt "$$new/bundle.crt"
         fi
         if [ -f /src/postgres.crt ] && [ -f /src/postgres.key ]; then
           install -m 0644 -o 70 -g 70 /src/postgres.crt "$$new/postgres.crt"
@@ -346,7 +352,7 @@ services:
         rm -f /tls/.current.link
         ln -s "$$new_target" /tls/.current.link
         mv -Tf /tls/.current.link /tls/current
-        for f in ca.crt postgres.crt postgres.key pg_hba.conf; do
+        for f in ca.crt bundle.crt postgres.crt postgres.key pg_hba.conf; do
           if [ -e "$$new/$$f" ] && [ ! -L "/tls/$$f" ]; then
             rm -f "/tls/.$$f.link"
             ln -s "current/$$f" "/tls/.$$f.link"
@@ -482,13 +488,14 @@ services:
 
   # Writes Valkey's TLS material and the config it starts with.
   #
-  # Valkey 8 cannot expand an environment variable in its config, and the
-  # hardened image does not carry a shell to build command flags in, so the
-  # switch is resolved here: when `MARULA_REDIS_SSL=on` the one-shot copies the
-  # leaf into a volume only `redis` mounts and writes a config that listens for
-  # TLS on 6380; when it is off it writes an empty config and Valkey starts
-  # exactly as before. With no leaf and the switch on it fails here, naming the
-  # command that mints one, before the server starts.
+  # Valkey 8 cannot expand an environment variable in its config and the
+  # command is exec-form, so the switch is resolved here: when
+  # `MARULA_REDIS_SSL=on` the one-shot copies the leaf into a volume only
+  # `redis` mounts and writes a TLS-only config that listens on 6380 with
+  # `port 0`, closing the plaintext listener. When it is off it writes an empty
+  # config and Valkey starts plaintext on 6379 exactly as before. With no leaf
+  # and the switch on it fails here, naming the command that mints one, before
+  # the server starts.
   valkey-tls:
     image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
     logging: *default-logging
@@ -511,6 +518,76 @@ services:
       - /bin/sh
       - /valkey/write-valkey-tls.sh
     restart: "no"
+
+  # Copies the internal HTTP seam leaves into the volume the terminator reads.
+  #
+  # The proxy runs as uid 65532, so this root one-shot installs each leaf with
+  # that owner and a 0600 key. With the switch off it removes any stale
+  # material and the proxy exits; a checkout and the test stack keep booting
+  # without a CA. With the switch on a missing leaf fails here, naming the
+  # command that mints one, before the proxy starts.
+  http-tls:
+    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+    logging: *default-logging
+    <<: *cap-common
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "DAC_READ_SEARCH"]
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    environment:
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+    volumes:
+      # Only the public staging copy: leaves and CA certificate, never ca.key.
+      - ${MARULA_TLS_DIR:-./tls}/staging:/src:ro
+      - httptls:/out
+      - ./http/write-http-tls.sh:/http/write-http-tls.sh:ro
+    entrypoint:
+      - /bin/sh
+      - /http/write-http-tls.sh
+    restart: "no"
+
+  # The internal HTTP terminator: one Caddy process presenting the per-seam
+  # internal-CA leaves on 8443 under four network aliases. No CA private key is
+  # mounted here, only the copied leaves. The switch-off guard matches the
+  # additive phase: the container exits 0 and the stack keeps its plaintext
+  # defaults until an install turns MARULA_HTTP_TLS on.
+  http-proxy:
+    image: ${MARULA_IMAGE_CADDY:-caddy:2.11.9-alpine}@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    mem_limit: 128m
+    cpus: 0.25
+    logging: *default-logging
+    <<: *cap-common
+    restart: on-failure
+    read_only: true
+    user: "65532:65532"
+    tmpfs:
+      - /tmp
+    environment:
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp
+      XDG_DATA_HOME: /tmp
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ "$${MARULA_HTTP_TLS:-off}" != "on" ]; then
+          exit 0
+        fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    volumes:
+      - ./http/Caddyfile:/etc/caddy/Caddyfile:ro
+      - httptls:/etc/marula/tls:ro
+    networks:
+      default:
+        aliases:
+          - core-api-tls
+          - worker-tls
+          - ollama-tls
+          - otel-collector-tls
+    depends_on:
+      http-tls:
+        condition: service_completed_successfully
 
   redis:
     # Valkey (Redis 7 wire-compatible fork; drop-in for REDIS_URL). Service
@@ -540,8 +617,8 @@ services:
     # (Docker's proxy arrives from the gateway IP, which protected mode
     # denies — the DHI image enables it by default); the loopback bind keeps
     # that reachable only from this host. The config file holds the TLS block
-    # when the switch is on and no `tls-port` when it is off, so the plaintext
-    # listener on 6379 stays the only one until enforcement lands.
+    # and `port 0` when the switch is on, so TLS 6380 is the only listener;
+    # with the switch off it is empty and plaintext 6379 is the only one.
     command:
       - valkey-server
       - /etc/marula/tls/valkey-tls.conf
@@ -559,7 +636,10 @@ services:
     volumes:
       - redistls:/etc/marula/tls:ro
     healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
+      # The pinned DHI image carries /bin/sh; the health check follows the
+      # switch: TLS 6380 with the internal CA when on, plaintext 6379 when
+      # off. `$$` defers the variable to the container's shell.
+      test: ["CMD-SHELL", "if [ \"$$MARULA_REDIS_SSL\" = on ]; then valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 ping; else valkey-cli -p 6379 ping; fi"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -1011,12 +1091,22 @@ services:
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
+      # SMTP TLS defaults to none so the plaintext Mailpit dev sink keeps
+      # working without a CA; set starttls or implicit (with SMTP_TLS_CA) for
+      # a relay that serves a certificate.
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
+      SMTP_TLS_CA: ${SMTP_TLS_CA:-/etc/marula/tls/ca.crt}
       # Object storage (the private build tracker 2.14). Default stays the local-fs none
       # mode so `up` without the stage2 profile needs no garage; flipping
       # OBJECT_STORE=s3 (stage2 profile) points at the garage slot below.
       OBJECT_STORE: ${OBJECT_STORE:-local}
       OBJECT_STORE_LOCAL_DIR: ${OBJECT_STORE_LOCAL_DIR:-/data/objects}
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
+      # S3 TLS: `MARULA_S3_TLS_URL` is derived from `MARULA_S3_SSL`, so a new
+      # or upgraded install dials `https://garage:3900` (the terminator). An
+      # operator's `S3_ENDPOINT` wins whole. The CA is the one `postgres-tls`
+      # copies into the volume this service mounts.
+      S3_ENDPOINT: ${S3_ENDPOINT:-${MARULA_S3_TLS_URL:-http://garage:3900}}
+      MARULA_S3_TLS_CA: ${MARULA_S3_TLS_CA:-/etc/marula/tls/ca.crt}
       S3_BUCKET: ${S3_BUCKET:-marula}
       S3_REGION: ${S3_REGION:-garage}
       # No default credential: the pair is minted by `garage key create` and
@@ -1043,14 +1133,26 @@ services:
       # OpenTelemetry (the private build tracker 2.18): empty ⇒ none mode (no OTel SDK, no
       # exporters). Set to http://otel-collector:4318 together with the
       # observability profile (see header comment).
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-${MARULA_OTEL_TLS_ENDPOINT:-}}
+      # Internal HTTP seam TLS: when MARULA_HTTP_TLS=on the shipped URLs use
+      # the https:// aliases served by http-proxy on 8443, and the client
+      # verifies the leaf against the internal CA this volume carries. The
+      # installer writes MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt with the
+      # switch on and omits it with the switch off; the processes also default
+      # that path when the switch is on and no path is set. A checkout and the
+      # test stack leave the switch off, so the plaintext defaults keep working
+      # without a CA and the CA variable stays empty (letting a public HTTPS
+      # collector use the public roots alone).
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-${MARULA_OLLAMA_TLS_URL:-http://localhost:11434}}
       # Self-host visibility (Wave 36 lane 3): the Settings → Self-host
       # services pane probes each loop's /healthz and renders external-UI
       # links. Internal URLs default to the compose service names; the
       # MARULA_*_URL vars are PUBLIC browser URLs — leave them empty on a
       # laptop (localhost defaults are pointless across hosts) and set them
       # when the stack runs on a server.
-      WORKER_INTERNAL_URL: ${WORKER_INTERNAL_URL:-http://worker:8082}
+      WORKER_INTERNAL_URL: ${WORKER_INTERNAL_URL:-${MARULA_WORKER_INTERNAL_TLS_URL:-http://worker:8082}}
       MARULA_GLITCHTIP_URL: ${MARULA_GLITCHTIP_URL:-}
       MARULA_GRAFANA_URL: ${MARULA_GRAFANA_URL:-}
       MARULA_TEMPO_URL: ${MARULA_TEMPO_URL:-}
@@ -1137,7 +1239,10 @@ services:
       # Bounded drain window (lane R5): how long the loops get to finish what
       # they hold after SIGTERM. Keep it under stop_grace_period above.
       MARULA_SHUTDOWN_GRACE_SECS: ${MARULA_SHUTDOWN_GRACE_SECS:-20}
-      CORE_API_URL: http://core-api:8080
+      CORE_API_URL: ${CORE_API_URL:-${MARULA_CORE_API_TLS_URL:-http://core-api:8080}}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-${MARULA_CORE_API_TLS_URL:-http://core-api:8080}}
+      MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
+      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-}
       EMAIL_INTERNAL_TOKEN: "${EMAIL_INTERNAL_TOKEN:?EMAIL_INTERNAL_TOKEN is required - the email seam token (openssl rand -hex 32)}"
       # The bearer half of the same seam (SLA, automation, webhook, dedupe,
       # workflow-node calls). core-api refuses boot without it outside the dev
@@ -1146,8 +1251,12 @@ services:
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
+      # Same SMTP TLS default as core-api: none for Mailpit; starttls or
+      # implicit against the internal CA or a configured public bundle.
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
+      SMTP_TLS_CA: ${SMTP_TLS_CA:-/etc/marula/tls/ca.crt}
       # OpenTelemetry (the private build tracker 2.18): empty ⇒ none mode; see header.
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-${MARULA_OTEL_TLS_ENDPOINT:-}}
       # GlitchTip DSN presence for the self-host pane (Wave 36 lane 3);
       # the value itself is never printed by any surface.
       GLITCHTIP_DSN_WORKER: ${GLITCHTIP_DSN_WORKER:-}
@@ -1164,7 +1273,8 @@ services:
       MARULA_OBJECT_GC_GRACE_HOURS: ${MARULA_OBJECT_GC_GRACE_HOURS:-24}
       OBJECT_STORE: ${OBJECT_STORE:-local}
       OBJECT_STORE_LOCAL_DIR: ${OBJECT_STORE_LOCAL_DIR:-/data/objects}
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
+      S3_ENDPOINT: ${S3_ENDPOINT:-${MARULA_S3_TLS_URL:-http://garage:3900}}
+      MARULA_S3_TLS_CA: ${MARULA_S3_TLS_CA:-/etc/marula/tls/ca.crt}
       S3_BUCKET: ${S3_BUCKET:-marula}
       S3_REGION: ${S3_REGION:-garage}
       # No default credential: the pair is minted by `garage key create` and
@@ -1227,6 +1337,105 @@ services:
 
   # ---- Stage-2 slots (not started by default; see --profile stage2) ----
 
+  # Resolves the S3 terminator's TLS material and the Caddyfile it starts with.
+  #
+  # Garage has no TLS listener, so a Caddy terminator (`s3-tls`) sits in front
+  # of it. When `MARULA_S3_SSL=on` the one-shot copies the garage leaf into a
+  # volume only the terminator mounts and writes the HTTPS Caddyfile; when it
+  # is off it writes the plaintext proxy Caddyfile so a checkout and the test
+  # stack keep `http://garage:3900` working without a CA. With no leaf and the
+  # switch on it fails here, naming the command that mints one, before the
+  # terminator or Garage starts.
+  garage-tls:
+    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+    logging: *default-logging
+    <<: *cap-common
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "DAC_READ_SEARCH"]
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    profiles: ["stage2"]
+    environment:
+      MARULA_S3_SSL: ${MARULA_S3_SSL:-off}
+    volumes:
+      # The staging copy carries the CA certificate, the public bundle and the
+      # service leaves only; `ca.key` stays on the host.
+      - ${MARULA_TLS_DIR:-./tls}/staging:/src:ro
+      - garagetls:/tls
+      - ./garage/write-garage-tls.sh:/garage/write-garage-tls.sh:ro
+    entrypoint:
+      - /bin/sh
+      - /garage/write-garage-tls.sh
+    restart: "no"
+
+  # S3 TLS terminator. Listeners on 3900; the compose network reaches it as
+  # `garage` (the leaf's SAN, and the shipped S3 hostname), while the backend
+  # service keeps the `garage` name only on `garage-internal` and is aliased
+  # `garage-backend` there for the proxy.
+  s3-tls:
+    mem_limit: 128m
+    cpus: 0.5
+    logging: *default-logging
+    image: ${MARULA_IMAGE_CADDY:-caddy:2.11.9-alpine}@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    profiles: ["stage2"]
+    <<: *cap-common
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    tmpfs:
+      - /tmp
+    environment:
+      # The switch travels in the environment too, not only in the config
+      # volume: Compose recreates a container when its environment changes, so
+      # flipping the switch restarts the terminator with the Caddyfile the
+      # one-shot wrote.
+      MARULA_S3_SSL: ${MARULA_S3_SSL:-off}
+      HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/caddy-config
+      XDG_DATA_HOME: /tmp/caddy-data
+    volumes:
+      - garagetls:/etc/marula/s3:ro
+    command: ["caddy", "run", "--config", "/etc/marula/s3/Caddyfile", "--adapter", "caddyfile"]
+    depends_on:
+      garage-tls:
+        condition: service_completed_successfully
+    networks:
+      default:
+        aliases:
+          - garage
+          - marula-garage
+      garage-internal: {}
+    ports:
+      - "3900:3900"   # S3 API (HTTPS when MARULA_S3_SSL=on)
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3900"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Hands Garage's named volumes to its dedicated uid. The distroless image
+  # has no shell and does not create `/var/lib/garage/{data,meta}`, so Docker
+  # creates the empty volumes root-owned and Garage exits before serving S3.
+  # One non-network one-shot with just the ownership capability fixes that
+  # before the server starts.
+  garage-init:
+    image: ${MARULA_IMAGE_PGVECTOR:-dhi.io/pgvector:0.8-pg18}@sha256:069119d1ad25e1155e165786230ef3b4a570f1857b315166924b895c4d2c6946
+    logging: *default-logging
+    <<: *cap-common
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE", "DAC_READ_SEARCH"]
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    profiles: ["stage2"]
+    volumes:
+      - garagedata:/data
+      - garagemeta:/meta
+    entrypoint:
+      - /bin/sh
+      - -c
+      - "set -eu; chown 10004:10004 /data /meta; chmod 0755 /data /meta"
+    restart: "no"
+
   # Object storage for attachments when OBJECT_STORE=s3 (see core-api env).
   # Garage (OSS S3-compat, Rust single binary) — replaces the MinIO sample
   # (2026-09 decision; MinIO's community edition has degraded post-2025).
@@ -1261,14 +1470,27 @@ services:
       # why that file no longer carries one — this variable is the only source.
       GARAGE_RPC_SECRET: "${GARAGE_RPC_SECRET:?GARAGE_RPC_SECRET is required - 32-byte hex for Garage RPC (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}"
       GARAGE_RPC_PUBLIC_ADDR: garage:3901
+    # Only the terminator reaches the plaintext S3 API. Garage is not on the
+    # default network, so `garage:3900` on that network is the TLS proxy and
+    # the backend cannot be bypassed; `garage-backend` is the proxy's target.
+    networks:
+      garage-internal:
+        aliases:
+          - garage-backend
     ports:
-      - "3900:3900"   # S3 API
       - "3901:3901"   # inter-node RPC
       - "3903:3903"   # admin API
     volumes:
       - garagedata:/var/lib/garage/data
       - garagemeta:/var/lib/garage/meta
       - ./garage.toml:/etc/garage.toml
+    depends_on:
+      garage-init:
+        condition: service_completed_successfully
+      garage-tls:
+        condition: service_completed_successfully
+      s3-tls:
+        condition: service_healthy
     healthcheck:
       # dxflrs/garage is distroless — no sh/curl; use the binary itself.
       test: ["CMD", "/garage", "status"]
@@ -1452,14 +1674,36 @@ services:
     depends_on:
       - postgres
       - redis
+      # The optional tracker follows the transport switches like the application
+      # services: the Postgres TLS parameters append to its URL, and the derived
+      # GlitchTip cache URL dials rediss://redis:6380/1 with the internal CA
+      # when MARULA_REDIS_SSL=on. VALKEY_SSL_CA_CERTS stays empty while the
+      # derived URL is absent because the image refuses to start a plaintext
+      # connection when the named CA file does not exist. The CA comes from the
+      # postgres-tls volume; its server key is 0600 owned by uid 70 and
+      # unreadable to this service's uid 5000. The postgres-tls one-shot copies
+      # ca.crt even when the Postgres leaf is absent, so a Valkey-only TLS
+      # install still gives GlitchTip its trust anchor. GLITCHTIP_DATABASE_URL
+      # and
+      # GLITCHTIP_REDIS_URL override whole; set GLITCHTIP_VALKEY_SSL_CA_CERTS
+      # empty when an overridden cache URL uses the platform roots or no TLS;
+      # the outer `-` keeps an explicit empty override empty. The pinned
+      # GlitchTip 6.2.6 image reads VALKEY_SSL_CA_CERTS in its settings module
+      # and passes it to the Valkey cache and task driver; an empty value
+      # leaves the driver on its default roots. A direct Compose
+      # operator sets MARULA_GLITCHTIP_REDIS_URL beside MARULA_REDIS_SSL=on;
+      # the installer derives it.
     environment:
-      DATABASE_URL: ${GLITCHTIP_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/glitchtip}
-      REDIS_URL: ${GLITCHTIP_REDIS_URL:-redis://redis:6379/1}
+      DATABASE_URL: ${GLITCHTIP_DATABASE_URL:-postgres://marula:${POSTGRES_PASSWORD}@postgres:5432/glitchtip${MARULA_POSTGRES_TLS_PARAMS:-}}
+      REDIS_URL: ${GLITCHTIP_REDIS_URL:-${MARULA_GLITCHTIP_REDIS_URL:-redis://redis:6379/1}}
+      VALKEY_SSL_CA_CERTS: ${GLITCHTIP_VALKEY_SSL_CA_CERTS-${MARULA_GLITCHTIP_REDIS_URL:+/etc/marula/tls/ca.crt}}
       # Required: Django's SECRET_KEY signs sessions and password-reset tokens.
       # The value that used to sit here was published in this repository.
       SECRET_KEY: "${GLITCHTIP_SECRET_KEY:?GLITCHTIP_SECRET_KEY is required - GlitchTip's Django signing key (openssl rand -hex 32). Laptop stack: --env-file deploy/dev.env}"
       GLITCHTIP_DOMAIN: http://localhost:8010
       EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
+    volumes:
+      - postgres-tls:/etc/marula/tls:ro
     ports:
       - "8010:8000"
 
@@ -1670,6 +1914,10 @@ services:
       # when it is off the same tools connect in plaintext, which is what a
       # checkout and the test stack need.
       MARULA_POSTGRES_SSL: ${MARULA_POSTGRES_SSL:-off}
+      # The S3 switch. When it is on, backupd.sh exports the CA bundle to
+      # WALG_S3_CA_CERT_FILE and RESTIC_CACERT so the backup tools verify the
+      # internal S3 terminator; the destination URLs come from the env files.
+      MARULA_S3_SSL: ${MARULA_S3_SSL:-off}
       # Restore drill (lane R6): every seventh pass, restore the dump just
       # written into a scratch database and assert it carries data. 0 turns it
       # off; the ledger row it writes is the record either way.
@@ -1704,6 +1952,13 @@ volumes:
   # `redis`: core-api and the worker share uid 65532 and must not reach the
   # server's private key.
   redistls:
+  # The garage leaf and the Caddyfile `garage-tls` renders. Mounted only by
+  # `s3-tls`; the backend Garage service never holds the key.
+  garagetls:
+  # The internal HTTP seam leaves `http-tls` copies for `http-proxy`. Mounted
+  # only by the proxy, never by the application containers, and never carrying
+  # the CA private key.
+  httptls:
   # The local object store (OBJECT_STORE=local). Named so it survives a
   # `down`, is snapshotted by the backup runner, and is visible to the worker's
   # integrity pass — three things a directory inside the container cannot be.
@@ -1730,3 +1985,11 @@ volumes:
   promdata:
   uptimedata:
   ollamadata:
+
+networks:
+  default: {}
+  # The plaintext S3 API is reachable only here: the terminator is on the
+  # default network with the `garage` alias, while the backend keeps its
+  # service name on this private network for the proxy.
+  garage-internal:
+    internal: true

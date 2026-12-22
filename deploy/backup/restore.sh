@@ -7,8 +7,10 @@
 # the restore's admin, and the only identity that keeps authority past this run.
 # Nothing in the script prompts: give the admin a PGPASSWORD or a PGPASSFILE.
 # A TLS install needs the transport settings too; the drill inherits them from
-# `backupd.sh`, and a host run passes them explicitly:
+# `backupd.sh`, and a host run passes them explicitly (WAL-G's own S3 TLS
+# setting is WALG_S3_CA_CERT_FILE=$INSTALL/tls/bundle.crt):
 #   PGSSLMODE=verify-full PGSSLROOTCERT=$INSTALL/tls/ca.crt \
+#     WALG_S3_CA_CERT_FILE=$INSTALL/tls/bundle.crt \
 #     PGHOST=localhost PGPORT=15432 sh deploy/backup/restore.sh <dump>
 # Creates the scratch DB `marula_restore_test`, restores into it, then asserts
 # the restore is real:
