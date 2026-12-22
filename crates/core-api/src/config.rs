@@ -1624,6 +1624,7 @@ mod hardening_tests {
                 // expects a plaintext URL to be refused.
                 "DATABASE_URL",
                 "MARULA_LISTEN_DATABASE_URL",
+                "MARULA_REPORTING_DATABASE_URL",
                 "MARULA_WORKER_DATABASE_URL",
                 "REDIS_URL",
                 "OBJECT_STORE",

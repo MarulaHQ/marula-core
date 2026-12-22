@@ -3766,7 +3766,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 184);
+        assert_eq!(params.len(), 186);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();
