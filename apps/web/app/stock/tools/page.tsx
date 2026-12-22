@@ -34,7 +34,7 @@ import {
 } from "@marula-core/ui";
 import type { components } from "@marula-core/sdk";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { LedgerSurface, type LedgerColumn } from "../../../components/assets-stock/ledger-surface";
 import { LedgerRow } from "../../../components/assets-stock/ledger-row";
@@ -59,7 +59,11 @@ import {
 } from "../../../lib/stock-format";
 import type { FilterClause } from "@marula-core/ui";
 import { SurfaceSubnav } from "../../../components/shell/surface-subnav";
-import { getOrgUsers, getStockItems } from "../../../lib/directory-cache";
+import {
+  getOrgUsers,
+  getStockItems,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -197,6 +201,10 @@ export default function StockToolsPage(): ReactNode {
     setWhereabouts(whereaboutsRes.data ?? []);
     setAvailability(availabilityRes.data ?? []);
     setKits(kitsRes.data ?? []);
+    await loadHolders();
+  }
+
+  const loadHolders = useCallback(async () => {
     const usersRes = await getOrgUsers({ limit: 200 });
     if (usersRes.data !== undefined) {
       setHolders(usersRes.data.users.map((user) => ({ id: user.id, label: user.display_name })));
@@ -207,12 +215,18 @@ export default function StockToolsPage(): ReactNode {
       setDirectoryDenied(true);
       setHolders(me === null ? [] : [{ id: me.user_id, label: me.display_name }]);
     }
-  }
+  }, [me]);
 
   useEffect(() => {
     if (auth.status !== "authed") return;
     void refresh();
   }, [auth.status, me?.user_id]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadHolders(); },
+    auth.status === "authed",
+  );
 
   /**
    * Scan-to-checkout / scan-to-check-in: an in-stock unit seeds the

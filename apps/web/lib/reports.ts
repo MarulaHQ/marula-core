@@ -27,9 +27,11 @@ export type DashboardSnapshot = {
 export async function fetchDashboardSnapshot(
   id = "me",
   query: { from?: string; to?: string } = {},
+  signal?: AbortSignal,
 ): Promise<DashboardSnapshot | null> {
   const { data, error } = await api.api.GET("/api/v1/dashboards/{id}/snapshot", {
     params: { path: { id }, query },
+    ...(signal === undefined ? {} : { signal }),
   });
   if (error !== undefined || data === undefined) return null;
   const widgets: Record<string, ReportPage> = {};

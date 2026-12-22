@@ -1190,9 +1190,34 @@ async fn dashboard_snapshot_runs_saved_definitions_and_filters_non_manager_org_w
     );
     assert_eq!(snapshot_def["summary"], run_page["summary"]);
 
-    // A technician's snapshot keeps self-lens widgets only; org-lens widgets
-    // are dropped even when requested by a preset or stored in an arrangement.
+    // A technician's mixed self/org arrangement keeps the self widget and
+    // rejects every org widget (the guard must not pass on an empty default).
     let tech = provision_technician(&state, &app, org, &format!("dash-tech@{s}.test")).await;
+    let tech_arrangement = json!({
+        "version": 2,
+        "widgets": [
+            {"id": "time_by_user:self", "size": {"span": "half", "height": "regular"}},
+            {"id": "time_by_user:org", "size": {"span": "half", "height": "regular"}},
+            {"id": "ticket_aging:org", "size": {"span": "half", "height": "regular"}}
+        ]
+    });
+    let put_tech = send(
+        &app,
+        axum::http::Method::PUT,
+        "/api/v1/settings/user",
+        Some(&tech),
+        Some(json!({
+            "key": "dashboards.widgets",
+            "value": tech_arrangement.to_string()
+        })),
+    )
+    .await;
+    assert_eq!(
+        put_tech.status(),
+        200,
+        "technician arrangement write must succeed"
+    );
+
     let response = send(
         &app,
         axum::http::Method::GET,
@@ -1209,8 +1234,34 @@ async fn dashboard_snapshot_runs_saved_definitions_and_filters_non_manager_org_w
         .keys()
         .map(String::as_str)
         .collect();
-    assert!(
-        keys.iter().all(|k| !k.ends_with(":org")),
-        "org widgets filtered: {keys:?}"
+    assert_eq!(
+        keys,
+        vec!["time_by_user:self"],
+        "technician keeps the self widget and drops org widgets: {tech_body}"
     );
+    assert_eq!(
+        tech_body["order"],
+        json!(["time_by_user:self"]),
+        "technician order carries the retained self widget only: {tech_body}"
+    );
+    assert!(tech_body["widgets"].get("time_by_user:org").is_none());
+    assert!(tech_body["widgets"].get("ticket_aging:org").is_none());
+
+    // An org preset requested directly is filtered the same way.
+    let preset_response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/dashboards/team_load/snapshot?{qs}"),
+        Some(&tech),
+        None,
+    )
+    .await;
+    assert_eq!(preset_response.status(), 200);
+    let preset_body = body_json(preset_response).await;
+    assert_eq!(
+        preset_body["widgets"],
+        json!({}),
+        "technician receives no org preset widgets: {preset_body}"
+    );
+    assert_eq!(preset_body["order"], json!([]));
 }

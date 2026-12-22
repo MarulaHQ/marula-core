@@ -37,7 +37,11 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import "../dispatch.css";
 import { useRequireAuth } from "../../../lib/api";
 import { api } from "../../../lib/api";
-import { getOrgUsers } from "../../../lib/directory-cache";
+import {
+  getOrgUsers,
+  refreshOrgUsers,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type MeetingType = components["schemas"]["MeetingType"];
 type SchedulingGroup = components["schemas"]["SchedulingGroup"];
@@ -382,11 +386,11 @@ export default function DispatchSchedulingPage() {
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [addMemberId, setAddMemberId] = useState("");
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (fresh = false) => {
     const [mt, sg, ou] = await Promise.all([
       api.api.GET("/api/v1/meeting-types"),
       api.api.GET("/api/v1/scheduling-groups"),
-      getOrgUsers(),
+      fresh ? refreshOrgUsers() : getOrgUsers(),
     ]);
     if (mt.error !== undefined || sg.error !== undefined || ou.error !== undefined) {
       setLoadError("Scheduling admin data could not be loaded.");
@@ -401,6 +405,12 @@ export default function DispatchSchedulingPage() {
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status, refresh]);
+
+  const reloadUsers = useCallback(async () => {
+    const ou = await getOrgUsers();
+    if (ou.error === undefined && ou.data !== undefined) setUsers(ou.data.users);
+  }, []);
+  useDirectoryInvalidation("orgUsers", () => { void reloadUsers(); });
 
   const selectedGroup = useMemo(
     () => groups?.find((g) => g.id === selectedGroupId) ?? null,
@@ -482,7 +492,7 @@ export default function DispatchSchedulingPage() {
           <p className="dp-hint2">Meeting types and availability pools behind the ticket scheduling links.</p>
         </div>
         <span className="dp-sp" style={{ flex: 1 }} />
-        <Button variant="ghost" size="sm" onClick={() => void refresh()}>
+        <Button variant="ghost" size="sm" onClick={() => void refresh(true)}>
           Refresh
         </Button>
       </div>

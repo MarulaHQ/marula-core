@@ -25,7 +25,7 @@ import { useTimeFormat } from "../../../lib/use-time-format";
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { DispatchFooter } from "../dispatch-footer";
-import { getOrgUsers } from "../../../lib/directory-cache";
+import { getOrgUsers, useDirectoryInvalidation } from "../../../lib/directory-cache";
 
 type TravelDraftView = components["schemas"]["TravelDraftView"] & {
   /** Wave 32 lane 7 links; the SDK gains them on the next openapi re-pin. */
@@ -164,6 +164,12 @@ export default function TravelDraftsPage() {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [expensingId, setExpensingId] = useState<string | null>(null);
 
+  const loadUsers = useCallback(async () => {
+    const u = await getOrgUsers({ limit: 200 });
+    if (u.error !== undefined || u.data === undefined) return;
+    setUsersById(new Map(u.data.users.map((x) => [x.id, x.display_name])));
+  }, []);
+
   const refresh = useCallback(async () => {
     const { data, error } = await api.api.GET("/api/v1/dispatch/travel-drafts");
     if (error !== undefined || data === undefined) {
@@ -176,11 +182,7 @@ export default function TravelDraftsPage() {
     // array (`{ total, users }`), so a bare-array read would silently leave
     // every name empty. A failure here costs a column of em dashes and nothing
     // else, so it never blocks the list.
-    void (async () => {
-      const u = await getOrgUsers({ limit: 200 });
-      if (u.error !== undefined || u.data === undefined) return;
-      setUsersById(new Map(u.data.users.map((x) => [x.id, x.display_name])));
-    })();
+    void loadUsers();
     const to = new Date();
     const from = new Date(to.getTime() - 14 * 24 * 60 * 60 * 1000);
     const reconciliation = (await api.api.GET(
@@ -197,6 +199,12 @@ export default function TravelDraftsPage() {
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status, refresh]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadUsers(); },
+    auth.status === "authed",
+  );
 
   // Time-entry context entry point (Wave 32 lane 7): the approvals queue
   // and ticket surfaces link here with ?ticket_id=…, so logging the

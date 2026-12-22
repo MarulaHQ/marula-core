@@ -51,7 +51,7 @@ import { SegmentedChoice, ToggleRow } from "../../../components/settings/setting
 import { CatalogCard, CapsCard } from "../../../components/settings/ai-catalog-caps";
 import { ByokLegacyCard } from "../../../components/settings/byok-legacy-card";
 import { MyUsageCard, OrgUsageCard } from "../../../components/settings/ai-usage-cards";
-import { getOrgUsers } from "../../../lib/directory-cache";
+import { getOrgUsers, useDirectoryInvalidation } from "../../../lib/directory-cache";
 
 const AI_PROVIDERS = ["openai", "anthropic", "ollama", "custom"] as const;
 const DECISION_PROVIDERS = ["typesafe"] as const;
@@ -91,6 +91,18 @@ export default function AiSettingsPage() {
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const reloadUsers = useCallback(async () => {
+    const u = await getOrgUsers();
+    const userRows =
+      (u.data as unknown as { users?: { id: string; name: string }[] } | undefined)?.users ?? [];
+    setUsers(userRows);
+  }, []);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void reloadUsers(); },
+    auth.status === "authed",
+  );
 
   const scrollToSurface = (key: string) => {
     document

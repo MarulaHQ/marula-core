@@ -34,7 +34,15 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
-const inflight = new Map<string, Promise<CachedResult<unknown>>>();
+interface Inflight {
+  promise: Promise<CachedResult<unknown>>;
+  /** False once an invalidation or a cache clear owns the key's next answer. */
+  valid: boolean;
+}
+const inflight = new Map<string, Inflight>();
+// Bumped by clearQueryCache so a request started before the reset cannot
+// repopulate entries or delete a replacement's in-flight record.
+let cacheGeneration = 0;
 const listeners = new Set<(key: string, reason: InvalidationReason) => void>();
 
 function notify(key: string, reason: InvalidationReason): void {
@@ -112,10 +120,16 @@ export async function fetchCachedQuery<T>(
   if (cached !== undefined) return cached;
 
   const running = inflight.get(key);
-  if (running !== undefined) return running as Promise<CachedResult<T>>;
+  if (running !== undefined) return running.promise as Promise<CachedResult<T>>;
 
+  const generation = cacheGeneration;
+  let record: Inflight | undefined;
   const promise = (async () => {
     const result = await fetcher();
+    // A clear or invalidation that landed while this request was in flight
+    // owns the cache now: the response still answers callers that started
+    // before it, but it may not repopulate the cache.
+    if (generation !== cacheGeneration || record?.valid !== true) return result;
     // Cache successful directory reads only. An error is an answer the page
     // must surface and retry, not a value to serve until the TTL.
     if (result.error === undefined && result.data !== undefined) {
@@ -125,32 +139,52 @@ export async function fetchCachedQuery<T>(
     }
     return result;
   })().finally(() => {
-    inflight.delete(key);
+    if (inflight.get(key) === record) inflight.delete(key);
   });
-  inflight.set(key, promise as Promise<CachedResult<unknown>>);
+  record = { promise: promise as Promise<CachedResult<unknown>>, valid: true };
+  inflight.set(key, record);
   return promise;
 }
 
-/** Drops every entry whose key matches `predicate` and wakes mounted hooks. */
+/** Drops every entry whose key matches `predicate` and wakes mounted hooks.
+ *  A matching in-flight read is detached from the cache too: a later read
+ *  starts its own request instead of joining the pre-invalidation one, and
+ *  the old response cannot repopulate the cache when it lands. */
 export function invalidateCachedQueryWhere(
   predicate: (key: string) => boolean,
 ): void {
-  const dropped: string[] = [];
+  const dropped = new Set<string>();
   for (const key of [...entries.keys()]) {
     if (!predicate(key)) continue;
-    if (clearEntry(key)) dropped.push(key);
+    if (clearEntry(key)) dropped.add(key);
+  }
+  for (const [key, record] of [...inflight.entries()]) {
+    if (!predicate(key)) continue;
+    record.valid = false;
+    inflight.delete(key);
+    dropped.add(key);
   }
   for (const key of dropped) notify(key, "invalidated");
 }
 
-/** Drops one key (exported for tests and explicit post-write refresh). */
+/** Drops one key, including an in-flight read, and wakes mounted hooks. */
 export function invalidateCachedQuery(key: string): void {
-  if (clearEntry(key)) notify(key, "invalidated");
+  let touched = clearEntry(key);
+  const record = inflight.get(key);
+  if (record !== undefined) {
+    record.valid = false;
+    inflight.delete(key);
+    touched = true;
+  }
+  if (touched) notify(key, "invalidated");
 }
 
-/** Test seam / sign-out: forget every entry and in-flight read. */
+/** Test seam / sign-out: forget every entry and in-flight read. Pending
+ *  responses from the previous generation are ignored when they settle. */
 export function clearQueryCache(): void {
+  cacheGeneration += 1;
   for (const key of [...entries.keys()]) clearEntry(key);
+  for (const record of inflight.values()) record.valid = false;
   inflight.clear();
 }
 
@@ -199,15 +233,17 @@ export function useCachedQuery<T>(
 
   useEffect(() => {
     let cancelled = false;
+    let runSeq = 0;
     const run = async (): Promise<void> => {
+      const seq = ++runSeq;
       const hit = peekCachedQuery<T>(key);
       if (hit !== undefined) {
-        if (!cancelled) {
+        if (!cancelled && seq === runSeq) {
           setState({ key, data: hit.data, error: hit.error, loading: false });
         }
         return;
       }
-      if (!cancelled) {
+      if (!cancelled && seq === runSeq) {
         setState((previous) => ({
           key,
           data: previous.key === key ? previous.data : undefined,
@@ -215,14 +251,25 @@ export function useCachedQuery<T>(
           loading: true,
         }));
       }
-      const result = await fetchCachedQuery(key, () => fetcherRef.current(), ttlMs);
-      if (!cancelled) {
-        setState({
-          key,
-          data: result.data,
-          error: result.error,
-          loading: false,
-        });
+      try {
+        const result = await fetchCachedQuery(key, () => fetcherRef.current(), ttlMs);
+        if (!cancelled && seq === runSeq) {
+          setState({
+            key,
+            data: result.data,
+            error: result.error,
+            loading: false,
+          });
+        }
+      } catch (error) {
+        if (!cancelled && seq === runSeq) {
+          setState((previous) => ({
+            key,
+            data: previous.key === key ? previous.data : undefined,
+            error,
+            loading: false,
+          }));
+        }
       }
     };
     void run();
@@ -249,6 +296,11 @@ export function useCachedQuery<T>(
     data: current.data,
     error: current.error,
     loading: current.loading,
-    refresh: () => setNonce((value) => value + 1),
+    refresh: () => {
+      // An explicit refresh must bypass a successful (unexpired) entry, not
+      // just restart the effect and hit the same cached value again.
+      invalidateCachedQuery(key);
+      setNonce((value) => value + 1);
+    },
   };
 }

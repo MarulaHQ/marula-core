@@ -27,7 +27,7 @@ import type { TimerSession } from "../../lib/use-timer";
 import { ModelPicker, useLazySurfacePick } from "../ai/model-picker";
 import { NoteComposer, type NoteComposerHandle } from "./note-composer";
 import { LocalTime } from "../local-time";
-import { getOrgUsers } from "../../lib/directory-cache";
+import { getOrgUsers, useDirectoryInvalidation } from "../../lib/directory-cache";
 
 type TicketComment = components["schemas"]["TicketComment"];
 type ChecklistItem = components["schemas"]["ChecklistItem"];
@@ -115,14 +115,8 @@ export function WorkbarNotesPanel({
     });
   }, [open, ticketId]);
 
-  const hydrate = useCallback(async () => {
-    const [c, k, u] = await Promise.all([
-      api.api.GET("/api/v1/tickets/{id}/comments", { params: { path: { id: ticketId } } }),
-      api.api.GET("/api/v1/tickets/{id}/checklist", { params: { path: { id: ticketId } } }),
-      getOrgUsers({ limit: 200 }),
-    ]);
-    setComments(c.data ?? []);
-    setChecklist(k.data ?? null);
+  const loadUsers = useCallback(async () => {
+    const u = await getOrgUsers({ limit: 200 });
     setUsers(
       new Map(
         ((u.data as { users?: OrgUser[] } | undefined)?.users ?? [])
@@ -130,7 +124,17 @@ export function WorkbarNotesPanel({
           .map((x) => [x.id as string, x.display_name as string]),
       ),
     );
-  }, [ticketId]);
+  }, []);
+
+  const hydrate = useCallback(async () => {
+    const [c, k] = await Promise.all([
+      api.api.GET("/api/v1/tickets/{id}/comments", { params: { path: { id: ticketId } } }),
+      api.api.GET("/api/v1/tickets/{id}/checklist", { params: { path: { id: ticketId } } }),
+      loadUsers(),
+    ]);
+    setComments(c.data ?? []);
+    setChecklist(k.data ?? null);
+  }, [ticketId, loadUsers]);
 
   useEffect(() => {
     if (!open) return;
@@ -141,6 +145,8 @@ export function WorkbarNotesPanel({
   useEffect(() => {
     void hydrate();
   }, [hydrate]);
+
+  useDirectoryInvalidation("orgUsers", () => { void loadUsers(); });
 
   // Keyboard toggle is TimerDock's job; here: focus + dismissal semantics.
   useEffect(() => {

@@ -20,12 +20,12 @@ import {
   Input,
   Spinner,
 } from "@marula-core/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../../../lib/api";
 import { reasonCopy } from "../../../lib/error-copy";
 import { ConsentSummary, ManifestCoverageBadge } from "./consent";
 import { RatingPanel, VerifiedBadge } from "./marketplace-v2";
-import { getOrgUsers } from "../../../lib/directory-cache";
+import { getOrgUsers, useDirectoryInvalidation } from "../../../lib/directory-cache";
 
 type StagedItemView = components["schemas"]["StagedItemView"];
 type ConsentView = components["schemas"]["ConsentView"];
@@ -239,22 +239,22 @@ export function StagedApprovalsTab({
    * their own stagings). */
   const [uploaders, setUploaders] = useState<Record<string, string>>({});
   const missing = staged?.some((item) => !(item.uploaded_by in uploaders)) ?? false;
+  const loadUploaders = useCallback(async () => {
+    const { data } = await getOrgUsers({ limit: 100 });
+    if (data) {
+      const list = (data as { users: { id: string; display_name: string; email: string }[] }).users ?? [];
+      setUploaders(Object.fromEntries(list.map((u) => [u.id, `${u.display_name} (${u.email})`])));
+    }
+  }, []);
   useEffect(() => {
     if (staged === null || !missing) return;
-    let cancelled = false;
-    const run = async () => {
-      const { data } = await getOrgUsers({ limit: 100 });
-      if (!cancelled && data) {
-        const list = (data as { users: { id: string; display_name: string; email: string }[] }).users ?? [];
-        setUploaders(Object.fromEntries(list.map((u) => [u.id, `${u.display_name} (${u.email})`])));
-      }
-      cancelled = true;
-    };
-    void run();
-    return () => {
-      cancelled = true;
-    };
-  }, [staged, missing]);
+    void loadUploaders();
+  }, [staged, missing, loadUploaders]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadUploaders(); },
+    staged !== null,
+  );
   const pending = (staged ?? []).filter((s) => s.status === "pending");
   const decided = (staged ?? []).filter((s) => s.status !== "pending");
   return (

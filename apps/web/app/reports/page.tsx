@@ -83,7 +83,7 @@ import { useDataSurfacePrefs } from "../../lib/data-surface-prefs";
 import { SurfaceTabs } from "../../components/insight/surface-tabs";
 import { InsightState } from "../../components/insight/insight-state";
 import "../../components/insight/insight-table.css";
-import { getOrgUsers } from "../../lib/directory-cache";
+import { getOrgUsers, useDirectoryInvalidation } from "../../lib/directory-cache";
 
 type DeepLinkSeed =
   | { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number }
@@ -501,20 +501,31 @@ function ReportsInner() {
    * its own handler — a programmatic `open` flip does not fire Radix's callback,
    * so the recipients would otherwise never load on that path.
    */
-  const loadOrgUsers = useCallback(() => {
-    if (orgUsers !== null) return;
-    void getOrgUsers()
-      .then(({ data }) => {
-        if (data) {
-          setOrgUsers(
-            data.users
-              .filter((u) => u.is_active)
-              .map((u) => ({ id: u.id, display_name: u.display_name, email: u.email })),
-          );
-        }
-      })
-      .catch(() => setOrgUsers([]));
-  }, [orgUsers]);
+  const loadOrgUsers = useCallback(
+    (force = false) => {
+      if (!force && orgUsers !== null) return;
+      void getOrgUsers()
+        .then(({ data }) => {
+          if (data) {
+            setOrgUsers(
+              data.users
+                .filter((u) => u.is_active)
+                .map((u) => ({ id: u.id, display_name: u.display_name, email: u.email })),
+            );
+          }
+        })
+        .catch(() => setOrgUsers([]));
+    },
+    [orgUsers],
+  );
+
+  // Once the lazy directory has loaded, a directory event or TTL expiry must
+  // refresh the recipients held here too (the cache entry is already gone).
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => loadOrgUsers(true),
+    orgUsers !== null,
+  );
 
   /**
    * The proposal fills THIS form's cadence fields and opens it. The save still

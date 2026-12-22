@@ -76,6 +76,10 @@ import { friendlyMutationText } from "../../lib/error-copy";
 import { fetchDashboardSnapshot, type ReportPage } from "../../lib/reports";
 import type { ReportDraft } from "../../lib/report-authoring";
 
+/** How long the dashboard waits for the one snapshot request before
+ *  releasing the per-widget fallbacks. */
+const SNAPSHOT_WAIT_MS = 3_000;
+
 /** Why the surface is read-only, in the two cases that can cause it. */
 type ReadOnlyReason = "catalogue" | "arrangement";
 
@@ -114,7 +118,8 @@ export default function DashboardsPage() {
   const [authoredId, setAuthoredId] = useState<string | null>(null);
   // One snapshot request answers every widget (issue 317). Until it
   // settles the cards wait instead of firing N per-widget report reads; if
-  // it fails they fall back to their existing per-widget path.
+  // it fails or misses its deadline they fall back to their existing
+  // per-widget path.
   const [snapshotPages, setSnapshotPages] = useState<Record<string, ReportPage>>({});
   const [snapshotSettled, setSnapshotSettled] = useState(false);
   const router = useRouter();
@@ -183,24 +188,61 @@ export default function DashboardsPage() {
   useEffect(() => {
     if (auth.status !== "authed") return;
     let cancelled = false;
+    let released = false;
+    const controller = new AbortController();
     setSnapshotPages({});
     setSnapshotSettled(false);
+    const release = (pages: Record<string, ReportPage>): void => {
+      if (cancelled || released) return;
+      released = true;
+      setSnapshotPages(pages);
+      setSnapshotSettled(true);
+    };
+    // A stalled snapshot must not hold every card in loading forever: after
+    // the deadline, abort it and let the per-widget fallbacks start. A late
+    // response is ignored (`released` is already true).
+    const deadline = setTimeout(() => {
+      controller.abort();
+      release({});
+    }, SNAPSHOT_WAIT_MS);
     void (async () => {
       let pages: Record<string, ReportPage> = {};
       try {
-        const snapshot = await fetchDashboardSnapshot("me");
+        const snapshot = await fetchDashboardSnapshot("me", {}, controller.signal);
         if (snapshot !== null) pages = snapshot.widgets;
       } catch {
         pages = {};
       }
-      if (cancelled) return;
-      setSnapshotPages(pages);
-      setSnapshotSettled(true);
+      clearTimeout(deadline);
+      release(pages);
     })();
     return () => {
       cancelled = true;
+      clearTimeout(deadline);
+      controller.abort();
     };
   }, [auth.status]);
+
+  // A snapshot page belongs to a card while its placement is in the
+  // arrangement. Once the placement leaves (preset switch, removal, role
+  // change), drop its page so a later mount fetches current data instead of
+  // reusing the page fetched the first time.
+  useEffect(() => {
+    if (placements === null) return;
+    const placed = new Set(placements.map((placement) => placement.id));
+    setSnapshotPages((previous) => {
+      let dropped = false;
+      const next: Record<string, ReportPage> = {};
+      for (const [id, page] of Object.entries(previous)) {
+        if (placed.has(id)) {
+          next[id] = page;
+        } else {
+          dropped = true;
+        }
+      }
+      return dropped ? next : previous;
+    });
+  }, [placements, snapshotPages]);
 
   useEffect(() => {
     if (auth.status !== "authed") return;

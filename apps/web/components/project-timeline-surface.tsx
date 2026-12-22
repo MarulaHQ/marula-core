@@ -68,6 +68,7 @@ import {
   type TimelineTaskWire,
 } from "../lib/projects-timeline-types";
 import { ProjectTimelineShell } from "./project-timeline-shell";
+import { useDirectoryInvalidation } from "../lib/directory-cache";
 
 type Scale = "day" | "week" | "month";
 type ViewMode = "chart" | "table";
@@ -179,6 +180,14 @@ export function ProjectTimelineSurface({ projectId }: { projectId: string }): Re
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => {
+      void fetchAssigneeNames().then((names) => setAssignees(names));
+    },
+    project !== null,
+  );
 
   const calendarModel: GanttCalendar = useMemo(
     () => ({

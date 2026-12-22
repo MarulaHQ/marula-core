@@ -31,7 +31,7 @@ import {
 import type { components } from "@marula-core/sdk";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../../lib/api";
-import { getOrgUsers } from "../../../lib/directory-cache";
+import { getOrgUsers, useDirectoryInvalidation } from "../../../lib/directory-cache";
 
 type AllocationList = components["schemas"]["PhaseAllocationListView"];
 type Allocation = components["schemas"]["PhaseAllocationView"];
@@ -107,6 +107,16 @@ export function PhaseAllocationsPanel({
   useEffect(() => {
     void load();
   }, [load]);
+
+  const reloadUsers = useCallback(async () => {
+    const users = await getOrgUsers({});
+    if (users.data !== undefined && Array.isArray(users.data.users)) {
+      setTechnicians(
+        users.data.users.map((u) => ({ id: u.id, display_name: u.display_name })),
+      );
+    }
+  }, []);
+  useDirectoryInvalidation("orgUsers", () => { void reloadUsers(); });
 
   // Load the chosen project's phases, dated and undated alike: a phase with
   // no dates is still allocatable, because "Alice owns the migration" is a

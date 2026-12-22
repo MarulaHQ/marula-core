@@ -41,7 +41,7 @@ import { formatInTimeZone } from "@marula-core/ui";
 import type { components } from "@marula-core/sdk";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { CheckInDialog } from "../../../components/stock/check-in-dialog";
 import { MovementDialog, type MovementKind } from "../../../components/stock/movement-dialog";
@@ -72,7 +72,11 @@ import {
   serialStatusTone,
 } from "../../../lib/stock-format";
 import { useTimeFormat } from "../../../lib/use-time-format";
-import { getClients, getOrgUsers } from "../../../lib/directory-cache";
+import {
+  getClients,
+  getOrgUsers,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -141,6 +145,17 @@ export default function StockItemDetailPage(): ReactNode {
 
   const [checkinId, setCheckinId] = useState<string | null>(null);
 
+  const loadActorNames = useCallback(async () => {
+    const names = new Map<string, string>();
+    const me = await api.api.GET("/api/v1/me");
+    if (me.data !== undefined) names.set(me.data.user_id, me.data.display_name);
+    const dir = await getOrgUsers();
+    if (dir.data !== undefined) {
+      for (const member of dir.data.users) names.set(member.id, member.display_name);
+    }
+    if (names.size > 0) setActorNames(names);
+  }, []);
+
   async function refresh(): Promise<void> {
     const itemRes = await api.api.GET("/api/v1/stock-items/{id}", { params: { path: { id: itemId } } });
     if (itemRes.data === undefined) {
@@ -170,16 +185,7 @@ export default function StockItemDetailPage(): ReactNode {
     // Ledger "Who" reads as a person, not a uuid: the staff directory when
     // the viewer may read it, the caller's own name otherwise. A 403 only
     // means the id-prefix fallback stays.
-    void (async () => {
-      const names = new Map<string, string>();
-      const me = await api.api.GET("/api/v1/me");
-      if (me.data !== undefined) names.set(me.data.user_id, me.data.display_name);
-      const dir = await getOrgUsers();
-      if (dir.data !== undefined) {
-        for (const member of dir.data.users) names.set(member.id, member.display_name);
-      }
-      if (names.size > 0) setActorNames(names);
-    })();
+    void loadActorNames();
     if (loaded.kind === "serialized") {
       const [serialsRes, whereRes] = await Promise.all([
         api.api.GET("/api/v1/stock-items/{id}/serials", {
@@ -213,6 +219,12 @@ export default function StockItemDetailPage(): ReactNode {
     if (auth.status !== "authed") return;
     void refresh();
   }, [auth.status, itemId]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadActorNames(); },
+    auth.status === "authed",
+  );
 
   const locationName = useMemo(() => {
     const map = new Map(locations.map((location) => [location.id, location.name]));

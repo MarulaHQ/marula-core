@@ -1,6 +1,7 @@
-// The shared directory query cache: one request per key, event-driven
-// invalidation across the instant stream, a TTL backstop, and the hook's
-// loading/error contract.
+// The shared directory query cache: one request per key for caller-independent
+// directories, event-driven invalidation across the instant stream, a TTL
+// backstop, the hook's loading/error contract, and no caching for
+// caller-permission reads.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
@@ -10,12 +11,16 @@ import {
   getOrgUsers,
   getStockItems,
   getTags,
-  useClients,
+  refreshOrgUsers,
+  refreshTags,
+  useTags,
 } from "../../lib/directory-cache";
 import {
   DEFAULT_QUERY_TTL_MS,
   clearQueryCache,
+  invalidateCachedQuery,
   peekCachedQuery,
+  useCachedQuery,
 } from "../../lib/query-cache";
 import {
   __resetInstantRuntimeForTests,
@@ -35,6 +40,7 @@ const USER = {
   display_name: "Owner",
   email: "owner@marula.test",
 };
+const TAG = { name: "vip", color: "#123456" };
 
 function frame(type: string, entity: string): string {
   return JSON.stringify({
@@ -66,157 +72,218 @@ describe("directory query cache", () => {
     const gate = new Promise<void>((resolve) => {
       gateRef.release = resolve;
     });
-    mock.on("GET", "/api/v1/clients", async () => {
+    mock.on("GET", "/api/v1/org/users", async () => {
       calls += 1;
       await gate;
-      return { json: [CLIENT] };
+      return { json: { users: [USER], total: 1 } };
     });
     mock.install();
 
-    const first = getClients();
-    const second = getClients();
+    const first = getOrgUsers({ limit: 200 });
+    const second = getOrgUsers({ limit: 200 });
     await waitFor(() => expect(calls).toBe(1));
     gateRef.release?.();
     const [a, b] = await Promise.all([first, second]);
-    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(1);
-    expect(a.data).toEqual([CLIENT]);
-    expect(b.data).toEqual([CLIENT]);
+    expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(1);
+    expect(a.data?.users).toEqual([USER]);
+    expect(b.data?.users).toEqual([USER]);
   });
 
-  it("serves a repeat navigation from cache with zero requests", async () => {
+  it("serves cached caller-independent directories with zero repeat requests", async () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/org/users", () => ({ json: { users: [USER], total: 1 } }));
-    mock.on("GET", "/api/v1/clients", () => ({ json: [CLIENT] }));
-    mock.on("GET", "/api/v1/boards/nav", () => ({ json: [BOARD] }));
-    mock.on("GET", "/api/v1/tags", () => ({ json: [] }));
-    mock.on("GET", "/api/v1/stock-items", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/tags", () => ({ json: [{ tag: TAG, applied_count: 0 }] }));
     mock.install();
 
     await getOrgUsers({ limit: 200 });
-    await getClients();
-    await getBoardsNav();
     await getTags();
-    await getStockItems({ limit: 500 });
 
-    // Ledger → workbench → ledger again: every directory is already held.
-    const [users, clients, nav, tags, stock] = await Promise.all([
-      getOrgUsers({ limit: 200 }),
-      getClients(),
-      getBoardsNav(),
-      getTags(),
-      getStockItems({ limit: 500 }),
-    ]);
+    const [users, tags] = await Promise.all([getOrgUsers({ limit: 200 }), getTags()]);
     expect(users.data?.users[0]?.id).toBe(USER.id);
-    expect(clients.data?.[0]?.id).toBe(CLIENT.id);
-    expect(nav.data?.[0]?.id).toBe(BOARD.id);
-    expect(tags.data).toEqual([]);
-    expect(stock.data).toEqual([]);
+    expect(tags.data?.[0]?.tag.name).toBe(TAG.name);
     expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(1);
-    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(1);
-    expect(mock.callsTo("GET", "/api/v1/boards/nav")).toHaveLength(1);
     expect(mock.callsTo("GET", "/api/v1/tags")).toHaveLength(1);
-    expect(mock.callsTo("GET", "/api/v1/stock-items")).toHaveLength(1);
+  });
+
+  it("keeps caller-permission reads uncached under the shared helper", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/clients", () => ({ json: [CLIENT] }));
+    mock.on("GET", "/api/v1/boards/nav", () => ({ json: [BOARD] }));
+    mock.on("GET", "/api/v1/stock-items", () => ({ json: [] }));
+    mock.install();
+
+    await Promise.all([getClients(), getBoardsNav(), getStockItems({ limit: 500 })]);
+    await Promise.all([getClients(), getBoardsNav(), getStockItems({ limit: 500 })]);
+
+    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(2);
+    expect(mock.callsTo("GET", "/api/v1/boards/nav")).toHaveLength(2);
+    expect(mock.callsTo("GET", "/api/v1/stock-items")).toHaveLength(2);
+    expect(peekCachedQuery("/api/v1/clients")).toBeUndefined();
+    expect(peekCachedQuery("/api/v1/boards/nav")).toBeUndefined();
   });
 
   it("does not cache a failed read and surfaces the error", async () => {
     const mock = new MockApi();
     let calls = 0;
-    mock.on("GET", "/api/v1/clients", () => {
+    mock.on("GET", "/api/v1/tags", () => {
       calls += 1;
       if (calls === 1) {
         return { status: 500, json: { error: { message: "directory unavailable" } } };
       }
-      return { json: [CLIENT] };
+      return { json: [{ tag: TAG, applied_count: 0 }] };
     });
     mock.install();
 
-    const failed = await getClients();
+    const failed = await getTags();
     expect(failed.error).toBeDefined();
     expect(failed.data).toBeUndefined();
 
-    const retried = await getClients();
-    expect(retried.data).toEqual([CLIENT]);
-    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(2);
+    const retried = await getTags();
+    expect(retried.data).toEqual([{ tag: TAG, applied_count: 0 }]);
+    expect(mock.callsTo("GET", "/api/v1/tags")).toHaveLength(2);
   });
 
   it("refetches after the TTL even if no invalidation event arrived", async () => {
     vi.useFakeTimers();
     const mock = new MockApi();
-    mock.on("GET", "/api/v1/clients", () => ({ json: [CLIENT] }));
+    mock.on("GET", "/api/v1/tags", () => ({ json: [{ tag: TAG, applied_count: 0 }] }));
     mock.install();
 
-    await getClients();
-    expect(peekCachedQuery("/api/v1/clients")?.data).toEqual([CLIENT]);
+    await getTags();
+    expect(peekCachedQuery("/api/v1/tags")?.data).toEqual([{ tag: TAG, applied_count: 0 }]);
     await vi.advanceTimersByTimeAsync(DEFAULT_QUERY_TTL_MS);
-    expect(peekCachedQuery("/api/v1/clients")).toBeUndefined();
+    expect(peekCachedQuery("/api/v1/tags")).toBeUndefined();
 
-    await getClients();
-    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(2);
+    await getTags();
+    expect(mock.callsTo("GET", "/api/v1/tags")).toHaveLength(2);
   });
 
-  it("invalidates the matching family on an instant-stream event", async () => {
+  it("invalidates the matching cached family on an instant-stream event", async () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/org/users", () => ({ json: { users: [USER], total: 1 } }));
-    mock.on("GET", "/api/v1/clients", () => ({ json: [CLIENT] }));
-    mock.on("GET", "/api/v1/boards/nav", () => ({ json: [BOARD] }));
     mock.on("GET", "/api/v1/tags", () => ({ json: [] }));
-    mock.on("GET", "/api/v1/stock-items", () => ({ json: [] }));
     mock.install();
     const runtime = instantRuntime();
 
-    await Promise.all([
-      getOrgUsers({ limit: 200 }),
-      getClients(),
-      getBoardsNav(),
-      getTags(),
-      getStockItems({ limit: 500 }),
-    ]);
-
-    runtime.stream.deliver(frame("client.updated", "client"), null);
-    await getClients();
-    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(2);
-    // Sibling directory entries survive an unrelated family's event.
-    await Promise.all([
-      getOrgUsers({ limit: 200 }),
-      getBoardsNav(),
-      getTags(),
-      getStockItems({ limit: 500 }),
-    ]);
-    expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(1);
-    expect(mock.callsTo("GET", "/api/v1/boards/nav")).toHaveLength(1);
-    expect(mock.callsTo("GET", "/api/v1/tags")).toHaveLength(1);
-    expect(mock.callsTo("GET", "/api/v1/stock-items")).toHaveLength(1);
-
-    runtime.stream.deliver(frame("board.updated", "board"), null);
-    await getBoardsNav();
-    expect(mock.callsTo("GET", "/api/v1/boards/nav")).toHaveLength(2);
+    await Promise.all([getOrgUsers({ limit: 200 }), getTags()]);
 
     runtime.stream.deliver(frame("user.role_changed", "user"), null);
     await getOrgUsers({ limit: 200 });
     expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(2);
 
+    // Sibling cached directory survives an unrelated family's event.
+    await Promise.all([getOrgUsers({ limit: 200 }), getTags()]);
+    expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(2);
+    expect(mock.callsTo("GET", "/api/v1/tags")).toHaveLength(1);
+
     runtime.stream.deliver(frame("tag.created", "tag"), null);
     await getTags();
     expect(mock.callsTo("GET", "/api/v1/tags")).toHaveLength(2);
+  });
 
-    runtime.stream.deliver(frame("stock.item_updated", "stock_item"), null);
-    await getStockItems({ limit: 500 });
-    expect(mock.callsTo("GET", "/api/v1/stock-items")).toHaveLength(2);
+  it("does not let a read started after an invalidation join the pre-event request", async () => {
+    const mock = new MockApi();
+    let calls = 0;
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    mock.on("GET", "/api/v1/tags", async () => {
+      calls += 1;
+      const n = calls;
+      await (n === 1 ? firstGate : secondGate);
+      return { json: [{ tag: { ...TAG, name: n === 1 ? "old" : "new" }, applied_count: 0 }] };
+    });
+    mock.install();
+
+    const first = getTags();
+    await waitFor(() => expect(calls).toBe(1));
+    invalidateCachedQuery("/api/v1/tags");
+    const second = getTags();
+    const third = getTags();
+    await waitFor(() => expect(calls).toBe(2));
+    // The post-invalidation reads dedupe with each other, not the old request.
+    releaseSecond?.();
+    const [secondResult, thirdResult] = await Promise.all([second, third]);
+    expect(secondResult.data?.[0]?.tag.name).toBe("new");
+    expect(thirdResult.data?.[0]?.tag.name).toBe("new");
+    releaseFirst?.();
+    await first;
+    // The pre-invalidation response cannot replace the post-invalidation entry.
+    expect(peekCachedQuery<{ tag: { name: string } }[]>("/api/v1/tags")?.data?.[0]?.tag.name).toBe("new");
+  });
+
+  it("keeps cleared requests out of the next cache generation and their cleanup off replacements", async () => {
+    const mock = new MockApi();
+    let calls = 0;
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    mock.on("GET", "/api/v1/tags", async () => {
+      calls += 1;
+      const n = calls;
+      await (n === 1 ? firstGate : secondGate);
+      return { json: [{ tag: { ...TAG, name: n === 1 ? "old" : "new" }, applied_count: 0 }] };
+    });
+    mock.install();
+
+    const old = getTags();
+    await waitFor(() => expect(calls).toBe(1));
+    clearQueryCache();
+    const fresh = getTags();
+    const joined = getTags();
+    await waitFor(() => expect(calls).toBe(2));
+    releaseFirst?.();
+    await old;
+    // The old request's cleanup must not have deleted the fresh in-flight record:
+    // another read still joins the second request instead of issuing a third.
+    const afterOld = getTags();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBe(2);
+    releaseSecond?.();
+    await Promise.all([fresh, joined, afterOld]);
+    expect(peekCachedQuery<{ tag: { name: string } }[]>("/api/v1/tags")?.data?.[0]?.tag.name).toBe("new");
+  });
+
+  it("refresh helpers bypass a successful cached entry", async () => {
+    const mock = new MockApi();
+    let calls = 0;
+    mock.on("GET", "/api/v1/tags", () => {
+      calls += 1;
+      return { json: [{ tag: { ...TAG, name: `v${calls}` }, applied_count: 0 }] };
+    });
+    let userCalls = 0;
+    mock.on("GET", "/api/v1/org/users", () => {
+      userCalls += 1;
+      return { json: { users: [{ ...USER, display_name: `u${userCalls}` }], total: 1 } };
+    });
+    mock.install();
+
+    await getTags();
+    expect((await getTags()).data?.[0]?.tag.name).toBe("v1");
+    const refreshedTags = await refreshTags();
+    expect(refreshedTags.data?.[0]?.tag.name).toBe("v2");
+
+    await getOrgUsers();
+    expect((await getOrgUsers()).data?.users[0]?.display_name).toBe("u1");
+    const refreshedUsers = await refreshOrgUsers();
+    expect(refreshedUsers.data?.users[0]?.display_name).toBe("u2");
   });
 
   it("binds loading, error and invalidation refetch through the hook", async () => {
     const mock = new MockApi();
     let calls = 0;
     let fail = true;
-    mock.on("GET", "/api/v1/clients", () => {
+    mock.on("GET", "/api/v1/tags", () => {
       calls += 1;
       if (fail) return { status: 500, json: { error: { message: "offline" } } };
-      return { json: [CLIENT] };
+      return { json: [{ tag: { ...TAG, name: `v${calls}` }, applied_count: 0 }] };
     });
     mock.install();
     const runtime = instantRuntime();
 
-    const { result } = renderHook(() => useClients());
+    const { result } = renderHook(() => useTags());
     expect(result.current.loading).toBe(true);
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.error).toBeDefined();
@@ -225,14 +292,37 @@ describe("directory query cache", () => {
     // Retry surfaces loading then the recovered data.
     fail = false;
     act(() => result.current.refresh());
-    await waitFor(() => expect(result.current.data).toEqual([CLIENT]));
+    await waitFor(() => expect(result.current.data?.[0]?.tag.name).toBe("v2"));
     expect(result.current.loading).toBe(false);
     expect(result.current.error).toBeUndefined();
     expect(calls).toBe(2);
 
+    // An explicit refresh bypasses a successful cached entry.
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.data?.[0]?.tag.name).toBe("v3"));
+    expect(calls).toBe(3);
+
     // A live event invalidates the mounted hook's entry and refetches it.
-    runtime.stream.deliver(frame("client.updated", "client"), null);
-    await waitFor(() => expect(calls).toBe(3));
-    await waitFor(() => expect(result.current.data).toEqual([CLIENT]));
+    runtime.stream.deliver(frame("tag.created", "tag"), null);
+    await waitFor(() => expect(calls).toBe(4));
+    await waitFor(() => expect(result.current.data?.[0]?.tag.name).toBe("v4"));
+  });
+
+  it("settles the hook when the fetcher rejects without caching the failure", async () => {
+    let reject = true;
+    const fetcher = () =>
+      reject
+        ? Promise.reject(new Error("network down"))
+        : Promise.resolve({ data: "ok" });
+    const { result } = renderHook(() => useCachedQuery("rejected-key", fetcher));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.error).toBeInstanceOf(Error);
+    expect(result.current.data).toBeUndefined();
+    expect(peekCachedQuery("rejected-key")).toBeUndefined();
+
+    reject = false;
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.data).toBe("ok"));
+    expect(result.current.error).toBeUndefined();
   });
 });

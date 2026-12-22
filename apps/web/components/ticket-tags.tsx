@@ -15,7 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../lib/api";
 import { runEnvelopeMutation } from "../lib/envelope-write";
-import { getTags } from "../lib/directory-cache";
+import { getTags, useDirectoryInvalidation } from "../lib/directory-cache";
 
 type Tag = components["schemas"]["Tag"];
 
@@ -59,18 +59,20 @@ export function TicketTags({
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void getTags()
-      .then(({ data }) => {
-        if (cancelled || data === undefined) return;
-        setOrgTags(data.map((tv) => tv.tag));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+  const loadOrgTags = useCallback(async () => {
+    try {
+      const { data } = await getTags();
+      if (data !== undefined) setOrgTags(data.map((tv) => tv.tag));
+    } catch {
+      // The picker simply stays empty when the directory read fails.
+    }
   }, []);
+
+  useEffect(() => {
+    void loadOrgTags();
+  }, [loadOrgTags]);
+
+  useDirectoryInvalidation("tags", () => { void loadOrgTags(); });
 
   const apply = async (tagId: string) => {
     if (tagId === "" || tagId === "__pick") return;

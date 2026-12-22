@@ -300,6 +300,62 @@ describe("/dashboards integration", () => {
     cleanup();
   });
 
+  it("releases the per-widget fallback when the snapshot stalls (bounded wait)", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => new Promise(() => {}));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+
+    // The snapshot never answers; the deadline releases the card fallbacks.
+    expect(await screen.findByText("Alice", {}, { timeout: 8000 })).toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/reports/time_by_user").length).toBeGreaterThan(0);
+    cleanup();
+  });
+
+  it("discards a card's snapshot page when its placement leaves the arrangement", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => ({
+      json: {
+        id: "me",
+        order: [
+          "time_by_user:self",
+          "ticket_throughput:self",
+          "ticket_aging:self",
+          "first_response:self",
+        ],
+        widgets: {
+          "time_by_user:self": TIME_SELF,
+          "ticket_throughput:self": THROUGHPUT,
+          "ticket_aging:self": AGING,
+          "first_response:self": FIRST_RESPONSE,
+        },
+        truncated: false,
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText("Alice", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/reports/time_by_user")).toHaveLength(0);
+
+    // Leaving My day drops its snapshot pages, so remounting them fetches fresh.
+    fireEvent.click(screen.getByRole("tab", { name: "Apply Team load preset" }));
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/reports/time_by_client").length).toBeGreaterThan(0),
+    );
+    const beforeReturn = mock.callsTo("GET", "/api/v1/reports/time_by_user").length;
+    fireEvent.click(screen.getByRole("tab", { name: "Apply My day preset" }));
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/reports/time_by_user").length).toBeGreaterThan(beforeReturn),
+    );
+    cleanup();
+  });
+
   it("draws each card at the span and height the payload defaults to", async () => {
     setupApi(MANAGER_ME);
     render(

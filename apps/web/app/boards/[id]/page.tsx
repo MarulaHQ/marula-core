@@ -69,7 +69,11 @@ import {
   useInstantCollection,
   useInstantWrite,
 } from "../../../lib/use-instant";
-import { getBoardsNav, getOrgUsers } from "../../../lib/directory-cache";
+import {
+  getBoardsNav,
+  getOrgUsers,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type BoardMemberView = components["schemas"]["BoardMemberView"];
 type Priority = components["schemas"]["Priority"];
@@ -1031,18 +1035,23 @@ function AssigneeFilter({
 }) {
   const [directory, setDirectory] = useState<OrgUser[] | null>(null);
   const auth = useAuth();
+  const loadDirectory = useCallback(async () => {
+    try {
+      const { data } = await getOrgUsers({ limit: 200 });
+      if (data !== undefined) setDirectory(data.users);
+    } catch {
+      // The filter simply omits directory names when the read fails.
+    }
+  }, []);
   useEffect(() => {
     if (auth.status !== "authed") return;
-    let cancelled = false;
-    void getOrgUsers({ limit: 200 })
-      .then(({ data }) => {
-        if (!cancelled && data !== undefined) setDirectory(data.users);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status]);
+    void loadDirectory();
+  }, [auth.status, loadDirectory]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadDirectory(); },
+    auth.status === "authed",
+  );
 
   const active = value !== null && directory?.some((u) => u.id === value);
   return (

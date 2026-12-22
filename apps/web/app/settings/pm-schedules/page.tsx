@@ -43,7 +43,11 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { ConfirmDestructive, SaveBar, SettingsHeader } from "../../../components/settings/settings-shell";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { ErrorNote } from "../../../components/knowledge/ledger";
-import { getClients, getOrgUsers } from "../../../lib/directory-cache";
+import {
+  getClients,
+  getOrgUsers,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type PmSchedule = components["schemas"]["PmSchedule"];
 type PmRun = components["schemas"]["PmRun"];
@@ -224,6 +228,16 @@ export default function PmSchedulesSettingsPage() {
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status, refresh]);
+
+  const reloadDirectory = useCallback(async () => {
+    const u = await getOrgUsers({ limit: 200 });
+    if (u.data !== undefined) setDirectory(u.data.users);
+  }, []);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void reloadDirectory(); },
+    auth.status === "authed",
+  );
 
   const [pendingDelete, setPendingDelete] = useState<PmSchedule | null>(null);
 

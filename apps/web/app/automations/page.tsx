@@ -118,7 +118,11 @@ import {
   type NodeCatalogueView,
   type TriggerGroup,
 } from "../../lib/workflow/trigger-picker";
-import { getBoardsNav, getOrgUsers } from "../../lib/directory-cache";
+import {
+  getBoardsNav,
+  getOrgUsers,
+  useDirectoryInvalidation,
+} from "../../lib/directory-cache";
 
 type AutomationAction = components["schemas"]["AutomationAction"];
 type BoardNavEntry = components["schemas"]["BoardNavEntry"];
@@ -443,6 +447,12 @@ export default function AutomationsPage() {
       void refreshRules();
     }
   }, [auth.status, refreshUsers, refreshRules]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void refreshUsers(); },
+    auth.status === "authed",
+  );
 
   const userName = useCallback(
     (id: string) => {

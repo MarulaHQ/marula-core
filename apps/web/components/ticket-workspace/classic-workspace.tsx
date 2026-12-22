@@ -88,7 +88,11 @@ import { DetailTabs, OriginalRequest, DETAIL_TABS, type DetailTabId } from "./de
 import { TicketTags } from "../ticket-tags";
 import { TicketLinksPanel, MergedIntoBanner } from "../ticket-links";
 import { TicketMoney } from "../ticket-money";
-import { getOrgUsers, getTags } from "../../lib/directory-cache";
+import {
+  getOrgUsers,
+  getTags,
+  useDirectoryInvalidation,
+} from "../../lib/directory-cache";
 
 type BoardStatus = components["schemas"]["BoardStatus"];
 type BoardTransitionsResponse = components["schemas"]["BoardTransitionsResponse"];
@@ -187,20 +191,22 @@ export function TicketWorkspaceClassic(): ReactNode {
 
   // --- org directory (author names for notes/timeline) -----------------------
   const [namesByUser, setNamesByUser] = useState<Map<string, string>>(new Map());
+  const loadNames = useCallback(async () => {
+    const { data } = await getOrgUsers({ limit: 200 });
+    if (data === undefined) return;
+    const map = new Map<string, string>();
+    for (const u of data.users) map.set(u.id, u.display_name);
+    setNamesByUser(map);
+  }, []);
   useEffect(() => {
     if (auth.status !== "authed") return;
-    let cancelled = false;
-    void (async () => {
-      const { data } = await getOrgUsers({ limit: 200 });
-      if (cancelled || data === undefined) return;
-      const map = new Map<string, string>();
-      for (const u of data.users) map.set(u.id, u.display_name);
-      setNamesByUser(map);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status]);
+    void loadNames();
+  }, [auth.status, loadNames]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadNames(); },
+    auth.status === "authed",
+  );
 
   // --- pod state (admin + per-user) -------------------------------------------
   const rbac = rbacLevelFor(auth.me?.permissions ?? []);
@@ -1209,17 +1215,20 @@ function MyWorkList({ selectedId, onSelect }: { selectedId: string; onSelect(id:
   const [tagLoading, setTagLoading] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    void getTags()
-      .then(({ data }) => {
-        if (!cancelled && data !== undefined) setOrgTags(data.map((tv) => tv.tag));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+  const loadOrgTags = useCallback(async () => {
+    try {
+      const { data } = await getTags();
+      if (data !== undefined) setOrgTags(data.map((tv) => tv.tag));
+    } catch {
+      // The filter stays empty when the directory read fails.
+    }
   }, []);
+
+  useEffect(() => {
+    void loadOrgTags();
+  }, [loadOrgTags]);
+
+  useDirectoryInvalidation("tags", () => { void loadOrgTags(); });
 
   useEffect(() => {
     if (pickedTags.length === 0) {

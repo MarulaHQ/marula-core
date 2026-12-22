@@ -42,7 +42,11 @@ import { useCallback, useEffect, useState } from "react";
 import { api, useAuth, useRequireAuth } from "../../../lib/api";
 import { SaveBar, SettingsHeader } from "../../../components/settings/settings-shell";
 import { MANAGE_BOARDS_PERMISSION } from "../../../lib/admin/board-access";
-import { getBoardsNav, getOrgUsers } from "../../../lib/directory-cache";
+import {
+  getBoardsNav,
+  getOrgUsers,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type Board = components["schemas"]["Board"];
 type BoardGroup = components["schemas"]["BoardGroup"];
@@ -79,19 +83,25 @@ export default function BoardAdminPage() {
 
   // Org-user directory (0047): the member picker reads the same paged
   // directory the Team page uses; read access covers manage_boards.
+  const loadDirectory = useCallback(async () => {
+    try {
+      const { data } = await getOrgUsers({ limit: 200 });
+      if (data !== undefined) setDirectory(data.users);
+    } catch {
+      // The picker falls back to the member id when the directory is unavailable.
+    }
+  }, []);
+
   useEffect(() => {
     if (auth.status !== "authed" || !canAdmin) return;
-    let cancelled = false;
-    void getOrgUsers({ limit: 200 })
-      .then(({ data }) => {
-        if (cancelled || data === undefined) return;
-        setDirectory(data.users);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status, canAdmin]);
+    void loadDirectory();
+  }, [auth.status, canAdmin, loadDirectory]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadDirectory(); },
+    auth.status === "authed" && canAdmin,
+  );
 
   const [templateName, setTemplateName] = useState("");
   const [templateItems, setTemplateItems] = useState<string[]>([]);

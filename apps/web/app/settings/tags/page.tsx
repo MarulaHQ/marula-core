@@ -36,7 +36,11 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { SettingsHeader } from "../../../components/settings/settings-shell";
 import { ErrorNote } from "../../../components/knowledge/ledger";
-import { getTags } from "../../../lib/directory-cache";
+import {
+  getTags,
+  refreshTags,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type TagView = components["schemas"]["TagView"];
 type Tag = components["schemas"]["Tag"];
@@ -86,8 +90,8 @@ export default function TagsSettingsPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    const { data, error } = await getTags();
+  const refresh = useCallback(async (fresh = false) => {
+    const { data, error } = fresh ? await refreshTags() : await getTags();
     if (error !== undefined || data === undefined) {
       setLoadError("Failed to load tags.");
       return;
@@ -99,6 +103,8 @@ export default function TagsSettingsPage() {
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status, refresh]);
+
+  useDirectoryInvalidation("tags", () => { void refresh(); });
 
   const openCreate = () => {
     setEditing(null);
@@ -174,7 +180,7 @@ export default function TagsSettingsPage() {
       }
     }
     setDialogOpen(false);
-    void refresh();
+    void refresh(true);
   };
 
   const doDelete = async () => {
@@ -202,7 +208,7 @@ export default function TagsSettingsPage() {
       return;
     }
     setDeleting(null);
-    void refresh();
+    void refresh(true);
   };
 
   if (auth.status !== "authed") return null;

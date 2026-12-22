@@ -77,7 +77,11 @@ import {
   statusTone,
   type TicketRow,
 } from "../../lib/ticket-ops";
-import { getBoardsNav, getOrgUsers } from "../../lib/directory-cache";
+import {
+  getBoardsNav,
+  getOrgUsers,
+  useDirectoryInvalidation,
+} from "../../lib/directory-cache";
 
 /** The D12 key this surface's display state is saved under. */
 const SURFACE = "tickets.list";
@@ -214,6 +218,7 @@ export default function TicketsListPage() {
   const [directoryPeople, setDirectoryPeople] = useState<Record<string, string>>({});
   const directoryLoaded = useRef(false);
   const directoryInFlight = useRef(false);
+  const directoryRequestSeq = useRef(0);
   // The optional columns' name maps. Each loads only while its column is
   // shown, so a column nobody turned on costs nothing.
   const [contacts, setContacts] = useState<Record<string, string>>({});
@@ -500,6 +505,25 @@ export default function TicketsListPage() {
   }, [viewerId]);
 
   const hasSelection = selected.size > 0;
+  const loadDirectoryPeople = useCallback(async (force = false) => {
+    if (directoryInFlight.current && !force) return;
+    const seq = ++directoryRequestSeq.current;
+    directoryInFlight.current = true;
+    try {
+      const res = await getOrgUsers({ limit: 200 });
+      if (seq !== directoryRequestSeq.current || res.data === undefined) return;
+      directoryLoaded.current = true;
+      const map: Record<string, string> = {};
+      for (const user of res.data.users) map[user.id] = user.display_name;
+      setDirectoryPeople((prev) => ({ ...map, ...prev }));
+    } catch {
+      // The picker still lists names embedded on the rows; rows without a
+      // name degrade to "You"/"Assigned" rather than breaking the surface.
+    } finally {
+      if (seq === directoryRequestSeq.current) directoryInFlight.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     if (
       auth.status !== "authed" ||
@@ -510,28 +534,16 @@ export default function TicketsListPage() {
     ) {
       return;
     }
-    directoryInFlight.current = true;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = await getOrgUsers({ limit: 200 });
-        if (cancelled || res.data === undefined) return;
-        directoryLoaded.current = true;
-        const map: Record<string, string> = {};
-        for (const user of res.data.users) map[user.id] = user.display_name;
-        if (!cancelled) setDirectoryPeople((prev) => ({ ...map, ...prev }));
-      } catch {
-        // The picker still lists names embedded on the rows; rows without a
-        // name degrade to "You"/"Assigned" rather than breaking the surface.
-      } finally {
-        directoryInFlight.current = false;
-      }
-    })();
-    return () => {
-      cancelled = true;
-      directoryInFlight.current = false;
-    };
-  }, [auth.status, hasSelection, bootstrap, viewerId]);
+    void loadDirectoryPeople();
+  }, [auth.status, hasSelection, bootstrap, viewerId, loadDirectoryPeople]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => {
+      if (directoryLoaded.current) void loadDirectoryPeople(true);
+    },
+    auth.status === "authed",
+  );
 
   // --- derived rows -------------------------------------------------------
 

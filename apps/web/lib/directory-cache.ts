@@ -1,22 +1,27 @@
-// Typed directory reads — the five repeated reference lists that go through
-// the shared query cache (issue 315).
+// Typed directory reads — the five repeated reference lists migrated behind
+// one helper (issue 315).
 //
 // Purpose: one helper per read (`org/users`, `clients`, `boards/nav`, `tags`,
 // `stock-items`) so a page never constructs the same directory request in
-// its own component state. Event families invalidate the matching entry; a
-// short TTL covers a missed event. These reads are org reference data, not
-// caller-permission answers, so they are safe under a shared key.
+// its own component state. Caller-independent reads (`org/users`, `tags`)
+// ride the shared query cache: event families invalidate the matching entry;
+// a short TTL covers a missed event. Caller-permission answers (`clients`,
+// `boards/nav`, `stock-items`) stay uncached under this helper, as issue 315
+// and the server-side reference cache rule require.
 //
 // Non-purpose: no UI state — pages keep their loading/error rendering and
 // can bind `useCachedQuery` for the same contract; no writes.
 "use client";
 
 import type { components } from "@marula-core/sdk";
+import { useEffect, useRef } from "react";
 import { api } from "./api";
 import {
   fetchCachedQuery,
+  invalidateCachedQuery,
   invalidateCachedQueryWhere,
   queryKey,
+  subscribeQueryInvalidation,
   useCachedQuery,
   type CachedQueryState,
   type CachedResult,
@@ -48,11 +53,7 @@ const STOCK_ITEMS_PATH = "/api/v1/stock-items";
 
 const ORG_USERS_KEY = (query?: OrgUsersQuery): string =>
   queryKey(ORG_USERS_PATH, query as Record<string, unknown> | undefined);
-const CLIENTS_KEY = CLIENTS_PATH;
-const BOARDS_NAV_KEY = BOARDS_NAV_PATH;
 const TAGS_KEY = TAGS_PATH;
-const STOCK_ITEMS_KEY = (query?: StockItemsQuery): string =>
-  queryKey(STOCK_ITEMS_PATH, query as Record<string, unknown> | undefined);
 
 export function getOrgUsers(
   query?: OrgUsersQuery,
@@ -62,24 +63,43 @@ export function getOrgUsers(
   );
 }
 
+/** Caller-permission reads: excluded from the shared cache (issue 315). */
 export function getClients(): Promise<CachedResult<ClientRow[]>> {
-  return fetchCachedQuery(CLIENTS_KEY, () => api.api.GET(CLIENTS_PATH));
+  return api.api.GET(CLIENTS_PATH);
 }
 
 export function getBoardsNav(): Promise<CachedResult<BoardNavEntry[]>> {
-  return fetchCachedQuery(BOARDS_NAV_KEY, () => api.api.GET(BOARDS_NAV_PATH));
+  return api.api.GET(BOARDS_NAV_PATH);
 }
 
+/** Caller-independent read: cached under the shared key. */
 export function getTags(): Promise<CachedResult<TagView[]>> {
   return fetchCachedQuery(TAGS_KEY, () => api.api.GET(TAGS_PATH));
 }
 
+/** Caller-permission read: excluded from the shared cache (issue 315). */
 export function getStockItems(
   query?: StockItemsQuery,
 ): Promise<CachedResult<StockItemView[]>> {
-  return fetchCachedQuery(STOCK_ITEMS_KEY(query), () =>
-    api.api.GET(STOCK_ITEMS_PATH, { params: { query: query ?? {} } }),
-  );
+  return api.api.GET(STOCK_ITEMS_PATH, { params: { query: query ?? {} } });
+}
+
+/** Explicit refresh: bypass the cached tags entry and fetch fresh. */
+export function refreshTags(): Promise<CachedResult<TagView[]>> {
+  invalidateCachedQuery(TAGS_KEY);
+  return getTags();
+}
+
+const isOrgUsersKey = (key: string): boolean =>
+  key === ORG_USERS_PATH || key.startsWith(`${ORG_USERS_PATH}?`);
+const isTagsKey = (key: string): boolean => key === TAGS_KEY;
+
+/** Explicit refresh: bypass every cached org-users page and fetch fresh. */
+export function refreshOrgUsers(
+  query?: OrgUsersQuery,
+): Promise<CachedResult<OrgUsersPayload>> {
+  invalidateCachedQueryWhere(isOrgUsersKey);
+  return getOrgUsers(query);
 }
 
 export function useOrgUsers(
@@ -90,27 +110,35 @@ export function useOrgUsers(
   );
 }
 
-export function useClients(): CachedQueryState<ClientRow[]> {
-  return useCachedQuery(CLIENTS_KEY, () => api.api.GET(CLIENTS_PATH));
-}
-
-export function useBoardsNav(): CachedQueryState<BoardNavEntry[]> {
-  return useCachedQuery(BOARDS_NAV_KEY, () => api.api.GET(BOARDS_NAV_PATH));
-}
-
 export function useTags(): CachedQueryState<TagView[]> {
   return useCachedQuery(TAGS_KEY, () => api.api.GET(TAGS_PATH));
 }
 
-export function useStockItems(
-  query?: StockItemsQuery,
-): CachedQueryState<StockItemView[]> {
-  return useCachedQuery(STOCK_ITEMS_KEY(query), () =>
-    api.api.GET(STOCK_ITEMS_PATH, { params: { query: query ?? {} } }),
-  );
+export type DirectoryCacheFamily = "orgUsers" | "tags";
+
+/** Calls `listener` when a cached directory in `family` is invalidated or
+ *  expires, so retained state can reload the same way the reactive hooks do.
+ *  `enabled` gates lazy consumers until they have loaded once. */
+export function useDirectoryInvalidation(
+  family: DirectoryCacheFamily,
+  listener: () => void,
+  enabled = true,
+): void {
+  const latest = useRef(listener);
+  latest.current = listener;
+  useEffect(() => {
+    if (!enabled) return undefined;
+    return subscribeQueryInvalidation((key) => {
+      if (family === "orgUsers" ? isOrgUsersKey(key) : isTagsKey(key)) {
+        latest.current();
+      }
+    });
+  }, [family, enabled]);
 }
 
-/** Drops the directory entries the event family can have changed. */
+/** Drops the directory entries the event family can have changed. Only the
+ *  two cached directories need invalidation; the caller-dependent reads stay
+ *  uncached and are fresh on their next call. */
 export function invalidateDirectoriesForEvent(
   event: Pick<InstantEvent, "type" | "entity">,
 ): void {
@@ -120,20 +148,9 @@ export function invalidateDirectoriesForEvent(
     type.startsWith("role.") ||
     type.startsWith("directory_group.")
   ) {
-    invalidateCachedQueryWhere((key) => key === ORG_USERS_PATH || key.startsWith(`${ORG_USERS_PATH}?`));
-  }
-  if (type.startsWith("client.")) {
-    invalidateCachedQueryWhere((key) => key === CLIENTS_KEY);
-  }
-  if (type.startsWith("board.")) {
-    invalidateCachedQueryWhere((key) => key === BOARDS_NAV_KEY);
+    invalidateCachedQueryWhere(isOrgUsersKey);
   }
   if (type.startsWith("tag.") || type === "ticket.tags_changed") {
-    invalidateCachedQueryWhere((key) => key === TAGS_KEY);
-  }
-  if (type.startsWith("stock.")) {
-    invalidateCachedQueryWhere(
-      (key) => key === STOCK_ITEMS_PATH || key.startsWith(`${STOCK_ITEMS_PATH}?`),
-    );
+    invalidateCachedQueryWhere(isTagsKey);
   }
 }

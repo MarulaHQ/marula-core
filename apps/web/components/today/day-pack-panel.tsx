@@ -44,7 +44,11 @@ import {
 import { CheckoutDialog, type HolderOption } from "../stock/checkout-dialog";
 import { MovementDialog } from "../stock/movement-dialog";
 import { PickDialog } from "../stock/pick-dialog";
-import { getOrgUsers, getStockItems } from "../../lib/directory-cache";
+import {
+  getOrgUsers,
+  getStockItems,
+  useDirectoryInvalidation,
+} from "../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -103,8 +107,7 @@ export function DayPackPanel({ date, meUserId, meName }: DayPackPanelProps): Rea
     void load();
   }, [load]);
 
-  const ensureReference = useCallback(async (): Promise<ReferenceData> => {
-    if (reference !== null) return reference;
+  const loadReference = useCallback(async (): Promise<ReferenceData> => {
     const [itemsRes, locationsRes, kitsRes, usersRes] = await Promise.all([
       getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
@@ -125,7 +128,20 @@ export function DayPackPanel({ date, meUserId, meName }: DayPackPanelProps): Rea
     };
     setReference(data);
     return data;
-  }, [reference, meUserId, meName]);
+  }, [meUserId, meName]);
+
+  const ensureReference = useCallback(async (): Promise<ReferenceData> => {
+    if (reference !== null) return reference;
+    return loadReference();
+  }, [reference, loadReference]);
+
+  // The reference data is loaded lazily; once it exists, directory events and
+  // TTL expiry reload it so open pickers do not keep a stale holder list.
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadReference(); },
+    reference !== null,
+  );
 
   const ticketLabels = useMemo(() => {
     const labels = new Map<string, string>();

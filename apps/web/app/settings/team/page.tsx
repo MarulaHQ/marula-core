@@ -51,7 +51,11 @@ import { InviteMemberFlow, type InviteMemberBody, type InviteSendResult } from "
 import { reasonCopy } from "../../../lib/error-copy";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { BUILTIN_ROLES } from "../../../lib/settings/roles";
-import { getOrgUsers } from "../../../lib/directory-cache";
+import {
+  getOrgUsers,
+  refreshOrgUsers,
+  useDirectoryInvalidation,
+} from "../../../lib/directory-cache";
 
 type OrgUser = components["schemas"]["OrgUser"];
 type OrgUserListResponse = components["schemas"]["OrgUserListResponse"];
@@ -125,9 +129,12 @@ export default function TeamSettingsPage() {
   const [roleActionError, setRoleActionError] = useState<string | null>(null);
 
   const fetchPage = useCallback(
-    async (offset: number, replace: boolean) => {
+    async (offset: number, replace: boolean, fresh = false) => {
       setLoadError(null);
-      const { data, error, response } = await getOrgUsers({ limit: PAGE_SIZE, offset });
+      const read = fresh
+        ? refreshOrgUsers({ limit: PAGE_SIZE, offset })
+        : getOrgUsers({ limit: PAGE_SIZE, offset });
+      const { data, error, response } = await read;
       if (error !== undefined || data === undefined) {
         if (response?.status === 403) {
           setForbidden(true);
@@ -149,6 +156,12 @@ export default function TeamSettingsPage() {
   useEffect(() => {
     if (auth.status === "authed" && canRead) void fetchPage(0, true);
   }, [auth.status, canRead, fetchPage]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void fetchPage(0, true); },
+    auth.status === "authed" && canRead && users !== null,
+  );
 
   const MANAGE_ROLES = "special:manage_roles";
   const canManageRoles = (me?.permissions ?? []).includes(MANAGE_ROLES) ?? false;
@@ -408,7 +421,7 @@ export default function TeamSettingsPage() {
                       // send() already proved invite is present; the type
                       // still allows null, so assert the fact it established.
                       setInviteResult({ user: data, invite: data.invite as InviteInfo });
-                      void fetchPage(0, true);
+                      void fetchPage(0, true, true);
                     }}
                     cancel={{ label: "Cancel", onClick: () => setInviteOpen(false) }}
                     wide
