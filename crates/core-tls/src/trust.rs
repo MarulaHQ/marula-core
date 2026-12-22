@@ -300,7 +300,7 @@ mod tests {
             .get(&url)
             .send()
             .expect_err("an IP absent from the SAN must fail verification");
-        assert!(format!("{error:?}").len() > 0);
+        assert!(!format!("{error:?}").is_empty());
         let _ = server.join();
     }
 

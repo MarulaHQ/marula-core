@@ -84,7 +84,7 @@ mint_ca() {
     -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.crt" \
     -days 2 -subj "/CN=marula-garage-gate-ca" \
     -addext "basicConstraints=critical,CA:TRUE" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+    -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null
   cat "$TLS_DIR/ca.crt" > "$TLS_DIR/bundle.crt"
   stage_tls
 }
@@ -96,12 +96,12 @@ mint() {
   name="$2"
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout "$TLS_DIR/$name.key" -out "$TLS_DIR/.$name.csr" \
-    -subj "/CN=$cn" >/dev/null 2>&1
+    -subj "/CN=$cn" >/dev/null
   printf 'subjectAltName=DNS:garage,DNS:marula-garage\n' > "$TLS_DIR/.$name.ext"
   openssl x509 -req -in "$TLS_DIR/.$name.csr" \
     -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" -CAcreateserial \
     -out "$TLS_DIR/$name.crt" -days 2 \
-    -extfile "$TLS_DIR/.$name.ext" >/dev/null 2>&1
+    -extfile "$TLS_DIR/.$name.ext" >/dev/null
   rm -f "$TLS_DIR/.$name.csr" "$TLS_DIR/.$name.ext"
   stage_tls
 }

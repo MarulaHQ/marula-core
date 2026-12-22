@@ -1370,6 +1370,7 @@ mod tests {
             postgres: true,
             redis: true,
             s3: false,
+            http: false,
         };
         let (notes, restored) = rollback_services(
             &mut runner,

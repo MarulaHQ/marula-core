@@ -1951,7 +1951,7 @@ pub fn plan(
     // predates the TLS levers carries neither value; the install's own default
     // applies here too, exactly as a re-apply would.
     let compose_state = plan::ComposeState::resolve(
-        &to_profile.name,
+        to_profile.name,
         Path::new(&record.dir),
         &selection.overrides,
         &selection.carried,

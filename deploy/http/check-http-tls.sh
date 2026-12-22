@@ -215,6 +215,8 @@ print("otlp", services["core-api"]["environment"]["OTEL_EXPORTER_OTLP_ENDPOINT"]
 proxy = services["http-proxy"]
 print("aliases", sorted(proxy["networks"]["default"]["aliases"]))
 print("proxy_volumes", [v.get("source") for v in proxy.get("volumes", [])])
+print("proxy_has_leaf_volume", any(v.get("source") == "httptls" for v in proxy.get("volumes", [])))
+print("proxy_extra_volumes", [v.get("source") for v in proxy.get("volumes", []) if v.get("source") != "httptls" and "Caddyfile" not in (v.get("source") or "")])
 print("http_tls_volumes", [v.get("source") for v in services["http-tls"].get("volumes", [])])
 ')"
 assert_contains "$rendered" "worker_internal https://worker-tls:8443"
@@ -223,7 +225,8 @@ assert_contains "$rendered" "internal_api https://core-api-tls:8443"
 assert_contains "$rendered" "ollama https://ollama-tls:8443"
 assert_contains "$rendered" "otlp https://otel-collector-tls:8443"
 assert_contains "$rendered" "aliases ['core-api-tls', 'ollama-tls', 'otel-collector-tls', 'worker-tls']"
-assert_contains "$rendered" "proxy_volumes ['httptls']"
+assert_contains "$rendered" "proxy_has_leaf_volume True"
+assert_contains "$rendered" "proxy_extra_volumes []"
 case "$rendered" in
   *"ca.key"*) fail "a container mounts ca.key:"$'\n'"$rendered" ;;
 esac

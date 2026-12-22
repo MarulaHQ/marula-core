@@ -1454,7 +1454,7 @@ impl DeploymentTarget for ComposeTarget {
         // same carried set the env file will write. This is what decides
         // whether the plan mints a CA, so the step and the file agree.
         let compose_state = crate::install::plan::ComposeState::resolve(
-            &profile.name,
+            profile.name,
             &selection.dir,
             &selection.overrides,
             &selection.carried,
