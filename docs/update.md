@@ -146,14 +146,16 @@ The transport check is the other value an update can arm. When the Postgres,
 Valkey, S3 and HTTP transport switches are on, the new plan writes
 `MARULA_REQUIRE_TRANSPORT_TLS=1` beside them, and core-api and the worker
 refuse to start when a Postgres URL would connect without TLS, a Valkey URL
-uses a plaintext scheme, an S3 endpoint is not HTTPS, or an internal HTTP URL
-is not HTTPS. The preset URLs are rewritten in the same apply. SMTP transport
-TLS is opt-in in this release (`SMTP_TLS_MODE`), so the flag does not reject a
-plaintext SMTP mode yet; plaintext enforcement is staged for a later release. A
-hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL`,
-`MARULA_LISTEN_DATABASE_URL` or `MARULA_REPORTING_DATABASE_URL` is yours whole:
-give it `sslmode=verify-full` and `sslrootcert=/etc/marula/tls/ca.crt` in its
-query string before the update,
+uses a plaintext scheme, an S3 endpoint is not HTTPS, an internal HTTP URL is
+not HTTPS, or an active SMTP transport has `SMTP_TLS_MODE=none` (or unset). The
+preset URLs are rewritten in the same apply. If the install uses
+`EMAIL_TRANSPORT=smtp`, set `SMTP_TLS_MODE=starttls` or `implicit` (and
+`SMTP_TLS_CA` for its trust bundle) before the update; plaintext SMTP is then
+refused at boot and at send time. A hand-set `MARULA_APP_DATABASE_URL`,
+`MARULA_WORKER_APP_DATABASE_URL`, `MARULA_LISTEN_DATABASE_URL` or
+`MARULA_REPORTING_DATABASE_URL` is yours whole: give it `sslmode=verify-full`
+and `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the
+update,
 replacing any `sslmode` or `sslrootcert` it already has. A URL that already has
 a query takes `&`, not a second `?`. Without both parameters the API refuses
 boot and names the variable.
