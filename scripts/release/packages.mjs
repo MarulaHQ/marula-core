@@ -645,7 +645,19 @@ function selfTest() {
     });
     const manifests = renderWinget(winget);
     const coreInstaller = manifests["manifests/m/MarulaHQ/Marula/0.9.0/MarulaHQ.Marula.installer.yaml"];
-    assert(coreInstaller.includes("winget-manifest.installer.1.28.0.schema.json"), "winget schema header missing");
+    assert(coreInstaller.includes("winget-manifest.installer.1.28.0.schema.json"), "winget installer schema header missing");
+    assert(
+      manifests["manifests/m/MarulaHQ/Marula/0.9.0/MarulaHQ.Marula.yaml"].includes(
+        "winget-manifest.version.1.28.0.schema.json",
+      ),
+      "winget version schema header missing",
+    );
+    assert(
+      manifests["manifests/m/MarulaHQ/Marula/0.9.0/MarulaHQ.Marula.locale.en-US.yaml"].includes(
+        "winget-manifest.defaultLocale.1.28.0.schema.json",
+      ),
+      "winget locale schema header missing",
+    );
     assert(coreInstaller.includes(`InstallerUrl: ${winget.url}`), "winget URL missing");
     assert(coreInstaller.includes(sha256File(installer).toUpperCase()), "winget sha256 missing");
     assert(coreInstaller.includes("Silent: /S"), "winget silent switch missing");

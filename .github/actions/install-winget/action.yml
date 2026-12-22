@@ -1,0 +1,63 @@
+name: Install WinGet CLI
+description: Ensure the runner has a WinGet CLI that validates the manifest schema the release pipeline emits.
+inputs:
+  version:
+    description: Minimum WinGet CLI release tag without the leading v.
+    required: false
+    default: "1.30.320"
+runs:
+  using: composite
+  steps:
+    - name: Install WinGet CLI from the GitHub release
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+        MIN_WINGET_VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        $minimum = [version]$env:MIN_WINGET_VERSION
+        $currentRaw = (winget --version).Trim()
+        $current = [version]($currentRaw -replace '^v', '')
+        if ($current -ge $minimum) {
+          Write-Host "WinGet CLI $currentRaw already satisfies >= $minimum."
+          exit 0
+        }
+
+        $repo = 'microsoft/winget-cli'
+        $tag = "v$minimum"
+        $downloadDir = Join-Path $env:TEMP "winget-$tag"
+        New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
+
+        gh release download $tag --repo $repo `
+          --pattern 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle' `
+          --pattern 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.txt' `
+          --pattern 'DesktopAppInstaller_Dependencies.zip' `
+          --dir $downloadDir --clobber
+
+        $bundle = Join-Path $downloadDir 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'
+        $expected = (Get-Content (Join-Path $downloadDir 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.txt') -TotalCount 1).Trim()
+        $actual = (Get-FileHash -Path $bundle -Algorithm SHA256).Hash
+        if ($actual -ne $expected) {
+          throw "WinGet msixbundle checksum mismatch: expected $expected, got $actual"
+        }
+
+        $depsDir = Join-Path $downloadDir 'deps'
+        Expand-Archive -Path (Join-Path $downloadDir 'DesktopAppInstaller_Dependencies.zip') -DestinationPath $depsDir -Force
+        $depPackages = Get-ChildItem -Path $depsDir -Recurse -Include '*.appx', '*.msix' | Where-Object {
+          $_.FullName -match '[\\/]x64[\\/]'
+        }
+        foreach ($package in $depPackages) {
+          try {
+            Add-AppxPackage -Path $package.FullName -ForceApplicationShutdown -ForceUpdateFromAnyVersion -ErrorAction Stop
+            Write-Host "Installed dependency: $($package.Name)"
+          } catch {
+            Write-Host "Dependency $($package.Name) was not installed: $($_.Exception.Message)"
+          }
+        }
+
+        Write-Host "Installing WinGet CLI from release $tag"
+        Add-AppxPackage -Path $bundle -ForceApplicationShutdown -ForceUpdateFromAnyVersion
+        $installed = (winget --version).Trim()
+        Write-Host "WinGet CLI is now $installed"

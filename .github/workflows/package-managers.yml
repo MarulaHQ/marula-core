@@ -429,6 +429,7 @@ jobs:
         with:
           name: windows-package
           path: pkg
+      - uses: ./.github/actions/install-winget
       - name: Validate the winget manifests
         shell: pwsh
         run: |
@@ -746,10 +747,12 @@ jobs:
       WINGET_SUBMIT_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: winget-${{ github.event.release.tag_name }}
           path: pkg
+      - uses: ./.github/actions/install-winget
       - name: Validate and install the manifest with winget
         shell: pwsh
         run: |
@@ -1025,10 +1028,12 @@ jobs:
       WINGET_SUBMIT_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: winget-desktop-${{ github.event.release.tag_name }}
           path: pkg
+      - uses: ./.github/actions/install-winget
       - name: Validate the desktop manifest
         shell: pwsh
         run: |
