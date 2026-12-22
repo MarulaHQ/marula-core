@@ -20,10 +20,6 @@ spec:
         app.kubernetes.io/name: {{ include "marula.name" . }}
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: worker
-      {{- if .Values.tls.enabled }}
-      annotations:
-        marula.io/tls-revision: {{ .Values.tls.revision | quote }}
-      {{- end }}
     spec:
       securityContext:
         {{- $ctx := deepCopy .Values.podSecurityContext -}}
@@ -61,12 +57,6 @@ spec:
             {{- end }}
             - name: REDIS_URL
               value: {{ include "marula.redisUrl" . | quote }}
-            {{- if .Values.tls.enabled }}
-            - name: MARULA_REQUIRE_TRANSPORT_TLS
-              value: "1"
-            - name: MARULA_REDIS_TLS_CA
-              value: /etc/marula/tls/ca.crt
-            {{- end }}
             - name: BIND_ADDR
               value: {{ .Values.worker.bindAddr | quote }}
             - name: RELAY_BATCH
@@ -120,15 +110,7 @@ spec:
             preStop:
               exec:
                 command: ["sleep", {{ .Values.worker.preStopSleepSeconds | quote }}]
-          {{- if .Values.tls.enabled }}
-          volumeMounts:
-            {{- include "marula.tlsCaVolumeMount" . | nindent 12 }}
-          {{- end }}
           resources: {{- toYaml (default .Values.resources .Values.worker.resources) | nindent 12 }}
-      {{- if .Values.tls.enabled }}
-      volumes:
-        {{- include "marula.tlsCaVolume" . | nindent 8 }}
-      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
       {{- with .Values.topologySpread }}
       {{- if .enabled }}

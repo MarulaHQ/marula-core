@@ -42,29 +42,6 @@ marula artifact verify \
   --key release-keys/allowed_signers
 ```
 
-### Optional ML-DSA-65 check
-
-Releases may carry a second detached signature beside the list, for example
-`SHA256SUMS-linux-x64.mldsa`, with its public key in
-`release-keys/mldsa65.pub`. Add `--mldsa-key` to verify both signatures over the
-same bytes:
-
-```sh
-marula artifact verify \
-  --sums SHA256SUMS-linux-x64 \
-  --signature SHA256SUMS-linux-x64.sig \
-  --key release-keys/allowed_signers \
-  --mldsa-key release-keys/mldsa65.pub
-```
-
-Once `--mldsa-key` is given the ML-DSA-65 signature is required. A missing,
-malformed, or non-verifying sidecar stops the check with a typed error. It does
-not fall back to "verified". Without `--mldsa-key`, the Ed25519 check alone
-decides, and a present sidecar is reported as unchecked rather than verified.
-The same flag works with `marula update --manifest` or `--channel`. Formats,
-key custody, and refusal codes are in
-[release signing with ML-DSA-65](../reference/release-signing.md).
-
 ## 2. The archive against the signed line
 
 ```sh
@@ -127,7 +104,7 @@ Two things worth knowing:
 | the tree list | the extraction is wrong, or the disk is — try a second directory |
 | the image digest | the registry does not hold that digest — the release is not pullable as published |
 
-None of these has a "probably fine" reading. The signed line is the claim. A
+None of these has a "probably fine" reading. The signed line is the claim; a
 mismatch means the file is not the file.
 
 ## What this does not cover

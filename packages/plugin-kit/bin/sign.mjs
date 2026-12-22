@@ -3,8 +3,6 @@
 //
 // Usage:
 //   node bin/sign.mjs <catalog.json> --key <private-key.pem> [--key-id <id>] [--out <path>]
-//   node bin/sign.mjs <catalog.json> --key <private-key.pem> --mldsa-key <mldsa-secret> \
-//     [--mldsa-helper <marula-binary>] [--key-id <id>] [--out <path>]
 //
 // The v2 signature statement, as `crates/plugin-host/src/distribution.rs`
 // verifies it (record `plugin-distribution.registry-signature-binds-digest-only`):
@@ -20,18 +18,10 @@
 // shared test vector in test/fixtures/registry-statement-v2.json is what keeps
 // it byte-identical with the Rust verifier.
 //
-// `--mldsa-key` adds the second, post-quantum ML-DSA-65 signature over the same
-// 32-byte message. Node has no native ML-DSA implementation, so the signer
-// shells out to the `marula` CLI (`artifact sign`); point `--mldsa-helper` or
-// `MARULA_BIN` at the binary when it is not on PATH. Ed25519 remains required,
-// and a publisher without `--mldsa-key` produces the exact same catalog as
-// before.
-//
 // The output catalog gains:
 //   artifact.statement = { "version": 2, "manifest_sha256": "<hex>" }
 //   artifact.signature = { "key_id": "<id>", "signature": "<128 hex>" }
-// (or a bare signature hex when no key id is given). With ML-DSA-65 enabled
-// the signature is always the object form with `mldsa_signature` beside it.
+// (or a bare signature hex when no key id is given).
 //
 // Non-integers, integers outside ±(2^53−1) and non-object manifests are
 // refused: the canonical form has to be reproducible by any publisher tool, so
@@ -39,14 +29,10 @@
 // machine would compute.
 
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const STATEMENT_PREFIX = "marula-plugin-registry-statement-v2";
 const MAX_CANONICAL_INT = 9007199254740991; // 2^53 - 1
-const MLDSA65_SIGNATURE_HEX_LEN = 6618; // 3309 bytes
 
 /** A refusal the caller can handle; the CLI turns it into exit 1 below. */
 const refuse = (msg) => {
@@ -110,59 +96,11 @@ export function statementMessage(artifactDigest, manifestDigest) {
   return createHash("sha256").update(statementBytes(artifactDigest, manifestDigest), "utf8").digest();
 }
 
-/** Normalizes an ML-DSA-65 signature hex value, refusing a malformed one. */
-export function normalizeMldsaSignature(value) {
-  const trimmed = String(value ?? "").trim();
-  const body = trimmed.startsWith("mldsa65:") ? trimmed.slice("mldsa65:".length).trim() : trimmed;
-  if (!new RegExp(`^[0-9a-fA-F]{${MLDSA65_SIGNATURE_HEX_LEN}}$`).test(body))
-    return refuse(`the ML-DSA-65 signature must be ${MLDSA65_SIGNATURE_HEX_LEN} hex characters`);
-  return body.toLowerCase();
-}
-
-/**
- * Signs a 32-byte message with the `marula` CLI's ML-DSA-65 signer. Node has no
- * native ML-DSA binding, so this is the documented helper path: write the exact
- * message bytes to a private temporary file, let the Rust signer produce a
- * detached signature, and read its hex back. The secret key is passed only as a
- * path; it is never copied into an argument list or logged.
- */
-export function signMldsaMessage(message, keyPath, helper) {
-  if (!Buffer.isBuffer(message) || message.length !== 32)
-    return refuse("the ML-DSA-65 statement message must be 32 bytes");
-  if (keyPath === undefined || keyPath === "")
-    return refuse("--mldsa-key <secret-key-file> is required to add an ML-DSA-65 signature");
-  const binary = helper || process.env.MARULA_BIN || "marula";
-  const dir = mkdtempSync(join(tmpdir(), "marula-plugin-mldsa-"));
-  try {
-    const input = join(dir, "message.bin");
-    const output = join(dir, "message.mldsa");
-    writeFileSync(input, message, { mode: 0o600 });
-    try {
-      execFileSync(binary, ["artifact", "sign", "--key", keyPath, "--input", input, "--out", output], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    } catch (error) {
-      const detail = String(error.stderr || error.message || error).trim().split("\n")[0];
-      return refuse(
-        `could not run the ML-DSA-65 signer (${binary} artifact sign): ${detail}. ` +
-          "Install the marula CLI or pass --mldsa-helper <path>.",
-      );
-    }
-    return normalizeMldsaSignature(readFileSync(output, "utf8"));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 /**
  * Returns a copy of `catalog` with `artifact.statement` and
  * `artifact.signature` set. Throws (via fail) on a shape the host would refuse.
- * When `mldsaSignature` is supplied (already validated hex) it rides beside the
- * Ed25519 signature in the object form; `mldsaKeyId` optionally names the
- * ML-DSA-65 trust entry so the host narrows to it instead of sweeping.
  */
-export function signCatalog(catalog, privateKey, keyId, mldsaSignature, mldsaKeyId) {
+export function signCatalog(catalog, privateKey, keyId) {
   if (catalog === null || typeof catalog !== "object" || Array.isArray(catalog))
     return refuse("the catalog must be a JSON object");
   const artifact = catalog.artifact;
@@ -174,51 +112,33 @@ export function signCatalog(catalog, privateKey, keyId, mldsaSignature, mldsaKey
   const manifestDigest = manifestSha256(catalog.manifest);
   const message = statementMessage(artifact.digest, manifestDigest);
   const signature = sign(null, message, privateKey).toString("hex");
-  const mldsa = mldsaSignature === undefined ? undefined : normalizeMldsaSignature(mldsaSignature);
-
-  let signatureField;
-  if (mldsa === undefined && (keyId === undefined || keyId === null || keyId === "")) {
-    signatureField = signature;
-  } else {
-    signatureField = {
-      ...(keyId === undefined || keyId === null || keyId === "" ? {} : { key_id: keyId }),
-      signature,
-      ...(mldsa === undefined ? {} : { mldsa_signature: mldsa }),
-      ...(mldsa === undefined || mldsaKeyId === undefined || mldsaKeyId === null || mldsaKeyId === ""
-        ? {}
-        : { mldsa_key_id: mldsaKeyId }),
-    };
-  }
 
   const signed = {
     ...artifact,
     statement: { version: 2, manifest_sha256: manifestDigest },
-    signature: signatureField,
+    signature:
+      keyId === undefined || keyId === null || keyId === ""
+        ? signature
+        : { key_id: keyId, signature },
   };
-  return { catalog: { ...catalog, artifact: signed }, manifestDigest, signature, mldsaSignature: mldsa };
+  return { catalog: { ...catalog, artifact: signed }, manifestDigest, signature };
 }
 
 function main(argv) {
   const [input, ...rest] = argv;
   if (!input) {
     fail(
-      "usage: node bin/sign.mjs <catalog.json> --key <private-key.pem> [--key-id <id>] [--out <path>] [--mldsa-key <secret-key-file>] [--mldsa-key-id <id>] [--mldsa-helper <marula-binary>]",
+      "usage: node bin/sign.mjs <catalog.json> --key <private-key.pem> [--key-id <id>] [--out <path>]",
     );
   }
   let keyPath;
   let keyId;
   let out;
-  let mldsaKeyPath;
-  let mldsaKeyId;
-  let mldsaHelper;
   for (let i = 0; i < rest.length; i += 1) {
     const flag = rest[i];
     if (flag === "--key") keyPath = rest[(i += 1)];
     else if (flag === "--key-id") keyId = rest[(i += 1)];
     else if (flag === "--out") out = rest[(i += 1)];
-    else if (flag === "--mldsa-key") mldsaKeyPath = rest[(i += 1)];
-    else if (flag === "--mldsa-key-id") mldsaKeyId = rest[(i += 1)];
-    else if (flag === "--mldsa-helper") mldsaHelper = rest[(i += 1)];
     else fail(`unknown argument ${flag}`);
   }
   if (keyPath === undefined) fail("--key <private-key.pem> is required");
@@ -228,28 +148,11 @@ function main(argv) {
   if (privateKey.asymmetricKeyType !== "ed25519")
     fail(`the key is ${privateKey.asymmetricKeyType}, not ed25519`);
 
-  const manifestDigest = manifestSha256(catalog.manifest);
-  const mldsaSignature =
-    mldsaKeyPath === undefined
-      ? undefined
-      : signMldsaMessage(
-          statementMessage(catalog.artifact?.digest, manifestDigest),
-          mldsaKeyPath,
-          mldsaHelper,
-        );
-
-  const { catalog: signed, manifestDigest: digest } = signCatalog(
-    catalog,
-    privateKey,
-    keyId,
-    mldsaSignature,
-    mldsaKeyId,
-  );
+  const { catalog: signed, manifestDigest } = signCatalog(catalog, privateKey, keyId);
   const body = `${JSON.stringify(signed, null, 2)}\n`;
   if (out === undefined) process.stdout.write(body);
   else writeFileSync(out, body);
-  console.error(`plugin-kit sign: manifest sha256 ${digest}`);
-  if (mldsaSignature !== undefined) console.error("plugin-kit sign: added ML-DSA-65 signature");
+  console.error(`plugin-kit sign: manifest sha256 ${manifestDigest}`);
   if (out !== undefined) console.error(`plugin-kit sign: wrote ${out}`);
 }
 

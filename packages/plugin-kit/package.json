@@ -6,8 +6,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "bin": {
-    "marula-plugin-build": "./bin/build.mjs",
-    "marula-plugin-sign": "./bin/sign.mjs"
+    "marula-plugin-build": "./bin/build.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
