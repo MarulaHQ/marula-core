@@ -308,7 +308,7 @@ async fn request_send(
         // internal token nothing enqueues; the row stays pending.
         anyhow::bail!("internal token unset; csat mail stays queued");
     };
-    let client = reqwest::Client::new();
+    let client = crate::internal_http::client_for(&config.core_api_url);
     let response = client
         .post(format!(
             "{}/api/internal/email/csat",

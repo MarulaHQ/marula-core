@@ -825,12 +825,20 @@ pub const POSTGRES_TLS_PARAMS_NAME: &str = "MARULA_POSTGRES_TLS_PARAMS";
 pub const REQUIRE_TRANSPORT_TLS_NAME: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
 
 /// The shipped Valkey URL when the stack serves transport TLS on the cache
-/// link. Valkey listens for TLS on 6380 beside the plaintext 6379 listener
-/// until enforcement lands.
+/// link. Valkey listens for TLS on 6380 and `port 0` closes plaintext 6379.
 pub const REDIS_TLS_URL: &str = "rediss://redis:6380/0";
 
 /// The env name that carries [`REDIS_TLS_URL`] to the compose defaults.
 pub const REDIS_TLS_URL_NAME: &str = "MARULA_REDIS_TLS_URL";
+
+/// The GlitchTip cache URL when Valkey serves TLS. GlitchTip keeps its own
+/// database number (1) so the tracker cache sits beside, not inside, the
+/// application's event stream.
+pub const GLITCHTIP_REDIS_TLS_URL: &str = "rediss://redis:6380/1";
+
+/// The env name that carries [`GLITCHTIP_REDIS_TLS_URL`] to the compose
+/// default for the optional observability profile.
+pub const GLITCHTIP_REDIS_TLS_URL_NAME: &str = "MARULA_GLITCHTIP_REDIS_URL";
 
 /// The env name that tells the published host port which container port to
 /// target: 6380 with Valkey TLS on, the compose default 6379 otherwise.
@@ -839,10 +847,48 @@ pub const REDIS_PUBLISH_PORT_NAME: &str = "MARULA_REDIS_PUBLISH_PORT";
 /// The env name that turns Valkey TLS on.
 pub const REDIS_SSL_NAME: &str = "MARULA_REDIS_SSL";
 
+/// The shipped S3 endpoint when the stack serves S3 TLS: the terminator in
+/// front of Garage, reached by the shipped S3 hostname the garage leaf names.
+pub const S3_TLS_URL: &str = "https://garage:3900";
+
+/// The env name that carries [`S3_TLS_URL`] to the compose defaults.
+pub const S3_TLS_URL_NAME: &str = "MARULA_S3_TLS_URL";
+
+/// The env name that turns S3 TLS on.
+pub const S3_SSL_NAME: &str = "MARULA_S3_SSL";
+
+/// The switch that turns TLS on for the internal HTTP seams.
+pub const HTTP_TLS_SWITCH_NAME: &str = "MARULA_HTTP_TLS";
+
+/// The CA path the internal HTTP clients read when the seam switch is on.
+pub const HTTP_TLS_CA_NAME: &str = "MARULA_HTTP_TLS_CA";
+
+/// The shipped in-container CA path for the internal HTTP seams.
+pub const DEFAULT_HTTP_TLS_CA: &str = core_tls::trust::DEFAULT_HTTP_TLS_CA;
+
+/// The shipped HTTPS URLs the compose defaults interpolate when the HTTP seam
+/// switch is on. The proxy presents one leaf per seam under these aliases.
+pub const CORE_API_TLS_URL: &str = "https://core-api-tls:8443";
+pub const WORKER_TLS_URL: &str = "https://worker-tls:8443";
+pub const WORKER_ALL_IN_ONE_TLS_URL: &str = "https://core-api-tls:8444";
+pub const OLLAMA_TLS_URL: &str = "https://ollama-tls:8443";
+pub const OTEL_TLS_ENDPOINT: &str = "https://otel-collector-tls:8443";
+
+/// The env names carrying those derived URLs to the compose defaults.
+pub const CORE_API_TLS_URL_NAME: &str = "MARULA_CORE_API_TLS_URL";
+pub const WORKER_TLS_URL_NAME: &str = "MARULA_WORKER_INTERNAL_TLS_URL";
+pub const OLLAMA_TLS_URL_NAME: &str = "MARULA_OLLAMA_TLS_URL";
+pub const OTEL_TLS_ENDPOINT_NAME: &str = "MARULA_OTEL_TLS_ENDPOINT";
+
 /// The switch that chooses the Valkey transport, and the values derived from
 /// it. Kept beside the Postgres ones so both links resolve the same way.
 fn shipped_redis_url(url: &str) -> bool {
     matches!(url, "redis://redis:6379/0" | REDIS_TLS_URL)
+}
+
+/// The shipped S3 endpoints: the plaintext default and the TLS terminator.
+fn shipped_s3_url(url: &str) -> bool {
+    matches!(url, "http://garage:3900" | S3_TLS_URL)
 }
 
 /// The values the compose file interpolates for Postgres transport TLS.
@@ -861,6 +907,12 @@ pub struct ComposeState {
     pub postgres_tls: bool,
     /// Whether Valkey offers TLS on 6380 and the stack's clients dial it.
     pub redis_tls: bool,
+    /// Whether the S3 terminator serves TLS on 3900 and the stack's clients
+    /// dial it.
+    pub s3_tls: bool,
+    /// Whether the HTTP terminator serves the internal seams and the stack's
+    /// internal URLs use https.
+    pub http_tls: bool,
     /// The lines written into `marula.env`.
     pub values: BTreeMap<&'static str, String>,
 }
@@ -876,6 +928,7 @@ impl ComposeState {
     /// independently: a plaintext install must not keep either.
     #[must_use]
     pub fn resolve(
+        profile_name: &str,
         dir: &Path,
         overrides: &BTreeMap<String, String>,
         carried: &BTreeMap<String, String>,
@@ -902,6 +955,12 @@ impl ComposeState {
         let redis_tls = pick(REDIS_SSL_NAME)
             .map(|value| !is_off(&value))
             .unwrap_or(true);
+        let s3_tls = pick(S3_SSL_NAME)
+            .map(|value| !is_off(&value))
+            .unwrap_or(true);
+        let http_tls = pick(HTTP_TLS_SWITCH_NAME)
+            .map(|value| !is_off(&value))
+            .unwrap_or(true);
         let mut values = BTreeMap::new();
         values.insert("MARULA_TLS_DIR", compose_path(&tls_dir));
         values.insert(
@@ -911,6 +970,11 @@ impl ComposeState {
         values.insert(
             REDIS_SSL_NAME,
             if redis_tls { "on" } else { "off" }.to_string(),
+        );
+        values.insert(S3_SSL_NAME, if s3_tls { "on" } else { "off" }.to_string());
+        values.insert(
+            HTTP_TLS_SWITCH_NAME,
+            if http_tls { "on" } else { "off" }.to_string(),
         );
         // The clients read the same switch the server does. Empty is a real
         // value here: the compose defaults interpolate it into a URL, and an
@@ -934,15 +998,66 @@ impl ComposeState {
             } else {
                 values.insert(REDIS_TLS_URL_NAME, REDIS_TLS_URL.to_string());
             }
+            values.insert(
+                GLITCHTIP_REDIS_TLS_URL_NAME,
+                GLITCHTIP_REDIS_TLS_URL.to_string(),
+            );
         } else if let Some(custom) = custom_redis_url {
             values.insert("REDIS_URL", custom.to_string());
+        }
+        // The S3 endpoint follows the switch the same way: a shipped or absent
+        // URL becomes the terminator's https://garage:3900, while any other
+        // URL is the operator's and stays whole.
+        let s3_endpoint = pick("S3_ENDPOINT");
+        let custom_s3_endpoint = s3_endpoint.as_deref().filter(|url| !shipped_s3_url(url));
+        if s3_tls {
+            if let Some(custom) = custom_s3_endpoint {
+                values.insert("S3_ENDPOINT", custom.to_string());
+            } else {
+                values.insert(S3_TLS_URL_NAME, S3_TLS_URL.to_string());
+            }
+        } else if let Some(custom) = custom_s3_endpoint {
+            values.insert("S3_ENDPOINT", custom.to_string());
+        }
+        // The internal HTTP seams. The URL values follow the switch; an
+        // operator's hand-set URL always wins whole in Compose.
+        if http_tls {
+            values.insert(CORE_API_TLS_URL_NAME, CORE_API_TLS_URL.to_string());
+            values.insert(
+                WORKER_TLS_URL_NAME,
+                if profile_name == "all-in-one" {
+                    WORKER_ALL_IN_ONE_TLS_URL.to_string()
+                } else {
+                    WORKER_TLS_URL.to_string()
+                },
+            );
+            values.insert(OLLAMA_TLS_URL_NAME, OLLAMA_TLS_URL.to_string());
+            values.insert(OTEL_TLS_ENDPOINT_NAME, OTEL_TLS_ENDPOINT.to_string());
+        }
+        // The CA path follows the HTTP seam switch like the S3 endpoint does:
+        // the shipped container path is derived when on, dropped when off, and
+        // any other path the operator chose is kept whole. A public HTTPS
+        // collector with the switch off must not inherit a private CA path the
+        // plaintext stack never wrote.
+        let http_ca = pick(HTTP_TLS_CA_NAME);
+        let custom_http_ca = http_ca
+            .as_deref()
+            .filter(|path| *path != DEFAULT_HTTP_TLS_CA);
+        if http_tls {
+            values.insert(
+                HTTP_TLS_CA_NAME,
+                custom_http_ca.unwrap_or(DEFAULT_HTTP_TLS_CA).to_string(),
+            );
+        } else if let Some(custom) = custom_http_ca {
+            values.insert(HTTP_TLS_CA_NAME, custom.to_string());
         }
         // The posture follows the switches, so an install that turns a link
         // off does not keep a check that would refuse that link's own plaintext
         // URL. A new install starts with Postgres already refusing `host`
-        // connections and Valkey's clients on rediss; the clients had a release
-        // to migrate, and a hand-set URL is the operator's step.
-        if postgres_tls && redis_tls {
+        // connections, Valkey's clients on rediss, S3 clients on the HTTPS
+        // terminator and the HTTP seams on https; the clients had a release to
+        // migrate, and a hand-set URL is the operator's step.
+        if postgres_tls && redis_tls && s3_tls && http_tls {
             values.insert(REQUIRE_TRANSPORT_TLS_NAME, "1".to_string());
         }
         // No entry when a switch is false. `render_env_for` writes a new file
@@ -954,6 +1069,8 @@ impl ComposeState {
             tls_dir,
             postgres_tls,
             redis_tls,
+            s3_tls,
+            http_tls,
             values,
         }
     }
@@ -971,10 +1088,20 @@ impl ComposeState {
             "MARULA_TLS_DIR"
                 | "MARULA_POSTGRES_SSL"
                 | REDIS_SSL_NAME
+                | S3_SSL_NAME
+                | HTTP_TLS_SWITCH_NAME
                 | POSTGRES_TLS_PARAMS_NAME
                 | REDIS_TLS_URL_NAME
+                | GLITCHTIP_REDIS_TLS_URL_NAME
                 | REDIS_PUBLISH_PORT_NAME
+                | S3_TLS_URL_NAME
+                | CORE_API_TLS_URL_NAME
+                | WORKER_TLS_URL_NAME
+                | OLLAMA_TLS_URL_NAME
+                | OTEL_TLS_ENDPOINT_NAME
+                | HTTP_TLS_CA_NAME
                 | "REDIS_URL"
+                | "S3_ENDPOINT"
                 | REQUIRE_TRANSPORT_TLS_NAME
         )
     }
@@ -1038,7 +1165,7 @@ fn compose_state_reason(name: &str) -> &'static str {
             "makes Postgres serve TLS on 5432 and requires it from every TCP client. Every client in this stack verifies the server against the internal CA when it is on; set it to off to keep the link unencrypted."
         }
         REDIS_SSL_NAME => {
-            "makes Valkey serve TLS on 6380 beside its plaintext listener and switches the stack's clients to rediss:// with the internal CA. Set it to off to keep the cache link unencrypted."
+            "makes Valkey serve TLS only on 6380, with plaintext 6379 closed, and switches the stack's clients to rediss:// with the internal CA. Set it to off to keep the cache link unencrypted."
         }
         POSTGRES_TLS_PARAMS_NAME => {
             "appended to each Postgres URL: verify the server's certificate against the internal CA and refuse a plaintext connection. Derived from MARULA_POSTGRES_SSL and the in-container CA path."
@@ -1046,14 +1173,44 @@ fn compose_state_reason(name: &str) -> &'static str {
         REDIS_TLS_URL_NAME => {
             "the shipped Valkey URL when MARULA_REDIS_SSL is on: TLS on 6380. Derived from the switch; an operator's REDIS_URL wins whole."
         }
+        GLITCHTIP_REDIS_TLS_URL_NAME => {
+            "the optional observability GlitchTip cache URL when MARULA_REDIS_SSL is on: TLS on 6380, database 1. Derived from the switch; an operator's GLITCHTIP_REDIS_URL wins whole."
+        }
         REDIS_PUBLISH_PORT_NAME => {
             "the container port the published 127.0.0.1:16379 host port targets: 6380 when Valkey serves TLS and the compose default 6379 otherwise. Derived from MARULA_REDIS_SSL."
         }
         "REDIS_URL" => {
             "the Valkey URL the services dial. A value other than the shipped plaintext or TLS URL is kept whole and must use rediss:// when transport TLS is required."
         }
+        S3_SSL_NAME => {
+            "makes the Caddy terminator in front of Garage serve HTTPS on 3900 with the internal CA leaf and switches the stack's S3 clients to https://garage:3900. Garage itself listens in plaintext only on the private proxy network. Set it to off to keep the S3 link unencrypted."
+        }
+        S3_TLS_URL_NAME => {
+            "the shipped S3 endpoint when MARULA_S3_SSL is on: the HTTPS terminator on 3900. Derived from the switch; an operator's S3_ENDPOINT wins whole."
+        }
+        "S3_ENDPOINT" => {
+            "the S3 endpoint the services dial. A value other than the shipped plaintext or TLS URL is kept whole and must use https:// when transport TLS is required."
+        }
+        HTTP_TLS_SWITCH_NAME => {
+            "makes the HTTP terminator serve the internal seams over TLS 1.3 and switches the stack's internal URLs to https with the internal CA. Set it to off to keep a checkout or test stack on plaintext."
+        }
+        CORE_API_TLS_URL_NAME => {
+            "the shipped HTTPS URL for core-api's internal seam (worker loops and the embedded all-in-one worker): https://core-api-tls:8443. Derived from MARULA_HTTP_TLS; an operator's URL wins whole."
+        }
+        WORKER_TLS_URL_NAME => {
+            "the shipped HTTPS URL for the worker's health seam: https://worker-tls:8443 split, https://core-api-tls:8444 in all-in-one. Derived from MARULA_HTTP_TLS; an operator's URL wins whole."
+        }
+        OLLAMA_TLS_URL_NAME => {
+            "the shipped HTTPS URL for Ollama's internal seam: https://ollama-tls:8443. Derived from MARULA_HTTP_TLS; an operator's OLLAMA_BASE_URL wins whole."
+        }
+        OTEL_TLS_ENDPOINT_NAME => {
+            "the shipped HTTPS OTLP/HTTP endpoint for the collector: https://otel-collector-tls:8443. Derived from MARULA_HTTP_TLS; an operator's OTEL_EXPORTER_OTLP_ENDPOINT wins whole."
+        }
+        HTTP_TLS_CA_NAME => {
+            "the CA the internal HTTP clients trust when MARULA_HTTP_TLS is on: the shipped in-container CA path, omitted when the switch is off. An operator's CA path wins whole."
+        }
         REQUIRE_TRANSPORT_TLS_NAME => {
-            "refuses to start core-api or the worker when one of its Postgres or Valkey URLs would connect without TLS. Derived from the two switches; an install with either link plaintext does not carry it."
+            "refuses to start core-api or the worker when one of its Postgres, Valkey, S3 or internal HTTP links would connect without TLS. Derived from the three transport switches and the HTTP seam switch; an install with any link plaintext does not carry it."
         }
         _ => "read by the compose file.",
     }
@@ -1146,8 +1303,14 @@ pub fn render_env_for(
         // resolved a relative path against the install directory. Writing the
         // raw override here would leave Compose to resolve it against the
         // compose file instead, and the server would read a different path
-        // from the one `tls init` wrote.
-        if written.contains(&name.as_str()) || state.values.contains_key(name.as_str()) {
+        // from the one `tls init` wrote. A regenerated switch or endpoint that
+        // `state` omitted (a shipped URL when the switch decides it) is not
+        // written back raw either: that would put a plaintext URL back beside
+        // the derived TLS one.
+        if written.contains(&name.as_str())
+            || state.values.contains_key(name.as_str())
+            || ComposeState::is_regenerated(name)
+        {
             continue;
         }
         if let Some(param) = find_param(desc, name) {
@@ -1243,6 +1406,10 @@ pub fn optional_image_vars() -> &'static [(&'static str, &'static str)] {
         ("MARULA_IMAGE_VALKEY", "The Valkey image."),
         ("MARULA_IMAGE_PGBOUNCER", "The PgBouncer image."),
         ("MARULA_IMAGE_GARAGE", "The object-store image."),
+        (
+            "MARULA_IMAGE_CADDY",
+            "The S3 TLS terminator image in front of Garage.",
+        ),
         ("MARULA_IMAGE_MAILPIT", "The development mail catcher."),
         ("MARULA_IMAGE_OTEL_COLLECTOR", "The OpenTelemetry collector."),
         ("MARULA_IMAGE_PROMETHEUS", "The Prometheus image."),
@@ -1253,6 +1420,7 @@ pub fn optional_image_vars() -> &'static [(&'static str, &'static str)] {
         ("MARULA_IMAGE_UPTIME_KUMA", "The uptime monitor image."),
         ("MARULA_IMAGE_OLLAMA", "The local embedding runtime, shared by the model pull and the server."),
         ("MARULA_IMAGE_CLAMAV", "The attachment scanner image."),
+        ("MARULA_IMAGE_CADDY", "The internal HTTP TLS terminator image."),
     ]
 }
 
@@ -1282,7 +1450,11 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | "MARULA_TLS_DIR"
                 | "MARULA_POSTGRES_SSL"
                 | REDIS_SSL_NAME
+                | S3_SSL_NAME
+                | HTTP_TLS_SWITCH_NAME
+                | HTTP_TLS_CA_NAME
                 | "MARULA_REDIS_TLS_CA"
+                | "MARULA_S3_TLS_CA"
         )
 }
 
@@ -1292,6 +1464,9 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
 /// does not guess.
 #[must_use]
 pub fn suggest_lever(desc: &DeployDescriptor, name: &str) -> Option<String> {
+    if name == S3_TLS_URL_NAME {
+        return Some("S3_ENDPOINT".to_string());
+    }
     let mut candidates: Vec<&str> = desc.params.iter().map(|param| param.name).collect();
     candidates.extend(infra_requirements().iter().map(|(name, _, _)| *name));
     candidates.extend(optional_image_vars().iter().map(|(name, _)| *name));
@@ -1361,16 +1536,17 @@ pub fn check_closed_value(
 
 /// Whether a closed lever accepts a value, following the parser that reads it.
 ///
-/// `EMAIL_TRANSPORT` is the one lever whose runtime parser trims and lowercases
-/// before it matches (`core_mail::TransportKind::parse`), so `SES` selects the
-/// `ses` transport. `MARULA_EMBEDDING_TIER` goes through
+/// `EMAIL_TRANSPORT` and `SMTP_TLS_MODE` are the levers whose runtime parsers
+/// trim and lowercase before they match (`core_mail::TransportKind::parse` and
+/// `core_mail::SmtpTlsMode::parse`), so `SES` selects `ses` and `STARTTLS`
+/// selects `starttls`. `MARULA_EMBEDDING_TIER` goes through
 /// `EmbeddingTier::parse`, the same case-insensitive parser the fit calculation
 /// and the boot path use, so `MINIMAL` is the tier the process selects. Every
 /// other closed lever compares exactly, because its parser does.
 #[must_use]
 pub fn value_is_allowed(name: &str, allowed: &[&str], value: &str) -> bool {
     match name {
-        "EMAIL_TRANSPORT" => {
+        "EMAIL_TRANSPORT" | "SMTP_TLS_MODE" => {
             let value = value.trim();
             allowed
                 .iter()
@@ -1947,7 +2123,12 @@ mod tests {
     }
 
     fn state() -> ComposeState {
-        ComposeState::resolve(Path::new("/tmp"), &BTreeMap::new(), &BTreeMap::new())
+        ComposeState::resolve(
+            "split",
+            Path::new("/tmp"),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
     }
 
     #[test]
@@ -1958,8 +2139,12 @@ mod tests {
             .set("MARULA_TLS_DIR=certs")
             .expect("a relative path");
         let resolved = resolve_required(&desc, &selection, &BTreeMap::new());
-        let state =
-            ComposeState::resolve(Path::new("/tmp"), &selection.overrides, &selection.carried);
+        let state = ComposeState::resolve(
+            "split",
+            Path::new("/tmp"),
+            &selection.overrides,
+            &selection.carried,
+        );
 
         let text = render_env(&desc, &profile("split"), &selection, &resolved, &state);
         let line = text
@@ -1980,7 +2165,7 @@ mod tests {
         let mut overrides = BTreeMap::new();
         overrides.insert("MARULA_TLS_DIR".to_string(), "certs".to_string());
 
-        let state = ComposeState::resolve(&dir, &overrides, &BTreeMap::new());
+        let state = ComposeState::resolve("split", &dir, &overrides, &BTreeMap::new());
         assert!(state.tls_dir.is_absolute(), "{:?}", state.tls_dir);
         assert!(state.tls_dir.ends_with("certs"), "{:?}", state.tls_dir);
         assert!(
@@ -2568,6 +2753,15 @@ mod tests {
         assert!(
             is_published(&desc, "MARULA_APP_DATABASE_URL"),
             "the application URL is a lever the plan understands"
+        );
+        assert!(
+            !is_published(&desc, S3_TLS_URL_NAME),
+            "the derived S3 TLS URL is not an operator --set lever"
+        );
+        assert_eq!(
+            suggest_lever(&desc, S3_TLS_URL_NAME),
+            Some("S3_ENDPOINT".to_string()),
+            "a rejected S3 TLS URL redirects to the endpoint lever"
         );
     }
 

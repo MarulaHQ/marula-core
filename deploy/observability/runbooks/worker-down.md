@@ -41,9 +41,11 @@ sees a product that has quietly gone read-only.
 
    ```sh
    docker compose exec worker nc -zv postgres 5432
-   docker compose exec worker nc -zv redis 6379
+   docker compose exec worker nc -zv redis 6380
    ```
 
+   Port 6380 is Valkey's TLS listener on an install; a checkout with
+   `MARULA_REDIS_SSL=off` listens on plaintext 6379.
    Postgres unreachable means `database-down.md`. Valkey unreachable means
    `valkey-down.md`. Both reachable with a dead queue loop means look at the
    worker's own configuration next.

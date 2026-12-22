@@ -76,13 +76,14 @@ pub struct ReqwestFanOut {
 
 impl ReqwestFanOut {
     pub fn new(base_url: String, token: Option<String>) -> Self {
+        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+        let http = crate::internal_http::add_internal_ca(http, &base_url)
+            .build()
+            .unwrap_or_default();
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             token,
-            http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .unwrap_or_default(),
+            http,
         }
     }
 

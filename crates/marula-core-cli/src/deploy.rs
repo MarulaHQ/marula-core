@@ -779,6 +779,7 @@ fn choices(name: &str) -> &'static [&'static str] {
         "MARULA_RETRIEVAL_MODE" => &["exact", "iterative", "index"],
         "OBJECT_STORE" => &["local", "s3"],
         "EMAIL_TRANSPORT" => &["none", "smtp", "postmark", "ses"],
+        "SMTP_TLS_MODE" => &["none", "starttls", "implicit"],
         _ => &[],
     }
 }
@@ -1368,6 +1369,28 @@ fn params() -> Vec<Param> {
         .consequence("The SMTP port. 25 is plain and blocked outbound by most providers, which is why 587 with STARTTLS is the usual production answer.")
         .rationale("25 is the SMTP default and the right answer for a local relay. A public sender needs 587.")
         .needs(&["EMAIL_TRANSPORT"]),
+        param(
+            "SMTP_TLS_MODE",
+            "email",
+            String,
+            Some("none"),
+            false,
+            "SMTP transport TLS: none, starttls or implicit.",
+        )
+        .consequence("How the SMTP client protects the connection. none leaves credentials and message bodies in plaintext; starttls requires STARTTLS after EHLO, and implicit does TLS first on port 465 style listeners. A starttls server without the extension is refused.")
+        .rationale("none keeps the dev stack at mailpit:1025 working without a CA; a production relay sets starttls or implicit deliberately.")
+        .needs(&["EMAIL_TRANSPORT"]),
+        param(
+            "SMTP_TLS_CA",
+            "email",
+            String,
+            Some("/etc/marula/tls/ca.crt"),
+            false,
+            "SMTP TLS trust bundle PEM path.",
+        )
+        .consequence("The PEM bundle the SMTP client verifies the server against. The internal CA leaf verifies with the default path; a public relay needs a bundle with its public roots, such as the generated bundle.crt.")
+        .rationale("/etc/marula/tls/ca.crt is the internal CA every application container mounts; verification is never disabled.")
+        .needs(&["SMTP_TLS_MODE"]),
         param(
             "SMTP_USERNAME",
             "email",
@@ -3698,7 +3721,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 182);
+        assert_eq!(params.len(), 184);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();

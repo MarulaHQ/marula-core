@@ -731,13 +731,16 @@ pub(crate) fn resolve_transport(
             api_key: String::from_utf8_lossy(&call.plaintext_secret).to_string(),
             model: call.model.clone(),
         }),
-        ("api_key", "ollama") => Arc::new(OpenAiChatCompat {
-            http: reqwest::Client::new(),
-            base_url: std::env::var("OLLAMA_BASE_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string()),
-            api_key: String::from_utf8_lossy(&call.plaintext_secret).to_string(),
-            model: call.model.clone(),
-        }),
+        ("api_key", "ollama") => {
+            let base_url = std::env::var("OLLAMA_BASE_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_string());
+            Arc::new(OpenAiChatCompat {
+                http: crate::internal_http::client_for(&base_url),
+                base_url,
+                api_key: String::from_utf8_lossy(&call.plaintext_secret).to_string(),
+                model: call.model.clone(),
+            })
+        }
         (kind, provider) => Arc::new(UnsupportedKindTransport {
             kind: format!("{kind}:{provider}"),
         }),

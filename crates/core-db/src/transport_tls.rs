@@ -1,11 +1,15 @@
 //! The boot-time transport TLS gate.
 //!
 //! `MARULA_REQUIRE_TRANSPORT_TLS=1` makes a service refuse to start when one of
-//! its Postgres URLs can complete in plaintext or its Valkey URL uses a
-//! plaintext scheme. The URL is the deployment's claim; this check reads it the
-//! way the client will, and names the variable and the host without the
-//! credential, so a refusal is actionable rather than a handshake error from
-//! inside the pool.
+//! its Postgres URLs can complete in plaintext, its Valkey URL uses a
+//! plaintext scheme, its S3 endpoint is not HTTPS when `MARULA_S3_SSL` is on,
+//! or an internal HTTP URL uses `http://` while `MARULA_HTTP_TLS` is on. The
+//! URL is the deployment's claim; this check reads it the way the client will,
+//! and names the variable and the host without the credential, so a refusal
+//! is actionable rather than a handshake error from inside the pool. SMTP
+//! transport TLS is opt-in in this release (`SMTP_TLS_MODE`); only an
+//! unrecognised mode is refused at startup, while plaintext enforcement is
+//! staged for a later release.
 //!
 //! Non-purpose: this is not the enforcement. Postgres refuses a plaintext
 //! client through `hostssl` in `pg_hba.conf`, PgBouncer refuses one through
@@ -20,6 +24,18 @@ use std::str::FromStr;
 
 /// The environment variable that turns the gate on.
 pub const REQUIRE_ENV: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
+
+/// The switch that governs the internal HTTP seams. Read beside the shared
+/// flag so an install that predates the HTTP seam (flag on from the database
+/// and cache phase, switch absent, plaintext URLs still live) keeps booting
+/// until its own upgrade turns the seam on.
+pub const HTTP_TLS_SWITCH_ENV: &str = "MARULA_HTTP_TLS";
+
+/// The switch that governs S3 transport TLS. Read beside the shared flag so an
+/// install that predates the S3 terminator (flag on from the database and
+/// cache phase, switch absent, plaintext endpoint still live) keeps booting
+/// until its upgrade turns the switch on.
+pub const S3_TLS_SWITCH_ENV: &str = "MARULA_S3_SSL";
 
 /// The encrypted modes libpq and sqlx understand.
 ///
@@ -156,6 +172,118 @@ fn require_one_redis(name: &str, url: &str) -> Result<(), String> {
     }
 }
 
+/// Refuses boot when the flag and `MARULA_S3_SSL` are on and the S3 endpoint
+/// would send objects in plaintext.
+///
+/// `endpoints` pairs the environment name with its value. An unset endpoint
+/// means the SDK's AWS default, which is HTTPS. A custom `http://` endpoint is
+/// refused; the refusal names the host and never echoes userinfo or a query.
+/// A switch that is absent or off keeps an install that predates the S3
+/// terminator bootable through the additive phase; a typo in the switch is a
+/// refusal, never an implicit off.
+pub fn require_s3_tls<'a, I>(endpoints: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    let flag = std::env::var(REQUIRE_ENV).ok();
+    let s3_switch = std::env::var(S3_TLS_SWITCH_ENV).ok();
+    check_s3(flag.as_deref(), s3_switch.as_deref(), endpoints)
+}
+
+/// Refuses an unrecognised `SMTP_TLS_MODE` when the active transport is SMTP.
+///
+/// `none`, `starttls` and `implicit` are the closed vocabulary; an unset or
+/// blank value means `none`. Plaintext SMTP enforcement is staged for a later
+/// release, so the shared transport flag does not refuse `none` here yet; this
+/// check keeps a typo from failing every later send instead of startup.
+pub fn validate_smtp_tls_mode(
+    transport: &str,
+    tls_mode: Option<&str>,
+    host: Option<&str>,
+) -> Result<(), String> {
+    if !transport.trim().eq_ignore_ascii_case("smtp") {
+        return Ok(());
+    }
+    let target = host
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(|host| format!(" ({host})"))
+        .unwrap_or_default();
+    let mode = tls_mode
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_ascii_lowercase);
+    if let Some(other) = mode
+        .as_deref()
+        .filter(|mode| !matches!(*mode, "none" | "starttls" | "implicit"))
+    {
+        return Err(format!(
+            "EMAIL_TRANSPORT=smtp{target} has SMTP_TLS_MODE={other}, which is not a recognised \
+             mode (use none, starttls or implicit); a value the boot check cannot read must not \
+             be treated as encryption"
+        ));
+    }
+    Ok(())
+}
+
+/// The same S3 gate with both switches supplied, for isolated tests.
+pub fn check_s3<'a, I>(
+    flag: Option<&str>,
+    s3_switch: Option<&str>,
+    endpoints: I,
+) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    if !flag_is_on(flag)? {
+        return Ok(());
+    }
+    if !flag_is_on_named(s3_switch, S3_TLS_SWITCH_ENV)? {
+        return Ok(());
+    }
+    for (name, endpoint) in endpoints {
+        let Some(endpoint) = endpoint.map(str::trim).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        require_one_s3(name, endpoint)?;
+    }
+    Ok(())
+}
+
+fn require_one_s3(name: &str, endpoint: &str) -> Result<(), String> {
+    // `url` accepts a special-scheme URL without the `//` authority and
+    // normalizes `https:without-a-host` into a host named `without-a-host`.
+    // An endpoint has to spell the authority separator itself.
+    let lower = endpoint.to_ascii_lowercase();
+    let scheme_prefix = lower.starts_with("https://") || lower.starts_with("http://");
+    let parsed = scheme_prefix
+        .then(|| url::Url::parse(endpoint).ok())
+        .flatten();
+    match parsed.as_ref().map(url::Url::scheme) {
+        Some("https") if parsed.as_ref().and_then(url::Url::host_str).is_some() => Ok(()),
+        Some("http") if parsed.as_ref().and_then(url::Url::host_str).is_some() => {
+            let target = parsed.as_ref().and_then(|url| url.host_str()).map(|host| {
+                format!(
+                    "{host}:{}",
+                    parsed.as_ref().and_then(url::Url::port).unwrap_or(80)
+                )
+            });
+            let at = target
+                .map(|target| format!(" ({target})"))
+                .unwrap_or_default();
+            Err(format!(
+                "{REQUIRE_ENV} is set, but {name}{at} uses http://, which sends object data and \
+                 credentials in plaintext. Use https:// with \
+                 MARULA_S3_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
+            ))
+        }
+        _ => Err(format!(
+            "{REQUIRE_ENV} is set, but {name} is not an http(s) URL this service can check; \
+             fix the URL or unset {REQUIRE_ENV}"
+        )),
+    }
+}
+
 /// The host:port a Redis URL names, without credentials, for a refusal that
 /// points at the link rather than echoing a password. A URL this parser cannot
 /// read yields no target at all.
@@ -174,6 +302,78 @@ fn flag_is_on(flag: Option<&str>) -> Result<bool, String> {
         Some(_) => Err(format!(
             "{REQUIRE_ENV} is not a recognised boolean (use 1, true, yes, on, 0, false, no, off, \
              or unset it); a value the gate cannot read must not be treated as off"
+        )),
+    }
+}
+
+/// Refuses boot when the transport flag and the HTTP seam switch are both on
+/// and any named internal HTTP URL uses a plaintext scheme.
+///
+/// The shipped URLs are `https://...:8443` when the switch is on. A checkout
+/// and the test stack leave the switch off, so `http://localhost` stays a
+/// valid non-link. The refusal names the environment variable and the host
+/// without echoing URL credentials.
+pub fn require_http_tls<'a, I>(urls: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    let flag = std::env::var(REQUIRE_ENV).ok();
+    let http_switch = std::env::var(HTTP_TLS_SWITCH_ENV).ok();
+    check_http(flag.as_deref(), http_switch.as_deref(), urls)
+}
+
+/// The same gate with both switches supplied, for isolated tests.
+pub fn check_http<'a, I>(
+    flag: Option<&str>,
+    http_switch: Option<&str>,
+    urls: I,
+) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    if !flag_is_on(flag)? {
+        return Ok(());
+    }
+    if !flag_is_on_named(http_switch, HTTP_TLS_SWITCH_ENV)? {
+        // The additive phase: an older install has the flag from the database
+        // and cache links but has not turned the HTTP switch on yet.
+        return Ok(());
+    }
+    for (name, url) in urls {
+        let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+            continue;
+        };
+        let parsed = url::Url::parse(url).map_err(|_| {
+            format!(
+                "{REQUIRE_ENV} is set, but {name} is not a URL this service can check; \
+                 fix the URL or unset {REQUIRE_ENV}"
+            )
+        })?;
+        if parsed.scheme().eq_ignore_ascii_case("https") {
+            continue;
+        }
+        let host = parsed.host_str().unwrap_or("<unknown>");
+        let port = parsed
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        let scheme = parsed.scheme().to_ascii_lowercase();
+        return Err(format!(
+            "{REQUIRE_ENV} is set, but {name} ({host}{port}) uses {scheme}://, which can send \
+             internal traffic in plaintext. Use https:// with \
+             MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
+        ));
+    }
+    Ok(())
+}
+
+fn flag_is_on_named(flag: Option<&str>, name: &str) -> Result<bool, String> {
+    match flag.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") | Some("0") | Some("false") | Some("no") | Some("off") => Ok(false),
+        Some("1") | Some("true") | Some("yes") | Some("on") => Ok(true),
+        Some(_) => Err(format!(
+            "{name} is not a recognised boolean (use 1, true, yes, on, 0, false, no, off, or \
+             unset it); a value the gate cannot read must not be treated as off"
         )),
     }
 }
@@ -509,5 +709,180 @@ mod tests {
             check_redis(flag, [("REDIS_URL", Some("redis://cache:6379/0"))])
                 .expect("the gate is off");
         }
+    }
+
+    #[test]
+    fn a_plaintext_s3_endpoint_is_refused_without_its_credentials() {
+        let error = check_s3(
+            Some("1"),
+            Some("on"),
+            [(
+                "S3_ENDPOINT",
+                Some("http://u:sup3rsecret@garage:3900/marula?x=y"),
+            )],
+        )
+        .expect_err("an http S3 endpoint can send objects in plaintext");
+        assert!(error.contains("S3_ENDPOINT"), "{error}");
+        assert!(error.contains("garage:3900"), "{error}");
+        assert!(error.contains("plaintext"), "{error}");
+        assert!(!error.contains("sup3rsecret"), "{error}");
+    }
+
+    #[test]
+    fn an_https_s3_endpoint_is_admitted_and_unset_means_aws() {
+        for endpoint in [Some("https://garage:3900"), None, Some("   ")] {
+            check_s3(Some("1"), Some("on"), [("S3_ENDPOINT", endpoint)])
+                .expect("HTTPS or AWS default");
+        }
+    }
+
+    #[test]
+    fn an_unparseable_s3_endpoint_is_refused_without_echoing_it() {
+        for endpoint in [
+            "not a url with sup3rsecret",
+            "https:without-a-host",
+            "https://",
+        ] {
+            let error = check_s3(Some("1"), Some("on"), [("S3_ENDPOINT", Some(endpoint))])
+                .expect_err("an unreadable endpoint must not pass the gate");
+            assert!(error.contains("S3_ENDPOINT"), "{error}");
+            assert!(!error.contains("sup3rsecret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_s3_gate_obeys_the_shared_off_flag() {
+        for flag in [None, Some(""), Some("0"), Some("off")] {
+            check_s3(
+                flag,
+                Some("on"),
+                [("S3_ENDPOINT", Some("http://garage:3900"))],
+            )
+            .expect("the shared gate is off");
+        }
+    }
+
+    #[test]
+    fn an_absent_or_off_s3_switch_keeps_the_legacy_install_bootable() {
+        for switch in [None, Some(""), Some("0"), Some("off")] {
+            check_s3(
+                Some("1"),
+                switch,
+                [("S3_ENDPOINT", Some("http://garage:3900"))],
+            )
+            .expect("an install that predates the S3 terminator has not migrated the link yet");
+        }
+        let error = check_s3(
+            Some("1"),
+            Some("maybe"),
+            [("S3_ENDPOINT", Some("http://garage:3900"))],
+        )
+        .expect_err("a typo in the S3 switch must be refused");
+        assert!(error.contains(S3_TLS_SWITCH_ENV), "{error}");
+        assert!(error.contains("recognised boolean"), "{error}");
+    }
+
+    fn smtp_refused(transport: &str, mode: Option<&str>, host: Option<&str>) -> String {
+        validate_smtp_tls_mode(transport, mode, host).expect_err("the mode must be refused")
+    }
+
+    #[test]
+    fn an_unknown_smtp_mode_is_refused_rather_than_treated_as_encrypted() {
+        let error = smtp_refused("smtp", Some("startls"), Some("smtp.internal:587"));
+        assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
+        assert!(error.contains("smtp.internal:587"), "{error}");
+        assert!(error.contains("not a recognised mode"), "{error}");
+    }
+
+    #[test]
+    fn smtp_plaintext_modes_are_admitted_while_enforcement_is_staged() {
+        for mode in [None, Some(""), Some("none"), Some("NONE")] {
+            validate_smtp_tls_mode("smtp", mode, Some("smtp.internal:587"))
+                .expect("plaintext SMTP is still admitted during the migration release");
+        }
+        for mode in ["starttls", "STARTTLS", " implicit "] {
+            validate_smtp_tls_mode("smtp", Some(mode), Some("smtp"))
+                .expect("starttls and implicit modes are valid");
+        }
+    }
+
+    #[test]
+    fn non_smtp_transports_are_not_smtp_links() {
+        for transport in ["none", "postmark", "ses", "POSTMARK", ""] {
+            validate_smtp_tls_mode(transport, Some("none"), Some("smtp"))
+                .expect("only an active smtp transport checks the SMTP mode");
+        }
+    }
+
+    fn http_refused(flag: &str, switch: &str, url: &str) -> String {
+        check_http(
+            Some(flag),
+            Some(switch),
+            [("WORKER_INTERNAL_URL", Some(url))],
+        )
+        .expect_err("the URL must be refused")
+    }
+
+    #[test]
+    fn a_plaintext_http_seam_is_refused_when_both_switches_are_on_without_credentials() {
+        for (name, url) in [
+            ("WORKER_INTERNAL_URL", "http://worker:8082"),
+            ("CORE_API_URL", "http://core-api:8080"),
+            ("OLLAMA_BASE_URL", "http://u:sup3rsecret@ollama:11434"),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318"),
+        ] {
+            let error = check_http(Some("1"), Some("on"), [(name, Some(url))])
+                .expect_err("plaintext HTTP seam must refuse");
+            assert!(error.contains(name), "{error}");
+            assert!(error.contains("plaintext"), "{error}");
+            assert!(!error.contains("sup3rsecret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_https_http_seam_is_admitted_and_unset_values_are_skipped() {
+        check_http(
+            Some("1"),
+            Some("on"),
+            [
+                ("WORKER_INTERNAL_URL", Some("https://worker-tls:8443")),
+                ("OLLAMA_BASE_URL", Some("https://ollama-tls:8443")),
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", None),
+                ("CORE_API_URL", Some("  ")),
+            ],
+        )
+        .expect("HTTPS seams and unset URLs");
+    }
+
+    #[test]
+    fn the_http_gate_keeps_a_legacy_install_bootable_until_its_switch_is_on() {
+        for switch in [None, Some(""), Some("off"), Some("0")] {
+            check_http(
+                Some("1"),
+                switch,
+                [("WORKER_INTERNAL_URL", Some("http://worker:8082"))],
+            )
+            .expect("an install without the HTTP switch has not migrated the seam yet");
+        }
+        check_http(
+            None,
+            Some("on"),
+            [("WORKER_INTERNAL_URL", Some("http://worker:8082"))],
+        )
+        .expect("the shared flag is off");
+    }
+
+    #[test]
+    fn an_http_switch_typo_or_malformed_url_is_refused_without_echoing_it() {
+        let error = http_refused("1", "maybe", "http://worker:8082");
+        assert!(error.contains("MARULA_HTTP_TLS"), "{error}");
+        assert!(error.contains("recognised boolean"), "{error}");
+
+        let error = http_refused("1", "on", "this is not a url with sup3rsecret");
+        assert!(error.contains("WORKER_INTERNAL_URL"), "{error}");
+        assert!(!error.contains("sup3rsecret"), "{error}");
+
+        let error = http_refused("1", "on", "ftp://worker:8082");
+        assert!(error.contains("ftp://"), "{error}");
     }
 }

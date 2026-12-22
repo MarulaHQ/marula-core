@@ -156,12 +156,43 @@ provider's log for them.
 
 ### SMTP in practice
 
-The built-in SMTP client speaks plain SMTP with optional `AUTH PLAIN`. It
-does **not** implement STARTTLS or implicit TLS, so use it only against a
-relay on a trusted network: a local smarthost that forwards onward, or a
-development mail catcher such as Mailpit. For internet-facing delivery, use
-Postmark. A relay that requires STARTTLS will refuse the connection, and the
-delivery log will name the reason on the row.
+`SMTP_TLS_MODE` chooses how the SMTP client protects the connection:
+
+| `SMTP_TLS_MODE` | Behaviour |
+| --- | --- |
+| `none` (default) | Plain SMTP. The dev stack uses this against Mailpit on port 1025. |
+| `starttls` | The client requires the server to advertise `STARTTLS` after `EHLO`, upgrades the connection, and sends `EHLO` again before authentication. A server without `STARTTLS` is refused; the client does not fall back to plaintext. |
+| `implicit` | TLS starts before the server greeting, for port 465 style listeners. |
+
+`AUTH PLAIN` is sent only after the connection reaches the security state the
+mode requires. The client verifies the server certificate chain and the
+hostname of the configured relay (`SMTP_HOST` for the environment transport,
+or the workspace's SMTP host from Settings) against the PEM bundle at
+`SMTP_TLS_CA` (default `/etc/marula/tls/ca.crt`, the internal CA the stack
+mounts). Certificate verification cannot be turned off. A missing or
+unreadable bundle, an unknown CA, a hostname the certificate does not carry,
+an unrecognised `SMTP_TLS_MODE`, or a failed `STARTTLS` negotiation fails the
+send. A transient refusal or network failure keeps the message queued, the
+delivery log names the host and reason without the password, and the ledger
+retries it up to eight attempts. A relay's 5xx refusal of `STARTTLS` is
+permanent: the ledger marks the message `dead` on the first attempt, so fix the
+relay and resend from the source.
+
+Leave `SMTP_TLS_CA` at its default for the internal leaf. For a public
+submission relay, point `SMTP_TLS_CA` at a mounted PEM file that holds that
+relay's public roots. The installer's `$INSTALL/tls/bundle.crt` carries the
+Mozilla roots plus the internal CA; mount it read-only into core-api and the
+worker and set `SMTP_TLS_CA` to the mounted path. `SMTP_TLS_MODE` and
+`SMTP_TLS_CA` apply to the environment-configured transport and to SMTP relays
+configured per workspace in Settings, because the settings page has no TLS
+field of its own.
+
+Plaintext SMTP enforcement is staged for a later release: in this release
+`MARULA_REQUIRE_TRANSPORT_TLS=1` does not reject `SMTP_TLS_MODE=none`, so an
+existing Mailpit-backed install keeps booting. Select `starttls` or `implicit`
+to encrypt the connection; the client itself never falls back to plaintext
+when the selected mode requires TLS, including for a relay chosen per
+workspace.
 
 ## 4. Notification email and the daily digest
 
@@ -274,6 +305,11 @@ SMTP_HOST=smtp.internal.example
 SMTP_PORT=587
 SMTP_USERNAME=marula
 SMTP_PASSWORD=<password>
+# TLS for SMTP: none (default, Mailpit), starttls (587) or implicit (465)
+SMTP_TLS_MODE=starttls
+# Default /etc/marula/tls/ca.crt; point at a mounted bundle with public roots
+# for a public relay
+SMTP_TLS_CA=/etc/marula/tls/ca.crt
 
 # Optional malware scanning
 EMAIL_SCAN=clamd
@@ -304,5 +340,7 @@ Notes:
   use, including every per-board address.
 - One transport per workspace, credentials sealed and write-only, and a
   delivery log that shows each message's state and last error.
-- The built-in SMTP client has no TLS. Keep it on trusted networks, and use
-  Postmark for the public internet.
+- The SMTP client supports `none`, `starttls` and `implicit` TLS modes. It
+  verifies the certificate and hostname against `SMTP_TLS_CA`, defaults to
+  the internal CA, and refuses to continue in plaintext when the mode
+  requires TLS.

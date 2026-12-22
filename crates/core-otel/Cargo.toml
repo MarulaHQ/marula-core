@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+core-tls = { path = "../core-tls" }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 opentelemetry-otlp = { workspace = true }
@@ -12,7 +13,14 @@ opentelemetry-appender-tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+# The exporter's blocking client is built here so an HTTPS endpoint verifies
+# against the internal CA plus the public roots (see telemetry::build_otlp_client).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+url = { workspace = true }
 
 [dev-dependencies]
+rustls = { workspace = true }
+pem = "4"
 serial_test = "4"
 serde_json = { workspace = true }
+tempfile = "3"

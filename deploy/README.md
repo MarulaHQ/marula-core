@@ -7,17 +7,19 @@
 
 | Directory | What it is |
 |---|---|
-| `docker-compose.yml` | The local stack: Postgres, Valkey, migrations, core-api, worker, web, plus the `pooler`, `stage2`, `observability`, `ai` and `backup` profiles. It ships no secret value and requires eight (`JWT_SECRET`, `MARULA_SECRET_KEY`, the two seam tokens, `POSTGRES_PASSWORD`, `MARULA_APP_PASSWORD`, `GARAGE_RPC_SECRET` and `GLITCHTIP_SECRET_KEY`). No TLS and no published-proxy boundary, because it targets development. |
+| `docker-compose.yml` | The local stack: Postgres, Valkey, migrations, core-api, worker, web, plus the `pooler`, `stage2`, `observability`, `ai` and `backup` profiles. It ships no secret value and requires eight (`JWT_SECRET`, `MARULA_SECRET_KEY`, the two seam tokens, `POSTGRES_PASSWORD`, `MARULA_APP_PASSWORD`, `GARAGE_RPC_SECRET` and `GLITCHTIP_SECRET_KEY`). The internal service links serve TLS when the install switches are on; there is no public front door in the base file (use `edge/` for that). |
 | `dev.env` | The dev marker as a file: the repository's published dev values plus `MARULA_DEV_TOOLS=1`, passed with `--env-file`. Never for a host you do not own. The stack warns at boot while it is in use. |
 | `pooler/` | The PgBouncer config for installs that turn the `pooler` profile on: transaction mode, `DISCARD ALL` after every transaction, no prepared-statement cache. `docs/reference/connection-pooling.md` says why each setting is load-bearing. |
 | `Dockerfile.rust` / `Dockerfile.web` | The workspace images. `NEXT_PUBLIC_API_URL` is baked into the web bundle at build time. |
 | `edge/` | **The public front door.** A Caddy proxy that terminates TLS, the three TLS modes (Direct ACME, Cloudflare Origin CA, Cloudflare DNS-01), and the origin firewall helper. |
+| `http/` | The internal HTTP seam terminator: Caddy config for `core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls`, the one-shot leaf copy, and the renderer test. |
 | `preview/` | The per-PR preview environment: sizing overlay, publishing options, and the CI definition for it. |
 | `postgres/` | The opt-in Postgres image carrying `pg_cron` and `hypopg`, and the compose overlay that swaps it in. The database instrumentation itself (statement statistics, slow-plan logging) is in `docker-compose.yml`, because the stock image already has it. |
 | `helm/marula/` | The Helm chart, with the same routing and both TLS modes expressed through `ingress`. |
 | `backup/` | WAL-G point-in-time recovery and restic snapshots, plus the restore rehearsal. |
 | `observability/` | OTel collector, Tempo, Loki, Grafana provisioning, and the alert pack (Prometheus rules, SLOs and incident runbooks) for the `observability` profile. Start from [`observability/README.md`](observability/README.md). |
 | `runbooks/` | Operator runbook scaffolds. |
+| `garage/` | The S3 TLS terminator's Caddyfile renderer (`write-garage-tls.sh`) and its host test. |
 | `garage.toml` | The Garage config the `stage2` profile binds read-only. |
 
 ## Starting the stack
@@ -93,13 +95,45 @@ the policy reads `host`, and the stack connects in plaintext. `docs/install.md`
 has the certificate layout and the switch.
 
 Valkey takes the same posture when `MARULA_REDIS_SSL=on`: the `valkey-tls`
-one-shot copies the leaf into a volume only `redis` mounts and writes a config
-that serves TLS 1.3 on 6380, the application clients dial
-`rediss://redis:6380/0` from `MARULA_REDIS_TLS_URL`, and their client verifies
-the leaf against `MARULA_REDIS_TLS_CA`. The plaintext listener on 6379 stays up
-for one release so an older client can still roll back; the published host
-port targets 6380 while the switch is on. A checkout and the test stack have no
-CA, so the switch reads off and Valkey starts on plaintext 6379.
+one-shot copies the leaf into a volume only `redis` mounts and writes a
+TLS-only config with `port 0`, so TLS 1.3 on 6380 is the only listener. The
+application clients dial `rediss://redis:6380/0` from `MARULA_REDIS_TLS_URL`
+and verify the leaf against `MARULA_REDIS_TLS_CA`; a plaintext client on 6379
+is refused, and the container healthcheck runs `valkey-cli --tls` against the
+same CA on 6380. The installer's published host port targets 6380 while the
+switch is on (`MARULA_REDIS_PUBLISH_PORT=6380`); a direct Compose invocation
+sets that variable itself. A checkout and the test stack have no CA, so the
+switch reads off and Valkey starts on plaintext 6379.
+
+The optional observability GlitchTip service follows both switches: its
+compose defaults append `MARULA_POSTGRES_TLS_PARAMS` to its Postgres URL and
+dial `rediss://redis:6380/1` from `MARULA_GLITCHTIP_REDIS_URL` with
+`VALKEY_SSL_CA_CERTS` pointed at the mounted CA when Valkey TLS is on.
+`GLITCHTIP_DATABASE_URL`, `GLITCHTIP_REDIS_URL` and
+`GLITCHTIP_VALKEY_SSL_CA_CERTS` override those values whole; set
+`GLITCHTIP_VALKEY_SSL_CA_CERTS` to an empty value when an overridden cache URL
+uses the platform roots or no TLS. A direct Compose invocation sets
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0`,
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` and
+`MARULA_REDIS_PUBLISH_PORT=6380` beside `MARULA_REDIS_SSL=on`; the installer
+writes all three.
+
+S3 takes the same posture when `MARULA_S3_SSL=on`: the `garage-tls` one-shot
+copies the garage leaf into a volume only the Caddy terminator (`s3-tls`)
+mounts and writes the Caddyfile it serves, and the application clients dial
+`https://garage:3900` from `MARULA_S3_TLS_URL`. The terminator is reachable as
+`garage` (and `marula-garage`) on the compose network, while the Garage backend
+sits only on the private `garage-internal` network and does not publish 3900,
+so plaintext `garage:3900` cannot bypass it. The object-store client trusts the leaf through
+`MARULA_S3_TLS_CA`, passed to `object_store` as an additional root rather than
+through `SSL_CERT_FILE`. WAL-G and restic follow the same switch: backupd.sh
+rewrites the shipped `garage:3900` endpoint between HTTP and HTTPS in both
+directions and, for that Garage destination only, defaults an unset CA to the
+bundle; explicit CA paths and custom destinations keep their own URL and trust
+settings. Recreating the backup container lets it read a changed switch. A
+checkout and the test stack
+have no CA, so the switch reads off, the terminator proxies plaintext HTTP on
+3900, and `http://garage:3900` keeps working.
 
 A URL you set yourself, `MARULA_APP_DATABASE_URL` or
 `MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same
@@ -109,6 +143,22 @@ and the boot check refuses it when `MARULA_REQUIRE_TRANSPORT_TLS=1`. A
 connection that sets `sslmode=disable` is refused by the server. The same is
 true of the pooler when that profile is on: PgBouncer requires TLS from its
 clients and verifies Postgres on its own hop.
+
+The internal HTTP seams take the same posture when `MARULA_HTTP_TLS=on`: the
+`http-tls` one-shot copies four leaves from `staging/` into a volume only
+`http-proxy` mounts, and the Caddy terminator serves TLS 1.3 under
+`core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls` on 8443
+(the all-in-one worker health seam uses `core-api-tls:8444`). The compose
+defaults dial `https://` aliases and the API/worker HTTP clients add the
+internal CA to their compiled public roots; the installer writes the CA path
+with the switch on, and an unset path defaults to it only while the switch is
+on, so a public HTTPS collector with the switch off uses the public roots alone.
+The OTLP exporter
+keeps OTLP/HTTP with a blocking HTTPS client built the same way and honours
+each signal's timeout. With the switch off, the
+plaintext defaults keep working without a CA and `http-proxy` exits. A missing
+leaf fails in `http-tls` before the proxy starts, and `marula tls rotate
+--apply` restarts `http-proxy` and verifies each seam's served certificate.
 
 A single-node stack dials Postgres directly. core-api and the worker hold 54
 connections per instance, which fits inside the 100 a stock Postgres allows, so
@@ -251,6 +301,7 @@ credentials, `docker login dhi.io` with a free Docker account is the fallback.
 | `dhi.io/pgbouncer:1.26` | Docker Hardened Images | Only with the `pooler` profile. |
 | `dhi.io/grafana:11`, `dhi.io/tempo:2.7`, `dhi.io/loki:3.6`, `dhi.io/clamav:1.5.4` | Docker Hardened Images | `observability` and antivirus slots. |
 | `dxflrs/garage:v1.1.0` | Upstream | Object store for `stage2`. No hardened equivalent yet. |
+| `caddy:2.11.9-alpine` | Upstream | S3 TLS terminator for `stage2`. |
 | `axllent/mailpit:v1.31.3` | Upstream | Mail sink for `stage2`. |
 | `otel/opentelemetry-collector-contrib:0.118.0`, `prom/prometheus`, `glitchtip/glitchtip:6.2.6`, `louislam/uptime-kuma:2.5.5` | Upstream | `observability` profile. |
 | `ollama/ollama:0.40.7` | Upstream | Local model runtime for the `ai` profile. |

@@ -17,9 +17,30 @@
 #     pin on that service carries no `wal-g` binary, so continuous archiving
 #     needs a postgres image with WAL-G on PATH (or a sidecar design). Until
 #     then the nightly `wal-g backup-push` in the backup container is the part
-#     that works; this override is the PITR half.
+#     that works; this override is the PITR half. Build or mirror such an image
+#     and set `MARULA_IMAGE_PGVECTOR` (or the service `image:`) to it.
+#   * The archiver needs its own S3 endpoint, credentials and trust. The
+#     wrapper mounted at /opt/backup/walg-archive.sh derives the Garage endpoint
+#     from the stack's HTTPS URL when MARULA_S3_SSL=on, normalizes a shipped
+#     plaintext garage:3900 endpoint in both directions, and defaults
+#     WALG_S3_CA_CERT_FILE to the internal bundle only for the Garage
+#     destination when the switch is on and no CA path is set. An explicit
+#     WALG_S3_CA_CERT_FILE or a custom endpoint's trust stays whole. Export
+#     WALG_S3_PREFIX, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the shell
+#     (or a compose .env) before `up`, recreate PostgreSQL when the switch
+#     changes, and verify `pg_stat_archiver` advances.
 services:
   postgres:
+    environment:
+      MARULA_S3_SSL: ${MARULA_S3_SSL:-off}
+      WALG_S3_PREFIX: ${WALG_S3_PREFIX:-s3://marula-backups/pg}
+      WALG_S3_ENDPOINT: ${WALG_S3_ENDPOINT:-${MARULA_S3_TLS_URL:-http://garage:3900}}
+      WALG_S3_CA_CERT_FILE: ${WALG_S3_CA_CERT_FILE:-}
+      AWS_REGION: ${AWS_REGION:-garage}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    volumes:
+      - ./backup/walg-archive.sh:/opt/backup/walg-archive.sh:ro
     command:
       - -c
       - shared_preload_libraries=pg_stat_statements,auto_explain
@@ -59,4 +80,4 @@ services:
       - -c
       - archive_timeout=60
       - -c
-      - archive_command=test ! -f /pgarch/skip && wal-g wal-push %p
+      - archive_command=sh /opt/backup/walg-archive.sh %p

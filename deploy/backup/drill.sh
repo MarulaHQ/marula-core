@@ -31,11 +31,12 @@
 # `marula_restore_test`.
 set -eu
 
-# Run by `backupd.sh`, this inherits PGSSLMODE/PGSSLROOTCERT from the nightly
-# pass. Run by hand against a TLS install, export them first and point the
-# script at the checkout's own restore tool and the dump to rehearse (the
-# defaults are the container paths):
+# Run by `backupd.sh`, this inherits PGSSLMODE/PGSSLROOTCERT and
+# WALG_S3_CA_CERT_FILE from the nightly pass. Run by hand against a TLS install,
+# export them first and point the script at the checkout's own restore tool and
+# the dump to rehearse (the defaults are the container paths):
 #   PGSSLMODE=verify-full PGSSLROOTCERT=$INSTALL/tls/ca.crt \
+#     WALG_S3_CA_CERT_FILE=$INSTALL/tls/bundle.crt \
 #     PGHOST=localhost PGPORT=15432 \
 #     BACKUP_SCRIPTS_DIR="$PWD/deploy/backup" DRILL_DUMP=/path/to/marula.dump \
 #     sh deploy/backup/drill.sh

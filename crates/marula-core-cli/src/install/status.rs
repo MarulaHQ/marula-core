@@ -319,7 +319,10 @@ fn adopted(dir: &Path, profile: Option<String>, version: Option<String>) -> Stat
     }) {
         Some(shape) => {
             let pooled = target.recorded_pooled(shape, &env);
-            (target.long_running_in(shape, pooled), true)
+            (
+                target.long_running_in(shape, pooled, super::compose::http_tls_enabled(&env)),
+                true,
+            )
         }
         None => (Vec::new(), false),
     };

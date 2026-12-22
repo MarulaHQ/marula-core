@@ -3,8 +3,9 @@
 # same script the compose `valkey-tls` one-shot runs, pointed at temporary
 # directories through its path overrides. It proves the switch off writes an
 # empty config and clears stale material, the switch on copies the leaf and
-# writes the exact TLS config with a 0600 key, and a missing leaf fails before
-# writing anything while naming the command that mints one.
+# writes the TLS-only config (`port 0` plus 6380) with a 0600 key, and a
+# missing leaf fails before writing anything while naming the command that
+# mints one.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -61,7 +62,7 @@ for switch in off unset; do
     fail "$switch config mode is $(file_mode "$DST/valkey-tls.conf"), expected 644"
 done
 
-echo "== switch on with a leaf: copies material and writes the TLS config"
+echo "== switch on with a leaf: copies material and writes the TLS-only config"
 rm -rf "$SRC" "$DST"
 mkdir -p "$SRC" "$DST"
 printf 'redis-cert\n' > "$SRC/redis.crt"
@@ -76,6 +77,7 @@ expect_contents "$DST/ca.crt" "ca-cert"
 [ "$(file_mode "$DST/ca.crt")" = "644" ] || fail "ca.crt mode must be 644"
 [ "$(file_mode "$DST/valkey-tls.conf")" = "644" ] || fail "config mode must be 644"
 cat > "$WORK/expected.conf" <<'EOF'
+port 0
 tls-port 6380
 tls-cert-file /etc/marula/tls/redis.crt
 tls-key-file /etc/marula/tls/redis.key
