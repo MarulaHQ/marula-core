@@ -203,6 +203,7 @@ pub fn repair_request(dir: &Path, request: &RepairActRequest, apply: bool) -> se
         yes: apply,
         no_input: true,
         allow_unfit: request.allow_unfit,
+        output: super::grammar::Output::default(),
     };
     repair::execute(dir, &repair).json_value()
 }
@@ -220,6 +221,7 @@ pub fn reconfigure_request(
         sets: request.sets.clone(),
         profile: request.profile.clone(),
         allow_unfit: request.allow_unfit,
+        output: super::grammar::Output::default(),
     };
     reconfigure::execute(dir, &reconfigure).json_value()
 }
@@ -241,6 +243,7 @@ pub fn uninstall_request(
         no_input: true,
         no_backup: request.no_backup,
         receipt: None,
+        output: super::grammar::Output::default(),
     };
     let mut seam = removal::ProcessSeam;
     removal::execute(dir, &uninstall, &mut seam).json_value()

@@ -27,6 +27,7 @@
 pub mod backup;
 pub mod compose;
 pub mod doctor;
+pub mod grammar;
 pub mod host;
 pub mod lifecycle;
 mod lock;

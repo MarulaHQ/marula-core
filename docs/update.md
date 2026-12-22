@@ -11,6 +11,21 @@ marula artifact verify --sums SHA256SUMS --signature SHA256SUMS.sig --key releas
 marula artifact checksum marula
 ```
 
+`update --dry-run` and `update --plan` build the same update plan without writing
+anything; `--plan` prints only the numbered steps. `update --json` prints one
+stable object with `schema`, `installed`, `target`, `plan`, `changes`, `keeps`,
+`manual` and `error`, plus the check result. A failed apply keeps its recovery
+facts under `error`: `error.rolled_back`, `error.restored`,
+`error.restore_error`, `error.needs_operator` and `error.backup`. A refusal
+before writing exits `2`, a failed apply exits `1` when the files were
+restored, and it exits `3` when restoration was incomplete and a person must
+recover from the backup. Human output uses the shared
+`Marula` header and `Health` line, `Update`, `What changes`, `What stays` and
+`After this` in that order, and ends with the next command to run. `--quiet`
+drops progress lines, `--verbose` adds each step's descriptor field and the
+record path, and `--no-color` turns colour off. `--help` lists examples, the
+exit codes, what the command will not do and the docs link.
+
 ## `--channel` asks the project, without a hand-copied manifest
 
 `marula update --check --channel stable` sends one request to
@@ -26,6 +41,13 @@ directory, because the compose files and image digests have to be on disk.
 `--channel-url` points the check at a mirror or a test endpoint. No request is
 made until the command runs; nothing polls in the background. ADR 0039 records
 the distinction from the installer's old "no phone home" rule.
+
+The channel answer is a small envelope (`schema: "marula.channel/1"`) whose
+`manifest` field carries the release document's bytes and whose `signature`
+field signs them. The document inside is the same `release.json` the release job
+publishes; `--manifest` reads that document directly from a file you downloaded.
+Both paths verify the signature with the same key and then parse the same
+document.
 
 ## `--check` says what kind of update it is
 
@@ -251,6 +273,18 @@ the install already records. The CLI makes no network request of its own, so wit
 the images loaded into the local registry and the daemon pointed there, the
 apply runs with the network off.
 
+## In the installer app
+
+The installer's Update screen calls the same channel check and verifier only
+after you press **Check for updates**. The answer names the installed and new
+versions, the applicable advisories, what changes, what stays and what comes
+after. Applying takes the signed release document and the directory you
+unpacked from the release archive, builds the same plan, and runs the engine's
+own backup and rollback path, with the doctor confirming the result. A failed apply or a failed doctor shows
+the rollback and the restored files. The app never fetches an archive to run and
+does not update itself; see [install with the app](site/how-to/install-with-the-app.md#managing-an-existing-install)
+and [upgrade to the latest release](site/how-to/upgrade.md).
+
 ## What `--apply` does, in order
 
 1. Verifies the document's signature. Refuses without one.
@@ -259,6 +293,9 @@ apply runs with the network off.
    document publishes must match.
 3. Builds the plan through the same deployment target the installer used, so an
    update and a first install cannot disagree about what a working install is.
+   On a host below the shape's floors, `--allow-unfit` reports the host-floors
+   check as waived for the plan and the doctor after the apply. Every other
+   check still gates the result.
 4. Backs up the files the install owns into `<dir>/backups/<version>-<stamp>/`:
    `marula.env`, the compose files beside it, `marula.images.yml`,
    `marula.restart.yml`, the install record and the `VERSION` marker. The backup
@@ -268,8 +305,10 @@ apply runs with the network off.
 6. Runs the doctor against the result, writes the new version to `VERSION`, and
    the install record already names it from the plan.
 
-If the apply fails, or the doctor disagrees, the files are restored from the
-backup and the command exits non-zero with the reason:
+If the apply fails, or the doctor disagrees, the command attempts to restore
+the files from the backup and exits non-zero with the reason. If it cannot
+restore every file, it reports that failure and names the retained backup
+instead of claiming a rollback:
 
 ```text
 update rolled back: the doctor reports the install is not healthy after the update (1 checks failed)

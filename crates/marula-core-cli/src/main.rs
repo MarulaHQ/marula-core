@@ -12,6 +12,7 @@
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
+use marula_core_cli::install::grammar::{self, Document, Output};
 use marula_core_cli::{attachments, data, deploy, fixture, install, update, upgrade};
 
 mod tls_apply;
@@ -26,6 +27,18 @@ const DEFAULT_DATABASE_URL: &str = "postgres://marula_app:marula_app@localhost:1
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Keep the result and drop progress lines.
+    #[arg(long, global = true)]
+    quiet: bool,
+    /// Add the descriptor field and file paths beside the human output.
+    #[arg(long, global = true)]
+    verbose: bool,
+    /// Never colour failure and warning words.
+    #[arg(long = "no-color", global = true)]
+    no_color: bool,
+    /// Show diagnostic detail after a failure.
+    #[arg(long, global = true)]
+    debug: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -34,6 +47,10 @@ enum Command {
     /// issue #284). Read-only: it reads the record, asks Compose what runs and
     /// compares that with the recorded shape. `--json` prints one stable
     /// object.
+    #[command(
+        before_help = "Examples:\n  marula status --dir /srv/marula\n  marula status --dir /srv/marula --json",
+        after_help = "Exit codes: 0 success or nothing to do; 1 the act ran and failed; 2 refused before writing; 3 the act ran and needs a person.\n\nWhat this will not do: write a file, change a service, or make a network call.\n\nDocs: https://getmarula.com/docs"
+    )]
     Status {
         /// Directory holding the install record.
         #[arg(long, default_value = ".")]
@@ -197,6 +214,10 @@ enum Command {
     /// prints whether a newer release exists and what it fixes; `--apply`
     /// backs the install up, applies the release through the same target,
     /// verifies, and rolls the files back if either step fails.
+    #[command(
+        before_help = "Examples:\n  marula update --check --manifest release.json\n  marula update --apply --manifest release.json --release ./marula-0.4.0-linux-x64 --dir /srv/marula",
+        after_help = "Exit codes: 0 success or nothing to do; 1 the act ran and failed; 2 refused before writing; 3 the act ran and needs a person.\n\nWhat this will not do: fetch an archive, change the shape, or apply an unsigned release.\n\nDocs: https://getmarula.com/docs"
+    )]
     Update {
         /// Ask what is available; change nothing.
         #[arg(long)]
@@ -250,6 +271,19 @@ enum Command {
         /// update keeps every other value the install already holds.
         #[arg(long = "set", value_name = "NAME=value")]
         set: Vec<String>,
+        /// Report the host floors as waived instead of failing on them. The
+        /// same waiver install, doctor, reconfigure and repair take.
+        #[arg(long)]
+        allow_unfit: bool,
+        /// Print one stable JSON object instead of the human sections.
+        #[arg(long)]
+        json: bool,
+        /// Plan the update without applying it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the numbered plan without the surrounding prose.
+        #[arg(long)]
+        plan: bool,
     },
     /// Verify a release bundle before anything executes it (Wave 60 lane
     /// W60-5).
@@ -284,7 +318,8 @@ enum Command {
     /// each one; `--apply` backs `marula.env` up, writes it, starts the stack
     /// and runs the doctor.
     #[command(
-        after_help = "Examples:\n  marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090\n  marula reconfigure --dir /srv/marula --profile all-in-one --apply\n\nWhat this will not do: migrate data between shapes, change the version, or edit a file the record does not own."
+        before_help = "Examples:\n  marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090\n  marula reconfigure --dir /srv/marula --profile all-in-one --apply",
+        after_help = "Exit codes: 0 success or nothing to do; 1 the act ran and failed; 2 refused before writing; 3 the act ran and needs a person.\n\nWhat this will not do: migrate data between shapes, change the version, or edit a file the record does not own.\n\nDocs: https://getmarula.com/docs"
     )]
     Reconfigure {
         /// Directory holding the install record.
@@ -317,7 +352,8 @@ enum Command {
     /// starts services that are down, and runs the doctor. It never changes a
     /// value, rotates a secret, changes the version or deletes data.
     #[command(
-        after_help = "Examples:\n  marula repair --dir /srv/marula\n  marula repair --dir /srv/marula --apply\n\nWhat this will not do: change a value, rotate a secret, change the version, or delete data."
+        before_help = "Examples:\n  marula repair --dir /srv/marula\n  marula repair --dir /srv/marula --apply",
+        after_help = "Exit codes: 0 success or nothing to do; 1 the act ran and failed; 2 refused before writing; 3 the act ran and needs a person.\n\nWhat this will not do: change a value, rotate a secret, change the version, or delete data.\n\nDocs: https://getmarula.com/docs"
     )]
     Repair {
         /// Directory holding the install record.
@@ -360,7 +396,8 @@ enum Command {
     /// `--purge` also removes this install's volumes, owned files and backups,
     /// after a typed confirmation and a backup. Prints the plan by default.
     #[command(
-        after_help = "Examples:\n  marula uninstall --dir /srv/marula\n  marula uninstall --dir /srv/marula --apply\n  marula uninstall --dir /srv/marula --purge --apply\n\nWhat this will never do: prune broadly, remove a resource whose Compose labels are not this install's, or delete a volume by name alone."
+        before_help = "Examples:\n  marula uninstall --dir /srv/marula\n  marula uninstall --dir /srv/marula --apply\n  marula uninstall --dir /srv/marula --purge --apply",
+        after_help = "Exit codes: 0 success or nothing to do; 1 the act ran and failed; 2 refused before writing; 3 the act ran and needs a person.\n\nWhat this will never do: prune broadly, remove a resource whose Compose labels are not this install's, or delete a volume by name alone.\n\nDocs: https://getmarula.com/docs"
     )]
     Uninstall {
         /// Directory holding the install record.
@@ -725,17 +762,231 @@ enum PluginKeyAction {
     },
 }
 
+#[derive(Debug)]
+struct UpdateFailure {
+    message: String,
+    kind: &'static str,
+    code: i32,
+    applied: Vec<String>,
+    rolled_back: bool,
+    restored: Vec<String>,
+    restore_error: Option<String>,
+    manual: Vec<String>,
+    backup: Option<String>,
+}
+
+impl std::fmt::Display for UpdateFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for UpdateFailure {}
+
+fn update_failure_json(
+    dir: &std::path::Path,
+    installed: &str,
+    kind: &str,
+    message: String,
+    failure: Option<&UpdateFailure>,
+) -> serde_json::Value {
+    let (applied, rolled_back, restored, restore_error, manual, backup) = match failure {
+        Some(failure) => (
+            failure.applied.clone(),
+            failure.rolled_back,
+            failure.restored.clone(),
+            failure.restore_error.clone(),
+            failure.manual.clone(),
+            failure.backup.clone(),
+        ),
+        None => (Vec::new(), false, Vec::new(), None, Vec::new(), None),
+    };
+    serde_json::json!({
+        "schema": "marula.update/1",
+        "installed": {
+            "dir": dir.display().to_string(),
+            "profile": serde_json::Value::Null,
+            "version": installed,
+        },
+        "target": "compose",
+        "plan": serde_json::Value::Null,
+        "changes": serde_json::Value::Null,
+        "keeps": serde_json::Value::Null,
+        "manual": manual,
+        "error": {
+            "kind": kind,
+            "message": message,
+            "applied": applied,
+            "rolled_back": rolled_back,
+            "restored": restored,
+            "restore_error": restore_error,
+            "needs_operator": restore_error_requires_operator(&failure),
+            "backup": backup,
+        },
+    })
+}
+
+fn restore_error_requires_operator(failure: &Option<&UpdateFailure>) -> bool {
+    failure
+        .and_then(|failure| failure.restore_error.as_ref())
+        .is_some()
+}
+
+fn write_panic_log(info: &str) -> Option<std::path::PathBuf> {
+    let mut dir = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
+        })?;
+    dir.push("marula");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(&dir).ok()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir).ok()?;
+    }
+    let metadata = std::fs::symlink_metadata(&dir).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
+    }
+    let path = dir.join(format!("panic-{}.log", uuid::Uuid::now_v7()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).ok()?;
+    use std::io::Write as _;
+    file.write_all(info.as_bytes()).ok()?;
+    Some(path)
+}
+
+fn redact_url_userinfo(value: &str) -> Option<String> {
+    let scheme_end = value.find("://")?;
+    let rest = &value[scheme_end + 3..];
+    let at = rest.find('@')?;
+    let slash = rest.find('/').unwrap_or(rest.len());
+    if at > slash {
+        return None;
+    }
+    Some(format!("{}…@{}", &value[..scheme_end + 3], &rest[at + 1..]))
+}
+
+fn mask_update_set_assignment(assignment: &str) -> String {
+    let Some((raw_name, value)) = assignment.split_once('=') else {
+        return assignment.to_string();
+    };
+    let name = raw_name.trim();
+    let upper = name.to_ascii_uppercase();
+    let sensitive_name = [
+        "PASSWORD",
+        "SECRET",
+        "TOKEN",
+        "KEY",
+        "CREDENTIAL",
+        "AUTH",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "VALKEY_URL",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle));
+    if sensitive_name {
+        return format!("{name}=…");
+    }
+    match redact_url_userinfo(value.trim()) {
+        Some(redacted) => format!("{name}={redacted}"),
+        None => assignment.to_string(),
+    }
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() {
+    let cli = Cli::parse();
+    let output = Output {
+        quiet: cli.quiet,
+        verbose: cli.verbose,
+        no_color: cli.no_color,
+        debug: cli.debug,
+    };
+    let debug = output.debug;
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!(
+            "{}",
+            output.failure("error: marula stopped on an internal error")
+        );
+        eprintln!("why: {info}");
+        if let Some(path) = write_panic_log(&format!("{info}\n")) {
+            eprintln!(
+                "next: panic details were written to {}; run again with --debug for the trace.",
+                path.display()
+            );
+        } else {
+            eprintln!("next: run again with --debug for the trace.");
+        }
+        if debug {
+            eprintln!("debug: {info}");
+        }
+    }));
+    if let Err(error) = run(cli).await {
+        report_error(&error, output);
+        std::process::exit(1);
+    }
+}
+
+fn report_error(error: &anyhow::Error, output: Output) {
+    let message = format!("{error:#}");
+    let mut lines = message.lines();
+    let what = lines.next().unwrap_or("the command failed");
+    let rest: Vec<&str> = lines.collect();
+    let why = rest
+        .first()
+        .copied()
+        .unwrap_or("the command did not complete successfully.");
+    let next = rest
+        .iter()
+        .rev()
+        .find(|line| line.contains("Run `") || line.contains("run `"))
+        .copied()
+        .or_else(|| {
+            message
+                .lines()
+                .rev()
+                .find(|line| line.contains("Run `") || line.contains("run `"))
+        })
+        .unwrap_or("Run the command again with --debug for detail.");
+    eprintln!("{}", output.failure(&format!("error: {what}")));
+    eprintln!("why: {why}");
+    eprintln!("next: {next}");
+    if output.debug {
+        eprintln!("debug: {error:?}");
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
+    let output = Output {
+        quiet: cli.quiet,
+        verbose: cli.verbose,
+        no_color: cli.no_color,
+        debug: cli.debug,
+    };
     // Hybrid post-quantum key exchange, including the worker loops this
     // binary can host.
     core_tls::install()?;
 
     // Held for the process lifetime; drop flushes/shuts down telemetry.
     let _telemetry = init_tracing();
-    match Cli::parse().command {
+    match cli.command {
         Command::Status { dir, json } => {
-            let request = install::status::Request { json };
+            let request = install::status::Request { json, output };
             let code = tokio::task::spawn_blocking(move || install::status::run(&dir, &request))
                 .await
                 .map_err(|error| anyhow::anyhow!("the status task failed: {error}"))?;
@@ -826,8 +1077,13 @@ async fn main() -> anyhow::Result<()> {
             release,
             compose_file,
             set,
+            allow_unfit,
+            json,
+            dry_run,
+            plan,
         } => {
-            update_command(
+            let json_dir = dir.clone();
+            let result = update_command(
                 check,
                 apply,
                 manifest,
@@ -841,8 +1097,32 @@ async fn main() -> anyhow::Result<()> {
                 release,
                 compose_file,
                 set,
+                allow_unfit,
+                output,
+                json,
+                dry_run,
+                plan,
             )
-            .await
+            .await;
+            if let Err(error) = result {
+                let message = format!("{error:#}");
+                let failure = error.downcast_ref::<UpdateFailure>();
+                let (kind, code) = match failure {
+                    Some(failure) => (failure.kind, failure.code),
+                    None => ("refused", 2),
+                };
+                if json {
+                    let installed = update::installed_version(&json_dir);
+                    let value = update_failure_json(&json_dir, &installed, kind, message, failure);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
+                    );
+                }
+                report_error(&error, output);
+                std::process::exit(code);
+            }
+            Ok(())
         }
         Command::Artifact { action } => artifact_command(action),
         Command::Reconfigure {
@@ -861,6 +1141,7 @@ async fn main() -> anyhow::Result<()> {
             if apply && dry_run {
                 std::process::exit(install::reconfigure::refusal(
                     json,
+                    output,
                     "--apply executes the diff; --dry-run prints it. Pick one.",
                 ));
             }
@@ -871,6 +1152,7 @@ async fn main() -> anyhow::Result<()> {
                 sets: set,
                 profile,
                 allow_unfit,
+                output,
             };
             // Reconfigure reads the record, the file and the Compose state
             // synchronously. Run it on a blocking worker like the other
@@ -909,6 +1191,7 @@ async fn main() -> anyhow::Result<()> {
                 yes,
                 no_input,
                 allow_unfit,
+                output,
             };
             // Repair reads the record and the Compose state synchronously. Run
             // it on a blocking worker like the install and update reads.
@@ -949,6 +1232,7 @@ async fn main() -> anyhow::Result<()> {
                 no_input,
                 no_backup,
                 receipt,
+                output,
             };
             // Uninstall reads the record and the Docker state synchronously. Run
             // it on a blocking worker like the install, update and repair reads.
@@ -1000,6 +1284,8 @@ fn verify_manifest_file(
     signature: Option<&std::path::Path>,
     keys: &[std::path::PathBuf],
     identity: &str,
+    output: Output,
+    json: bool,
 ) -> anyhow::Result<bool> {
     let Some(path) = signature else {
         return Ok(false);
@@ -1014,22 +1300,26 @@ fn verify_manifest_file(
             )
         })?;
         update::artifact::verify_ssh_signature(manifest, path, anchor, identity)?;
-        println!(
-            "the signature over {} holds, against {}",
-            manifest.display(),
-            anchor.display()
-        );
+        if !json && output.progress() {
+            eprintln!(
+                "the signature over {} holds, against {}",
+                manifest.display(),
+                anchor.display()
+            );
+        }
     } else {
         let trusted = keys
             .iter()
             .map(|path| update::read_public_key(path))
             .collect::<Result<Vec<_>, _>>()?;
         update::verify_signature(&trusted, text.as_bytes(), &detached)?;
-        println!(
-            "the signature over {} holds, against {} key(s)",
-            manifest.display(),
-            trusted.len()
-        );
+        if !json && output.progress() {
+            eprintln!(
+                "the signature over {} holds, against {} key(s)",
+                manifest.display(),
+                trusted.len()
+            );
+        }
     }
     Ok(true)
 }
@@ -1053,14 +1343,36 @@ async fn update_command(
     release: Option<std::path::PathBuf>,
     compose_file: Option<std::path::PathBuf>,
     set: Vec<String>,
+    allow_unfit: bool,
+    output: Output,
+    json: bool,
+    dry_run: bool,
+    plan_only: bool,
 ) -> anyhow::Result<()> {
     use install::DeploymentTarget as _;
 
+    let manifest_path = manifest.clone();
+    let channel_arg = channel.clone();
+    let signature_arg = signature.clone();
+    let keys_arg = keys.clone();
+    let release_arg = release.clone();
+    let compose_arg = compose_file.clone();
+    let set_arg = set.clone();
+    let profile_arg = profile.clone();
+    let identity_arg = identity.clone();
+    let preview = dry_run || plan_only;
     anyhow::ensure!(
-        !(check && apply),
-        "--check asks what is available; --apply changes the install. Pick one."
+        !(check && (apply || preview)),
+        "--check asks what is available; --apply or --dry-run plans the update. Pick one."
     );
-    anyhow::ensure!(check || apply, "pick --check or --apply.");
+    anyhow::ensure!(
+        !(apply && preview),
+        "--apply executes the plan; --dry-run and --plan print it. Pick one."
+    );
+    anyhow::ensure!(
+        check || apply || preview,
+        "pick --check, --apply, --dry-run or --plan."
+    );
     anyhow::ensure!(
         !(release.is_some() && compose_file.is_some()),
         "the release directory names its own compose files, so --compose-file would replace one \
@@ -1084,8 +1396,15 @@ async fn update_command(
             // common command is the verified one, and an explicit --signature
             // still wins.
             let signature = signature.or_else(|| signature_beside(manifest));
-            let verified =
-                verify_manifest_file(manifest, &text, signature.as_deref(), &keys, &identity)?;
+            let verified = verify_manifest_file(
+                manifest,
+                &text,
+                signature.as_deref(),
+                &keys,
+                &identity,
+                output,
+                json,
+            )?;
             (text, verified)
         }
         (None, Some(channel)) => {
@@ -1118,23 +1437,54 @@ async fn update_command(
                 .await
                 .map_err(anyhow::Error::msg)?
             else {
-                println!(
-                    "no release is published on channel {channel} for {os}-{arch} yet; nothing to \
-                     check."
-                );
+                if json {
+                    let installed_version = request.installed.clone();
+                    let value = serde_json::json!({
+                        "schema": "marula.update/1",
+                        "installed": {
+                            "dir": dir.display().to_string(),
+                            "profile": serde_json::Value::Null,
+                            "version": installed_version,
+                        },
+                        "target": "compose",
+                        "plan": serde_json::Value::Null,
+                        "changes": serde_json::Value::Null,
+                        "keeps": serde_json::Value::Null,
+                        "manual": serde_json::Value::Null,
+                        "update": {
+                            "available": serde_json::Value::Null,
+                            "availability": "no-release",
+                            "severity": serde_json::Value::Null,
+                            "revoked": false,
+                            "advisories": [],
+                        },
+                        "error": serde_json::Value::Null,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else {
+                    println!(
+                        "no release is published on channel {channel} for {os}-{arch} yet; nothing \
+                         to check."
+                    );
+                }
                 return Ok(());
             };
             update::channel::verify(&fetched, anchor.as_deref(), &identity)
                 .map_err(anyhow::Error::msg)?;
-            match &anchor {
-                Some(path) => println!(
-                    "the signature over the channel document holds, against {}",
-                    path.display()
-                ),
-                None => println!(
-                    "the signature over the channel document holds, against the project's pinned \
-                     release key"
-                ),
+            if !json && output.progress() {
+                match &anchor {
+                    Some(path) => eprintln!(
+                        "the signature over the channel document holds, against {}",
+                        path.display()
+                    ),
+                    None => eprintln!(
+                        "the signature over the channel document holds, against the project's \
+                         pinned release key"
+                    ),
+                }
             }
             (fetched.manifest, true)
         }
@@ -1148,26 +1498,187 @@ async fn update_command(
     }
     if !verified {
         eprintln!(
-            "warning: no --signature/--key in this run, so the manifest is read but not trusted. \
-             --apply refuses this."
+            "{}",
+            output.warning(
+                "warning: no --signature/--key in this run, so the manifest is read but not \
+                 trusted. --apply refuses this."
+            )
         );
     }
 
     let manifest = update::Manifest::parse(&text)?;
     let installed = update::installed_version(&dir);
     let report = update::check(&manifest, &installed, os, arch);
-    println!("{}", report.sentence());
-    for advisory in &report.advisories {
-        println!(
-            "  {} [{}] {} (fixed in {})",
-            advisory.id,
-            advisory.severity.word(),
-            advisory.summary,
-            advisory.fixed_in
+    let status_dir = dir.clone();
+    let status_view = tokio::task::spawn_blocking(move || install::status::view(&status_dir))
+        .await
+        .map_err(|error| anyhow::anyhow!("reading the install status failed: {error}"))?;
+    let header_version = status_view
+        .installed
+        .as_ref()
+        .and_then(|installed| installed.version.clone())
+        .unwrap_or_else(|| installed.clone());
+    let header_profile = status_view
+        .installed
+        .as_ref()
+        .and_then(|installed| installed.profile.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+    let health = status_view.health.sentence.clone();
+    let update_body = |report: &update::Check| -> String {
+        let mut body = format!(
+            "  installed   {}\n  available   {}\n  severity    {}",
+            report.installed,
+            report.latest.as_deref().unwrap_or("none"),
+            report
+                .severity
+                .map(update::Severity::word)
+                .unwrap_or("none")
         );
-    }
+        for advisory in &report.advisories {
+            body.push_str(&format!(
+                "\n  advisory    {} [{}] {} (fixed in {})",
+                advisory.id,
+                advisory.severity.word(),
+                advisory.summary,
+                advisory.fixed_in
+            ));
+        }
+        body
+    };
+    let next_update = |apply_flags: &str| -> String {
+        let dir_arg = grammar::shell_arg(&dir.display().to_string());
+        let mut parts: Vec<String> = vec![
+            "marula".to_string(),
+            "update".to_string(),
+            apply_flags.to_string(),
+            "--dir".to_string(),
+            dir_arg,
+        ];
+        let mut notes: Vec<String> = Vec::new();
+        if let Some(manifest) = &manifest_path {
+            parts.push("--manifest".to_string());
+            parts.push(grammar::shell_arg(&manifest.display().to_string()));
+            if let Some(signature) = &signature_arg {
+                parts.push("--signature".to_string());
+                parts.push(grammar::shell_arg(&signature.display().to_string()));
+            }
+            if keys_arg.is_empty() {
+                parts.push("--key".to_string());
+                parts.push("<allowed_signers>".to_string());
+                notes.push(
+                    "Replace <allowed_signers> with the trust file the release published."
+                        .to_string(),
+                );
+            } else {
+                for key in &keys_arg {
+                    parts.push("--key".to_string());
+                    parts.push(grammar::shell_arg(&key.display().to_string()));
+                }
+            }
+            if identity_arg != "releases@getmarula.com" {
+                parts.push("--identity".to_string());
+                parts.push(grammar::shell_arg(&identity_arg));
+            }
+            if let Some(profile) = &profile_arg {
+                parts.push("--profile".to_string());
+                parts.push(grammar::shell_arg(profile));
+            }
+            if let Some(release) = &release_arg {
+                parts.push("--release".to_string());
+                parts.push(grammar::shell_arg(&release.display().to_string()));
+            } else if let Some(compose) = &compose_arg {
+                parts.push("--compose-file".to_string());
+                parts.push(grammar::shell_arg(&compose.display().to_string()));
+            } else {
+                parts.push("--release".to_string());
+                parts.push("<unpacked-release-dir>".to_string());
+                notes.push(
+                    "Unpack the release archive and replace <unpacked-release-dir>; a build \
+                     install uses --compose-file instead."
+                        .to_string(),
+                );
+            }
+            for assignment in &set_arg {
+                parts.push("--set".to_string());
+                parts.push(grammar::shell_arg(&mask_update_set_assignment(assignment)));
+            }
+            if allow_unfit {
+                parts.push("--allow-unfit".to_string());
+            }
+        } else {
+            parts.extend([
+                "--manifest".to_string(),
+                "<release.json>".to_string(),
+                "--key".to_string(),
+                "<allowed_signers>".to_string(),
+                "--release".to_string(),
+                "<unpacked-release-dir>".to_string(),
+            ]);
+            let channel_label = channel_arg.as_deref().unwrap_or("<channel>");
+            notes.push(format!(
+                "The channel {channel_label} check only reports what is published; download \
+                 the signed release.json, unpack the archive, and replace the placeholders."
+            ));
+        }
+        let note = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", notes.join(" "))
+        };
+        format!("Run `{}` to apply this update.{note}", parts.join(" "))
+    };
+    let check_json = |error: Option<serde_json::Value>| -> serde_json::Value {
+        serde_json::json!({
+            "schema": "marula.update/1",
+            "installed": {
+                "dir": dir.display().to_string(),
+                "profile": header_profile,
+                "version": report.installed,
+            },
+            "target": "compose",
+            "plan": serde_json::Value::Null,
+            "changes": serde_json::Value::Null,
+            "keeps": serde_json::Value::Null,
+            "manual": serde_json::Value::Null,
+            "update": {
+                "available": report.latest,
+                "availability": match report.availability {
+                    update::Availability::UpToDate => "up-to-date",
+                    update::Availability::Available => "available",
+                    update::Availability::NoRelease => "no-release",
+                },
+                "severity": report.severity.map(update::Severity::word),
+                "revoked": report.revoked,
+                "advisories": report.advisories.iter().map(|advisory| serde_json::json!({
+                    "id": advisory.id,
+                    "severity": advisory.severity.word(),
+                    "summary": advisory.summary,
+                    "fixed_in": advisory.fixed_in,
+                })).collect::<Vec<_>>(),
+            },
+            "error": error,
+        })
+    };
 
     if check {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&check_json(None))
+                    .unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            let mut doc = Document::new(output, &header_version, &dir, &header_profile, &health);
+            let mut body = update_body(&report);
+            body.push_str(&format!("\n  {}", report.sentence()));
+            doc.section(grammar::UPDATE, &body);
+            let next = if report.availability == update::Availability::Available {
+                next_update("--apply")
+            } else {
+                grammar::status_next(&dir)
+            };
+            println!("{}", doc.finish(Some(&next)));
+        }
         return Ok(());
     }
     anyhow::ensure!(
@@ -1344,6 +1855,7 @@ async fn update_command(
             .or_else(|| Some(bundle.base.clone()));
         selection.image_digests = bundle.digests.clone();
     }
+    selection.allow_unfit = allow_unfit;
     for assignment in &set {
         selection.set(assignment)?;
     }
@@ -1380,24 +1892,154 @@ async fn update_command(
             .await
             .map_err(|error| anyhow::anyhow!("planning failed: {error}"))??
     };
-    // The update applies without printing the whole plan, so the sentences that
-    // would change the operator's mind (a pooled URL no pooler serves, a lever
-    // this build dropped) have to be printed here, before the backup.
+    let plan_steps: Vec<serde_json::Value> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            serde_json::json!({
+                "number": index + 1,
+                "step": step.headline(),
+                "reason": step.reason,
+                "source": step.source,
+            })
+        })
+        .collect();
+    let update_json = |applied: &[String],
+                       error: Option<serde_json::Value>,
+                       checks: &[install::view::CheckView]|
+     -> serde_json::Value {
+        let doctor_lines: Vec<serde_json::Value> = checks
+            .iter()
+            .map(|check| {
+                serde_json::json!({
+                    "name": check.name,
+                    "ok": check.ok,
+                    "warning": check.warning,
+                    "detail": check.detail,
+                })
+            })
+            .collect();
+        let waived_floors: Vec<String> = if checks.is_empty() {
+            plan.notes
+                .iter()
+                .filter(|note| note.contains("waived by --allow-unfit"))
+                .cloned()
+                .collect()
+        } else {
+            checks
+                .iter()
+                .filter(|check| check.detail.starts_with("waived by --allow-unfit"))
+                .map(|check| check.detail.clone())
+                .collect()
+        };
+        serde_json::json!({
+            "schema": "marula.update/1",
+            "installed": {
+                "dir": dir.display().to_string(),
+                "profile": profile,
+                "version": report.installed,
+            },
+            "target": plan.target,
+            "plan": plan_steps,
+            "changes": plan_steps,
+            "keeps": [
+                "the shape and every value the update keeps",
+                "the volumes and their data",
+                "backups/",
+            ],
+            "manual": plan.manual.clone(),
+            "notes": plan.notes.clone(),
+            "applied": applied,
+            "doctor": doctor_lines,
+            "waived_floors": waived_floors,
+            "update": {
+                "available": report.latest,
+                "severity": report.severity.map(update::Severity::word),
+            },
+            "error": error,
+        })
+    };
+    let steps_body = plan
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            grammar::step_line(output, index, &step.headline(), &step.reason, &step.source)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut after_body = String::new();
     for note in &plan.notes {
-        println!("note: {note}");
+        after_body.push_str(&format!("  note: {note}\n"));
+    }
+    for item in &plan.manual {
+        after_body.push_str(&format!("  {item}\n"));
+    }
+    if plan_only {
+        if preview && !json {
+            if plan.steps.is_empty() {
+                println!("nothing to change.");
+            } else {
+                println!("{steps_body}");
+            }
+        }
+    } else {
+        let mut doc = Document::new(output, &header_version, &dir, &profile, &health);
+        let mut update_section = update_body(&report);
+        update_section.push_str(&format!("\n  {}", report.sentence()));
+        doc.section(grammar::UPDATE, &update_section);
+        doc.section(grammar::WHAT_CHANGES, &steps_body);
+        doc.section(
+            grammar::WHAT_STAYS,
+            &format!(
+                "  the shape ({profile}) and every value in marula.env the update keeps, the \
+                 volumes and their data, and backups/."
+            ),
+        );
+        if !after_body.trim().is_empty() {
+            doc.section(grammar::AFTER_THIS, &after_body);
+        }
+        let next = if apply {
+            grammar::status_next(&dir)
+        } else {
+            next_update("--apply")
+        };
+        if !json {
+            if preview {
+                println!("{}", doc.finish(Some(&next)));
+            } else {
+                println!("{}", doc.finish(None));
+            }
+        }
+    }
+    if preview {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&update_json(&[], None, &[]))
+                    .unwrap_or_else(|_| "{}".to_string())
+            );
+        }
+        return Ok(());
     }
     // Hold the shared lifecycle lock through the backup-to-rollback window so
     // another app, CLI verb or installer cannot commit inside it.
     let _lifecycle_lock = install::InstallLock::acquire(&dir).map_err(anyhow::Error::msg)?;
     let backup = update::backup(&dir, &installed, &plan)?;
-    println!(
-        "backed up {} file(s) to {}",
-        backup.files().len(),
-        backup.dir.display()
-    );
+    if !json && output.progress() {
+        eprintln!(
+            "backed up {} file(s) to {}",
+            backup.files().len(),
+            backup.dir.display()
+        );
+    }
+    let doctor_checks = std::cell::RefCell::new(Vec::<install::view::CheckView>::new());
     let outcome = update::run(&target, &plan, &backup, || {
-        match session.doctor(&profile) {
-            Ok(verdict) if verdict.ok => {}
+        match session.doctor_waived(&profile, allow_unfit) {
+            Ok(verdict) if verdict.ok => {
+                *doctor_checks.borrow_mut() = verdict.checks;
+            }
             Ok(verdict) => {
                 return Err(format!(
                 "the doctor reports the install is not healthy after the update ({} checks failed)",
@@ -1417,30 +2059,62 @@ async fn update_command(
         }
     });
 
-    for line in &outcome.applied.done {
-        println!("  ok  {line}");
+    if !json && output.progress() {
+        for line in &outcome.applied.done {
+            eprintln!("  ok  {line}");
+        }
     }
+    let checks = doctor_checks.into_inner();
     if let Some(reason) = &outcome.rolled_back {
-        match &outcome.restore_error {
-            Some(error) => eprintln!(
+        let message = match &outcome.restore_error {
+            Some(error) => format!(
                 "update rolled back: {reason}\nthe files could not all be restored: {error}\n\
                  the backup is at {}, and nothing was deleted from it",
                 backup.dir.display()
             ),
-            None => eprintln!(
+            None => format!(
                 "update rolled back: {reason}\nthe files were restored from {}: {}",
                 backup.dir.display(),
                 outcome.restored.join(", ")
             ),
-        }
-        anyhow::bail!("the update did not take");
+        };
+        eprintln!("{}", output.failure(&message));
+        let partial = outcome.restore_error.is_some();
+        return Err(anyhow::Error::new(UpdateFailure {
+            message: "the update did not take".to_string(),
+            kind: if partial { "needs-person" } else { "failed" },
+            code: if partial { 3 } else { 1 },
+            applied: outcome.applied.done.clone(),
+            rolled_back: true,
+            restored: outcome.restored.clone(),
+            restore_error: outcome.restore_error.clone(),
+            manual: outcome.manual.clone(),
+            backup: Some(backup.dir.display().to_string()),
+        }));
     }
-    println!(
-        "updated to {} ({} steps). Still yours to do: {}",
-        report.latest.as_deref().unwrap_or("the new release"),
-        outcome.applied.done.len(),
-        outcome.manual.join("; ")
-    );
+    let waived: Vec<String> = checks
+        .iter()
+        .filter(|check| check.detail.starts_with("waived by --allow-unfit"))
+        .map(|check| check.detail.clone())
+        .collect();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&update_json(&outcome.applied.done, None, &checks))
+                .unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        let mut text = format!(
+            "updated to {} ({} steps).",
+            report.latest.as_deref().unwrap_or("the new release"),
+            outcome.applied.done.len()
+        );
+        for line in &waived {
+            text.push_str(&format!("\nwaiver: {line}"));
+        }
+        text.push_str(&format!("\n\n{}", grammar::status_next(&dir)));
+        println!("{text}");
+    }
     Ok(())
 }
 
@@ -3669,6 +4343,121 @@ mod tests {
         assert!(
             error.to_string().contains("could not be decrypted"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn lifecycle_help_carries_examples_exit_codes_and_docs() {
+        for verb in ["status", "update", "reconfigure", "repair", "uninstall"] {
+            let command = Cli::command()
+                .find_subcommand(verb)
+                .unwrap_or_else(|| panic!("{verb} subcommand"))
+                .clone()
+                .render_long_help()
+                .to_string();
+            assert!(command.contains("Examples:"), "{verb} help: {command}");
+            assert!(
+                command.contains("Exit codes: 0 success"),
+                "{verb} help: {command}"
+            );
+            assert!(command.contains("What this will"), "{verb} help: {command}");
+            assert!(
+                command.contains("Docs: https://getmarula.com/docs"),
+                "{verb} help: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn lifecycle_verbs_accept_the_shared_output_flags() {
+        let cli = Cli::try_parse_from([
+            "marula",
+            "repair",
+            "--dir",
+            "/srv/marula",
+            "--quiet",
+            "--verbose",
+            "--no-color",
+            "--debug",
+        ])
+        .expect("shared flags parse after the verb");
+        assert!(cli.quiet && cli.verbose && cli.no_color && cli.debug);
+        assert!(matches!(cli.command, Command::Repair { .. }));
+    }
+
+    #[test]
+    fn update_accepts_a_plan_preview_and_json() {
+        assert!(matches!(
+            parse(&[
+                "update",
+                "--dry-run",
+                "--manifest",
+                "release.json",
+                "--dir",
+                "/srv/marula"
+            ]),
+            Ok(Command::Update {
+                dry_run: true,
+                apply: false,
+                json: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(&["update", "--plan", "--json", "--manifest", "release.json"]),
+            Ok(Command::Update {
+                plan: true,
+                json: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn update_failure_json_reports_recovery_state() {
+        let failure = UpdateFailure {
+            message: "the update did not take".to_string(),
+            kind: "needs-person",
+            code: 3,
+            applied: vec!["wrote VERSION".to_string()],
+            rolled_back: true,
+            restored: Vec::new(),
+            restore_error: Some("could not restore marula.env".to_string()),
+            manual: vec!["restore from backup".to_string()],
+            backup: Some("/srv/marula/backups/0.9.0".to_string()),
+        };
+        let value = update_failure_json(
+            std::path::Path::new("/srv/marula"),
+            "0.9.0",
+            failure.kind,
+            failure.message.clone(),
+            Some(&failure),
+        );
+        assert_eq!(value["schema"], "marula.update/1");
+        assert_eq!(value["error"]["kind"], "needs-person");
+        assert_eq!(value["error"]["rolled_back"], true);
+        assert_eq!(value["error"]["needs_operator"], true);
+        assert_eq!(
+            value["error"]["restore_error"],
+            "could not restore marula.env"
+        );
+        assert_eq!(value["error"]["backup"], "/srv/marula/backups/0.9.0");
+        assert_eq!(value["manual"][0], "restore from backup");
+    }
+
+    #[test]
+    fn update_suggestions_mask_credentials_but_keep_plain_overrides() {
+        assert_eq!(
+            mask_update_set_assignment("MARULA_APP_DATABASE_URL=postgres://user:secret@db/marula"),
+            "MARULA_APP_DATABASE_URL=…"
+        );
+        assert_eq!(
+            mask_update_set_assignment("EXTRA_DSN=postgres://user:secret@db/marula"),
+            "EXTRA_DSN=postgres://…@db/marula"
+        );
+        assert_eq!(
+            mask_update_set_assignment("MARULA_HTTP_PORT=8090"),
+            "MARULA_HTTP_PORT=8090"
         );
     }
 }

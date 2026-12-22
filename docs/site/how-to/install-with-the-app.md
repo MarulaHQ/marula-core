@@ -1,5 +1,5 @@
 ---
-description: "Walk the installer app's five screens: measure the machine, pick a shape, read the seven decisions, then review the plan before anything is written."
+description: "Install Marula with the installer app: walk the five first-run screens, then manage the install from the lifecycle screen."
 ---
 
 # Install with the app
@@ -105,6 +105,47 @@ write to.
 
 It writes `marula.env` and a restart file. A registry install also gets an images
 file that pins each service by digest. Nothing else on the machine is touched.
+
+## Managing an existing install
+
+Opening the installer on a machine that already has Marula shows that install
+instead of the first-run wizard. The Overview names its version, shape and
+directory, shows the health pill and the services the daemon reports, and
+offers **Open Marula** and **Check again**. Below are four rows, one for each
+lifecycle act.
+
+**Update** keeps the explicit check. Press **Check for updates** to read the
+signed channel once; nothing contacts the network before you press it and nothing
+installs. The screen shows any security advisory first, then what changes, what
+stays and what comes after. **Apply an unpacked release** takes the signed release
+document and the directory you unpacked, shows the same review, and applies
+through the engine's backup and rollback path before the doctor confirms the
+result. The terminal command stays under **Apply from the terminal**. See
+[change values in an install](reconfigure-an-install.md) for its sibling act and
+[upgrade to the latest release](upgrade.md) for choosing between the update and
+archive paths.
+
+**Configure** opens the settings list seeded from the install's values. Search
+the list or switch **Changed only** on; each changed row carries its effect
+class, and secrets read `set`, `changed` or `unset`. **Review changes** builds the
+engine's diff, a shape change names what stops and what starts, and **Apply
+changes** writes the reviewed diff and runs the doctor. The full workflow is in
+[change values in an install](reconfigure-an-install.md).
+
+**Repair** shows the doctor result first, then the plan, what repair never
+touches and a drift card that offers **Configure a value** or **Restore from
+backup**. A missing `marula.env` is a blocking card naming the newest restorable
+backup. The workflow is in [repair an install](repair-an-install.md).
+
+**Remove** is a page. Choose **Keep my data** or **Delete everything**, review the
+itemized ledger, keep or remove pinned images, and confirm Delete everything by
+typing the directory's name. After the run, the receipt lists what was removed
+and what was kept, with copy and save controls. The workflow is in
+[remove an install](remove-an-install.md).
+
+An app older than the install refuses Configure, Repair and Update and names the
+version to get. Status stays readable, and Remove stays available when the app
+understands the record schema.
 
 ## Installing on a machine with no desktop
 

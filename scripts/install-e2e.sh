@@ -414,6 +414,97 @@ assert_stack_healthy() {
   echo "  status: healthy"
 }
 
+# Writes a release directory and a signed release document for the update
+# fixture. The version moves ahead of any published release while the image map
+# comes from the bundle under test, so the update runs the same images and the
+# test can prove the record and VERSION moved without pulling anything new.
+make_update_fixture() {
+  local fixture_root=$1
+  local version=$2
+  local release_dir=$3
+  mkdir -p "$release_dir"
+  cp -R "$ROOT/deploy" "$release_dir/deploy"
+  python3 - "$ROOT/release.json" "$release_dir/release.json" "$fixture_root/release.json" "$version" <<'PY'
+import json
+import sys
+
+source_path, bundle_path, manifest_path, version = sys.argv[1:]
+with open(source_path) as handle:
+    source = json.load(handle)
+images = source.get("images")
+if not images:
+    raise SystemExit("the release bundle's release.json names no images")
+with open(bundle_path, "w") as handle:
+    json.dump(
+        {"schema": "marula.release/1", "version": version, "images": images},
+        handle,
+        indent=2,
+    )
+with open(manifest_path, "w") as handle:
+    json.dump(
+        {
+            "schema": "marula.release/1",
+            "version": version,
+            "channel": "stable",
+            "images": images,
+            "advisories": [],
+            "assets": {
+                "linux-x64": {
+                    "archive": f"marula-{version}-linux-x64.tar.gz",
+                    "url": f"https://example.invalid/marula-{version}-linux-x64.tar.gz",
+                    "sha256": "0" * 64,
+                }
+            },
+        },
+        handle,
+        indent=2,
+    )
+PY
+}
+
+sign_update_fixture() {
+  local key=$1
+  local manifest=$2
+  rm -f "${manifest}.sig"
+  ssh-keygen -Y sign -f "$key" -n file "$manifest" >/dev/null
+  [ -f "${manifest}.sig" ] || die "ssh-keygen did not write ${manifest}.sig"
+}
+
+# The secret values in an env file, one per line. The caller checks that the
+# collection is nonempty before trusting it.
+read_secret_values() {
+  local env_file=$1
+  [ -r "$env_file" ] || return 1
+  sed -n -E 's/^[A-Z0-9_]*(PASSWORD|SECRET|KEY|TOKEN)[A-Z0-9_]*=//p' "$env_file" |
+    awk 'length($0) >= 8'
+}
+
+assert_no_secret_values() {
+  local label=$1
+  local output=$2
+  local values=$3
+  local value
+  [ -n "$values" ] || die "$label has no captured secret values to check"
+  while IFS= read -r value; do
+    [ -n "$value" ] || continue
+    case "$output" in
+      *"$value"*) die "$label printed a secret value from marula.env" ;;
+    esac
+  done <<< "$values"
+}
+
+# A leaked credential in a command's own output fails the leg. The values are
+# read from the install's env file, so a rotation or a new secret is covered
+# without editing a list here.
+assert_no_secret_output() {
+  local label=$1
+  local output=$2
+  local values
+  values=$(read_secret_values "$INSTALL_DIR/marula.env") ||
+    die "$label could not read marula.env for secret values"
+  assert_no_secret_values "$label" "$output" "$values"
+}
+
 run_lifecycle() {
   say "lifecycle: status reports a healthy install"
   assert_stack_healthy 'the installed stack'
@@ -462,7 +553,11 @@ run_lifecycle() {
   local data_before
   data_before=$(lifecycle_volumes)
   [ -n "$data_before" ] || die "the install has no volumes, so the keep-data check would prove nothing"
-  "$ROOT/marula" uninstall --dir "$INSTALL_DIR" --apply
+  local keep_output
+  if ! keep_output=$("$ROOT/marula" uninstall --dir "$INSTALL_DIR" --apply 2>&1); then
+    die "the keep-data uninstall failed: $keep_output"
+  fi
+  assert_no_secret_output 'the keep-data receipt' "$keep_output"
   assert_no_containers 'the keep-data uninstall'
   [ -f "$INSTALL_DIR/marula.env" ] || die "the keep-data uninstall removed marula.env"
   while IFS= read -r volume; do
@@ -479,14 +574,88 @@ run_lifecycle() {
   wait_for_readyz 8080 '' 'the adoption install did not bring the API up'
   assert_stack_healthy 'the adopted install'
 
+  say "lifecycle: reconfigure sets a custom value the update must keep"
+  "$ROOT/marula" reconfigure --dir "$INSTALL_DIR" \
+    --set CORS_ORIGIN=http://update-e2e.example \
+    --allow-unfit --apply
+  wait_for_readyz 8080 '' 'the API did not answer after setting the custom value'
+  local custom_value version_before shape_before
+  custom_value=$(sed -n -E '/^CORS_ORIGIN=/p' "$INSTALL_DIR/marula.env")
+  [ -n "$custom_value" ] || die "the custom value did not reach marula.env"
+  version_before=$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")
+  shape_before=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["profile"])' "$INSTALL_DIR/install.json")
+
+  say "lifecycle: update from a signed release fixture moves the version"
+  command -v ssh-keygen >/dev/null 2>&1 ||
+    die "ssh-keygen is not on PATH; the lifecycle phase signs its update fixture"
+  command -v python3 >/dev/null 2>&1 ||
+    die "python3 is not on PATH; the lifecycle phase builds its update fixture"
+  local fixture="$RUN_DIR/update-fixture"
+  mkdir -p "$fixture"
+  ssh-keygen -q -t ed25519 -N "" -f "$fixture/release-key"
+  printf 'releases@getmarula.com %s\n' "$(cat "$fixture/release-key.pub")" > "$fixture/allowed_signers"
+  local release_ok="$fixture/marula-99.0.0-linux-x64"
+  make_update_fixture "$fixture" "99.0.0" "$release_ok"
+  sign_update_fixture "$fixture/release-key" "$fixture/release.json"
+  local update_output
+  if ! update_output=$("$ROOT/marula" update --apply --allow-unfit \
+    --dir "$INSTALL_DIR" \
+    --manifest "$fixture/release.json" \
+    --release "$release_ok" \
+    --key "$fixture/allowed_signers" 2>&1); then
+    die "the signed fixture update failed: $update_output"
+  fi
+  assert_no_secret_output 'the update output' "$update_output"
+  [ "$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")" = "99.0.0" ] ||
+    die "the update did not move VERSION from $version_before to 99.0.0"
+  grep -Fxq "$custom_value" "$INSTALL_DIR/marula.env" ||
+    die "the update dropped the custom value $custom_value"
+  [ "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["profile"])' "$INSTALL_DIR/install.json")" = "$shape_before" ] ||
+    die "the update changed the shape"
+  wait_for_readyz 8080 '' 'the API did not answer after the fixture update'
+  assert_stack_healthy 'the updated install'
+  echo "  VERSION moved from $version_before to 99.0.0; the shape and custom value stayed"
+
+  say "lifecycle: a broken signed release rolls its files back"
+  local release_bad="$fixture/marula-99.0.1-linux-x64"
+  make_update_fixture "$fixture" "99.0.1" "$release_bad"
+  printf 'services: {}\n' > "$release_bad/deploy/docker-compose.yml"
+  sign_update_fixture "$fixture/release-key" "$fixture/release.json"
+  local rollback_output
+  if rollback_output=$("$ROOT/marula" update --apply --allow-unfit \
+    --dir "$INSTALL_DIR" \
+    --manifest "$fixture/release.json" \
+    --release "$release_bad" \
+    --key "$fixture/allowed_signers" 2>&1); then
+    die "the broken fixture update reported success"
+  fi
+  printf '%s\n' "$rollback_output" | grep -q 'update rolled back' ||
+    die "the broken update did not report a rollback: $rollback_output"
+  assert_no_secret_output 'the rollback output' "$rollback_output"
+  [ "$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")" = "99.0.0" ] ||
+    die "the rolled back update did not restore VERSION 99.0.0"
+  grep -Fxq "$custom_value" "$INSTALL_DIR/marula.env" ||
+    die "the rolled back update lost the custom value"
+  wait_for_readyz 8080 '' 'the API did not answer after the rolled back update'
+  assert_stack_healthy 'after the rolled back update'
+  echo "  rollback restored 99.0.0 and kept the custom value"
+
   say "lifecycle: a second project's volume is created for the purge to leave alone"
   LIFECYCLE_FOREIGN_VOLUME=$(docker volume create)
   [ -n "$LIFECYCLE_FOREIGN_VOLUME" ] ||
     die "docker volume create returned no name, so the purge's ownership check cannot be read"
 
   say "lifecycle: a purge removes this install's volumes, files and backups"
-  "$ROOT/marula" uninstall --dir "$INSTALL_DIR" --purge \
-    --confirm "$(basename "$INSTALL_DIR")" --apply
+  local purge_output purge_secrets
+  purge_secrets=$(read_secret_values "$INSTALL_DIR/marula.env") ||
+    die "could not read marula.env for secret values before the purge"
+  [ -n "$purge_secrets" ] ||
+    die "no secret values were captured before the purge; the leak check would be empty"
+  if ! purge_output=$("$ROOT/marula" uninstall --dir "$INSTALL_DIR" --purge \
+    --confirm "$(basename "$INSTALL_DIR")" --apply 2>&1); then
+    die "the purge failed: $purge_output"
+  fi
+  assert_no_secret_values 'the purge receipt' "$purge_output" "$purge_secrets"
   assert_no_containers 'the purge'
   [ ! -f "$INSTALL_DIR/marula.env" ] || die "the purge left marula.env behind"
   while IFS= read -r volume; do
