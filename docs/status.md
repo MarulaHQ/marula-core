@@ -26,10 +26,13 @@ list.
 Marula 0.9.0 at /srv/marula (split)
 Health   healthy — 6 services
 
-Install  recorded · compose · images registry · restart unless-stopped
-Record   schema 1 · project marula
-Compose  /srv/marula/deploy/docker-compose.yml
-Services core-api, worker, web, postgres, garage, glitchtip
+Install
+  recorded · compose · images registry · restart unless-stopped
+  schema 1 · project marula
+  compose /srv/marula/deploy/docker-compose.yml
+
+Services
+  core-api, worker, web, postgres, garage, glitchtip
 
 Run `marula update --check --manifest release.json` to see whether a newer release exists.
 ```

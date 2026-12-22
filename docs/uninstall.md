@@ -120,10 +120,13 @@ the Compose model from the copy the backup took.
 
 ## The receipt
 
-Every run prints what it will remove, what it keeps, what it could not prove and
-what a person must still do. `--plan` prints the same as a numbered list with its
-notes and manual items; with `--apply` the receipt is printed instead, because
-the run has something to say about what it did. An applied run ends with a
+Every run starts with the shared `Marula` header and `Health` line, then uses
+`What will be removed` and `What will be kept`. A preview ends with the next
+command to run. The output names what it could not prove and what a person must
+still do. `--plan` prints the numbered list with its notes and manual items. With
+`--apply` the receipt is printed instead, because the run has something to say
+about what it did. `--quiet` drops progress lines, `--verbose` adds each step's
+descriptor field and the record path, and `--no-color` turns colour off. An applied run ends with a
 receipt listing what was removed, anything left in place as residual, what was
 kept and what is manual. A backup line appears only after `marula.dump` exists;
 the planned path is never presented as a verified backup. `--receipt <path>`

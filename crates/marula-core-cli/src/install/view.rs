@@ -567,6 +567,15 @@ impl Session {
 
     /// Runs every check that needs no network call, against the real ports.
     pub fn doctor(&self, profile: &str) -> Result<DoctorView, String> {
+        self.doctor_waived(profile, false)
+    }
+
+    /// Runs the doctor, optionally reporting the host floors as waived.
+    ///
+    /// The waiver covers the host-floors check and nothing else, the same rule
+    /// repair and reconfigure follow. An update on a small CI host or a
+    /// deliberately undersized box can still verify its services and ports.
+    pub fn doctor_waived(&self, profile: &str, allow_unfit: bool) -> Result<DoctorView, String> {
         let descriptor = deploy::descriptor();
         let chosen = descriptor
             .profiles
@@ -586,6 +595,9 @@ impl Session {
         let mut checks = doctor::run_default(&descriptor, chosen, &facts, &env, expect_free_ports);
         if let Some(check) = doctor::tls_check(&self.dir, &env) {
             checks.push(check);
+        }
+        if allow_unfit {
+            doctor::waive_floors(&mut checks);
         }
         Ok(DoctorView {
             ok: doctor::all_ok(&checks),

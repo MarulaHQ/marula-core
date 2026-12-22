@@ -23,6 +23,7 @@ use thiserror::Error;
 
 use super::compose::ComposeTarget;
 use super::doctor;
+use super::grammar::{self, Document, Output};
 use super::plan::{self, Plan, Step, StepKind};
 use super::record::{self, Detection, InstallRecord};
 use super::target::DeploymentTarget as _;
@@ -49,6 +50,8 @@ pub struct Request {
     /// exists on install, doctor and reconfigure for the same reason: a test
     /// host or a deliberately undersized box still gets every other check.
     pub allow_unfit: bool,
+    /// Output switches shared by the lifecycle verbs.
+    pub output: Output,
 }
 
 /// A refusal, a failure, or a result that needs a person.
@@ -79,7 +82,7 @@ pub fn run(dir: &Path, request: &Request) -> i32 {
         println!("{}", outcome.json());
     }
     if let Some(message) = &outcome.message {
-        eprintln!("{message}");
+        eprintln!("{}", request.output.failure(message));
     }
     outcome.code()
 }
@@ -325,20 +328,16 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
 
     if !request.json {
         if request.plan_only {
-            print_plan(&plan);
+            print_plan(&plan, request.output);
         } else {
-            print_human(&plan, &record, &record_dir);
+            println!(
+                "{}",
+                render_human(&plan, &record, &record_dir, request.output, request.apply)
+            );
         }
     }
 
     if !request.apply {
-        if !request.json {
-            if plan.steps.is_empty() {
-                println!("\nnothing to repair.");
-            } else if !request.plan_only {
-                println!("\nRun `marula repair --apply` to apply these steps.");
-            }
-        }
         return Ok(());
     }
 
@@ -355,11 +354,11 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             request.allow_unfit,
         )?;
         if !request.json {
-            println!("\ndoctor:");
-            for check in &outcome.checks {
-                println!("{}", check.render());
-            }
-            println!("\nnothing to repair.");
+            grammar::report_doctor_checks(&outcome.checks, request.output);
+            println!(
+                "nothing to repair.\n\n{}",
+                grammar::status_next(&record_dir)
+            );
         }
         return match confirm_checks(&outcome.checks) {
             Ok(()) => Ok(()),
@@ -385,9 +384,9 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         .available(&facts)
         .map_err(|error| RepairError::Refused(error.to_string()))?;
     let applied = target.apply(&plan);
-    if !request.json {
+    if !request.json && request.output.progress() {
         for line in &applied.done {
-            println!("  + {line}");
+            eprintln!("  + {line}");
         }
     }
     outcome.applied = applied.done;
@@ -406,10 +405,7 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         request.allow_unfit,
     )?;
     if !request.json {
-        println!("\ndoctor:");
-        for check in &checks {
-            println!("{}", check.render());
-        }
+        grammar::report_doctor_checks(&checks, request.output);
     }
     outcome.checks = checks;
     if let Err(error) = confirm_checks(&outcome.checks) {
@@ -425,10 +421,11 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
     clear_restore_pending(&record_dir);
     if !request.json {
         println!(
-            "\nrepaired {} ({} step{}).",
+            "repaired {} ({} step{}).\n\n{}",
             record_dir.display(),
             count,
-            if count == 1 { "" } else { "s" }
+            if count == 1 { "" } else { "s" },
+            grammar::status_next(&record_dir)
         );
     }
     Ok(())
@@ -551,8 +548,9 @@ fn adopted_message(dir: &Path, detected: Option<&str>) -> String {
 
 fn no_install_message(dir: &Path) -> String {
     format!(
-        "no install at {} — repair needs a recorded install. Pass --dir with the directory that \
-         holds install.json, or create one here with `marula install --dir {}`.",
+        "no install at {} — run `marula status --dir {}` to check, pass --dir with the directory \
+         that holds install.json, or create one here with `marula install --dir {}`.",
+        dir.display(),
         dir.display(),
         dir.display()
     )
@@ -1208,47 +1206,66 @@ fn write_step(path: PathBuf, contents: String, reason: String) -> Step {
     }
 }
 
-fn print_plan(plan: &Plan) {
+fn print_plan(plan: &Plan, output: Output) {
     for (index, step) in plan.steps.iter().enumerate() {
-        println!("{:02}  {}", index + 1, step.headline());
+        println!(
+            "{}",
+            grammar::step_line(output, index, &step.headline(), "", &step.source)
+        );
+    }
+    if plan.steps.is_empty() {
+        println!("  nothing: the recorded files are present and the services are running.");
     }
 }
 
-fn print_human(plan: &Plan, record: &InstallRecord, dir: &Path) {
-    println!(
-        "Marula {} at {} ({})",
-        record.version,
-        dir.display(),
-        record.profile
-    );
-    println!();
-    if plan.steps.is_empty() {
-        println!("What repair will do");
-        println!("  nothing: the recorded files are present and the services are running.");
+fn render_human(
+    plan: &Plan,
+    record: &InstallRecord,
+    dir: &Path,
+    output: Output,
+    apply: bool,
+) -> String {
+    let health = grammar::health_sentence(dir);
+    let mut doc = Document::new(output, &record.version, dir, &record.profile, &health);
+    let body = if plan.steps.is_empty() {
+        "  nothing: the recorded files are present and the services are running.".to_string()
     } else {
-        println!("What repair will do");
-        for (index, step) in plan.steps.iter().enumerate() {
-            println!(
-                "  {:02}  {:<58} {}",
-                index + 1,
-                step.headline(),
-                step.reason
-            );
-        }
-    }
-    println!();
-    println!("What it will not do");
-    println!("  change a value, rotate a secret, change the version, or delete data.");
+        plan.steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                grammar::step_line(output, index, &step.headline(), &step.reason, &step.source)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    doc.section(grammar::REPAIR_WILL_DO, &body);
+    let mut not_do =
+        "  change a value, rotate a secret, change the version, or delete data.".to_string();
     for note in &plan.notes {
-        println!("  {note}");
+        not_do.push_str(&format!("\n  {note}"));
     }
+    doc.section(grammar::REPAIR_WILL_NOT_DO, &not_do);
     if !plan.manual.is_empty() {
-        println!();
-        println!("After this");
-        for item in &plan.manual {
-            println!("  {item}");
-        }
+        doc.section(
+            grammar::AFTER_THIS,
+            &plan
+                .manual
+                .iter()
+                .map(|item| format!("  {item}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
     }
+    let next = if apply || plan.steps.is_empty() {
+        grammar::status_next(dir)
+    } else {
+        format!(
+            "Run `marula repair --dir {} --apply` to apply these steps.",
+            grammar::shell_arg(&dir.display().to_string())
+        )
+    };
+    doc.finish(Some(&next))
 }
 
 /// The owned files missing or changed since the record was written.
@@ -2502,7 +2519,14 @@ mod tests {
     fn the_no_install_message_points_at_a_command_this_cli_has() {
         let message = no_install_message(Path::new("/srv/marula"));
         assert!(message.contains("install.json"), "{message}");
-        assert!(!message.contains("marula status"), "{message}");
+        assert!(
+            message.contains("marula status --dir /srv/marula"),
+            "the refusal suggests the read-only check: {message}"
+        );
+        assert!(
+            message.contains("marula install --dir /srv/marula"),
+            "the refusal suggests how to create one: {message}"
+        );
     }
 
     #[test]

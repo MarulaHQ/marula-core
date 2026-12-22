@@ -261,3 +261,18 @@ What is still open, stated so the next audit does not rediscover it:
 - Top-level knowledge records (a rack, a network, a domain, a procedure) are
   API-created in this build. The reading and nested editing are documented;
   the create path is not, because no surface offers it yet.
+
+## 10. Install lifecycle documentation (2026-12-21)
+
+The maintenance verbs now have how-to pages beside the install pages:
+
+- [Repair an install](how-to/repair-an-install.md) — restore generated files, start stopped services, drift and a missing env file.
+- [Change values in an install](how-to/reconfigure-an-install.md) — reviewed diffs, effect classes, shape changes, secrets and ports.
+- [Remove an install](how-to/remove-an-install.md) — keep-data and purge reaches, typed confirmation, backup and receipt.
+
+The per-verb CLI references live in the repository docs:
+[`status.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/status.md),
+[`repair.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/repair.md),
+[`reconfigure.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/reconfigure.md),
+[`uninstall.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/uninstall.md)
+and [`update.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/update.md).

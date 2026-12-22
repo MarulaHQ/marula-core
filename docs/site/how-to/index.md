@@ -95,8 +95,11 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Which installer do I want?](choose-your-installer.md) — Match the artifact to the goal: a server install, the desktop client, or Marula running on one machine with no server.
 - [Install on a server from the terminal](install-on-a-server.md) — Read the plan, pick a shape the machine can carry, apply it, and check the result with the doctor.
 - [Install from source](install-from-source.md) — Take a fresh clone to a running stack, run the web app with hot reload, and find the checks a pull request has to pass.
-- [Install with the app](install-with-the-app.md) — Walk the five screens, from measuring the machine to the review that runs the plan.
+- [Install with the app](install-with-the-app.md) — Walk the five screens, from measuring the machine to the review that runs the plan, then manage the install from its lifecycle screen.
 - [Install the desktop app](install-the-desktop-app.md) — Put Marula in a window on macOS, Linux, or Windows: the download, the first-run choice, and the uninstall.
+- [Repair an install](repair-an-install.md) — Restore generated files, start stopped services, handle drift and a missing env file, and check the result with the doctor.
+- [Change values in an install](reconfigure-an-install.md) — Review the engine's diff, read each change's effect, move shapes, and keep secrets masked before applying.
+- [Remove an install](remove-an-install.md) — Keep the data for a reinstall, or purge volumes, files and backups after a typed confirmation and a backup.
 - [Verify a release before you install it](verify-a-release.md) — Check the signed checksum list, the archive, the extracted tree, and the image digests, in that order.
 - [Upgrade to the latest release](upgrade.md) — Run `marula upgrade --check`, back up PostgreSQL, and upgrade safely within the N-2 support window.
 - [Keep the transport TLS certificates healthy](tls-lifecycle.md) — Check expiry and SAN drift, renew on a schedule, rotate with rollback, roll over the root with dual trust, and back up or restore the CA.

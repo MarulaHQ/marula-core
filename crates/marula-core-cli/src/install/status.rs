@@ -21,6 +21,7 @@ use serde_json::json;
 
 use super::compose::ComposeTarget;
 use super::doctor;
+use super::grammar::{self, Document, Output};
 use super::plan::ImageSource;
 use super::record::{self, Detection, InstallRecord};
 use super::target::DeploymentTarget as _;
@@ -31,6 +32,8 @@ use crate::deploy;
 pub struct Request {
     /// Print one stable JSON object instead of the human sections.
     pub json: bool,
+    /// Output switches shared by the lifecycle verbs.
+    pub output: Output,
 }
 
 /// The install the directory holds, as both renderers read it.
@@ -122,30 +125,35 @@ impl StatusView {
         serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
     }
 
-    fn print_human(&self) {
+    fn render_human(&self, output: Output) -> String {
         match &self.installed {
             Some(installed) => {
                 let profile = installed.profile.as_deref().unwrap_or("unknown");
                 let version = installed.version.as_deref().unwrap_or("unknown");
-                println!("Marula {version} at {} ({profile})", self.dir);
-                println!("Health   {}", self.health.sentence);
-                println!();
-                println!(
-                    "Install  {} · {} · images {} · restart {}",
+                let mut doc = Document::new(
+                    output,
+                    version,
+                    Path::new(&self.dir),
+                    profile,
+                    &self.health.sentence,
+                );
+                let mut install = format!(
+                    "  {} · {} · images {} · restart {}",
                     installed.source, installed.target, installed.images, installed.restart
                 );
                 if let (Some(schema), Some(project)) = (
                     installed.record_schema,
                     installed.compose_project.as_deref(),
                 ) {
-                    println!("Record   schema {schema} · project {project}");
+                    install.push_str(&format!("\n  schema {schema} · project {project}"));
                 }
                 if let Some(compose) = &installed.compose_file {
-                    println!("Compose  {compose}");
+                    install.push_str(&format!("\n  compose {compose}"));
                 }
+                doc.section("Install", &install);
                 if let Some(tls) = &self.tls {
-                    println!(
-                        "TLS      {} — nearest leaf {}{}",
+                    let mut tls_body = format!(
+                        "  {} — nearest leaf {}{}",
                         if tls.ok {
                             if tls.has_warnings {
                                 "warning"
@@ -163,42 +171,40 @@ impl StatusView {
                         )
                     );
                     if let Some(last) = &tls.last_renewal {
-                        println!(
-                            "Renewal  {} {} — {}",
+                        tls_body.push_str(&format!(
+                            "\n  renewal {} {} — {}",
                             last.last_run, last.result, last.summary
-                        );
+                        ));
                     }
+                    doc.section("TLS", &tls_body);
                 }
-                println!(
-                    "Services {}",
-                    if self.health.services.is_empty() {
-                        "none running".to_string()
-                    } else {
-                        self.health.services.join(", ")
-                    }
-                );
-                println!();
-                println!(
-                    "Run `marula update --check --manifest release.json` to see whether a newer release exists."
-                );
+                let services = if self.health.services.is_empty() {
+                    "  none running".to_string()
+                } else {
+                    format!("  {}", self.health.services.join(", "))
+                };
+                doc.section("Services", &services);
+                doc.finish(Some(
+                    "Run `marula update --check --manifest release.json` to see whether a newer release exists.",
+                ))
             }
             None => {
-                println!("Marula at {}", self.dir);
+                let mut text = format!("Marula at {}\n{}   ", self.dir, grammar::HEALTH);
                 match &self.refusal {
                     Some(reason) => {
-                        println!("Health   cannot read the install — {reason}");
-                        println!();
-                        println!(
-                            "Run `marula install --dir {} --apply` to adopt this directory.",
-                            self.dir
-                        );
+                        text.push_str(&format!(
+                            "cannot read the install — {reason}\n\nRun `marula install --dir {} --apply` to adopt this directory.",
+                            grammar::shell_arg(&self.dir)
+                        ));
                     }
                     None => {
-                        println!("Health   no install here");
-                        println!();
-                        println!("Run `marula install --dir {}` to plan one.", self.dir);
+                        text.push_str(&format!(
+                            "no install here\n\nRun `marula install --dir {}` to plan one.",
+                            grammar::shell_arg(&self.dir)
+                        ));
                     }
                 }
+                text
             }
         }
     }
@@ -215,7 +221,7 @@ pub fn run(dir: &Path, request: &Request) -> i32 {
     if request.json {
         println!("{}", view.json());
     } else {
-        view.print_human();
+        println!("{}", view.render_human(request.output));
     }
     if view.refusal.is_some() {
         2

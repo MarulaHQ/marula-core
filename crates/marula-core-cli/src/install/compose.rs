@@ -1300,19 +1300,26 @@ impl DeploymentTarget for ComposeTarget {
         // A developer install may plan past the floors. It still gets the list
         // of what is short, so the review can say what this machine will be
         // asked to do that it may not manage.
-        if !missing.is_empty() && !selection.allow_unfit {
+        let floor_waiver = if missing.is_empty() {
+            None
+        } else if !selection.allow_unfit {
             return Err(PlanError::FloorsNotMet {
                 profile: profile.name.to_string(),
                 missing,
             });
-        }
+        } else {
+            Some(missing)
+        };
         // A lever is either published in the catalogue, named as an
         // infrastructure requirement, or one of the exact mirror variables. One
         // check for all three: the carry policy uses the same function, so a
         // value the plan keeps is a value `--set` can replace.
         for name in selection.overrides.keys() {
             if !crate::install::plan::is_published(&self.descriptor, name) {
-                return Err(PlanError::UnknownLever { name: name.clone() });
+                return Err(PlanError::UnknownLever {
+                    name: name.clone(),
+                    suggestion: crate::install::plan::suggest_lever(&self.descriptor, name),
+                });
             }
         }
         // A published name is not yet a value the process accepts, and it is
@@ -1443,6 +1450,12 @@ impl DeploymentTarget for ComposeTarget {
             }
         }
         let mut notes = Vec::new();
+        if let Some(missing) = &floor_waiver {
+            notes.push(format!(
+                "host floors waived by --allow-unfit: {}",
+                missing.join("; ")
+            ));
+        }
         if !carried.dropped.is_empty() {
             notes.push(format!(
                 "the shape changes from {} to {}; these shape-tuned values are rebuilt from the new profile: {}",
