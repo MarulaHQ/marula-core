@@ -246,6 +246,7 @@ async fn a_committed_job_insert_wakes_the_idle_queue() {
     let started = Instant::now();
     let job = enqueue_effect_job(&pool, org).await;
     let picked = wait_for_effect_call(&effects, Duration::from_secs(4)).await;
+    let latency = started.elapsed();
 
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(2), runner).await;
@@ -257,9 +258,8 @@ async fn a_committed_job_insert_wakes_the_idle_queue() {
          the marula_jobs notification did not wake it"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "job {job} was claimed only after {:?}, which is not a wakeup",
-        started.elapsed()
+        latency < Duration::from_secs(3),
+        "job {job} was claimed only after {latency:?}, which is not a wakeup"
     );
     assert_eq!(counters.done.load(std::sync::atomic::Ordering::Relaxed), 1);
 }

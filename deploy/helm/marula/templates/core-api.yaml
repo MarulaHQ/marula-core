@@ -87,9 +87,12 @@ spec:
             - name: MARULA_DB_STATEMENT_CACHE
               value: "0"
             {{- end }}
-            {{- if .Values.coreApi.reportingDatabaseUrl }}
+            {{- if .Values.coreApi.reportingDatabaseUrlSecret.name }}
             - name: MARULA_REPORTING_DATABASE_URL
-              value: {{ .Values.coreApi.reportingDatabaseUrl | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.coreApi.reportingDatabaseUrlSecret.name | quote }}
+                  key: {{ .Values.coreApi.reportingDatabaseUrlSecret.key | default "MARULA_REPORTING_DATABASE_URL" | quote }}
             {{- end }}
             - name: REDIS_URL
               value: {{ include "marula.redisUrl" . | quote }}

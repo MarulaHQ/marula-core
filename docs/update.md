@@ -254,6 +254,15 @@ renderer is run to completion
 before the restart, because `up -d` returns once the one-shot starts, and a
 pooler that restarts before the userlist is written keeps the old passwords.
 
+Before moving a hand-managed pooled install to a release with the unpooled
+statement-cache default, add `MARULA_DB_STATEMENT_CACHE=0` to `marula.env` (or
+pass `--set MARULA_DB_STATEMENT_CACHE=0` to the update) whenever the file
+carries `MARULA_APP_DATABASE_URL` or `MARULA_WORKER_APP_DATABASE_URL` naming a
+transaction pooler and no cache setting. The old default was `0`; the new
+default is `64`, which a transaction pooler cannot use across transactions.
+Recreate `core-api` and `worker` after writing it. Installer-generated installs
+already carry the explicit value.
+
 The next `marula update --apply` re-renders the auth file and restarts the
 pooler itself, so once the live role and `marula.env` carry the new password the
 pooled steps above need not be run by hand. The default URLs need no edit

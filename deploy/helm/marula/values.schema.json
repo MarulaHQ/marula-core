@@ -333,9 +333,6 @@
         "bindAddr": {
           "type": "string"
         },
-        "reportingDatabaseUrl": {
-          "type": "string"
-        },
         "resources": {
           "type": "object",
           "additionalProperties": false,
@@ -461,6 +458,18 @@
         },
         "trustedProxies": {
           "type": "string"
+        },
+        "reportingDatabaseUrlSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          }
         }
       }
     },

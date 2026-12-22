@@ -57,7 +57,10 @@ Add these three lines to `marula.env`, replacing each bracketed name with the va
 the installer wrote for it. They are literal lines: Compose replaces variables in
 the compose file, not inside an env file, so an expression here would reach the
 pooler as text. The statement cache line is required: a cached statement name
-cannot survive the pooler's `DISCARD ALL` between transactions.
+cannot survive the pooler's `DISCARD ALL` between transactions. If you enabled
+this pooler before the unpooled `64` default, add `MARULA_DB_STATEMENT_CACHE=0`
+to `marula.env` and recreate `core-api` and `worker`; a file that still has
+only the two URL overrides would otherwise fall back to `64`.
 
 ```sh
 MARULA_APP_DATABASE_URL=postgres://marula_app:<MARULA_APP_PASSWORD>@pgbouncer:6432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt

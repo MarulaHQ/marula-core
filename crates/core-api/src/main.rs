@@ -158,7 +158,8 @@ async fn main() -> anyhow::Result<()> {
             config.reporting_pool_max,
             config.statement_cache_capacity,
         )
-        .await,
+        .await
+        .context("reporting app-role pool must connect")?,
         store: object_store,
         routing: {
             let registry = core_api::routing::build_registry(&config);

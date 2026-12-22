@@ -705,6 +705,50 @@ impl Config {
             .unwrap_or(&self.database_url)
     }
 
+    /// An explicit reporting-replica URL must connect as the RLS-scoped
+    /// `marula_app` role. A different role cannot be silently rewritten:
+    /// preserving an owner or superuser credential would bypass RLS on
+    /// report reads, and replacing the credential could only fail later at
+    /// pool connect. Refuse at boot with a message that names the variable
+    /// and never echoes the URL.
+    fn validate_reporting_url(&self) -> Result<(), String> {
+        let Some(url) = self.reporting_database_url.as_deref() else {
+            return Ok(());
+        };
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must be a postgres:// URL naming the marula_app role"
+                    .into(),
+            );
+        };
+        if scheme != "postgres" && scheme != "postgresql" {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must be a postgres:// or postgresql:// URL naming the marula_app role"
+                    .into(),
+            );
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let Some((userinfo, host)) = authority.rsplit_once('@') else {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must name the RLS-scoped app role marula_app".into(),
+            );
+        };
+        if host.is_empty() {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must name a host after the app-role credentials"
+                    .into(),
+            );
+        }
+        let user = userinfo.split(':').next().unwrap_or_default();
+        if user != "marula_app" {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must connect as the RLS-scoped app role marula_app"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// The transport posture: with `MARULA_REQUIRE_TRANSPORT_TLS` set, refuse
     /// to start when a Postgres URL or the Valkey URL this process will dial
     /// can connect in plaintext.
@@ -1183,6 +1227,7 @@ impl Config {
         // preconditions.
         cfg.validate_machine_seam()?;
         cfg.validate_all_in_one()?;
+        cfg.validate_reporting_url()?;
         cfg.validate_transport_tls()?;
         Ok(cfg)
     }
@@ -1786,6 +1831,39 @@ mod hardening_tests {
         assert!(error.contains("MARULA_REPORTING_DATABASE_URL"), "{error}");
         assert!(error.contains("replica:5432"), "{error}");
         assert!(!error.contains("replicasecret"), "{error}");
+    }
+
+    #[test]
+    fn a_reporting_replica_url_must_name_the_app_role() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::remove_var("MARULA_REQUIRE_TRANSPORT_TLS");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var(
+            "MARULA_REPORTING_DATABASE_URL",
+            "postgres://marula:ownersecret@replica:5432/marula",
+        );
+
+        let error = Config::from_env().expect_err("a reporting replica must use the app role");
+        assert!(error.contains("MARULA_REPORTING_DATABASE_URL"), "{error}");
+        assert!(error.contains("marula_app"), "{error}");
+        assert!(!error.contains("ownersecret"), "{error}");
+
+        std::env::set_var(
+            "MARULA_REPORTING_DATABASE_URL",
+            "postgres://marula_app:replicasecret@replica:5432/marula",
+        );
+        Config::from_env().expect("an app-role reporting URL boots");
     }
 
     #[test]

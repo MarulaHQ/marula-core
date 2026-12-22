@@ -139,9 +139,13 @@ redis:
 coreApi:
   replicaCount: 1
   bindAddr: 0.0.0.0:8080
-  # Optional read-only reporting replica URL (app role under RLS). Empty uses
-  # the primary database for reports; set it to isolate aggregate report load.
-  reportingDatabaseUrl: ""
+  # Optional read-only reporting replica URL (app role under RLS). Read from
+  # an existing Secret key; leave `name` empty to use the primary database.
+  # The URL carries credentials, so it belongs in a Secret, never a values file
+  # or the rendered Deployment.
+  reportingDatabaseUrlSecret:
+    name: ""
+    key: MARULA_REPORTING_DATABASE_URL
   corsOrigin: ""
   publicBaseUrl: ""
   maxUploadMb: 25

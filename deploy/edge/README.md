@@ -162,9 +162,22 @@ not speak h2c, and forcing it would break the console.
 A manual check, run against a started stack:
 
 ```sh
-# 1. core-api accepts cleartext HTTP/2 prior knowledge (direct port for this probe)
+# 1. core-api accepts cleartext HTTP/2 prior knowledge. The edge overlay
+#    unpublishes core-api's port, so temporarily publish it on loopback:
+cat > /tmp/marula-h2c-probe.yml <<'YAML'
+services:
+  core-api:
+    ports: !override
+      - "127.0.0.1:18080:8080"
+YAML
+docker compose -f deploy/docker-compose.yml -f deploy/edge/compose.edge.yml \
+  -f /tmp/marula-h2c-probe.yml --profile edge up -d core-api
 curl --http2-prior-knowledge -sS -o /dev/null -w '%{http_version}\n' \
-  http://127.0.0.1:8080/api/health     # expect: 2
+  http://127.0.0.1:18080/api/health     # expect: 2
+# Put core-api back without the temporary port:
+docker compose -f deploy/docker-compose.yml -f deploy/edge/compose.edge.yml \
+  --profile edge up -d --force-recreate core-api
+rm /tmp/marula-h2c-probe.yml
 
 # 2. SSE still arrives incrementally through the edge (token from the browser or login)
 curl -N -H "authorization: Bearer $TOKEN" \
