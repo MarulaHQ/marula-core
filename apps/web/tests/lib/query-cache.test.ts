@@ -3,6 +3,7 @@
 // backstop, the hook's loading/error contract, and no caching for
 // caller-permission reads.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useCallback, useEffect, useState } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
 import {
@@ -13,6 +14,8 @@ import {
   getTags,
   refreshOrgUsers,
   refreshTags,
+  useDirectoryInvalidation,
+  useLatestRequest,
   useTags,
 } from "../../lib/directory-cache";
 import {
@@ -88,6 +91,28 @@ describe("directory query cache", () => {
     expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(1);
     expect(a.data?.users).toEqual([USER]);
     expect(b.data?.users).toEqual([USER]);
+  });
+
+  it("dedupes concurrent reads of tags into one request", async () => {
+    const mock = new MockApi();
+    let calls = 0;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    mock.on("GET", "/api/v1/tags", async () => {
+      calls += 1;
+      await gate;
+      return { json: [{ tag: TAG, applied_count: 0 }] };
+    });
+    mock.install();
+
+    const first = getTags();
+    const second = getTags();
+    await waitFor(() => expect(calls).toBe(1));
+    release?.();
+    const [a, b] = await Promise.all([first, second]);
+    expect(mock.callsTo("GET", "/api/v1/tags")).toHaveLength(1);
+    expect(a.data).toEqual([{ tag: TAG, applied_count: 0 }]);
+    expect(b.data).toEqual([{ tag: TAG, applied_count: 0 }]);
   });
 
   it("serves cached caller-independent directories with zero repeat requests", async () => {
@@ -270,6 +295,65 @@ describe("directory query cache", () => {
     expect((await getOrgUsers()).data?.users[0]?.display_name).toBe("u1");
     const refreshedUsers = await refreshOrgUsers();
     expect(refreshedUsers.data?.users[0]?.display_name).toBe("u2");
+  });
+
+  it("reloads a directory that expires while another initial request is delayed", async () => {
+    vi.useFakeTimers();
+    const mock = new MockApi();
+    let calls = 0;
+    mock.on("GET", "/api/v1/org/users", () => {
+      calls += 1;
+      return {
+        json: {
+          users: [{ ...USER, display_name: calls === 1 ? "Old" : "New" }],
+          total: 1,
+        },
+      };
+    });
+    mock.install();
+    await getOrgUsers({ limit: 200 });
+    expect(peekCachedQuery("/api/v1/org/users?limit=200")).toBeDefined();
+
+    let releaseOther: (() => void) | undefined;
+    const other = new Promise<void>((resolve) => { releaseOther = resolve; });
+    const { result } = renderHook(() => {
+      const [name, setName] = useState("");
+      const { begin, isCurrent } = useLatestRequest();
+      const load = useCallback(async () => {
+        const token = begin();
+        const res = await getOrgUsers({ limit: 200 });
+        await other;
+        if (isCurrent(token) && res.data !== undefined) {
+          setName(res.data.users[0]?.display_name ?? "");
+        }
+      }, [begin, isCurrent]);
+      useEffect(() => {
+        void load();
+      }, [load]);
+      useDirectoryInvalidation("orgUsers", () => { void load(); });
+      return name;
+    });
+
+    // The initial load read the cached "Old" entry and is waiting on another
+    // request; the directory entry expires while that request is still open.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DEFAULT_QUERY_TTL_MS);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(calls).toBe(2);
+
+    releaseOther?.();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current).toBe("New");
   });
 
   it("fresh directory reads repopulate the cache so a later event still notifies", async () => {

@@ -121,6 +121,27 @@ describe("/dispatch/scheduling — template admin", () => {
     expect(await screen.findByTestId("template-Phone intake")).toBeInTheDocument();
   });
 
+  it("recovers the full admin data after a failed read and Refresh", async () => {
+    const mock = setupApi();
+    let fail = true;
+    mock.on("GET", "/api/v1/meeting-types", () =>
+      fail
+        ? { status: 500, json: { error: { message: "unavailable" } } }
+        : { json: [TEMPLATE] },
+    );
+    render(page());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Scheduling admin data could not be loaded.",
+    );
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByTestId("template-On-site visit")).toBeInTheDocument();
+  });
+
   it("keeps an open template draft when the roster refreshes", async () => {
     const mock = setupApi();
     render(page());

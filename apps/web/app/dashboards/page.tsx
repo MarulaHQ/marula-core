@@ -200,8 +200,15 @@ export default function DashboardsPage() {
     const release = (pages: Record<string, ReportPage>): void => {
       if (cancelled || released) return;
       released = true;
+      // Saved-report definitions can be edited independently of their id and
+      // placement, and the reporting connection may lag the primary, so their
+      // cards always run their own definition endpoint instead of accepting a
+      // snapshot page by definition id alone.
+      const cataloguePages = Object.fromEntries(
+        Object.entries(pages).filter(([id]) => !isDefinitionWidgetId(id)),
+      );
       setSnapshotPages(
-        arrangementRevision.current === revisionAtStart ? pages : {},
+        arrangementRevision.current === revisionAtStart ? cataloguePages : {},
       );
       setSnapshotSettled(true);
     };
@@ -762,8 +769,6 @@ export default function DashboardsPage() {
                   <ReportDefinitionCard
                     def={saved}
                     size={placement.size}
-                    page={snapshotPages[placement.id]}
-                    deferFetch={!snapshotSettled}
                     spans={vocabulary?.spans ?? []}
                     heights={vocabulary?.heights ?? []}
                     entranceDelay={Math.min(i * 30, 240)}

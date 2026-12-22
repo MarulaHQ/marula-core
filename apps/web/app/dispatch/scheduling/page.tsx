@@ -389,7 +389,9 @@ export default function DispatchSchedulingPage() {
   const [templates, setTemplates] = useState<MeetingType[] | null>(null);
   const [groups, setGroups] = useState<SchedulingGroup[] | null>(null);
   const [users, setUsers] = useState<OrgUser[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const loadError = adminError ?? usersError;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<MeetingType | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -404,18 +406,19 @@ export default function DispatchSchedulingPage() {
       fresh ? refreshOrgUsers() : getOrgUsers(),
     ]);
     if (mt.error !== undefined || sg.error !== undefined) {
-      setLoadError("Scheduling admin data could not be loaded.");
+      setAdminError("Scheduling admin data could not be loaded.");
       return;
     }
+    setAdminError(null);
     setTemplates(mt.data ?? []);
     setGroups(sg.data ?? []);
     if (!usersCurrent(usersToken)) return;
     if (ou.error !== undefined) {
-      setLoadError("Scheduling admin data could not be loaded.");
+      setUsersError("Scheduling admin data could not be loaded.");
       return;
     }
+    setUsersError(null);
     setUsers(ou.data?.users ?? []);
-    setLoadError(null);
   }, [beginUsers, usersCurrent]);
 
   useEffect(() => {
@@ -426,7 +429,12 @@ export default function DispatchSchedulingPage() {
     const token = beginUsers();
     const ou = await getOrgUsers();
     if (!usersCurrent(token)) return;
-    if (ou.error === undefined && ou.data !== undefined) setUsers(ou.data.users);
+    if (ou.error !== undefined || ou.data === undefined) {
+      setUsersError("Scheduling admin data could not be loaded.");
+      return;
+    }
+    setUsersError(null);
+    setUsers(ou.data.users);
   }, [beginUsers, usersCurrent]);
   useDirectoryInvalidation("orgUsers", () => { void reloadUsers(); });
 

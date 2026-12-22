@@ -1034,6 +1034,46 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     cleanup();
   });
 
+  it("ignores a snapshot page for a saved definition and runs its own endpoint", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.setStored(
+      JSON.stringify({
+        version: 2,
+        widgets: [
+          {
+            id: `definition:${DEFINITION_ID}`,
+            size: { span: "full", height: "tall" },
+          },
+        ],
+      }),
+    );
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => ({
+      json: {
+        id: "me",
+        order: [`definition:${DEFINITION_ID}`],
+        widgets: {
+          [`definition:${DEFINITION_ID}`]: page([], {}, "definition"),
+        },
+        truncated: false,
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    const card = await screen.findByTestId(
+      `definition-widget-${DEFINITION_ID}`,
+      {},
+      { timeout: 5000 },
+    );
+    expect(
+      mock.callsTo("GET", `/api/v1/report-definitions/${DEFINITION_ID}/run`),
+    ).toHaveLength(1);
+    expect(await within(card).findByText("P1")).toBeInTheDocument();
+    cleanup();
+  });
+
   it("describes a card, saves through the definition route, and places the accepted card", async () => {
     const mock = setupApi(MANAGER_ME);
     render(

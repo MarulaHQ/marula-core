@@ -190,11 +190,9 @@ export function ProjectTimelineSurface({ projectId }: { projectId: string }): Re
     setAssignees(names);
   }, [beginAssignees, assigneesCurrent]);
 
-  useDirectoryInvalidation(
-    "orgUsers",
-    () => { void reloadAssignees(); },
-    project !== null,
-  );
+  // Subscribe from mount: an expiry or event during the initial load must
+  // supersede that load's assignee write, not wait for `project` to land.
+  useDirectoryInvalidation("orgUsers", () => { void reloadAssignees(); });
 
   const calendarModel: GanttCalendar = useMemo(
     () => ({
