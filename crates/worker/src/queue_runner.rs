@@ -17,8 +17,9 @@ use core_db::queue::ClaimedJob;
 use core_domain::retry::{self, Subsystem};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
-use tokio::sync::watch;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{watch, Notify};
 use tracing::Instrument as _;
 
 /// Delay before the attempt that follows `attempts_made` failures, in
@@ -65,7 +66,7 @@ pub async fn run_queue<S: DeliverySink, E: EffectApi>(
     webhook_secret_key: Option<crate::config::AtRestKey>,
     batch: i64,
     stale_after_secs: i64,
-    idle_ms: u64,
+    pacing: QueuePacing,
     counters: std::sync::Arc<QueueCounters>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -104,19 +105,69 @@ pub async fn run_queue<S: DeliverySink, E: EffectApi>(
                 match result {
                     Ok(claimed) => {
                         if claimed == 0 {
-                            // Idle: modest sleep by default; every timing
-                            // decision in SQL already used DB now(). A small
-                            // install can stretch this via QUEUE_IDLE_MS.
-                            tokio::time::sleep(std::time::Duration::from_millis(idle_ms.max(1)))
-                                .await;
+                            // Idle: wait for the next job notification (or the
+                            // QUEUE_IDLE_MS backstop if the listener is down).
+                            tokio::select! {
+                                _ = shutdown.changed() => {
+                                    if *shutdown.borrow() {
+                                        return;
+                                    }
+                                }
+                                _ = pacing.wait() => {}
+                            }
                         }
                     }
                     Err(error) => {
                         tracing::error!(%error, "queue tick failed");
-                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        tokio::select! {
+                            _ = shutdown.changed() => {
+                                if *shutdown.borrow() {
+                                    return;
+                                }
+                            }
+                            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/// How the queue waits between empty ticks.
+///
+/// `idle` is the backstop (`QUEUE_IDLE_MS`): it bounds how long a missed
+/// notification can delay a job during a listener reconnect. `wakeup` is the
+/// path: a `jobs` insert notifies `marula_jobs` inside the committing
+/// transaction, and the wait returns at once. A permit stored by a
+/// notification that lands during a tick means a burst drains at the batch
+/// rate instead of one batch per backstop interval.
+pub struct QueuePacing {
+    idle: Duration,
+    wakeup: Option<Arc<Notify>>,
+}
+
+impl QueuePacing {
+    /// Poll only, with `idle` between empty passes (`MARULA_QUEUE_WAKEUP=off`
+    /// or a deployment without a listener).
+    pub fn polling(idle: Duration) -> Self {
+        Self { idle, wakeup: None }
+    }
+
+    /// Wake on `wakeup`, with `idle` as the backstop.
+    pub fn notified(idle: Duration, wakeup: Arc<Notify>) -> Self {
+        Self {
+            idle,
+            wakeup: Some(wakeup),
+        }
+    }
+
+    async fn wait(&self) {
+        match &self.wakeup {
+            Some(wakeup) => {
+                let _ = tokio::time::timeout(self.idle, wakeup.notified()).await;
+            }
+            None => tokio::time::sleep(self.idle).await,
         }
     }
 }

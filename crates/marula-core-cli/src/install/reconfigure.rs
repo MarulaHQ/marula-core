@@ -2107,6 +2107,12 @@ pub fn plan(
             carried.dropped.join(", ")
         ));
     }
+    if carried.pooler_cache_defaulted {
+        notes.push(
+            "the pooled database URL overrides had no MARULA_DB_STATEMENT_CACHE; wrote 0 to keep the transaction-pooler-safe default (64 is for unpooled installs)"
+                .to_string(),
+        );
+    }
     if !carried.unknown.is_empty() {
         notes.push(format!(
             "kept from the previous install; this build's catalogue does not describe these \

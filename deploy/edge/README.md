@@ -150,6 +150,53 @@ seam, guarded by its own token; the console answering 404 for it is the
 correct behaviour. Adding a route there is the one change that turns an
 internal boundary into a public endpoint.
 
+## HTTP/2 to core-api (h2c)
+
+Caddy proxies `/api`, `/api/*`, `/openapi.json` and `/healthz` to core-api over
+cleartext HTTP/2 (`transport http { versions h2c 2 }`). `core-api` enables
+axum's `http2` feature, so the edge→API hop multiplexes requests on one
+connection instead of opening one HTTP/1.1 connection per tab's SSE stream.
+The web upstream stays HTTP/1.1 on purpose: the Next.js standalone server does
+not speak h2c, and forcing it would break the console.
+
+A manual check, run against a started stack:
+
+```sh
+# 1. core-api accepts cleartext HTTP/2 prior knowledge. The edge overlay
+#    unpublishes core-api's port, so temporarily publish it on loopback:
+cat > /tmp/marula-h2c-probe.yml <<'YAML'
+services:
+  core-api:
+    ports: !override
+      - "127.0.0.1:18080:8080"
+YAML
+docker compose -f deploy/docker-compose.yml -f deploy/edge/compose.edge.yml \
+  -f /tmp/marula-h2c-probe.yml --profile edge up -d core-api
+curl --http2-prior-knowledge -sS -o /dev/null -w '%{http_version}\n' \
+  http://127.0.0.1:18080/api/health     # expect: 2
+# Put core-api back without the temporary port:
+docker compose -f deploy/docker-compose.yml -f deploy/edge/compose.edge.yml \
+  --profile edge up -d --force-recreate core-api
+rm /tmp/marula-h2c-probe.yml
+
+# 2. SSE still arrives incrementally through the edge (token from the browser or login)
+curl -N -H "authorization: Bearer $TOKEN" \
+  "https://$MARULA_DOMAIN/api/v1/events/stream"
+# trigger a ticket change in another tab: the frame prints immediately, not when
+# the connection closes or after a buffer fills.
+
+# 3. Six open board tabs do not hold six upstream connections. The edge container
+# carries busybox netstat; count established connections to core-api:8080.
+docker compose -f deploy/docker-compose.yml -f deploy/edge/compose.edge.yml \
+  --profile edge exec edge sh -c 'netstat -tn 2>/dev/null | grep -c ":8080 "'
+# expect fewer than six for six tabs; Caddy multiplexes them over the h2c connection.
+```
+
+`deploy/edge/check-edge.sh` asserts both core-api proxies carry the h2c
+transport and the web proxy does not. The worker's LISTEN connection and
+core-api's event LISTEN stay direct at Postgres by design — a subscription
+cannot ride a multiplexed/pooled hop.
+
 ## What the proxy refuses
 
 - Bodies over `MARULA_MAX_UPLOAD_MB` (default 25), the same number core-api

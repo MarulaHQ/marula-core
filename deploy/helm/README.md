@@ -208,6 +208,12 @@ The worker does not share that shape: it claims work with
 `FOR UPDATE SKIP LOCKED` (`core-db/src/outbox.rs:47`,
 `core-db/src/queue.rs:105`), so replicas never double-process a row.
 
+## Reporting replica
+
+`coreApi.reportingDatabaseUrlSecret.name` and `.key` point the reporting pool at
+a read-only replica through a Secret key (the URL carries credentials). Leave
+`name` empty and reports use the primary database.
+
 ## Pooler
 
 The chart does not deploy one. It declines to deploy production Postgres for

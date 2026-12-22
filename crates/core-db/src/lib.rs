@@ -207,13 +207,15 @@ pub const DEFAULT_ACQUIRE_TIMEOUT_SECS: u64 = 10;
 
 /// Prepared-statement cache capacity per connection default.
 ///
-/// `0` disables sqlx's statement cache, which is what a transaction pooler
-/// needs: sqlx then parses a statement and executes it inside the same
-/// transaction under a fresh name, and never asks a later transaction to
-/// reuse a name that a different server connection may never have seen.
-/// `docs/reference/connection-pooling.md` carries the measurement and the
-/// alternative (bounded cache) for a deployment that runs without a pooler.
-pub const DEFAULT_STATEMENT_CACHE_CAPACITY: u32 = 0;
+/// `64` is the bounded cache for an unpooled single-node deployment (the
+/// common self-host and desktop shape): sqlx parses a statement once and
+/// reuses its server-side name on that connection. A deployment behind a
+/// transaction pooler MUST set `MARULA_DB_STATEMENT_CACHE=0` (the pooled
+/// profiles and Helm chart do): the pooler's `DISCARD ALL` after every
+/// transaction deallocates the name, and a cached name then fails at query
+/// time. `docs/reference/connection-pooling.md` carries the measurement and
+/// the trade.
+pub const DEFAULT_STATEMENT_CACHE_CAPACITY: u32 = 64;
 
 /// App-pool sizing knobs (Wave 49 lane R1).
 ///
@@ -545,13 +547,13 @@ mod pool_config_tests {
         assert_ne!(cfg.max_connections, DEFAULT_POOL_MAX);
     }
 
-    /// The shipped default has to be the pooler-safe one, or every deployment
-    /// that puts PgBouncer in front of the pools takes the cross-transaction
-    /// statement-name failure in `docs/reference/connection-pooling.md`.
+    /// The unpooled default is the bounded cache; a deployment behind a
+    /// transaction pooler overrides it to `0` (see
+    /// [`DEFAULT_STATEMENT_CACHE_CAPACITY`]).
     #[test]
-    fn default_pool_config_disables_the_statement_cache() {
-        assert_eq!(PoolConfig::default().statement_cache_capacity, 0);
-        assert_eq!(DEFAULT_STATEMENT_CACHE_CAPACITY, 0);
+    fn default_pool_config_uses_the_bounded_statement_cache() {
+        assert_eq!(PoolConfig::default().statement_cache_capacity, 64);
+        assert_eq!(DEFAULT_STATEMENT_CACHE_CAPACITY, 64);
     }
 
     /// The knob has to reach sqlx's connect options, not just sit in the

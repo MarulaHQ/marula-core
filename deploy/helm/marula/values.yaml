@@ -111,7 +111,8 @@ postgresql:
 # With it on, `DATABASE_URL` becomes the pooled URL, `MARULA_LISTEN_DATABASE_URL`
 # becomes the direct one (a LISTEN cannot ride a transaction-pooled connection),
 # and `MARULA_DB_STATEMENT_CACHE` is forced to 0 (a cached statement name cannot
-# survive the pooler's reset between transactions).
+# survive the pooler's reset between transactions). With it off the statement
+# cache uses the unpooled default (64).
 pooler:
   enabled: false
   # App role through the pooler, e.g. postgres://marula_app:PASS@pgbouncer:6432/marula
@@ -138,6 +139,13 @@ redis:
 coreApi:
   replicaCount: 1
   bindAddr: 0.0.0.0:8080
+  # Optional read-only reporting replica URL (app role under RLS). Read from
+  # an existing Secret key; leave `name` empty to use the primary database.
+  # The URL carries credentials, so it belongs in a Secret, never a values file
+  # or the rendered Deployment.
+  reportingDatabaseUrlSecret:
+    name: ""
+    key: MARULA_REPORTING_DATABASE_URL
   corsOrigin: ""
   publicBaseUrl: ""
   maxUploadMb: 25
