@@ -311,8 +311,9 @@ jobs:
       - run: ./scripts/check-sdk-types.sh
       - run: pnpm turbo run lint typecheck test
 
-  # The sweep, split across runners. `core-api` alone declares 115 integration
-  # targets, the rest of the workspace 84, and every binary statically links the
+  # The sweep, split across runners. `core-api` declares 32 grouped integration
+  # targets after #323 (down from 45 before it, and 115 before the rollout), the
+  # rest of the workspace its own set, and every binary statically links the
   # whole graph (wasmtime, cranelift, OpenSSL, webauthn, sqlx). One job's target
   # dir passed 37 GB — after the reclaim step above had already freed 22 GB —
   # and the linker died mid-write: GitHub logged "Free space left: 0 MB", rustc
