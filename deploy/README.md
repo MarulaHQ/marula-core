@@ -93,13 +93,26 @@ the policy reads `host`, and the stack connects in plaintext. `docs/install.md`
 has the certificate layout and the switch.
 
 Valkey takes the same posture when `MARULA_REDIS_SSL=on`: the `valkey-tls`
-one-shot copies the leaf into a volume only `redis` mounts and writes a config
-that serves TLS 1.3 on 6380, the application clients dial
-`rediss://redis:6380/0` from `MARULA_REDIS_TLS_URL`, and their client verifies
-the leaf against `MARULA_REDIS_TLS_CA`. The plaintext listener on 6379 stays up
-for one release so an older client can still roll back; the published host
-port targets 6380 while the switch is on. A checkout and the test stack have no
-CA, so the switch reads off and Valkey starts on plaintext 6379.
+one-shot copies the leaf into a volume only `redis` mounts and writes a
+TLS-only config with `port 0`, so TLS 1.3 on 6380 is the only listener. The
+application clients dial `rediss://redis:6380/0` from `MARULA_REDIS_TLS_URL`
+and verify the leaf against `MARULA_REDIS_TLS_CA`; a plaintext client on 6379
+is refused, and the container healthcheck runs `valkey-cli --tls` against the
+same CA on 6380. The published host port targets 6380 while the switch is on.
+A checkout and the test stack have no CA, so the switch reads off and Valkey
+starts on plaintext 6379.
+
+The optional observability GlitchTip service follows both switches: its
+compose defaults append `MARULA_POSTGRES_TLS_PARAMS` to its Postgres URL and
+dial `rediss://redis:6380/1` from `MARULA_GLITCHTIP_REDIS_URL` with
+`VALKEY_SSL_CA_CERTS` pointed at the mounted CA when Valkey TLS is on.
+`GLITCHTIP_DATABASE_URL`, `GLITCHTIP_REDIS_URL` and
+`GLITCHTIP_VALKEY_SSL_CA_CERTS` override those values whole; set
+`GLITCHTIP_VALKEY_SSL_CA_CERTS` to an empty value when an overridden cache URL
+uses the platform roots or no TLS. A direct Compose invocation sets
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0` and
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` beside
+`MARULA_REDIS_SSL=on`; the installer writes both.
 
 A URL you set yourself, `MARULA_APP_DATABASE_URL` or
 `MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same

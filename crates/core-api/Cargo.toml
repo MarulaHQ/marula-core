@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [dev-dependencies]
+# A local TLS RESP server proves the self-host Valkey probe verifies a
+# `rediss://` server against the internal CA instead of dialing plaintext.
+rustls = { workspace = true }
+tempfile = "3"
 http-body-util = "0.1"
 # The `?force=1` unit tests parse real query strings through the same
 # extractor serde config the route uses, not a hand-built struct.

@@ -812,6 +812,7 @@ const FILE_OWNED: &[&str] = &[
     "MARULA_POSTGRES_TLS_PARAMS",
     "MARULA_REDIS_SSL",
     "MARULA_REDIS_TLS_URL",
+    "MARULA_GLITCHTIP_REDIS_URL",
     "MARULA_REDIS_PUBLISH_PORT",
     "MARULA_REQUIRE_TRANSPORT_TLS",
 ];
@@ -2935,6 +2936,10 @@ mod tests {
             "the cache clients dial the TLS listener: {env}"
         );
         assert!(
+            env.contains("MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1"),
+            "the optional GlitchTip cache follows the switch on its own database: {env}"
+        );
+        assert!(
             env.contains("MARULA_REDIS_PUBLISH_PORT=6380"),
             "the published host port follows the listener: {env}"
         );
@@ -3164,6 +3169,10 @@ mod tests {
             "a plaintext cache install names no TLS URL: {env}"
         );
         assert!(
+            !env.contains("MARULA_GLITCHTIP_REDIS_URL"),
+            "a plaintext cache install names no GlitchTip TLS URL: {env}"
+        );
+        assert!(
             !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
             "a plaintext install does not arm the boot check: {env}"
         );
@@ -3187,6 +3196,7 @@ mod tests {
              MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
              MARULA_REDIS_SSL=on\n\
              MARULA_REDIS_TLS_URL=rediss://redis:6380/0\n\
+             MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1\n\
              MARULA_REDIS_PUBLISH_PORT=6380\n\
              MARULA_REQUIRE_TRANSPORT_TLS=1\n",
         )
@@ -3200,6 +3210,7 @@ mod tests {
         let env = env_contents(&plan);
         assert!(env.contains("MARULA_REDIS_SSL=off"), "{env}");
         assert!(!env.contains("MARULA_REDIS_TLS_URL"), "{env}");
+        assert!(!env.contains("MARULA_GLITCHTIP_REDIS_URL"), "{env}");
         assert!(!env.contains("MARULA_REDIS_PUBLISH_PORT"), "{env}");
         assert!(
             !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),

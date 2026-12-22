@@ -22,9 +22,12 @@ recreated during a trim does not page.
    how many entries are gone:
 
    ```sh
-   docker compose exec redis valkey-cli XINFO STREAM marula:events | head -20
-   docker compose exec redis valkey-cli XINFO GROUPS marula:events
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XINFO STREAM marula:events | head -20
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XINFO GROUPS marula:events
    ```
+
+   On a checkout or test stack with `MARULA_REDIS_SSL=off`, use plaintext
+   `valkey-cli -p 6379` without the TLS flags.
 
    Compare the stream's `first-entry` id with that group's `last-delivered-id`.
    Both are `<unix-ms>-<seq>`, so the millisecond difference is also how long the
@@ -75,7 +78,7 @@ Decide in this order, and write down which one you took.
    on live traffic and the alert resolves:
 
    ```sh
-   docker compose exec redis valkey-cli XGROUP SETID marula:events <group> $
+   docker compose exec redis valkey-cli --tls --cacert /etc/marula/tls/ca.crt -p 6380 XGROUP SETID marula:events <group> $
    ```
 
    Do this only after check 1 named the group. Setting the wrong group's id

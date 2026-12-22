@@ -531,6 +531,7 @@ paths below.
 | Valkey switch | `MARULA_REDIS_SSL=on` in `marula.env` |
 | Valkey client URL | `MARULA_REDIS_TLS_URL=rediss://redis:6380/0` in `marula.env` |
 | Valkey trust anchor | `MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt` |
+| GlitchTip cache URL (optional observability profile) | `MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` in `marula.env` |
 | Boot-time check | `MARULA_REQUIRE_TRANSPORT_TLS=1` in `marula.env` |
 
 The host keys stay `0600` and owned by the installing user. The `postgres-tls`
@@ -541,9 +542,10 @@ the CA private key beside it is not reachable from the container. The Postgres k
 pooler's key and the Valkey key are `0600` owned by uid 65532 and sit in
 volumes of their own, since core-api and the worker run as that same uid: a key
 in a volume they mount is a key they can read. The `valkey-tls` one-shot copies
-the Valkey leaf into `redistls` and writes the config the server starts with;
-it renders no `tls-port` when the switch is off, so a checkout and the test
-stack keep running without a CA. The CA key never leaves the host.
+the Valkey leaf into `redistls` and writes the TLS-only config the server
+starts with: `port 0` closes plaintext 6379 and `tls-port 6380` is the only
+listener. With the switch off it writes an empty config, so a checkout and the
+test stack keep running without a CA. The CA key never leaves the host.
 
 `MARULA_POSTGRES_TLS_PARAMS` is derived from the switch, not edited by hand. It
 holds `?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt`, and the
@@ -585,9 +587,21 @@ defaults use for `REDIS_URL` unless you set `REDIS_URL` yourself. A hand-set
 and its server certificate must verify against `MARULA_REDIS_TLS_CA` (default
 `/etc/marula/tls/ca.crt`, the CA the application volume mounts). The published
 host port `127.0.0.1:16379` targets the TLS listener when the switch is on and
-plaintext 6379 when it is off. Valkey still accepts plaintext on 6379 inside the
-compose network for this release so an older client can roll back; the shipped
+plaintext 6379 when it is off. With the switch on Valkey refuses plaintext:
+`port 0` closes 6379, TLS 6380 is the only listener, and the container
+healthcheck dials 6380 with `valkey-cli --tls` and the internal CA. The shipped
 clients all use `rediss://`.
+
+The optional observability profile's GlitchTip cache follows the same switch:
+`MARULA_GLITCHTIP_REDIS_URL` holds `rediss://redis:6380/1`, its
+`VALKEY_SSL_CA_CERTS` names the mounted CA, and its Postgres URL carries
+`MARULA_POSTGRES_TLS_PARAMS`. `GLITCHTIP_REDIS_URL` and
+`GLITCHTIP_DATABASE_URL` are yours whole when set; set
+`GLITCHTIP_VALKEY_SSL_CA_CERTS` to an empty value when an overridden cache URL
+uses the platform roots or no TLS. A direct Compose invocation sets
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0` and
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` beside
+`MARULA_REDIS_SSL=on`; the installer writes both.
 
 Verify the client path, not only the listener:
 
@@ -636,6 +650,15 @@ openssl s_client -connect localhost:16379 -servername localhost \
 The first prints `PONG` only after the server cert verifies against the
 internal CA. The second, run on the host, prints `Negotiated TLS1.3 group:
 X25519MLKEM768`; `valkey-cli` inside the container checks the same handshake.
+A plaintext client is refused:
+
+```sh
+marula_compose exec redis valkey-cli -p 6379 ping
+# Could not connect to Valkey at 127.0.0.1:6379: Connection refused
+```
+
+The plaintext listener is gone when the switch is on, and a plaintext client
+that dials 6380 instead is refused by the TLS listener.
 
 The pooler is a client of Postgres and a server to the applications. With the
 switch on, its own hop to Postgres is `verify-full` against the same CA, and its
