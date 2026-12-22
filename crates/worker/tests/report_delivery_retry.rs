@@ -280,6 +280,7 @@ async fn a_retry_mails_only_the_failed_recipient_and_never_repeats() {
         port: 25,
         username: None,
         password: None,
+        tls: core_mail::SmtpTlsConfig::default(),
     };
 
     let first = retry_due(&pool, &reporting, &transport, &kind, &cfg(), Utc::now())

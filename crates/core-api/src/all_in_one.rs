@@ -45,7 +45,12 @@ pub fn worker_config_with(
     let redis = config.redis_url.clone();
     let internal_api = env("INTERNAL_API_URL")
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| loopback_api_url(config));
+        .unwrap_or_else(|| {
+            loopback_api_url(
+                config,
+                switch_on(env(core_db::transport_tls::HTTP_TLS_SWITCH_ENV).as_deref()),
+            )
+        });
     let core_api_url_env = env("CORE_API_URL");
     // The API's effective at-rest key, as the 64-hex value the worker's own
     // parser wants. Handing it over explicitly keeps webhook delivery working
@@ -80,16 +85,33 @@ pub fn worker_config_with(
 /// derived from `bind_addr` — never the public URL, which would hairpin the
 /// call through the edge. An explicit `INTERNAL_API_URL` still wins.
 pub fn internal_api_url(config: &Config) -> String {
+    let http_tls = std::env::var(core_db::transport_tls::HTTP_TLS_SWITCH_ENV).ok();
     std::env::var("INTERNAL_API_URL")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| loopback_api_url(config))
+        .unwrap_or_else(|| loopback_api_url(config, switch_on(http_tls.as_deref())))
+}
+
+fn switch_on(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 /// `http://127.0.0.1:<port>` from the API's bind address. A wildcard or
 /// specific host both resolve to loopback because the call never leaves the
 /// process. Falls back to 8080's port when the bind string carries none.
-fn loopback_api_url(config: &Config) -> String {
+///
+/// With the internal HTTP TLS switch on, the loopback listener is plaintext
+/// behind `http-proxy`; the embedded worker reaches the same API through the
+/// proxy's HTTPS alias instead, matching the split worker's URL.
+fn loopback_api_url(config: &Config, http_tls: bool) -> String {
+    if http_tls {
+        return "https://core-api-tls:8443".to_string();
+    }
     let port = config.bind_addr.rsplit(':').next().unwrap_or("8080").trim();
     let port = if port.is_empty() { "8080" } else { port };
     format!("http://127.0.0.1:{port}")
@@ -153,5 +175,15 @@ mod tests {
         let wc = worker_config_with(&c, |k| vars.get(k).cloned());
         assert_eq!(wc.internal_api_url, "http://api.internal:9000");
         assert_eq!(wc.email.core_api_url, "http://api.internal:9000");
+    }
+
+    #[test]
+    fn http_tls_switch_derives_https_loopback_aliases() {
+        let c = config();
+        let mut vars: HashMap<&str, String> = HashMap::new();
+        vars.insert("MARULA_HTTP_TLS", "on".into());
+        let wc = worker_config_with(&c, |k| vars.get(k).cloned());
+        assert_eq!(wc.internal_api_url, "https://core-api-tls:8443");
+        assert_eq!(wc.email.core_api_url, "https://core-api-tls:8443");
     }
 }

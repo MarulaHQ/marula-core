@@ -2197,7 +2197,8 @@ async fn data_command(action: DataAction) -> anyhow::Result<()> {
                      will say objects_incomplete."
                 );
             }
-            let store = core_store::build(&core_store::StoreChoice::from_env());
+            let choice = core_store::StoreChoice::from_env();
+            let store = tokio::task::spawn_blocking(move || core_store::build(&choice)).await?;
             let args = data::PurgeArgs {
                 org_id,
                 requested_by,

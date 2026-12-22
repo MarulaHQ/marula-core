@@ -36,6 +36,12 @@ async fn main() -> anyhow::Result<()> {
     // OTEL_EXPORTER_OTLP_ENDPOINT is set; guard lives for `main`.
     let _telemetry = core_otel::init("core-api");
 
+    // Read and retain the internal CA before request handlers build their
+    // HTTPS clients; the blocking filesystem read runs off the runtime worker.
+    if let Err(error) = tokio::task::spawn_blocking(core_tls::trust::preload_http_ca).await {
+        tracing::warn!(%error, "internal CA preload task failed");
+    }
+
     // Installed before anything that can block: a stop during boot (a slow
     // migration, a database still coming up) must exit cleanly instead of
     // waiting for the runtime's kill.
@@ -134,6 +140,13 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let object_store = {
+        let choice = config.object_store.clone();
+        tracing::info!(?choice, "object store selected");
+        tokio::task::spawn_blocking(move || core_store::build(&choice))
+            .await
+            .context("building the object store")?
+    };
     let state = core_api::state::AppState {
         plugin_pool: Default::default(),
         pool,
@@ -146,11 +159,7 @@ async fn main() -> anyhow::Result<()> {
             config.statement_cache_capacity,
         )
         .await,
-        store: {
-            let choice = config.object_store.clone();
-            tracing::info!(?choice, "object store selected");
-            core_store::build(&choice)
-        },
+        store: object_store,
         routing: {
             let registry = core_api::routing::build_registry(&config);
             tracing::info!(status = ?registry.status_view(), "routing provider posture");

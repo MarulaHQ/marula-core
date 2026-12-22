@@ -82,13 +82,34 @@ Notes the runbook enforces:
 1. Copy `deploy/backup/wal-g.env.example` → `wal-g.env` (compose: same for
    restic), fill in the Garage/S3 coordinates, and build with WAL-G:
    `docker compose --profile backup build --build-arg INSTALL_WAL_G=1 backup`.
-   The template also takes the database connection — `PGHOST`, `PGPORT`,
-   `PGUSER`, `PGDATABASE`, and a `PGPASSWORD` or `PGPASSFILE`. Those are
-   libpq's own names, so pg_dump, psql and wal-g all read the same values. On an
-   install with `MARULA_POSTGRES_SSL=on`, the compose backup service passes the
-   switch and `backupd.sh` exports `PGSSLMODE=verify-full` and
-   `PGSSLROOTCERT=/etc/marula/tls/ca.crt` for the whole pass; do not set either
-   name in the env file, where a plaintext install would fail to verify.
+   Both templates default to `http://garage:3900`, matching the direct Compose
+   default where `MARULA_S3_SSL` is off. `backupd.sh` rewrites the shipped
+   `garage:3900` endpoint and restic repository between HTTP and HTTPS (same
+   bucket and path) as the switch changes, so a copy that names the shipped
+   destination needs no URL edit. The switch and the env files are read when
+   the container is created, so recreate the optional `backup` service once the
+   stack changes the switch; a running container keeps the old values until it
+   is recreated. A custom destination outside `garage:3900` keeps its URL and
+   its trust settings exactly as written: set `WALG_S3_CA_CERT_FILE` or
+   `RESTIC_CACERT` to its private CA, or leave them unset for the tool's
+   default trust. For the shipped Garage destination with `MARULA_S3_SSL=on`,
+   an unset `WALG_S3_CA_CERT_FILE` and `RESTIC_CACERT` default to
+   `/etc/marula/tls/bundle.crt`. The bundle carries the public roots before
+   the internal CA, so a public destination still verifies beside Garage. An
+   explicit CA path is kept, and with the switch off no automatic bundle is
+   selected. The template also takes the
+   database connection — `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, and a
+   `PGPASSWORD` or `PGPASSFILE`. Those are libpq's own names, so pg_dump,
+   psql and wal-g all read the same values. On an install with
+   `MARULA_POSTGRES_SSL=on`, the compose backup service passes the switch and
+   `backupd.sh` exports `PGSSLMODE=verify-full` and
+   `PGSSLROOTCERT=/etc/marula/tls/ca.crt` for the whole pass. Do not set either
+   name in the env file, where a plaintext install would fail to verify. For a
+   host-side `wal-g backup-fetch` or restic run against a TLS install, point the
+   endpoint at `https://localhost:3900` (the garage leaf names `localhost` for
+   the published port) and export `WALG_S3_CA_CERT_FILE` or `RESTIC_CACERT`
+   pointing at `$INSTALL/tls/bundle.crt`. With `MARULA_S3_SSL=off`, use the
+   plaintext `http://localhost:3900` endpoints and no CA.
 2. The `PGUSER` role needs `REPLICATION` in addition to read access. A
    `backup-push` with no data directory streams the base backup over the
    `BASE_BACKUP` protocol, which Postgres accepts only from a role holding
@@ -108,8 +129,25 @@ Notes the runbook enforces:
    a different role: `restore.sh` creates and drops databases and roles, and
    its `PGUSER` needs `CREATEDB` and `CREATEROLE` for that.
 3. Enable WAL archiving by starting postgres with
-   `-c archive_command='wal-g wal-push %p'` — compose-override file
-   documented in `deploy/backup/compose.walg.example.yml`.
+   `-c archive_command='wal-g wal-push %p'` — the compose override in
+   `deploy/backup/compose.walg.example.yml` repeats the Postgres command and
+   adds the archiving keys. The DHI pgvector pin has no `wal-g` binary, so use a
+   Postgres image that carries WAL-G on PATH (or a sidecar design). The override
+   sets `MARULA_S3_SSL`, `WALG_S3_PREFIX` and `WALG_S3_ENDPOINT` and routes
+   `archive_command` through `deploy/backup/walg-archive.sh`. That wrapper
+   normalizes a shipped `garage:3900` endpoint between HTTP and HTTPS as the
+   switch changes, derives the HTTPS form from `MARULA_S3_TLS_URL` when the
+   endpoint is unset, and defaults `WALG_S3_CA_CERT_FILE` to
+   `/etc/marula/tls/bundle.crt` only for the Garage destination when the switch
+   is on and no CA path is set. An explicit `WALG_S3_CA_CERT_FILE` is kept, and a
+   custom endpoint keeps its URL and trust settings, so export its CA path and
+   the S3 credentials before starting it. Because PostgreSQL reads its
+   environment at container creation, recreate PostgreSQL after changing
+   `MARULA_S3_SSL` or the archiver settings. Verify `pg_stat_archiver` advances
+   after enabling it and that the shipped WAL can be replayed to the requested
+   recovery point: a successful nightly `wal-g backup-push` or restore drill
+   proves the base backup path, not that the WAL needed for PITR was shipped or
+   can be replayed.
 4. `wal-g backup-push` runs on the scheduled nightly pass. Retention via
    `WALG_RETAIN_FULL`: after each push the runner calls
    `wal-g delete retain FULL <n> --confirm`. The flag matters — without it
@@ -147,7 +185,17 @@ Notes the runbook enforces:
    (`DRILL_EVERY_DAYS`, default 7) and records each run, with its duration, in
    `ops.backup_drill_runs`; [RPO and RTO](https://github.com/MarulaHQ/marula-core/blob/main/docs/reference/rpo-rto.md) explains
    what that duration is for and what the drill cannot prove.
-4. Restore the garage data/meta volumes or bucket contents if you use object storage.
+4. Restore the garage data/meta volumes or bucket contents if you use object
+   storage. A host-side restic restore against a TLS terminator
+   (`MARULA_S3_SSL=on`) needs `RESTIC_CACERT=$INSTALL/tls/bundle.crt` and the
+   endpoint `s3:https://localhost:3900/<bucket>`. A host-side WAL-G fetch needs
+   `WALG_S3_CA_CERT_FILE=$INSTALL/tls/bundle.crt` and
+   `WALG_S3_ENDPOINT=https://localhost:3900`. With `MARULA_S3_SSL=off` the
+   terminator serves HTTP: use `s3:http://localhost:3900/<bucket>` or
+   `WALG_S3_ENDPOINT=http://localhost:3900` and no CA variable. The garage leaf
+   names `localhost` for the published port. Inside the Compose network the
+   `garage` alias is also valid, and the restore drill runs in the same pass the
+   backup does, so `wal-g backup-fetch` inherits the endpoint and CA there.
 5. Start the services. Do **not** re-run migrations between restore and
    start unless the restored dump predates a schema change you have since
    applied — migrations are forward-only and append-only, history is never

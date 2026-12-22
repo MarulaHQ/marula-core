@@ -20,7 +20,15 @@ hex = { workspace = true }
 subtle = { workspace = true }
 base64 = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
 axum = { workspace = true }
+# Test-only SMTP TLS fixtures: a throwaway CA and leaf carrying the loopback
+# name the test server is reached by, plus the same provider install the
+# binaries run.
+core-tls = { path = "../core-tls" }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"

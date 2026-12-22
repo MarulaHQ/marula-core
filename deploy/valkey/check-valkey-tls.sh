@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Proves the shipped compose file serves Valkey over TLS 1.3 with the hybrid
 # X25519MLKEM768 group when `MARULA_REDIS_SSL=on`, that a `rediss://` client
-# verifies the leaf against the internal CA, that the plaintext default still
-# boots without a certificate authority, and that the switch fails before the
-# server starts when the leaf is missing.
+# verifies the leaf against the internal CA, that the plaintext listener is
+# closed while the healthcheck still passes over TLS, that the plaintext
+# default still boots without a certificate authority, and that the switch
+# fails before the server starts when the leaf is missing.
 #
 # The certificates are throwaway, made in a temporary directory this script
 # owns, so this needs no `marula` binary, no Rust build, and cannot touch a
@@ -128,6 +129,17 @@ served_fingerprint() {
     openssl x509 -noout -fingerprint -sha256 || true
 }
 
+wait_healthy() {
+  for _ in $(seq 1 50); do
+    status="$(docker inspect --format '{{.State.Health.Status}}' "$(compose ps -q redis)" 2>/dev/null || true)"
+    if [ "$status" = "healthy" ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
 unset MARULA_REDIS_SSL MARULA_REDIS_TLS_URL MARULA_REDIS_PUBLISH_PORT
 unset MARULA_POSTGRES_SSL MARULA_POSTGRES_TLS_PARAMS MARULA_REQUIRE_TRANSPORT_TLS
 unset REDIS_URL MARULA_REDIS_TLS_CA
@@ -153,7 +165,7 @@ print(services["redis"]["environment"].get("MARULA_REDIS_SSL"))
 echo "   the rendered clients dial redis://redis:6379/0"
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 
-echo "== 2. a CA and a leaf: TLS 1.3 with the hybrid group"
+echo "== 2. a CA and a leaf: TLS 1.3 with the hybrid group, TLS only"
 mint_ca
 mint redis redis
 mode="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$TLS_DIR/redis.key")"
@@ -183,14 +195,27 @@ tls_local="$(redis_tls localhost)"
 assert_contains "$tls_local" "PONG"
 echo "   valkey-cli verifies the leaf as redis and as localhost"
 
-[ "$(compose exec -T redis valkey-cli -p 6379 ping | tr -d '[:space:]')" = "PONG" ] ||
-  fail "the additive phase must keep the plaintext listener on 6379"
-echo "   the plaintext listener stays up until enforcement"
+# The pinned DHI valkey image carries /usr/bin/cat; read the config the
+# one-shot wrote to prove the runtime file closes the plaintext listener.
+runtime_conf="$(compose exec -T redis cat /etc/marula/tls/valkey-tls.conf)"
+assert_contains "$runtime_conf" "port 0"
+assert_contains "$runtime_conf" "tls-port 6380"
+echo "   the runtime config closes plaintext with port 0"
+
+if compose exec -T redis valkey-cli -p 6379 ping >/dev/null 2>&1; then
+  fail "MARULA_REDIS_SSL=on must close the plaintext listener on 6379"
+fi
+echo "   plaintext 6379 is refused"
 
 if compose exec -T redis valkey-cli -p 6380 ping >/dev/null 2>&1; then
   fail "a plaintext client must not be served on 6380"
 fi
 echo "   a plaintext client is refused on the TLS port"
+
+if ! wait_healthy; then
+  fail "the redis healthcheck did not pass over TLS with the switch on"
+fi
+echo "   the healthcheck passes over TLS"
 
 rendered="$(config_json | python3 -c 'import json, sys
 services = json.load(sys.stdin)["services"]
@@ -239,7 +264,13 @@ for _ in $(seq 1 50); do
 done
 [ "$served" = "$want" ] ||
   fail "the server serves ${served:-nothing}, not the rotated certificate $want"
-echo "   the restart serves the new certificate"
+if ! wait_healthy; then
+  fail "the redis healthcheck did not pass after rotating the leaf"
+fi
+if compose exec -T redis valkey-cli -p 6379 ping >/dev/null 2>&1; then
+  fail "a rotated TLS-only Valkey must keep plaintext 6379 closed"
+fi
+echo "   the restart serves the new certificate with plaintext still refused"
 
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 unset MARULA_REDIS_SSL MARULA_REDIS_TLS_URL MARULA_REDIS_PUBLISH_PORT

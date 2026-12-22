@@ -44,7 +44,7 @@ pub async fn run_digest_loop(
         tracing::warn!("MARULA_INTERNAL_TOKEN unset: daily digest loop disabled");
         return;
     }
-    let client = reqwest::Client::new();
+    let client = crate::internal_http::client_for(&config.core_api_url);
     tracing::info!(api = %config.core_api_url, "daily digest loop started");
     loop {
         if *shutdown.borrow() {

@@ -236,6 +236,7 @@ impl StoreChoice {
                 region: env("S3_REGION").unwrap_or_else(|| "us-east-1".into()),
                 access_key_id: env("S3_ACCESS_KEY_ID").unwrap_or_default(),
                 secret_access_key: env("S3_SECRET_ACCESS_KEY").unwrap_or_default(),
+                ca_file: env("MARULA_S3_TLS_CA"),
             })
         } else {
             Self::Local(env("OBJECT_STORE_LOCAL_DIR").unwrap_or_else(|| "./data/objects".into()))
@@ -259,6 +260,11 @@ pub struct S3Config {
     pub region: String,
     pub access_key_id: String,
     pub secret_access_key: String,
+    /// PEM file of additional roots for an `https://` endpoint, usually the
+    /// internal CA (`MARULA_S3_TLS_CA`). Added to the platform trust store,
+    /// not substituted for it: public S3 endpoints keep verifying. Ignored
+    /// for plain `http://` endpoints.
+    pub ca_file: Option<String>,
 }
 
 /// One recorded store operation — the log entry type behind the test
@@ -354,15 +360,24 @@ mod tests {
         let s3 = StoreChoice::from_lookup(|k| match k {
             "OBJECT_STORE" => Some("s3".into()),
             "S3_BUCKET" => Some("attachments".into()),
-            "S3_ENDPOINT" => Some("http://garage:3900".into()),
+            "S3_ENDPOINT" => Some("https://garage:3900".into()),
+            "MARULA_S3_TLS_CA" => Some("/etc/marula/tls/ca.crt".into()),
             _ => None,
         });
         match s3 {
             StoreChoice::S3(cfg) => {
                 assert_eq!(cfg.bucket, "attachments");
-                assert_eq!(cfg.endpoint.as_deref(), Some("http://garage:3900"));
+                assert_eq!(cfg.endpoint.as_deref(), Some("https://garage:3900"));
                 assert_eq!(cfg.region, "us-east-1");
+                assert_eq!(cfg.ca_file.as_deref(), Some("/etc/marula/tls/ca.crt"));
             }
+            other => panic!("expected s3, got {other:?}"),
+        }
+        match StoreChoice::from_lookup(|k| match k {
+            "OBJECT_STORE" => Some("s3".into()),
+            _ => None,
+        }) {
+            StoreChoice::S3(cfg) => assert_eq!(cfg.ca_file, None),
             other => panic!("expected s3, got {other:?}"),
         }
     }

@@ -41,6 +41,7 @@ pub mod effects;
 pub mod email;
 pub mod embedding_reindex;
 pub mod health;
+pub mod internal_http;
 pub mod mail_config;
 pub mod notifier;
 pub mod object_gc_sweep;
@@ -119,6 +120,11 @@ pub async fn run(
     config: config::WorkerConfig,
     shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
+    // Retain the internal CA before loop clients are constructed; the read is
+    // off the runtime worker so request/loop startup never blocks on it.
+    if let Err(error) = tokio::task::spawn_blocking(core_tls::trust::preload_http_ca).await {
+        tracing::warn!(%error, "internal CA preload task failed");
+    }
     // Transport posture before anything connects: the relay's pool and its ONE
     // LISTEN connection are both Postgres clients, and a URL that still says
     // `prefer` (or names no mode at all) falls back to plaintext silently. The
@@ -133,6 +139,25 @@ pub async fn run(
     .map_err(anyhow::Error::msg)?;
     core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(config.redis_url.as_str()))])
         .map_err(anyhow::Error::msg)?;
+    if let core_store::StoreChoice::S3(cfg) = &config.object_store {
+        core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])
+            .map_err(anyhow::Error::msg)?;
+    }
+    if let core_mail::TransportKind::Smtp { host, tls, .. } = &config.email.transport_kind {
+        core_db::transport_tls::validate_smtp_tls_mode(
+            "smtp",
+            Some(tls.mode.as_str()),
+            Some(host.as_str()),
+        )
+        .map_err(anyhow::Error::msg)?;
+    }
+    let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
+    core_db::transport_tls::require_http_tls([
+        ("CORE_API_URL", Some(config.email.core_api_url.as_str())),
+        ("INTERNAL_API_URL", Some(config.internal_api_url.as_str())),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", otlp.as_deref()),
+    ])
+    .map_err(anyhow::Error::msg)?;
     install_retry(&config);
     // The embedding model is an instance choice (Wave 52 lane R14). Resolving it
     // here is not the worker's job — core-api embeds — but both processes read
@@ -361,6 +386,7 @@ pub async fn run(
             pool.clone(),
             config.webhook_secret_key,
             config.email.transport_kind.clone(),
+            config.email.smtp_tls.clone(),
         ));
     if config.roles.realtime() {
         let email_alive = Arc::clone(&email_alive);
@@ -739,7 +765,10 @@ pub async fn run(
             let gc_pool = pool.clone();
             let gc_shutdown = shutdown.clone();
             let gc_config = config.object_gc.clone();
-            let store = core_store::build(&config.object_store);
+            let choice = config.object_store.clone();
+            let store = tokio::task::spawn_blocking(move || core_store::build(&choice))
+                .await
+                .context("worker: building the object store for the integrity pass")?;
             let seen = gc_shutdown.clone();
             tokio::spawn(async move {
                 object_gc_sweep::run_object_gc(gc_pool, store, gc_config, gc_shutdown).await;

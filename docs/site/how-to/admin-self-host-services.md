@@ -30,7 +30,7 @@ Each row reports one check and one of four states: **up**, **down**,
 | --- | --- |
 | core-api | The process serving the pane. |
 | PostgreSQL | A `SELECT 1` on the API's own pool. |
-| Valkey (Redis) | A bounded `PING` over the wire. The row is up only when `+PONG` comes back. |
+| Valkey (Redis) | A bounded `PING` over the wire, using the same client and internal CA the data path uses. The row is up only when `+PONG` comes back. |
 | worker | `GET /healthz` at `WORKER_INTERNAL_URL`. The worker's per-loop flags (relay, email, queue, delivery, and the rest) ride the same payload. |
 
 **Not configured** means the URL variable for that service is unset on
@@ -175,9 +175,11 @@ docker compose --profile stage2 exec garage /garage bucket allow --read --write 
 ```
 
 The card's **S3 mode** tag comes from core-api's own object-store config,
-and the endpoint and bucket rows show what it is pointed at. Access keys
-never appear. The admin API reference is linked from the card. Storage
-usage reporting lives with the attachment surfaces, not here.
+and the endpoint and bucket rows show what it is pointed at. On a new install
+that endpoint is the HTTPS terminator `https://garage:3900`, not the plaintext
+Garage backend, which stays on the private compose network. Access keys never
+appear. The admin API reference is linked from the card. Storage usage
+reporting lives with the attachment surfaces, not here.
 
 ## When a row is down
 

@@ -42,7 +42,7 @@ base file makes:
 | `edge` 80/443 | `0.0.0.0:80`, `0.0.0.0:443` | the front door |
 | `core-api` 8080, `web` 3000, `worker` 8082, `postgres` 15432 | unpublished (`ports: !override []`) | nothing a human does from a browser needs them; every caller is inside the compose network |
 | `redis` 16379, `pgbouncer` 6432 | unchanged (loopback in the base) | already host-only |
-| `garage` 3900-3903, `mailpit` 1025/8025, `clamav` 13310, `otel-collector` 4317/4318/18899, `prometheus` 9090, `tempo` 3200, `loki` 3100, `grafana` 3001, `glitchtip` 8010, `uptime-kuma` 3002 | re-pinned to `127.0.0.1` | operator surfaces, reached over an SSH session, not from the internet |
+| `s3-tls` 3900, `garage` 3901/3903, `mailpit` 1025/8025, `clamav` 13310, `otel-collector` 4317/4318/18899, `prometheus` 9090, `tempo` 3200, `loki` 3100, `grafana` 3001, `glitchtip` 8010, `uptime-kuma` 3002 | re-pinned to `127.0.0.1` | operator surfaces, reached over an SSH session, not from the internet |
 
 Every stage2 and observability slot in the base publishes on all interfaces
 for a laptop.

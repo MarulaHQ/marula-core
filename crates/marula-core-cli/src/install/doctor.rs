@@ -77,9 +77,14 @@ pub fn resolve_tls_dir(
             "off" | "0" | "false" | "no"
         )
     };
-    let enabled = ["MARULA_POSTGRES_SSL", "MARULA_REDIS_SSL"]
-        .iter()
-        .any(|name| env.get(*name).is_some_and(|value| !off(value)));
+    let enabled = [
+        "MARULA_POSTGRES_SSL",
+        "MARULA_REDIS_SSL",
+        "MARULA_S3_SSL",
+        "MARULA_HTTP_TLS",
+    ]
+    .iter()
+    .any(|name| env.get(*name).is_some_and(|value| !off(value)));
     let dir = match env
         .get("MARULA_TLS_DIR")
         .map(|value| value.trim())

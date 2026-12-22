@@ -16,7 +16,7 @@
 //! nothing is ever published.
 
 use core_domain::retry::RetryResolution;
-use core_mail::{TransportCredentials, TransportKind};
+use core_mail::{SmtpCredentials, SmtpTlsConfig, SmtpTlsMode, TransportCredentials, TransportKind};
 
 /// The at-rest secret-encryption key (AES-256, same `MARULA_SECRET_KEY`
 /// env core-api uses). Needed ONLY by the webhook delivery loop to decrypt
@@ -68,6 +68,9 @@ pub struct EmailLoopConfig {
     /// Which transport adapter performs sends. MUST match what core-api
     /// recorded at enqueue time for coherent ledger labels.
     pub transport_kind: TransportKind,
+    /// Process-wide SMTP TLS mode and trust bundle, applied to per-org SMTP
+    /// relays as well as the env fallback. Unset means `none` (plaintext).
+    pub smtp_tls: SmtpTlsConfig,
     /// Rows claimed per cycle.
     pub claim_batch: i32,
     /// Lease seconds passed to the claim endpoint.
@@ -404,15 +407,20 @@ impl WorkerConfig {
     /// environment mutation.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let env = |k: &str| lookup(k);
+        let smtp_tls = SmtpTlsConfig {
+            mode: SmtpTlsMode::parse(env("SMTP_TLS_MODE").as_deref()),
+            ca_file: env("SMTP_TLS_CA")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+        };
         let smtp = {
             let host = env("SMTP_HOST");
-            host.map(|host| {
-                (
-                    host,
-                    env("SMTP_PORT").and_then(|p| p.parse().ok()).unwrap_or(25),
-                    env("SMTP_USERNAME"),
-                    env("SMTP_PASSWORD"),
-                )
+            host.map(|host| SmtpCredentials {
+                host,
+                port: env("SMTP_PORT").and_then(|p| p.parse().ok()).unwrap_or(25),
+                username: env("SMTP_USERNAME"),
+                password: env("SMTP_PASSWORD"),
+                tls: smtp_tls.clone(),
             })
         };
         let postmark = env("POSTMARK_SERVER_TOKEN").map(|token| {
@@ -471,6 +479,7 @@ impl WorkerConfig {
                         ses,
                     },
                 ),
+                smtp_tls,
                 claim_batch: env("EMAIL_CLAIM_BATCH")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(25),
@@ -756,6 +765,50 @@ mod tests {
         let valid = AtRestKey::from_env_value(Some(&"07".repeat(32))).expect("valid hex");
         assert_eq!(valid.0, [7_u8; 32]);
         assert_eq!(valid.decrypt(b"short").unwrap_err(), "ciphertext too short");
+    }
+
+    #[tokio::test]
+    async fn smtp_transport_carries_the_env_tls_mode_and_trust_bundle() {
+        use core_mail::{SmtpTlsMode, TransportKind};
+        let mut vars: HashMap<&str, String> = HashMap::new();
+        vars.insert("EMAIL_TRANSPORT", "smtp".into());
+        vars.insert("SMTP_HOST", "smtp.internal".into());
+        vars.insert("SMTP_PORT", "587".into());
+        vars.insert("SMTP_USERNAME", "marula".into());
+        vars.insert("SMTP_PASSWORD", "shhh".into());
+        vars.insert("SMTP_TLS_MODE", "STARTTLS".into());
+        vars.insert("SMTP_TLS_CA", "/etc/marula/tls/bundle.crt".into());
+        let mut cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(
+            cfg.email.transport_kind,
+            TransportKind::Smtp {
+                host: "smtp.internal".into(),
+                port: 587,
+                username: Some("marula".into()),
+                password: Some("shhh".into()),
+                tls: core_mail::SmtpTlsConfig {
+                    mode: SmtpTlsMode::StartTls,
+                    ca_file: Some("/etc/marula/tls/bundle.crt".into()),
+                },
+            }
+        );
+        // Unset mode stays the dev default: plaintext against mailpit.
+        vars.remove("SMTP_TLS_MODE");
+        vars.remove("SMTP_TLS_CA");
+        cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert!(matches!(
+            cfg.email.transport_kind,
+            TransportKind::Smtp { tls, .. }
+                if tls.mode == SmtpTlsMode::None && tls.ca_file.is_none()
+        ));
+        // An unknown mode is kept as a fail-closed invalid state, never none.
+        vars.insert("SMTP_TLS_MODE", "startls".into());
+        cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert!(matches!(
+            cfg.email.transport_kind,
+            TransportKind::Smtp { tls, .. }
+                if tls.mode == SmtpTlsMode::Invalid("startls".into())
+        ));
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub use brand::{render_digest, render_notification, render_test, Brand, BrandedE
 pub use inbound::InboundEmail;
 pub use scan::{ClamdScan, NoopScan, ScanError, ScanProvider, ScanVerdict};
 pub use transport::recording::{NoopTransport, RecordingTransport};
+pub use transport::smtp::{SmtpTlsConfig, SmtpTlsMode, SmtpTransport};
 pub use transport::{MailTransport, OutboundEmail, SendReceipt, TransportError};
 
 /// The transport kind selected by configuration; `"none"` keeps mail queued
@@ -39,6 +40,7 @@ pub enum TransportKind {
         port: u16,
         username: Option<String>,
         password: Option<String>,
+        tls: SmtpTlsConfig,
     },
     Postmark {
         server_token: String,
@@ -55,6 +57,20 @@ pub enum TransportKind {
     },
 }
 
+/// SMTP relay endpoint and credentials, with the TLS mode and trust bundle.
+///
+/// Named fields rather than a positional tuple because the TLS pair is the
+/// difference between a plaintext local sink and a verified submission link;
+/// a call site that swaps them is unreadable at a glance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpCredentials {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub tls: SmtpTlsConfig,
+}
+
 /// Per-provider credentials, gathered so [`TransportKind::parse`] takes one
 /// argument instead of growing a tuple per adapter.
 ///
@@ -64,7 +80,7 @@ pub enum TransportKind {
 /// credential ends up wired to the wrong provider.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransportCredentials {
-    pub smtp: Option<(String, u16, Option<String>, Option<String>)>,
+    pub smtp: Option<SmtpCredentials>,
     pub postmark: Option<(String, String)>,
     pub ses: Option<(String, String, String, Option<String>)>,
 }
@@ -76,13 +92,12 @@ impl TransportKind {
         match name.trim().to_ascii_lowercase().as_str() {
             "smtp" => creds
                 .smtp
-                .map_or(TransportKind::None, |(host, port, username, password)| {
-                    TransportKind::Smtp {
-                        host,
-                        port,
-                        username,
-                        password,
-                    }
+                .map_or(TransportKind::None, |smtp| TransportKind::Smtp {
+                    host: smtp.host,
+                    port: smtp.port,
+                    username: smtp.username,
+                    password: smtp.password,
+                    tls: smtp.tls,
                 }),
             "postmark" => creds
                 .postmark
@@ -128,11 +143,13 @@ pub fn build_transport(kind: &TransportKind) -> std::sync::Arc<dyn MailTransport
             port,
             username,
             password,
+            tls,
         } => std::sync::Arc::new(transport::smtp::SmtpTransport {
             host: host.clone(),
             port: *port,
             username: username.clone(),
             password: password.clone(),
+            tls: tls.clone(),
         }),
         TransportKind::Postmark {
             server_token,
@@ -199,7 +216,13 @@ mod tests {
         // A mis-wired credential that leaked across providers would send
         // mail with the wrong identity, which is the failure this guards.
         let creds = TransportCredentials {
-            smtp: Some(("smtp.example".into(), 25, None, None)),
+            smtp: Some(SmtpCredentials {
+                host: "smtp.example".into(),
+                port: 25,
+                username: None,
+                password: None,
+                tls: SmtpTlsConfig::default(),
+            }),
             postmark: Some(("pm-token".into(), "https://pm.example".into())),
             ses: Some(("AKIA".into(), "sk".into(), "us-east-1".into(), None)),
         };
@@ -224,6 +247,7 @@ mod tests {
                 port: 25,
                 username: None,
                 password: None,
+                tls: SmtpTlsConfig::default(),
             },
             TransportKind::Postmark {
                 server_token: "t".into(),
@@ -243,6 +267,37 @@ mod tests {
         // its reported name, and conflating the two would make the ledger
         // disagree with the configuration.
         assert_eq!(names, ["none", "smtp", "postmark", "ses"]);
+    }
+
+    #[test]
+    fn smtp_credentials_carry_the_tls_mode_and_trust_bundle() {
+        let creds = TransportCredentials {
+            smtp: Some(SmtpCredentials {
+                host: "smtp.internal.example".into(),
+                port: 587,
+                username: Some("marula".into()),
+                password: Some("secret".into()),
+                tls: SmtpTlsConfig {
+                    mode: SmtpTlsMode::StartTls,
+                    ca_file: Some("/etc/marula/tls/bundle.crt".into()),
+                },
+            }),
+            ..Default::default()
+        };
+        let kind = TransportKind::parse("smtp", creds);
+        assert_eq!(
+            kind,
+            TransportKind::Smtp {
+                host: "smtp.internal.example".into(),
+                port: 587,
+                username: Some("marula".into()),
+                password: Some("secret".into()),
+                tls: SmtpTlsConfig {
+                    mode: SmtpTlsMode::StartTls,
+                    ca_file: Some("/etc/marula/tls/bundle.crt".into()),
+                },
+            }
+        );
     }
 
     #[test]

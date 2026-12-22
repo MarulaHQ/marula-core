@@ -359,9 +359,9 @@ every later `doctor`, Compose or backup command has to run as root or with
 ```
 
 `--apply` writes `marula.env`, starts the stack, and returns when `docker compose
-up --wait` sees it started. Only Postgres, Valkey and Garage define a
-healthcheck: the application images carry no shell for one to run in, so core-api,
-the worker and the web app have none on purpose. A zero exit therefore means the
+up --wait` sees it started. Only Postgres, Valkey, Garage and the S3
+terminator define a healthcheck: the application images carry no shell for one
+to run in, so core-api, the worker and the web app have none on purpose. A zero exit therefore means the
 containers started, not that the API is serving. `marula doctor` is the check for
 that, and it names the line that failed. `--apply` also does not mean TLS, mail,
 backups or alerting are configured; the plan's "still yours to do" list stays
@@ -501,49 +501,66 @@ example. Run `./marula deploy describe --json` from the release directory to
 print the catalogue of application levers. `--set` also accepts infrastructure
 values the installer generates itself, which do not appear there: both database
 passwords, the object store secret and the error tracker key, plus the transport
-TLS values below — `MARULA_TLS_DIR`, `MARULA_POSTGRES_SSL`, `MARULA_REDIS_SSL`
-and `MARULA_REDIS_TLS_CA`. Anything outside those sets is refused before
-anything is written, so a typo is an argument error rather than a setting that
-does nothing.
+TLS values below — `MARULA_TLS_DIR`, `MARULA_POSTGRES_SSL`, `MARULA_REDIS_SSL`,
+`MARULA_REDIS_TLS_CA`, `MARULA_S3_SSL`, `MARULA_S3_TLS_CA`,
+`MARULA_HTTP_TLS` and `MARULA_HTTP_TLS_CA`. Anything
+outside those sets is refused before anything is written, so a typo is an
+argument error rather than a setting that does nothing.
 
 ## Transport TLS between the stack's own services
 
 On an install, Postgres serves TLS 1.3 on 5432 and Valkey serves TLS 1.3 on
-6380, both with the hybrid `X25519MLKEM768` key exchange first, and every
-Postgres and Valkey client the stack ships verifies the server against the
-internal CA before it sends a row, a password or a cache value. A new install
-turns this on and keeps the CA outside the unpacked release, so updating the
-release cannot replace the trust anchor with it. `MARULA_TLS_DIR` in
-`marula.env` names that directory; a new install sets it to `$INSTALL/tls`, the
-paths below.
+6380, and the S3 terminator serves TLS 1.3 on 3900, all with the hybrid
+`X25519MLKEM768` key exchange first. Every Postgres, Valkey and object-store client the
+stack ships verifies the server against the internal CA before it sends a row,
+a password, a cache value or an object. A new install turns this on and keeps
+the CA outside the unpacked release, so updating the release cannot replace the
+trust anchor with it. `MARULA_TLS_DIR` in `marula.env` names that directory; a
+new install sets it to `$INSTALL/tls`, the paths below.
 
 | What | Where |
 |---|---|
 | Root CA and its key | `$INSTALL/tls/ca.crt`, `ca.key` (mode `0600`) |
-| Public staging copy for the copy one-shots | `$INSTALL/tls/staging/` (leaves and CA certificate, never `ca.key`) |
+| Public staging copy for the copy one-shots | `$INSTALL/tls/staging/` (leaves, CA certificate and public bundle, never `ca.key`) |
 | Renewal schedule and last result | `$INSTALL/marula-tls-renew.*`, `$INSTALL/tls/schedule.json`, `renewal.json` |
 | Postgres leaf | `$INSTALL/tls/postgres.crt`, `postgres.key` |
 | PgBouncer leaf | `$INSTALL/tls/pgbouncer.crt`, `pgbouncer.key` |
 | Valkey leaf | `$INSTALL/tls/redis.crt`, `redis.key` |
+| Garage leaf | `$INSTALL/tls/garage.crt`, `garage.key` |
+| Internal HTTP seam leaves | `$INSTALL/tls/core-api.*`, `worker.*`, `ollama.*`, `otel-collector.*` |
 | Trust bundle for the other links | `$INSTALL/tls/bundle.crt` |
 | Postgres switch | `MARULA_POSTGRES_SSL=on` in `marula.env` |
 | Postgres client parameters | `MARULA_POSTGRES_TLS_PARAMS` in `marula.env` |
 | Valkey switch | `MARULA_REDIS_SSL=on` in `marula.env` |
 | Valkey client URL | `MARULA_REDIS_TLS_URL=rediss://redis:6380/0` in `marula.env` |
 | Valkey trust anchor | `MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt` |
+| GlitchTip cache URL (optional observability profile) | `MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` in `marula.env` |
+| S3 switch | `MARULA_S3_SSL=on` in `marula.env` |
+| S3 endpoint URL | `MARULA_S3_TLS_URL=https://garage:3900` in `marula.env` |
+| S3 trust anchor | `MARULA_S3_TLS_CA=/etc/marula/tls/ca.crt` |
+| SMTP TLS mode | `SMTP_TLS_MODE=none` in `marula.env` by default; `starttls` or `implicit` when the relay serves a certificate |
+| SMTP trust anchor | `SMTP_TLS_CA=/etc/marula/tls/ca.crt` in `marula.env` |
+| HTTP seam switch | `MARULA_HTTP_TLS=on` in `marula.env` |
+| HTTP seam trust anchor | `MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt` |
+| HTTP seam URL values | `MARULA_CORE_API_TLS_URL`, `MARULA_WORKER_INTERNAL_TLS_URL`, `MARULA_OLLAMA_TLS_URL`, `MARULA_OTEL_TLS_ENDPOINT` |
 | Boot-time check | `MARULA_REQUIRE_TRANSPORT_TLS=1` in `marula.env` |
 
 The host keys stay `0600` and owned by the installing user. The `postgres-tls`
-one-shot copies the CA and each leaf into the volumes their readers mount, with
-the owner and mode each reader needs. It mounts only `$INSTALL/tls/staging`, so
-the CA private key beside it is not reachable from the container. The Postgres key is `0600` owned by uid
+one-shot copies the CA, the bundle and each leaf into the volumes their readers
+mount, with the owner and mode each reader needs. It mounts only
+`$INSTALL/tls/staging`, so the CA private key beside it is not reachable from
+the container. The Postgres key is `0600` owned by uid
 70, because PostgreSQL refuses a key that group or others can read. The
 pooler's key and the Valkey key are `0600` owned by uid 65532 and sit in
 volumes of their own, since core-api and the worker run as that same uid: a key
 in a volume they mount is a key they can read. The `valkey-tls` one-shot copies
-the Valkey leaf into `redistls` and writes the config the server starts with;
-it renders no `tls-port` when the switch is off, so a checkout and the test
-stack keep running without a CA. The CA key never leaves the host.
+the Valkey leaf into `redistls` and writes the TLS-only config the server
+starts with: `port 0` closes plaintext 6379 and `tls-port 6380` is the only
+listener. With the switch off it writes an empty config, so a checkout and the
+test stack keep running without a CA. The `garage-tls` one-shot copies the
+garage leaf into `garagetls`, mounted only by the Caddy terminator `s3-tls`;
+it writes an HTTPS Caddyfile with the switch on and the plaintext proxy
+Caddyfile when the switch is off. The CA key never leaves the host.
 
 `MARULA_POSTGRES_TLS_PARAMS` is derived from the switch, not edited by hand. It
 holds `?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt`, and the
@@ -553,7 +570,8 @@ than `require`: the certificate has to name `postgres`, so a plaintext listener
 or an impostor with another name is refused instead of encrypted to. A URL you
 set yourself, `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
 `MARULA_REPORTING_DATABASE_URL`, is yours whole: carry the same parameters in
-its query string, replacing any `sslmode`/`sslrootcert` it already has. With the switch on, a URL without them
+its query string, replacing any `sslmode`/`sslrootcert` it already has. With
+the switch on, a URL without them
 still negotiates TLS (libpq and sqlx default to `prefer`) but does not verify
 the server; with `MARULA_REQUIRE_TRANSPORT_TLS=1` the process refuses to start
 until it does. A connection that sets `sslmode=disable` is refused by the
@@ -570,13 +588,88 @@ and `verify-full` on the server hop, so neither one can fall back.
 The processes carry the same claim. `MARULA_REQUIRE_TRANSPORT_TLS=1` in
 `marula.env` (written by the installer beside the switches) makes core-api and
 the worker refuse to start when one of their Postgres URLs would connect
-without TLS or their Valkey URL uses a plaintext scheme. For Postgres that is
-no `sslmode`, or `disable`, `allow` or `prefer`; for Valkey it is `redis://` or
-`valkey://` instead of `rediss://` or `valkeys://`, or a `#insecure` fragment
-that skips certificate verification. The refusal names the variable and the
-host, never the credential. `verify-full` and `verify-ca` also need
-`sslrootcert`, because sqlx verifies against its compiled-in public roots and
-cannot see the internal CA otherwise.
+without TLS, their Valkey URL uses a plaintext scheme, their S3 endpoint is
+not HTTPS while `MARULA_S3_SSL=on`, or an internal HTTP URL uses `http://`
+while `MARULA_HTTP_TLS=on`. For Postgres that is no `sslmode`, or `disable`,
+`allow` or `prefer`; for Valkey it is `redis://` or `valkey://` instead of
+`rediss://` or `valkeys://`, or a `#insecure` fragment that skips certificate
+verification; for S3 it is an `http://` endpoint or an unreadable one. The HTTP
+seams are `WORKER_INTERNAL_URL`, `OLLAMA_BASE_URL` and
+`OTEL_EXPORTER_OTLP_ENDPOINT` on core-api, and `CORE_API_URL`,
+`INTERNAL_API_URL` and `OTEL_EXPORTER_OTLP_ENDPOINT` on the worker. An omitted
+`OLLAMA_BASE_URL` resolves to Ollama's plaintext loopback default and is refused
+under the switch, because chat and transcription can select Ollama per org even
+when embeddings use another provider; set it to the HTTPS alias. The refusal
+names the variable and the host, never the credential. `verify-full` and
+`verify-ca` also need `sslrootcert`, because sqlx verifies against its
+compiled-in public roots and cannot see the internal CA otherwise. An install
+that predates the S3 or HTTP switch keeps booting through the additive phase:
+with the switch absent that link remains plaintext until the update turns it
+on. SMTP TLS is opt-in in this release (`SMTP_TLS_MODE`); only an unrecognised
+mode is refused at startup, while plaintext enforcement is staged for a later
+release.
+
+`MARULA_S3_TLS_URL` is derived from `MARULA_S3_SSL`, not edited by hand. When
+the switch is on it holds `https://garage:3900`, which the compose defaults use
+for `S3_ENDPOINT` unless you set `S3_ENDPOINT` yourself. The hostname is
+`garage`, which the garage leaf names beside `marula-garage` and `localhost`; the terminator
+answers to those aliases on the compose network and on the published host
+port, while the Garage backend sits only on the private `garage-internal`
+network and does not publish 3900. A hand-set
+`S3_ENDPOINT` is yours whole: it must use `https://` when the boot check is on,
+and its certificate must verify against `MARULA_S3_TLS_CA` (default
+`/etc/marula/tls/ca.crt`). core-store passes that file to `object_store` as an
+additional root next to the platform trust store, so public S3 endpoints keep
+verifying. The backup service passes the same switch to WAL-G and restic;
+backupd.sh rewrites the shipped `garage:3900` endpoint to HTTPS (and back when
+the switch is off) and, for the shipped Garage destination with the switch on,
+defaults an unset CA to `/etc/marula/tls/bundle.crt`, which carries the public
+roots before the internal CA. An explicit `WALG_S3_CA_CERT_FILE` or
+`RESTIC_CACERT` is kept, and a custom destination keeps its URL and trust
+settings; set those variables in the env file for its private CA, or leave
+them unset to use the tool's default trust. Recreate the optional backup
+container after changing the switch so it reads the new environment.
+
+## SMTP TLS
+
+The SMTP client reads two settings from `marula.env`: `SMTP_TLS_MODE` and
+`SMTP_TLS_CA`. `SMTP_TLS_MODE` accepts `none`, `starttls` and `implicit`. The
+mode `starttls` requires the server to advertise `STARTTLS` after `EHLO`,
+upgrades the connection, and sends `EHLO` again before any `AUTH` or mail
+command. `implicit` performs the TLS handshake before the server greeting, as
+a port 465 listener expects. In both TLS modes the client verifies the server
+certificate and the configured relay hostname (`SMTP_HOST` for the environment
+transport, or the workspace's SMTP host from Settings) against the PEM bundle
+at `SMTP_TLS_CA` and sends credentials only over the verified connection. A
+server without `STARTTLS`, a certificate from an unknown CA, a hostname the
+certificate does not carry, an unrecognised `SMTP_TLS_MODE`, or a bundle that
+cannot be read fails the send. A transient refusal or network failure stays
+queued with the reason on the delivery log and is retried up to the usual
+eight attempts; a relay's 5xx refusal of `STARTTLS` is permanent, so the ledger
+marks that message `dead` on the first attempt and you must resend it after
+fixing the relay. Verification is never disabled, and an unrecognised
+`SMTP_TLS_MODE` is refused at service startup.
+
+A new install writes `SMTP_TLS_MODE=none` because the bundled Mailpit sink on
+port 1025 serves plaintext, and the dev stack and test stack keep working
+without a CA. The internal `smtp` leaf names `smtp`, `mailpit` and
+`marula-mailpit`, so an internal relay that serves that leaf verifies against
+the default `SMTP_TLS_CA=/etc/marula/tls/ca.crt`. A public submission relay
+needs its public roots: mount a PEM bundle (the installer's
+`$INSTALL/tls/bundle.crt` holds the Mozilla roots plus the internal CA) into
+core-api and the worker and set `SMTP_TLS_CA` to the mounted path. The two
+settings also apply to SMTP relays configured per workspace in Settings, since
+the settings page has no TLS field of its own.
+
+Plaintext SMTP enforcement is staged for a later release: in this release
+`SMTP_TLS_MODE=none` remains allowed even when `MARULA_REQUIRE_TRANSPORT_TLS=1`,
+so an existing Mailpit-backed SMTP install keeps booting and sending until the
+operator selects `starttls` or `implicit`. The client itself still refuses
+plaintext whenever the selected mode requires TLS. Mailpit remains a
+development sink with no TLS listener in the shipped compose file; the SMTP
+client TLS path is covered by the in-process tests in
+`crates/core-mail/tests/smtp_tls.rs` and by `marula tls probe --starttls smtp`
+against a TLS relay.
 
 `MARULA_REDIS_TLS_URL` is derived from `MARULA_REDIS_SSL`, not edited by hand.
 When the switch is on it holds `rediss://redis:6380/0`, which the compose
@@ -584,10 +677,26 @@ defaults use for `REDIS_URL` unless you set `REDIS_URL` yourself. A hand-set
 `REDIS_URL` is yours whole: it must use `rediss://` when the boot check is on,
 and its server certificate must verify against `MARULA_REDIS_TLS_CA` (default
 `/etc/marula/tls/ca.crt`, the CA the application volume mounts). The published
-host port `127.0.0.1:16379` targets the TLS listener when the switch is on and
-plaintext 6379 when it is off. Valkey still accepts plaintext on 6379 inside the
-compose network for this release so an older client can roll back; the shipped
+host port `127.0.0.1:16379` targets the TLS listener when the installer
+switches Valkey TLS on (`MARULA_REDIS_PUBLISH_PORT=6380`, set by the installer)
+and plaintext 6379 when it is off; a direct Compose invocation sets
+`MARULA_REDIS_PUBLISH_PORT=6380` itself. With the switch on Valkey refuses plaintext:
+`port 0` closes 6379, TLS 6380 is the only listener, and the container
+healthcheck dials 6380 with `valkey-cli --tls` and the internal CA. The shipped
 clients all use `rediss://`.
+
+The optional observability profile's GlitchTip cache follows the same switch:
+`MARULA_GLITCHTIP_REDIS_URL` holds `rediss://redis:6380/1`, its
+`VALKEY_SSL_CA_CERTS` names the mounted CA, and its Postgres URL carries
+`MARULA_POSTGRES_TLS_PARAMS`. `GLITCHTIP_REDIS_URL` and
+`GLITCHTIP_DATABASE_URL` are yours whole when set; set
+`GLITCHTIP_VALKEY_SSL_CA_CERTS` to an empty value when an overridden cache URL
+uses the platform roots or no TLS. A direct Compose invocation sets
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0`,
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` and
+`MARULA_REDIS_PUBLISH_PORT=6380` beside `MARULA_REDIS_SSL=on`; the installer
+writes all three. Without `MARULA_REDIS_PUBLISH_PORT=6380`, the published host
+port still targets plaintext 6379 even when the switch is on.
 
 Verify the client path, not only the listener:
 
@@ -636,6 +745,75 @@ openssl s_client -connect localhost:16379 -servername localhost \
 The first prints `PONG` only after the server cert verifies against the
 internal CA. The second, run on the host, prints `Negotiated TLS1.3 group:
 X25519MLKEM768`; `valkey-cli` inside the container checks the same handshake.
+A plaintext client is refused:
+
+```sh
+marula_compose exec redis valkey-cli -p 6379 ping
+# Could not connect to Valkey at 127.0.0.1:6379: Connection refused
+```
+
+The plaintext listener is gone when the switch is on, and a plaintext client
+that dials 6380 instead is refused by the TLS listener.
+
+Verify the S3 path as well:
+
+```sh
+marula_compose --profile stage2 exec postgres openssl s_client \
+  -connect garage:3900 -servername garage \
+  -CAfile /etc/marula/tls/ca.crt -verify_hostname garage -brief
+```
+
+The handshake reports `Protocol version: TLSv1.3` and `Negotiated TLS1.3 group:
+X25519MLKEM768`. A plaintext `http://garage:3900` request on the same port is
+refused by the terminator, and the Garage backend cannot be reached from the
+compose network except through it.
+
+The internal HTTP seams share the same CA. With `MARULA_HTTP_TLS=on`, the
+`http-proxy` service terminates TLS 1.3 for four names on 8443
+(`core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls`) and
+presents each service's leaf, copied from `staging/` by the `http-tls`
+one-shot into a volume only the proxy mounts. No CA private key is mounted there. The compose
+defaults dial those HTTPS aliases from `MARULA_CORE_API_TLS_URL`,
+`MARULA_WORKER_INTERNAL_TLS_URL`, `MARULA_OLLAMA_TLS_URL` and
+`MARULA_OTEL_TLS_ENDPOINT`; a URL you set yourself (`WORKER_INTERNAL_URL`,
+`CORE_API_URL`, `INTERNAL_API_URL`, `OLLAMA_BASE_URL`,
+`OTEL_EXPORTER_OTLP_ENDPOINT`) stays whole and must use `https://` and a name
+in the leaf. The all-in-one shape serves its embedded worker health endpoint on
+`https://core-api-tls:8444` through the same proxy.
+
+The API and worker HTTP clients add the internal CA to their compiled public
+roots instead of setting `SSL_CERT_FILE`, so outbound HTTPS to public
+providers keeps its normal trust store. The installer writes
+`MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on` and
+leaves it empty when the switch is off; the processes also treat an unset path
+as that default when the switch is on and as public roots alone when it is off,
+so a public HTTPS collector needs no private CA file. A CA path you set
+explicitly wins with either switch position and is read and named if it is
+missing. The OTLP exporter keeps
+OTLP/HTTP and uses a blocking reqwest client built with the public roots and,
+when configured, the internal CA, preferring TLS 1.3 with the hybrid group and
+permitting a TLS 1.2 collector, through the exporter's
+`with_http_client` hook; no `SSL_CERT_FILE` is required, each signal keeps its
+own `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` (falling back to
+`OTEL_EXPORTER_OTLP_TIMEOUT`), and a configured-but-missing CA names the path.
+The collector's own receiver stays on plaintext 4318 inside the compose
+network behind the proxy, so the application path is
+`https://otel-collector-tls:8443`.
+
+Probe one seam from the compose network:
+
+```sh
+marula_compose exec postgres openssl s_client -connect core-api-tls:8443 \
+  -servername core-api-tls -CAfile /etc/marula/tls/ca.crt \
+  -verify_hostname core-api-tls -brief
+```
+
+The line reports `Protocol version: TLSv1.3` and
+`Negotiated TLS1.3 group: X25519MLKEM768`. `-groups X25519` proves the
+classical fallback. A checkout and the test stack leave `MARULA_HTTP_TLS` off
+and need no CA; `--set MARULA_HTTP_TLS=off` on an install keeps the plaintext
+defaults and does not write the derived HTTPS URLs. A switch on with a missing
+leaf fails in `http-tls` before the proxy starts and names `marula tls init`.
 
 The pooler is a client of Postgres and a server to the applications. With the
 switch on, its own hop to Postgres is `verify-full` against the same CA, and its
@@ -656,9 +834,12 @@ TLS_DIR="${TLS_DIR:-$INSTALL/tls}"
 A rotation replaces only the leaves. The root stays, so every client keeps its
 trust anchor. The leaves are staged as a complete generation and swapped in
 atomically, copied into the service volumes through the one-shots, and applied
-by reloading Postgres and restarting PgBouncer and Valkey. The command proves
-each service serves the new certificate fingerprint and rolls the previous
-generation back if any service fails.
+by reloading Postgres and restarting PgBouncer and Valkey as before, then
+restarting the S3 terminator. The command proves each service serves the new
+certificate fingerprint and rolls the previous generation back if any service
+fails; with S3 TLS on it
+restarts core-api and the worker so their object-store clients rebuild trust from the
+refreshed CA.
 `./marula tls rotate --dir "$TLS_DIR" --dry-run` names every service and action
 first. A new install writes a daily renewal timer or cron entry, and
 `marula update` reissues leaves that are inside the renewal window or whose SAN
@@ -676,7 +857,11 @@ against a plaintext server, with the generated policy reading `host` instead of
 config carries the switch. The Valkey switch is independent:
 `--set MARULA_REDIS_SSL=off` removes `MARULA_REDIS_TLS_URL` and the published
 port override, recreates Valkey against the empty config and keeps a hand-set
-`REDIS_URL` whole; with either link plaintext the shared boot check is not
+`REDIS_URL` whole. The S3 switch is independent in the same way:
+`--set MARULA_S3_SSL=off` removes `MARULA_S3_TLS_URL`, recreates the terminator
+with the plaintext proxy Caddyfile and keeps a hand-set `S3_ENDPOINT` whole.
+`--set MARULA_HTTP_TLS=off` removes the derived HTTPS URL values and leaves the
+internal seams on plaintext; with any switch off the shared boot check is not
 written. Editing only a switch in `marula.env` is not the same thing: the
 clients keep the parameters or URL that were written with it and refuse to
 connect to a server that no longer serves TLS. A stack with a switch on and no
@@ -744,7 +929,7 @@ is the second `--profile`, and it is unrelated to the installer's shape flag.
 | Compose profile | What it adds | When to turn it on |
 |---|---|---|
 | `pooler` | PgBouncer in transaction mode, plus its auth renderer | Several API instances, or many clients against a Postgres that caps connections |
-| `stage2` | Garage object storage, a Mailpit mail sink and the ClamAV scanner | Attachments on the host, mail captured locally instead of sent, or uploaded files scanned |
+| `stage2` | Garage object storage with its S3 TLS terminator, a Mailpit mail sink and the ClamAV scanner | Attachments on the host, mail captured locally instead of sent, or uploaded files scanned |
 | `observability` | OTel collector, Tempo, Loki, Prometheus with the alert pack, Grafana, GlitchTip, Uptime Kuma | You want traces, logs, metrics and a status page on the box |
 | `ai` | A local Ollama runtime, and a one-shot that pulls the embedding model | You want embeddings and transcription on your own hardware |
 | `backup` | WAL-G point-in-time recovery and restic snapshots | You want scheduled backups instead of a nightly dump |
@@ -1057,8 +1242,9 @@ The stack is built to run without root and without a writable filesystem.
 
 - Every third-party slot that has a hardened equivalent uses a Docker Hardened
   Image: Postgres with pgvector, Valkey, PgBouncer, Grafana, Tempo, Loki and
-  ClamAV. Garage, Mailpit, GlitchTip, Uptime Kuma, Prometheus, Ollama and the
-  OpenTelemetry collector run upstream images under the same pinning rules.
+  ClamAV. Garage, Caddy (the S3 TLS terminator), Mailpit, GlitchTip, Uptime
+  Kuma, Prometheus, Ollama and the OpenTelemetry collector run upstream images
+  under the same pinning rules.
 - Every image reference carries a registry digest, and every one that also
   carries a tag moves tag and digest together. The digest is what runs, and the
   release's manifest names the digests it published. The air-gapped archive is
@@ -1105,10 +1291,11 @@ bytes:
 ```
 
 The variables are `MARULA_IMAGE_PGVECTOR`, `MARULA_IMAGE_VALKEY`,
-`MARULA_IMAGE_PGBOUNCER`, `MARULA_IMAGE_GARAGE`, `MARULA_IMAGE_MAILPIT`,
-`MARULA_IMAGE_OTEL_COLLECTOR`, `MARULA_IMAGE_PROMETHEUS`, `MARULA_IMAGE_TEMPO`,
-`MARULA_IMAGE_LOKI`, `MARULA_IMAGE_GRAFANA`, `MARULA_IMAGE_GLITCHTIP`,
-`MARULA_IMAGE_UPTIME_KUMA`, `MARULA_IMAGE_OLLAMA` and `MARULA_IMAGE_CLAMAV`.
+`MARULA_IMAGE_PGBOUNCER`, `MARULA_IMAGE_GARAGE`, `MARULA_IMAGE_CADDY`,
+`MARULA_IMAGE_MAILPIT`, `MARULA_IMAGE_OTEL_COLLECTOR`,
+`MARULA_IMAGE_PROMETHEUS`, `MARULA_IMAGE_TEMPO`, `MARULA_IMAGE_LOKI`,
+`MARULA_IMAGE_GRAFANA`, `MARULA_IMAGE_GLITCHTIP`, `MARULA_IMAGE_UPTIME_KUMA`,
+`MARULA_IMAGE_OLLAMA` and `MARULA_IMAGE_CLAMAV`.
 Each takes the mirror's repository and tag; the digest is not part of the value.
 The installer plan carries the value and writes it to `marula.env`. `marula
 doctor` does not contact the mirror: the digest in the compose file is the

@@ -35,7 +35,7 @@ impl std::fmt::Debug for JwtSigningKey {
     }
 }
 
-use core_mail::{TransportCredentials, TransportKind};
+use core_mail::{SmtpCredentials, SmtpTlsConfig, SmtpTlsMode, TransportCredentials, TransportKind};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -731,7 +731,34 @@ impl Config {
             ),
             ("MARULA_WORKER_DATABASE_URL", worker_url),
         ])?;
-        core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(self.redis_url.as_str()))])
+        core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(self.redis_url.as_str()))])?;
+        if let core_store::StoreChoice::S3(cfg) = &self.object_store {
+            core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])?;
+        }
+        if let TransportKind::Smtp { host, tls, .. } = &self.email_transport {
+            core_db::transport_tls::validate_smtp_tls_mode(
+                "smtp",
+                Some(tls.mode.as_str()),
+                Some(host.as_str()),
+            )?;
+        }
+        let worker_internal = std::env::var("WORKER_INTERNAL_URL").ok();
+        // Chat and transcription can select Ollama per org with an
+        // `api_key`/`ollama` credential, which boot cannot see. Every Ollama
+        // consumer falls back to the plaintext loopback default when the
+        // variable is omitted, so the gate validates that default rather than
+        // skipping it for an install whose embedding provider is cloud.
+        let ollama = std::env::var("OLLAMA_BASE_URL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| Some("http://localhost:11434".to_string()));
+        let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
+        core_db::transport_tls::require_http_tls([
+            ("WORKER_INTERNAL_URL", worker_internal.as_deref()),
+            ("OLLAMA_BASE_URL", ollama.as_deref()),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", otlp.as_deref()),
+        ])
     }
 
     /// The machine-seam precondition (Wave 54 lane S3d, both token halves from
@@ -1493,18 +1520,26 @@ impl Config {
     }
 }
 
-fn smtp_from_env() -> Option<(String, u16, Option<String>, Option<String>)> {
+fn smtp_from_env() -> Option<SmtpCredentials> {
     let host = std::env::var("SMTP_HOST").ok()?;
     let port = std::env::var("SMTP_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(25);
-    Some((
+    let tls = SmtpTlsConfig {
+        mode: SmtpTlsMode::parse(std::env::var("SMTP_TLS_MODE").ok().as_deref()),
+        ca_file: std::env::var("SMTP_TLS_CA")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty()),
+    };
+    Some(SmtpCredentials {
         host,
         port,
-        std::env::var("SMTP_USERNAME").ok(),
-        std::env::var("SMTP_PASSWORD").ok(),
-    ))
+        username: std::env::var("SMTP_USERNAME").ok(),
+        password: std::env::var("SMTP_PASSWORD").ok(),
+        tls,
+    })
 }
 
 fn postmark_from_env() -> Option<(String, String)> {
@@ -1591,7 +1626,22 @@ mod hardening_tests {
                 "MARULA_LISTEN_DATABASE_URL",
                 "MARULA_WORKER_DATABASE_URL",
                 "REDIS_URL",
+                "OBJECT_STORE",
+                "S3_ENDPOINT",
+                "MARULA_S3_SSL",
+                "MARULA_S3_TLS_CA",
                 "MARULA_REQUIRE_TRANSPORT_TLS",
+                "EMAIL_TRANSPORT",
+                "SMTP_HOST",
+                "SMTP_PORT",
+                "SMTP_USERNAME",
+                "SMTP_PASSWORD",
+                "SMTP_TLS_MODE",
+                "SMTP_TLS_CA",
+                "MARULA_HTTP_TLS",
+                "WORKER_INTERNAL_URL",
+                "OLLAMA_BASE_URL",
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
                 "MARULA_INTERNAL_TOKEN",
                 "MARULA_ALL_IN_ONE",
             ] {
@@ -1735,6 +1785,126 @@ mod hardening_tests {
         assert!(error.contains("MARULA_REPORTING_DATABASE_URL"), "{error}");
         assert!(error.contains("replica:5432"), "{error}");
         assert!(!error.contains("replicasecret"), "{error}");
+    }
+
+    #[test]
+    fn the_transport_flag_refuses_a_plaintext_s3_endpoint_at_boot() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var("REDIS_URL", "rediss://:redissecret@redis:6380/0");
+        std::env::set_var("OBJECT_STORE", "s3");
+        std::env::set_var("MARULA_S3_SSL", "on");
+        std::env::set_var("S3_ENDPOINT", "http://s3secret:secret@garage:3900");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+
+        let error = Config::from_env().expect_err("a plaintext S3 endpoint must refuse boot");
+        assert!(error.contains("S3_ENDPOINT"), "{error}");
+        assert!(error.contains("garage:3900"), "{error}");
+        assert!(!error.contains("s3secret"), "{error}");
+        std::env::set_var("S3_ENDPOINT", "https://garage:3900");
+        Config::from_env().expect("an HTTPS S3 endpoint boots");
+
+        // Legacy install: S3 switch absent, so the plaintext endpoint still
+        // boots until the upgrade turns the S3 terminator on.
+        std::env::remove_var("MARULA_S3_SSL");
+        std::env::set_var("S3_ENDPOINT", "http://garage:3900");
+        Config::from_env().expect("legacy S3 install keeps booting");
+    }
+
+    #[test]
+    fn the_transport_flag_does_not_yet_refuse_plaintext_smtp() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
+        std::env::set_var("EMAIL_TRANSPORT", "smtp");
+        std::env::set_var("SMTP_HOST", "mailpit");
+        std::env::set_var("SMTP_PORT", "1025");
+        std::env::set_var("SMTP_PASSWORD", "smtpsecret");
+        std::env::remove_var("SMTP_TLS_MODE");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+
+        Config::from_env().expect("SMTP TLS enforcement is staged for a later release");
+
+        std::env::set_var("SMTP_TLS_MODE", "startls");
+        let error = Config::from_env().expect_err("an unrecognised SMTP_TLS_MODE must refuse boot");
+        assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
+        assert!(error.contains("not a recognised mode"), "{error}");
+    }
+
+    #[test]
+    fn the_http_switch_refuses_a_plaintext_internal_http_seam_at_boot() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+        std::env::set_var("MARULA_HTTP_TLS", "on");
+        std::env::remove_var("OLLAMA_BASE_URL");
+        std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT");
+        std::env::set_var("WORKER_INTERNAL_URL", "http://u:sup3rsecret@worker:8082");
+
+        let error = Config::from_env().expect_err("a plaintext worker URL must refuse boot");
+        assert!(error.contains("WORKER_INTERNAL_URL"), "{error}");
+        assert!(error.contains("worker:8082"), "{error}");
+        assert!(!error.contains("sup3rsecret"), "{error}");
+
+        // Legacy install: switch absent, so the plaintext internal default
+        // still boots until the upgrade turns the seam on.
+        std::env::remove_var("MARULA_HTTP_TLS");
+        Config::from_env().expect("legacy install keeps booting");
+
+        // An omitted OLLAMA_BASE_URL resolves to the Ollama consumer's
+        // localhost default, so the HTTP gate refuses it rather than skip.
+        // Select the provider explicitly so a developer's exported value does
+        // not decide the test's outcome.
+        std::env::set_var("MARULA_HTTP_TLS", "on");
+        std::env::set_var("MARULA_EMBEDDING_PROVIDER", "ollama");
+        std::env::set_var("WORKER_INTERNAL_URL", "https://worker-tls:8443");
+        let error = Config::from_env().expect_err("the default Ollama endpoint is plaintext");
+        assert!(error.contains("OLLAMA_BASE_URL"), "{error}");
+        assert!(error.contains("localhost:11434"), "{error}");
+
+        // A cloud embedding provider does not close the per-org chat or
+        // transcription Ollama credential path; the default stays refused.
+        std::env::set_var("MARULA_EMBEDDING_PROVIDER", "openai");
+        std::env::set_var("MARULA_EMBEDDING_API_KEY", "test-embedding-key");
+        let error = Config::from_env().expect_err("the Ollama default covers every consumer");
+        assert!(error.contains("OLLAMA_BASE_URL"), "{error}");
+
+        std::env::set_var("OLLAMA_BASE_URL", "https://ollama-tls:8443");
+        Config::from_env().expect("HTTPS worker and Ollama URLs boot");
     }
 
     #[test]

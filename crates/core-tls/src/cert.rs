@@ -64,8 +64,8 @@ pub const RENEWAL_FILE: &str = "renewal.json";
 /// The renewal schedule the installer configured, JSON.
 pub const SCHEDULE_FILE: &str = "schedule.json";
 
-/// The directory the TLS copy one-shots mount. It carries the CA certificate
-/// and the service leaves, never the CA private key.
+/// The directory the TLS copy one-shots mount. It carries the CA certificate,
+/// the public trust bundle and the service leaves, never the CA private key.
 pub const STAGING_DIR: &str = "staging";
 
 /// The default window inside which [`crate::lifecycle::renew`] reissues leaves.
@@ -96,11 +96,11 @@ pub(crate) const NOT_BEFORE_SKEW_HOURS: i64 = 1;
 /// namespaced `.svc.cluster.local` FQDN depends on the release namespace and
 /// is not something a certificate generated before the install can know.
 ///
-/// The Postgres, PgBouncer and Redis leaves also name `localhost`. Their
-/// published ports are how an operator runs `psql`, a restore drill or
-/// `valkey-cli --tls` on the host, and `verify-full` refuses a leaf that names
-/// only the compose service. It is not a network name: nothing on the Compose
-/// network reaches any of them as `localhost`.
+/// The Postgres, PgBouncer, Redis and Garage leaves also name `localhost`.
+/// Their published ports are how an operator runs `psql`, a restore drill or
+/// `restic`/`wal-g` fetches on the host, and `verify-full` refuses a leaf that
+/// names only the compose service. It is not a network name: nothing on the
+/// Compose network reaches any of them as `localhost`.
 pub struct ServiceIdentity {
     /// Leaf file stem (`<name>.crt`, `<name>.key`) and certificate CN.
     pub name: &'static str,
@@ -126,7 +126,7 @@ pub const SERVICES: &[ServiceIdentity] = &[
     },
     ServiceIdentity {
         name: "garage",
-        dns_names: &["garage", "marula-garage"],
+        dns_names: &["garage", "marula-garage", "localhost"],
     },
     ServiceIdentity {
         name: "smtp",
@@ -134,7 +134,26 @@ pub const SERVICES: &[ServiceIdentity] = &[
     },
     ServiceIdentity {
         name: "otel-collector",
-        dns_names: &["otel-collector", "marula-otel-collector"],
+        dns_names: &[
+            "otel-collector",
+            "marula-otel-collector",
+            "otel-collector-tls",
+        ],
+    },
+    // The internal HTTP seams. `http-proxy` terminates TLS for each of these
+    // under its own network alias, so the client dials the alias and the leaf
+    // names it; the bare service name stays in the SAN for a direct dial.
+    ServiceIdentity {
+        name: "core-api",
+        dns_names: &["core-api", "marula-core-api", "core-api-tls"],
+    },
+    ServiceIdentity {
+        name: "worker",
+        dns_names: &["worker", "marula-worker", "worker-tls"],
+    },
+    ServiceIdentity {
+        name: "ollama",
+        dns_names: &["ollama", "marula-ollama", "ollama-tls"],
     },
 ];
 
@@ -1046,8 +1065,9 @@ pub(crate) fn load_ca(dir: &Path) -> Result<LoadedCa, Error> {
     })
 }
 
-/// Write the public copy of the leaves plus the CA certificate that the TLS
-/// copy one-shots mount. The CA private key is deliberately absent.
+/// Write the public copy of the leaves, the CA certificate and the public
+/// trust bundle that the TLS copy one-shots mount. The CA private key is
+/// deliberately absent.
 pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
     let staging = gen_dir.join(STAGING_DIR);
     let temporary = gen_dir.join(format!(".staging-{}", std::process::id()));
@@ -1057,6 +1077,13 @@ pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
         copy_entry(
             &gen_dir.join(CA_CERT_FILE),
             &temporary.join(CA_CERT_FILE),
+            false,
+        )?;
+    }
+    if gen_dir.join(BUNDLE_FILE).is_file() {
+        copy_entry(
+            &gen_dir.join(BUNDLE_FILE),
+            &temporary.join(BUNDLE_FILE),
             false,
         )?;
     }
@@ -1374,6 +1401,13 @@ mod tests {
             "garage",
             "smtp",
             "otel-collector",
+            "otel-collector-tls",
+            "core-api",
+            "core-api-tls",
+            "worker",
+            "worker-tls",
+            "ollama",
+            "ollama-tls",
         ] {
             assert!(all_names.contains(required), "missing SAN {required}");
         }
@@ -1384,12 +1418,15 @@ mod tests {
             "marula-garage",
             "marula-mailpit",
             "marula-otel-collector",
+            "marula-core-api",
+            "marula-worker",
+            "marula-ollama",
         ] {
             assert!(all_names.contains(required), "missing Helm SAN {required}");
         }
         // The published ports are reached as `localhost` from the host, and
         // `verify-full` checks the leaf, not only the encrypted session.
-        for service in ["postgres", "pgbouncer", "redis"] {
+        for service in ["postgres", "pgbouncer", "redis", "garage"] {
             let names: BTreeSet<&str> = generation
                 .leaves
                 .iter()

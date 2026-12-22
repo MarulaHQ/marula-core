@@ -439,7 +439,11 @@ async fn call_transcription_provider(
     let form = reqwest::multipart::Form::new()
         .text("model", model_used.to_string())
         .part("file", part);
-    let client = reqwest::Client::new();
+    let client = if provider == "ollama" {
+        crate::internal_http::client_for(base_url)
+    } else {
+        reqwest::Client::new()
+    };
     let response = client
         .post(format!("{base_url}/audio/transcriptions"))
         .bearer_auth(api_key)
