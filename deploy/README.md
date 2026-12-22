@@ -148,8 +148,10 @@ The internal HTTP seams take the same posture when `MARULA_HTTP_TLS=on`: the
 `core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls` on 8443
 (the all-in-one worker health seam uses `core-api-tls:8444`). The compose
 defaults dial `https://` aliases and the API/worker HTTP clients add the
-internal CA to their compiled public roots when configured; an unset HTTP CA
-lets a public HTTPS collector use the public roots alone. The OTLP exporter
+internal CA to their compiled public roots; the installer writes the CA path
+with the switch on, and an unset path defaults to it only while the switch is
+on, so a public HTTPS collector with the switch off uses the public roots alone.
+The OTLP exporter
 keeps OTLP/HTTP with a blocking HTTPS client built the same way and honours
 each signal's timeout. With the switch off, the
 plaintext defaults keep working without a CA and `http-proxy` exits. A missing

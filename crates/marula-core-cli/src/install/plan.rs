@@ -860,6 +860,12 @@ pub const S3_SSL_NAME: &str = "MARULA_S3_SSL";
 /// The switch that turns TLS on for the internal HTTP seams.
 pub const HTTP_TLS_SWITCH_NAME: &str = "MARULA_HTTP_TLS";
 
+/// The CA path the internal HTTP clients read when the seam switch is on.
+pub const HTTP_TLS_CA_NAME: &str = "MARULA_HTTP_TLS_CA";
+
+/// The shipped in-container CA path for the internal HTTP seams.
+pub const DEFAULT_HTTP_TLS_CA: &str = core_tls::trust::DEFAULT_HTTP_TLS_CA;
+
 /// The shipped HTTPS URLs the compose defaults interpolate when the HTTP seam
 /// switch is on. The proxy presents one leaf per seam under these aliases.
 pub const CORE_API_TLS_URL: &str = "https://core-api-tls:8443";
@@ -1028,6 +1034,23 @@ impl ComposeState {
             values.insert(OLLAMA_TLS_URL_NAME, OLLAMA_TLS_URL.to_string());
             values.insert(OTEL_TLS_ENDPOINT_NAME, OTEL_TLS_ENDPOINT.to_string());
         }
+        // The CA path follows the HTTP seam switch like the S3 endpoint does:
+        // the shipped container path is derived when on, dropped when off, and
+        // any other path the operator chose is kept whole. A public HTTPS
+        // collector with the switch off must not inherit a private CA path the
+        // plaintext stack never wrote.
+        let http_ca = pick(HTTP_TLS_CA_NAME);
+        let custom_http_ca = http_ca
+            .as_deref()
+            .filter(|path| *path != DEFAULT_HTTP_TLS_CA);
+        if http_tls {
+            values.insert(
+                HTTP_TLS_CA_NAME,
+                custom_http_ca.unwrap_or(DEFAULT_HTTP_TLS_CA).to_string(),
+            );
+        } else if let Some(custom) = custom_http_ca {
+            values.insert(HTTP_TLS_CA_NAME, custom.to_string());
+        }
         // The posture follows the switches, so an install that turns a link
         // off does not keep a check that would refuse that link's own plaintext
         // URL. A new install starts with Postgres already refusing `host`
@@ -1076,6 +1099,7 @@ impl ComposeState {
                 | WORKER_TLS_URL_NAME
                 | OLLAMA_TLS_URL_NAME
                 | OTEL_TLS_ENDPOINT_NAME
+                | HTTP_TLS_CA_NAME
                 | "REDIS_URL"
                 | "S3_ENDPOINT"
                 | REQUIRE_TRANSPORT_TLS_NAME
@@ -1181,6 +1205,9 @@ fn compose_state_reason(name: &str) -> &'static str {
         }
         OTEL_TLS_ENDPOINT_NAME => {
             "the shipped HTTPS OTLP/HTTP endpoint for the collector: https://otel-collector-tls:8443. Derived from MARULA_HTTP_TLS; an operator's OTEL_EXPORTER_OTLP_ENDPOINT wins whole."
+        }
+        HTTP_TLS_CA_NAME => {
+            "the CA the internal HTTP clients trust when MARULA_HTTP_TLS is on: the shipped in-container CA path, omitted when the switch is off. An operator's CA path wins whole."
         }
         REQUIRE_TRANSPORT_TLS_NAME => {
             "refuses to start core-api or the worker when one of its Postgres, Valkey, S3 or internal HTTP links would connect without TLS. Derived from the three transport switches and the HTTP seam switch; an install with any link plaintext does not carry it."
@@ -1425,7 +1452,7 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | REDIS_SSL_NAME
                 | S3_SSL_NAME
                 | HTTP_TLS_SWITCH_NAME
-                | "MARULA_HTTP_TLS_CA"
+                | HTTP_TLS_CA_NAME
                 | "MARULA_REDIS_TLS_CA"
                 | "MARULA_S3_TLS_CA"
         )

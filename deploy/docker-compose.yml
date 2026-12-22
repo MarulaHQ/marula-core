@@ -1136,12 +1136,15 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-${MARULA_OTEL_TLS_ENDPOINT:-}}
       # Internal HTTP seam TLS: when MARULA_HTTP_TLS=on the shipped URLs use
       # the https:// aliases served by http-proxy on 8443, and the client
-      # verifies the leaf against the internal CA this volume carries. A
-      # checkout and the test stack leave the switch off, so the plaintext
-      # defaults keep working without a CA and the CA variable stays empty
-      # (letting a public HTTPS collector use the public roots alone).
+      # verifies the leaf against the internal CA this volume carries. The
+      # installer writes MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt with the
+      # switch on and omits it with the switch off; the processes also default
+      # that path when the switch is on and no path is set. A checkout and the
+      # test stack leave the switch off, so the plaintext defaults keep working
+      # without a CA and the CA variable stays empty (letting a public HTTPS
+      # collector use the public roots alone).
       MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
-      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-${MARULA_HTTP_TLS:+/etc/marula/tls/ca.crt}}
+      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-${MARULA_OLLAMA_TLS_URL:-http://localhost:11434}}
       # Self-host visibility (Wave 36 lane 3): the Settings → Self-host
       # services pane probes each loop's /healthz and renders external-UI
@@ -1239,7 +1242,7 @@ services:
       CORE_API_URL: ${CORE_API_URL:-${MARULA_CORE_API_TLS_URL:-http://core-api:8080}}
       INTERNAL_API_URL: ${INTERNAL_API_URL:-${MARULA_CORE_API_TLS_URL:-http://core-api:8080}}
       MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
-      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-${MARULA_HTTP_TLS:+/etc/marula/tls/ca.crt}}
+      MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-}
       EMAIL_INTERNAL_TOKEN: "${EMAIL_INTERNAL_TOKEN:?EMAIL_INTERNAL_TOKEN is required - the email seam token (openssl rand -hex 32)}"
       # The bearer half of the same seam (SLA, automation, webhook, dedupe,
       # workflow-node calls). core-api refuses boot without it outside the dev

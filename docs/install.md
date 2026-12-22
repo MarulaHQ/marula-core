@@ -775,10 +775,13 @@ in the leaf. The all-in-one shape serves its embedded worker health endpoint on
 
 The API and worker HTTP clients add the internal CA to their compiled public
 roots instead of setting `SSL_CERT_FILE`, so outbound HTTPS to public
-providers keeps its normal trust store. `MARULA_HTTP_TLS_CA` defaults to
-`/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on` and is empty when the switch
-is off, so a public HTTPS collector needs no private CA file; a CA path you set
-explicitly is read and named if it is missing. The OTLP exporter keeps
+providers keeps its normal trust store. The installer writes
+`MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on` and
+leaves it empty when the switch is off; the processes also treat an unset path
+as that default when the switch is on and as public roots alone when it is off,
+so a public HTTPS collector needs no private CA file. A CA path you set
+explicitly wins with either switch position and is read and named if it is
+missing. The OTLP exporter keeps
 OTLP/HTTP and uses a blocking reqwest client built with the public roots and,
 when configured, the internal CA, TLS 1.3 only, through the exporter's
 `with_http_client` hook; no `SSL_CERT_FILE` is required, each signal keeps its

@@ -5,9 +5,10 @@
 //! one rustls configuration that prefers the hybrid key-exchange group. The
 //! URL is the deployment's claim about the scheme: an `http://` URL carries no
 //! TLS and needs no CA (a checkout and the test stack run that way), while an
-//! `https://` URL reads the CA at `MARULA_HTTP_TLS_CA` (default
-//! `/etc/marula/tls/ca.crt`) and refuses to build a client when the file is
-//! missing or holds no certificate.
+//! `https://` URL reads the CA at `MARULA_HTTP_TLS_CA` (the shipped
+//! `/etc/marula/tls/ca.crt` when the seam switch is on and no path is named)
+//! and refuses to build a client when the file is missing or holds no
+//! certificate.
 //!
 //! Why the CA is added instead of setting `SSL_CERT_FILE`: that variable
 //! replaces the platform store rather than extending it, so an outbound HTTPS
@@ -26,8 +27,12 @@ use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, RootCertStore};
 
 /// The environment variable naming the PEM file an internal HTTPS client
-/// verifies the server against. Defaults to the CA the shipped stack mounts.
+/// verifies the server against. Defaults to the CA the shipped stack mounts
+/// when the internal HTTP seam switch is on.
 pub const HTTP_TLS_CA_ENV: &str = "MARULA_HTTP_TLS_CA";
+
+/// The switch that turns TLS on for the internal HTTP seams.
+pub const HTTP_TLS_SWITCH_ENV: &str = "MARULA_HTTP_TLS";
 
 /// The container path the shipped stack writes the internal CA to.
 pub const DEFAULT_HTTP_TLS_CA: &str = "/etc/marula/tls/ca.crt";
@@ -70,10 +75,31 @@ pub enum TrustError {
 /// one. An unset or blank value means the internal CA is not configured.
 #[must_use]
 pub fn configured_http_tls_ca_path() -> Option<String> {
-    std::env::var(HTTP_TLS_CA_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    configured_http_tls_ca_path_from(
+        std::env::var(HTTP_TLS_CA_ENV).ok().as_deref(),
+        std::env::var(HTTP_TLS_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
+/// Chooses the CA path from an explicit `MARULA_HTTP_TLS_CA` and the internal
+/// HTTP seam switch.
+///
+/// An explicit non-blank path always wins, even with the switch off, so an
+/// operator can trust a public bundle for an HTTPS collector. With no explicit
+/// path, the shipped container CA applies when the switch is on and nothing is
+/// configured when the switch is off: a public HTTPS collector then uses the
+/// public roots alone instead of failing on a private CA file that the
+/// plaintext stack never wrote. Compose cannot compare a string switch, so the
+/// default is chosen here rather than in its interpolation.
+fn configured_http_tls_ca_path_from(ca: Option<&str>, switch: Option<&str>) -> Option<String> {
+    if let Some(path) = ca.map(str::trim).filter(|value| !value.is_empty()) {
+        return Some(path.to_string());
+    }
+    let switch_on = switch
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"));
+    switch_on.then(|| DEFAULT_HTTP_TLS_CA.to_string())
 }
 
 /// The CA path the process is configured with, falling back to the shipped
@@ -387,6 +413,40 @@ mod tests {
         assert!(
             config.alpn_protocols.is_empty(),
             "the HTTP client negotiates HTTP/1.1 without an ALPN override"
+        );
+    }
+
+    #[test]
+    fn the_ca_path_follows_the_switch_and_an_explicit_path_wins() {
+        assert_eq!(
+            configured_http_tls_ca_path_from(None, Some("on")),
+            Some(DEFAULT_HTTP_TLS_CA.to_string()),
+            "switch on uses the shipped container CA when no path is named"
+        );
+        assert_eq!(
+            configured_http_tls_ca_path_from(Some("  "), Some("on")),
+            Some(DEFAULT_HTTP_TLS_CA.to_string()),
+            "a blank path is not an explicit choice"
+        );
+        assert_eq!(
+            configured_http_tls_ca_path_from(None, Some("off")),
+            None,
+            "switch off leaves a public collector on the public roots alone"
+        );
+        assert_eq!(
+            configured_http_tls_ca_path_from(None, None),
+            None,
+            "an absent switch reads as off"
+        );
+        assert_eq!(
+            configured_http_tls_ca_path_from(Some("/etc/marula/public-bundle.pem"), Some("off")),
+            Some("/etc/marula/public-bundle.pem".to_string()),
+            "an explicit CA path wins even with the switch off"
+        );
+        assert_eq!(
+            configured_http_tls_ca_path_from(Some("/custom/ca.crt"), Some("on")),
+            Some("/custom/ca.crt".to_string()),
+            "an explicit CA path wins over the shipped default"
         );
     }
 }

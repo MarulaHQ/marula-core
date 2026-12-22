@@ -127,6 +127,43 @@ unset MARULA_OLLAMA_TLS_URL MARULA_OTEL_TLS_ENDPOINT
 unset WORKER_INTERNAL_URL CORE_API_URL INTERNAL_API_URL OLLAMA_BASE_URL
 unset OTEL_EXPORTER_OTLP_ENDPOINT MARULA_REQUIRE_TRANSPORT_TLS
 
+render_http_ca() {
+  config_json | python3 -c 'import json, sys
+services = json.load(sys.stdin)["services"]
+print("core_api_ca", repr(services["core-api"]["environment"].get("MARULA_HTTP_TLS_CA")))
+print("worker_ca", repr(services["worker"]["environment"].get("MARULA_HTTP_TLS_CA")))
+'
+}
+
+echo "== 0. the rendered HTTP CA follows the switch and an explicit path"
+export MARULA_HTTP_TLS=off
+rendered="$(render_http_ca)"
+assert_contains "$rendered" "core_api_ca ''"
+assert_contains "$rendered" "worker_ca ''"
+echo "   switch off leaves the HTTP CA empty so a public HTTPS collector uses public roots"
+
+export MARULA_HTTP_TLS=on
+unset MARULA_HTTP_TLS_CA
+rendered="$(render_http_ca)"
+assert_contains "$rendered" "core_api_ca ''"
+assert_contains "$rendered" "worker_ca ''"
+echo "   switch on without an explicit path stays empty; the processes default the in-container CA"
+
+export MARULA_HTTP_TLS=on
+export MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt
+rendered="$(render_http_ca)"
+assert_contains "$rendered" "core_api_ca '/etc/marula/tls/ca.crt'"
+assert_contains "$rendered" "worker_ca '/etc/marula/tls/ca.crt'"
+echo "   the installer's switch-on CA path reaches both application containers"
+
+export MARULA_HTTP_TLS=off
+export MARULA_HTTP_TLS_CA=/etc/marula/public-bundle.pem
+rendered="$(render_http_ca)"
+assert_contains "$rendered" "core_api_ca '/etc/marula/public-bundle.pem'"
+assert_contains "$rendered" "worker_ca '/etc/marula/public-bundle.pem'"
+echo "   an explicit CA path reaches both application containers with the switch off"
+unset MARULA_HTTP_TLS MARULA_HTTP_TLS_CA
+
 echo "== 1. no leaf and no switch: the plaintext default still boots without a CA"
 export MARULA_TLS_DIR="$EMPTY_TLS"
 rendered="$(config_json | python3 -c 'import json, sys

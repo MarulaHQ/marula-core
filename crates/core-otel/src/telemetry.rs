@@ -17,9 +17,10 @@
 //!
 //! TLS: an `https://` endpoint uses a blocking reqwest client built with the
 //! public roots and, when configured, the internal CA at `MARULA_HTTP_TLS_CA`
-//! (`/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on` through Compose), TLS
-//! 1.3 only, and the aws-lc-rs provider. An unset CA uses the public roots
-//! alone so a public collector needs no internal CA file. The client is handed
+//! (explicit, or `/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on`), TLS
+//! 1.3 only, and the aws-lc-rs provider. With the switch off and no explicit
+//! CA the client uses the public roots alone so a public collector needs no
+//! internal CA file. The client is handed
 //! to the exporter through `with_http_client`, so no `SSL_CERT_FILE` replacement
 //! is needed and a configured CA path that is missing refuses with the path
 //! named. Each signal keeps its own `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` over
@@ -142,10 +143,12 @@ fn signal_timeout(signal: &str) -> Duration {
 /// Builds the blocking clients for an HTTPS OTLP endpoint, or `None` for a
 /// plaintext one (which needs no CA and keeps the exporter's default client).
 ///
-/// The CA comes from `MARULA_HTTP_TLS_CA` when the deployment configures one;
-/// an unset or blank value uses the public roots alone, so a public collector
-/// does not need an internal CA file. A configured CA is read and parsed on a
-/// plain thread, off the async runtime, and added beside the public roots.
+/// The CA comes from `MARULA_HTTP_TLS_CA` when the deployment configures one,
+/// or the shipped in-container path when `MARULA_HTTP_TLS=on` and no path is
+/// named. With the switch off and no explicit CA it uses the public roots
+/// alone, so a public collector does not need an internal CA file. A selected
+/// CA is read and parsed on a plain thread, off the async runtime, and added
+/// beside the public roots.
 fn build_otlp_clients(base_url: &str) -> Result<Option<OtlpClients>, String> {
     build_otlp_clients_with(
         base_url,

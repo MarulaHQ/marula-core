@@ -3059,6 +3059,10 @@ mod tests {
             env.contains("MARULA_OTEL_TLS_ENDPOINT=https://otel-collector-tls:8443"),
             "the collector endpoint defaults to HTTPS: {env}"
         );
+        assert!(
+            env.contains("MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt"),
+            "the HTTP seam clients name the in-container CA when the switch is on: {env}"
+        );
         let up = plan
             .steps
             .iter()
@@ -3326,6 +3330,10 @@ mod tests {
         );
         assert!(env.contains("MARULA_HTTP_TLS=off"));
         assert!(
+            !env.contains("MARULA_HTTP_TLS_CA"),
+            "a plaintext HTTP install leaves the HTTP CA unset so a public collector uses public roots: {env}"
+        );
+        assert!(
             !env.contains("MARULA_CORE_API_TLS_URL"),
             "a plaintext HTTP install names no TLS URLs: {env}"
         );
@@ -3354,6 +3362,55 @@ mod tests {
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "a TLS-off install still creates the directory as the operator"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_ca_follows_the_switch_and_keeps_an_explicit_path() {
+        let dir = temp("http-ca-follows");
+        let compose_target = target(&dir);
+
+        // A previous install wrote the derived path; turning HTTP TLS off drops
+        // it instead of leaving a private CA path for a plaintext stack.
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_HTTP_TLS=on\n\
+             MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt\n",
+        )
+        .expect("an existing env");
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_HTTP_TLS=off").expect("a boolean");
+        let plan = compose_target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_HTTP_TLS=off"), "{env}");
+        assert!(
+            !env.contains("MARULA_HTTP_TLS_CA"),
+            "the derived CA path must not survive the switch off: {env}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // An explicit path is the operator's and is kept whether the switch is
+        // off or on.
+        let dir = temp("http-ca-explicit");
+        let compose_target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_HTTP_TLS=off\n\
+             MARULA_HTTP_TLS_CA=/etc/marula/public-bundle.pem\n",
+        )
+        .expect("an existing env");
+        let plan = compose_target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("MARULA_HTTP_TLS_CA=/etc/marula/public-bundle.pem"),
+            "an explicit CA path is never replaced: {env}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
