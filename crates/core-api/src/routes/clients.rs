@@ -20,7 +20,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-fn client_view_permission() -> Permission {
+pub(crate) fn client_view_permission() -> Permission {
     Permission::Matrix {
         module: Module::Clients,
         action: core_domain::policy::Action::View,

@@ -316,16 +316,17 @@ describe("/approvals", () => {
   // the identity, which is the only way the rule is true from first paint.
   it("holds the queue until the caller's identity is known", async () => {
     const mock = setupApi();
-    // Hold `/api/v1/me` open and watch what renders while it is unanswered.
+    // Hold the shell bootstrap (which carries the principal) open and watch
+    // what renders while the caller's identity is unanswered.
     const inner = currentFetchRouter();
     let releaseMe: () => void = () => undefined;
-    const meGate = new Promise<void>((resolve) => {
+    const bootstrapGate = new Promise<void>((resolve) => {
       releaseMe = resolve;
     });
     setFetchRouter(async (input, init) => {
       const url =
         typeof input === "string" ? new URL(input) : input instanceof URL ? input : new URL(input.url);
-      if (url.pathname === "/api/v1/me") await meGate;
+      if (url.pathname === "/api/v1/workspace/bootstrap") await bootstrapGate;
       if (inner === null) throw new Error("MockApi router not installed");
       return inner(input, init);
     });

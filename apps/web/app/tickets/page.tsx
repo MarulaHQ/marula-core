@@ -204,12 +204,19 @@ export default function TicketsListPage() {
   const [view, setView] = useSavedChoice(prefs.ready, saved.view, TICKET_VIEW_IDS, "mine");
   const [rows, setRows] = useState<TicketRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [people, setPeople] = useState<Record<string, string>>({});
-  const [clients, setClients] = useState<Record<string, string>>({});
+  const bootstrap = auth.bootstrap;
+  const viewerId = auth.status === "authed" ? auth.me?.user_id ?? null : null;
+  // The staff directory is read only when a selection opens the bulk assign
+  // picker; row names ride the summary payload itself. A shell snapshot
+  // carries the bounded staff names, and a truncated snapshot falls back to
+  // the directory read so the picker keeps the previous staff window.
+  const [directoryPeople, setDirectoryPeople] = useState<Record<string, string>>({});
+  const directoryLoaded = useRef(false);
+  const directoryInFlight = useRef(false);
   // The optional columns' name maps. Each loads only while its column is
   // shown, so a column nobody turned on costs nothing.
   const [contacts, setContacts] = useState<Record<string, string>>({});
-  const [boardNames, setBoardNames] = useState<Record<string, string>>({});
+  const [fetchedBoardNames, setBoardNames] = useState<Record<string, string>>({});
   const [typeNames, setTypeNames] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -235,7 +242,14 @@ export default function TicketsListPage() {
    *  unknown (an older API, or a header a proxy stripped) — the footer then
    *  prints "N tickets" rather than a guessed denominator. */
   const [serverTotal, setServerTotal] = useState<number | null>(null);
+  /** True when `x-total-count` stopped at the endpoint's cap, so the footer
+   *  prints "1,000+" rather than an exact count it does not have. */
+  const [serverTotalCapped, setServerTotalCapped] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  /** Bumped on every refresh so a response from a previous view or filter is
+   *  dropped instead of painting into the new one. A server filter means the
+   *  rows in flight belong to a query the reader has already left. */
+  const fetchEpoch = useRef(0);
   /** The builder's popover, shared by the chips' `+ Add filter` chip and the
    *  toolbar's Filter button — the template draws both, and both open this. */
   const [filterOpen, setFilterOpen] = useState(false);
@@ -299,13 +313,16 @@ export default function TicketsListPage() {
     [visible],
   );
 
+  const myId = auth.status === "authed" ? auth.me?.user_id ?? null : null;
+
   // --- data ---------------------------------------------------------------
-  // One fetch per page; the view (mine / unassigned / all) and the attention
-  // shortcut are applied to the loaded rows, so switching a view does not
-  // refetch. Older rows are reached by walking the list a page at a time, which
-  // is what the footer's "Load 50 more" does — before this, the surface stopped
-  // at the first page and told the reader to narrow the view instead, which left
-  // every older ticket unreachable.
+  // One fetch per page, and the VIEW IS A SERVER FILTER: "mine" asks for the
+  // caller's rows, "unassigned" for the queue's, "archived" for the archived
+  // half. Filtering a page of everybody's rows in the browser made the view a
+  // guess about the first page rather than the organisation, so a busy org's
+  // "My queue" could read empty while its owner had fifty open tickets. The
+  // render pass below still drops a row that contradicts the view — it is a
+  // guard against a stale response, not the source of the view.
   //
   // The page is asked for by `offset`, not by the keyset cursor the endpoint also
   // offers: the cursor arrives in an `x-next-cursor` response header, and a page
@@ -314,13 +331,30 @@ export default function TicketsListPage() {
   // (crates/core-api/src/routes/tickets.rs:427) and the app's other ledgers page
   // the same way.
   const fetchPage = useCallback(
-    async (offset: number): Promise<{ rows: TicketRow[]; full: boolean; total: number | null } | null> => {
+    async (
+      offset: number,
+    ): Promise<{ rows: TicketRow[]; full: boolean; total: number | null; totalCapped: boolean } | null> => {
+      const query: {
+        limit: number;
+        offset: number;
+        fields: "summary";
+        assignee_id?: string;
+        unassigned?: boolean;
+        archived_only?: boolean;
+      } = { limit: PAGE_LIMIT, offset, fields: "summary" };
+      if (view === "mine") {
+        // The server rejects `assignee_id` and `unassigned` together, so the
+        // view picks exactly one end of that axis.
+        if (myId === null) return null;
+        query.assignee_id = myId;
+      } else if (view === "unassigned") {
+        query.unassigned = true;
+      } else if (view === "archived") {
+        query.archived_only = true;
+      }
       try {
         const result = await api.api.GET("/api/v1/tickets", {
-          // Archived rows ride the same pages and are split by the view
-          // filters below, so the archived view is a real list rather than a
-          // client-side guess over active rows.
-          params: { query: { limit: PAGE_LIMIT, offset, include_archived: true } },
+          params: { query },
         });
         if (result.error !== undefined || result.data === undefined) return null;
         const rows = result.data as TicketRow[];
@@ -331,7 +365,14 @@ export default function TicketsListPage() {
         // SDK node, the suites' mock api) reading as "unknown".
         const header = result.response?.headers?.get?.("x-total-count") ?? null;
         const total = header === null ? null : Number(header);
-        return { rows, full: rows.length === PAGE_LIMIT, total: total !== null && Number.isFinite(total) ? total : null };
+        const totalCapped =
+          result.response?.headers?.get?.("x-total-capped")?.toLowerCase() === "true";
+        return {
+          rows,
+          full: rows.length === PAGE_LIMIT,
+          total: total !== null && Number.isFinite(total) ? total : null,
+          totalCapped,
+        };
       } catch {
         // A transport failure (an aborted request, a dropped connection) rejects
         // rather than returning an error field. Without this the surface stayed
@@ -339,7 +380,7 @@ export default function TicketsListPage() {
         return null;
       }
     },
-    [],
+    [myId, view],
   );
 
   /** Append the next page. Selection survives, because a bulk act has to be
@@ -347,10 +388,12 @@ export default function TicketsListPage() {
    *  by id so an offset page that overlaps cannot double a row. */
   const loadMore = useCallback(async () => {
     if (!hasMore) return;
+    const epoch = fetchEpoch.current;
     const offset = rows?.length ?? 0;
     setLoadingMore(true);
     const page = await fetchPage(offset);
     setLoadingMore(false);
+    if (epoch !== fetchEpoch.current) return;
     if (page === null) {
       setNotice("The next page of tickets did not load. Try again.");
       return;
@@ -361,13 +404,18 @@ export default function TicketsListPage() {
     });
     setHasMore(page.full);
     if (page.total !== null) setServerTotal(page.total);
+    setServerTotalCapped(page.totalCapped);
   }, [fetchPage, hasMore, rows]);
 
   const refresh = useCallback(
     async () => {
+      const epoch = ++fetchEpoch.current;
       setRows(null);
+      setServerTotal(null);
+      setServerTotalCapped(false);
       setError(null);
       const page = await fetchPage(0);
+      if (epoch !== fetchEpoch.current) return;
       if (page === null) {
         setError("The ticket list did not load. Check your connection and retry.");
         setRows([]);
@@ -378,13 +426,17 @@ export default function TicketsListPage() {
       setRows(next);
       setHasMore(page.full);
       setServerTotal(page.total);
+      setServerTotalCapped(page.totalCapped);
     },
     [fetchPage],
   );
 
   useEffect(() => {
-    if (auth.status === "authed") void refresh();
-  }, [auth.status, refresh, reloadKey]);
+    // The "mine" view is the caller's own rows, so it waits for the principal:
+    // firing before `auth.me` lands would send a page without `assignee_id`
+    // and paint everyone's queue under the caller's name.
+    if (auth.status === "authed" && (view !== "mine" || myId !== null)) void refresh();
+  }, [auth.status, myId, refresh, reloadKey, view]);
 
   // The SLA clock the customer is promised, per row. The read itself is shared
   // and cached by ticket id (lib/ticket-sla), so this page pays one capped
@@ -401,39 +453,88 @@ export default function TicketsListPage() {
   }, [rows]);
   const { clocks: sla } = useTicketSlaMap(slaIds);
 
-  // Assignee names. The staff directory is manager-scoped, so its absence
-  // degrades the column to "You" / "Assigned" rather than breaking the surface.
+  const bootstrapStaff = useMemo(() => {
+    if (bootstrap === null) return null;
+    const map: Record<string, string> = {};
+    for (const user of bootstrap.staff.items) map[user.id] = user.display_name;
+    return map;
+  }, [bootstrap]);
+  const boardNames = useMemo(() => {
+    if (bootstrap === null) return fetchedBoardNames;
+    const map: Record<string, string> = {};
+    for (const board of bootstrap.boards) map[board.id] = board.name;
+    return map;
+  }, [bootstrap, fetchedBoardNames]);
+
+  // Assignee and client names ride the summary rows themselves; the derived
+  // maps only fill gaps (a page that arrived before a name, the filter guard)
+  // and never need the whole client directory. The staff directory comes from
+  // the shell snapshot, or is read lazily when the bulk bar opens on a server
+  // with no snapshot, because only its picker lists everyone.
+  const people = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of rows ?? []) {
+      if (row.assignee_id && row.assignee_name) map[row.assignee_id] = row.assignee_name;
+    }
+    if (bootstrapStaff !== null) {
+      Object.assign(map, bootstrapStaff);
+      if (bootstrap?.staff.truncated) Object.assign(map, directoryPeople);
+    } else {
+      Object.assign(map, directoryPeople);
+    }
+    return map;
+  }, [rows, bootstrap, bootstrapStaff, directoryPeople]);
+  const clients = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of rows ?? []) {
+      if (row.client_id && row.client_name) map[row.client_id] = row.client_name;
+    }
+    return map;
+  }, [rows]);
+
   useEffect(() => {
-    if (auth.status !== "authed") return;
+    directoryLoaded.current = false;
+    directoryInFlight.current = false;
+    setDirectoryPeople((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, [viewerId]);
+
+  const hasSelection = selected.size > 0;
+  useEffect(() => {
+    if (
+      auth.status !== "authed" ||
+      !hasSelection ||
+      directoryLoaded.current ||
+      directoryInFlight.current ||
+      (bootstrap !== null && !bootstrap.staff.truncated)
+    ) {
+      return;
+    }
+    directoryInFlight.current = true;
     let cancelled = false;
     void (async () => {
       try {
-        const [res, clientRes] = await Promise.all([
-          api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } }),
-          api.api.GET("/api/v1/clients"),
-        ]);
-        if (cancelled) return;
-        if (res.data !== undefined) {
-          const map: Record<string, string> = {};
-          for (const user of res.data.users) map[user.id] = user.display_name;
-          setPeople(map);
-        }
-        if (clientRes.data !== undefined) {
-          const cmap: Record<string, string> = {};
-          for (const client of clientRes.data) cmap[client.id] = client.name;
-          setClients(cmap);
-        }
+        const res = await api.api.GET("/api/v1/org/users", {
+          params: { query: { limit: 200 } },
+        });
+        if (cancelled || res.data === undefined) return;
+        directoryLoaded.current = true;
+        const map: Record<string, string> = {};
+        for (const user of res.data.users) map[user.id] = user.display_name;
+        if (!cancelled) setDirectoryPeople((prev) => ({ ...map, ...prev }));
       } catch {
-        if (!cancelled) setPeople({});
+        // The picker still lists names embedded on the rows; rows without a
+        // name degrade to "You"/"Assigned" rather than breaking the surface.
+      } finally {
+        directoryInFlight.current = false;
       }
     })();
     return () => {
       cancelled = true;
+      directoryInFlight.current = false;
     };
-  }, [auth.status]);
+  }, [auth.status, hasSelection, bootstrap, viewerId]);
 
   // --- derived rows -------------------------------------------------------
-  const myId = auth.status === "authed" ? auth.me?.user_id ?? null : null;
 
   // The optional columns, read only while shown. Board and Type names are
   // one org-scoped read each; a Contact needs its client's directory, which
@@ -458,7 +559,7 @@ export default function TicketsListPage() {
   );
 
   useEffect(() => {
-    if (auth.status !== "authed") return;
+    if (auth.status !== "authed" || bootstrap !== null) return;
     let cancelled = false;
     void (async () => {
       const res = await api.api.GET("/api/v1/boards/nav");
@@ -470,7 +571,7 @@ export default function TicketsListPage() {
     return () => {
       cancelled = true;
     };
-  }, [auth.status]);
+  }, [auth.status, bootstrap]);
 
   useEffect(() => {
     if (auth.status !== "authed" || !showsOptional.type) return;
@@ -509,16 +610,11 @@ export default function TicketsListPage() {
     };
   }, [auth.status, showsOptional.contact, rows]);
 
-  // Counts for the view switch, computed from the loaded rows.
-  const viewCounts = useMemo(() => {
-    const all = rows ?? [];
-    return {
-      mine: all.filter((r) => r.assignee_id === myId && r.archived_at == null).length,
-      unassigned: all.filter((r) => !r.assignee_id && r.archived_at == null).length,
-      all: all.filter((r) => r.archived_at == null).length,
-      archived: all.filter((r) => r.archived_at != null).length,
-    };
-  }, [rows, myId]);
+  // The active view's denominator, from the endpoint's `x-total-count`. The
+  // inactive tabs print no number: since the view is a server filter, one
+  // loaded page cannot speak for the other views, and a count of the rows on
+  // screen would read as an organisation total.
+  const viewTotal = serverTotal;
 
 
   // The three attention shortcuts the mockup puts in the title row. The
@@ -555,6 +651,10 @@ export default function TicketsListPage() {
     setVisitKnown(true);
   }, [rows, visitKnown, error]);
 
+  // A render guard, not the source of the view: the request already carried
+  // the view's filter, so a row that contradicts it means the response belongs
+  // to an earlier view. Dropping it keeps a stale page from painting under the
+  // new tab while the refetch is in flight.
   const filtered = useMemo(() => {
     if (rows === null) return null;
     let base =
@@ -894,11 +994,16 @@ export default function TicketsListPage() {
     setReloadKey((k) => k + 1);
   }, [mergeableRows, mergeSurvivor, numbersById]);
 
-  // The target board list for the bulk move, read once while a selection
+  // The target board list for the bulk move. A shell snapshot already carries
+  // the visible boards; an older server reads them once while a selection
   // exists (one org-scoped read, then the bar owns the pick).
-  const [boards, setBoards] = useState<{ id: string; name: string }[]>([]);
+  const [fetchedBoards, setBoards] = useState<{ id: string; name: string }[]>([]);
+  const boards = useMemo(() => {
+    if (bootstrap === null) return fetchedBoards;
+    return bootstrap.boards.map((b) => ({ id: b.id, name: b.name }));
+  }, [bootstrap, fetchedBoards]);
   useEffect(() => {
-    if (auth.status !== "authed" || selected.size === 0) return;
+    if (auth.status !== "authed" || selected.size === 0 || bootstrap !== null) return;
     let cancelled = false;
     void (async () => {
       const res = await api.api.GET("/api/v1/boards/nav");
@@ -908,7 +1013,7 @@ export default function TicketsListPage() {
     return () => {
       cancelled = true;
     };
-  }, [auth.status, selected.size]);
+  }, [auth.status, selected.size, bootstrap]);
 
   // While a selection exists on ONE board, that board's statuses can be
   // offered to the Set status picker (a status id is board-scoped, so a
@@ -994,13 +1099,14 @@ export default function TicketsListPage() {
   const surfaceFooter = (
     <SurfaceFooter
       shown={shown.length}
-      /* The endpoint's denominator from `x-total-count`: the set the list
-         query answers, before pagination. A narrowed view still reads
-         against it — "3 of 12 tickets" is my queue of the org's tickets,
-         which is how the pack draws the sentence. When the header is absent
-         (an older server builds: the walk was capped at the first page until
-         Wave 48), the footer prints N tickets rather than a guess. */
+      /* The endpoint's denominator from `x-total-count`: the set THIS view's
+         query answers, before pagination. Since the view is a server filter,
+         the number is the view's own total — "3 of 47 tickets" under "My
+         queue" is the caller's queue, not the organisation's. When the header
+         is absent (an older server build), the footer prints N tickets rather
+         than a guess. */
       total={serverTotal ?? undefined}
+      totalCapped={serverTotalCapped}
       noun="ticket"
       onLoadMore={hasMore ? () => void loadMore() : undefined}
       loadMoreCount={PAGE_LIMIT}
@@ -1106,7 +1212,12 @@ export default function TicketsListPage() {
             {VIEWS.map((v) => (
               <SegmentedItem key={v.id} value={v.id}>
                 {v.label}
-                <SegmentedCount>{viewCounts[v.id as keyof typeof viewCounts]}</SegmentedCount>
+                {v.id === view && viewTotal !== null ? (
+                  <SegmentedCount>
+                    {viewTotal}
+                    {serverTotalCapped ? "+" : ""}
+                  </SegmentedCount>
+                ) : null}
               </SegmentedItem>
             ))}
           </Segmented>
@@ -1216,13 +1327,13 @@ export default function TicketsListPage() {
                 }
                 illustration={<SparklesMark />}
                 action={
-                  view === "mine" && viewCounts.unassigned > 0 ? (
+                  view === "mine" ? (
                     <Button
                       size="sm"
                       variant="secondary"
                       onClick={() => onView("unassigned")}
                     >
-                      See unassigned ({viewCounts.unassigned})
+                      See unassigned
                     </Button>
                   ) : undefined
                 }
@@ -1476,7 +1587,11 @@ function exportValue(
       return row.priority.toUpperCase();
     case "assignee":
       if (!row.assignee_id) return "Unassigned";
-      return people[row.assignee_id] ?? (row.assignee_id === myId ? "You" : "Assigned");
+      return (
+        row.assignee_name ?? people[row.assignee_id] ?? (row.assignee_id === myId ? "You" : "Assigned")
+      );
+    case "client":
+      return row.client_name ?? "";
     case "sla":
       return slaReading(row, sla[row.id] ?? null)?.label ?? "";
     case "contact":

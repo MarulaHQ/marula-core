@@ -16,9 +16,9 @@
 //!   bounded to four pages of raw rows; past either bound the stream says
 //!   so instead of replaying a partial history.
 //! * **Cutoff** — a cursor further back than the replay buffer gets NO
-//!   replay (an explicit comment marks it); the client falls back to
-//!   full snapshot rehydration. Unknown/presence uuids degrade the same
-//!   way, without the cutoff comment.
+//!   replay (an explicit `resync` event marks it); the client falls back to
+//!   full snapshot rehydration. An unresolved cursor (unknown, retention-
+//!   deleted or presence uuid) reports the same cutoff signal.
 //! * **Per-user replay** — a replayed frame from a per-user family
 //!   (`notification.*`, `timer.*`) carries its `recipient_user_id` and is
 //!   served only to that user; a row addressed to another member of the
@@ -567,13 +567,13 @@ async fn cursor_past_the_replay_buffer_should_replay_nothing_and_mark_the_cutoff
         .into_data_stream();
     let collected = drain(&mut resumed, Duration::from_millis(1500)).await;
     assert!(
-        !collected.contains("data: "),
-        "a cursor past the replay buffer must NOT replay (a partial replay \
-         that skips events would corrupt reconciliation): {collected}"
+        !collected.contains("\"type\":"),
+        "a cursor past the replay buffer must NOT replay contract frames (a partial \
+         replay that skips events would corrupt reconciliation): {collected}"
     );
     assert!(
-        collected.contains("replay buffer"),
-        "the cutoff is explicitly marked so the client rehydrates: {collected}"
+        collected.contains("event: resync") && collected.contains("replay buffer"),
+        "the cutoff is an explicit resync signal so the client rehydrates: {collected}"
     );
 
     // The stream is still live after the cutoff.
@@ -585,7 +585,7 @@ async fn cursor_past_the_replay_buffer_should_replay_nothing_and_mark_the_cutoff
 }
 
 #[tokio::test]
-async fn unknown_or_presence_cursor_should_degrade_to_no_replay_without_cutoff_mark() {
+async fn unknown_or_presence_cursor_should_degrade_to_no_replay_with_resync_cutoff() {
     let _serial = SERIAL.lock().await;
     let (_state, app, admin_url) = test_state().await;
     tokio::spawn(core_api::realtime::run_listener(admin_url));
@@ -593,20 +593,20 @@ async fn unknown_or_presence_cursor_should_degrade_to_no_replay_without_cutoff_m
     let org = register_org(&app, format!("rr-unknown-{}", Uuid::now_v7().simple())).await;
     let ticket = create_ticket(&app, &org.token, "Unknown cursor ticket").await;
 
-    // An id that never existed in this org's outbox: no replay, and NOT
-    // a buffer cutoff (a plain nothing-missed resume).
+    // An id that never existed in this org's outbox (or was retention-deleted):
+    // no replay, and an explicit cutoff so the client rehydrates snapshots.
     let unknown = Uuid::now_v7().to_string();
     let mut resumed = open_stream(&app, &org.token, ticket, Some(&unknown))
         .await
         .into_data_stream();
     let collected = drain(&mut resumed, Duration::from_millis(1200)).await;
     assert!(
-        !collected.contains("data: "),
-        "unknown cursor replays nothing: {collected}"
+        !collected.contains("\"type\":"),
+        "unknown cursor replays no contract frames: {collected}"
     );
     assert!(
-        !collected.contains("replay buffer"),
-        "an unknown cursor is not a buffer cutoff: {collected}"
+        collected.contains("event: resync") && collected.contains("replay buffer"),
+        "an unresolved cursor reports the cutoff: {collected}"
     );
 
     // A presence-frame uuid (ephemeral, never in the outbox): same
@@ -616,8 +616,12 @@ async fn unknown_or_presence_cursor_should_degrade_to_no_replay_without_cutoff_m
         .into_data_stream();
     let collected = drain(&mut resumed2, Duration::from_millis(800)).await;
     assert!(
-        !collected.contains("data: "),
-        "presence cursor: {collected}"
+        !collected.contains("\"type\":"),
+        "presence cursor replays no contract frames: {collected}"
+    );
+    assert!(
+        collected.contains("event: resync"),
+        "presence cursor reports the cutoff: {collected}"
     );
 
     // Streams stay live after both degradations.
@@ -1065,5 +1069,58 @@ async fn replay_should_scan_past_other_users_traffic_and_admit_when_it_cannot_fi
     assert!(
         past,
         "61 raw rows cannot be proven complete inside a 32-row budget"
+    );
+}
+
+#[tokio::test]
+async fn replay_includes_a_late_commit_whose_occurred_at_predates_the_cursor() {
+    let _serial = SERIAL.lock().await;
+    let (state, app, _admin_url) = test_state().await;
+    let org = register_org(&app, format!("rr-late-{}", Uuid::now_v7().simple())).await;
+    let now = chrono::Utc::now();
+
+    // The snapshot cursor is the later-committed row B; the late row A is
+    // inserted afterwards (higher commit-order version) even though its
+    // transaction-start `occurred_at` is older. Ordering by occurred_at would
+    // drop A from the gap; ordering by bootstrap_version must include it.
+    let cursor = seed_outbox_row(
+        &state.pool,
+        org.org_id,
+        "ticket.updated",
+        "ticket",
+        &Uuid::now_v7().to_string(),
+        json!({}),
+        now - chrono::Duration::seconds(10),
+    )
+    .await;
+    let late = seed_outbox_row(
+        &state.pool,
+        org.org_id,
+        "ticket.updated",
+        "ticket",
+        &Uuid::now_v7().to_string(),
+        json!({}),
+        now - chrono::Duration::seconds(600),
+    )
+    .await;
+
+    let mut tx = state.pool.begin().await.expect("replay tx");
+    core_db::set_org_and_user(&mut tx, org.org_id, org.user_id)
+        .await
+        .expect("org-bound tx");
+    let (frames, past) = core_api::realtime::replay_after(
+        &mut tx,
+        org.org_id,
+        org.user_id,
+        None,
+        &cursor.to_string(),
+    )
+    .await;
+    let _ = tx.rollback().await;
+
+    assert!(!past, "the gap fits in the buffer");
+    assert!(
+        frames.iter().any(|f| f.id == Some(late)),
+        "the late commit must replay despite its older occurred_at"
     );
 }

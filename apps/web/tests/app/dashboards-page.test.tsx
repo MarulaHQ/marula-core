@@ -612,7 +612,9 @@ describe("/dashboards integration", () => {
     let reads = 0;
     mock.on("GET", "/api/v1/settings/user", () => {
       reads += 1;
-      if (reads === 1) {
+      // The shell bootstrap composes its default snapshot from this route too
+      // (a silent read), so the page's own first read is the second call.
+      if (reads <= 2) {
         return { status: 500, json: { error: { message: "settings registry unavailable" } } };
       }
       return { json: [{ key: "dashboards.widgets", value: arrangement }] };

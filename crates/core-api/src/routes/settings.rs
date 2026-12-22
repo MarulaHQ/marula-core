@@ -145,7 +145,7 @@ fn resolve_update(
     Ok((decl, value))
 }
 
-async fn effective_values(
+pub(crate) async fn effective_values(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     scope: SettingScope,

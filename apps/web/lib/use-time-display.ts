@@ -15,7 +15,7 @@
  * defaults in place and never blocks a render: a clock drawn in the org's
  * default is still a true clock, while a spinner is not.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { resolveTimeZone } from "@marula-core/ui";
 import { api, useAuth } from "./api";
 
@@ -97,33 +97,58 @@ function cached(userId: string): Promise<TimeSettings> {
 export function useTimeDisplay(): TimeDisplay {
   const auth = useAuth();
   const userId = auth.me?.user_id ?? null;
-  const [settings, setSettings] = useState<TimeSettings | null>(null);
+  const bootstrap = auth.bootstrap;
+  const refreshBootstrap = auth.refreshBootstrap;
+  const [fetched, setFetched] = useState<TimeSettings | null>(null);
 
   useEffect(() => {
+    // The shell snapshot carries both effective settings, so a primed session
+    // reads no settings endpoints. Only an older server (or a bare context)
+    // falls back to the cached per-account read.
+    if (bootstrap !== null) return;
     if (userId === null) {
-      setSettings(null);
+      setFetched(null);
       return;
     }
     let alive = true;
     void cached(userId)
       .then((next) => {
-        if (alive) setSettings(next);
+        if (alive) setFetched(next);
       })
       .catch(() => {
-        if (alive) setSettings(FALLBACK);
+        if (alive) setFetched(FALLBACK);
       });
     return () => {
       alive = false;
     };
-  }, [userId]);
+  }, [userId, bootstrap]);
+
+  const fromBootstrap = useMemo<TimeSettings | null>(() => {
+    if (bootstrap === null) return null;
+    const orgRow = bootstrap.org_settings.find((v) => v.key === ORG_TIMEZONE_KEY);
+    const userRow = bootstrap.user_settings.find((v) => v.key === SHOW_RECORD_TIME_KEY);
+    return {
+      orgTimeZone: typeof orgRow?.value === "string" ? orgRow.value : null,
+      showRecordTime:
+        typeof userRow?.value === "boolean"
+          ? userRow.value
+          : SHOW_RECORD_TIME_DEFAULT,
+    };
+  }, [bootstrap]);
+
+  const settings = fromBootstrap ?? fetched;
 
   const refresh = useCallback(async () => {
+    if (bootstrap !== null) {
+      await refreshBootstrap();
+      return;
+    }
     if (userId === null) return;
     cache.delete(userId);
     const next = await loadSettings();
     cache.set(userId, Promise.resolve(next));
-    setSettings(next);
-  }, [userId]);
+    setFetched(next);
+  }, [bootstrap, refreshBootstrap, userId]);
 
   const orgTimeZone = settings?.orgTimeZone ?? null;
   const showRecordTime = settings?.showRecordTime ?? SHOW_RECORD_TIME_DEFAULT;

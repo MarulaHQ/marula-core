@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.8.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**800 paths · 1061 operations · 1687 schemas.**
+**802 paths · 1063 operations · 1699 schemas.**
 
 ## accounting
 
@@ -1508,7 +1508,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
-| `GET` | `/api/v1/tickets` <a id="tickets_list"></a> | GET /api/tickets — filtered, priority-ordered list; each row carries its custom-field values fetched in one batched query. Pagination is envelope-compatible: the body stays the plain ticket array; deep-page walks pass the opaque `cursor` query param (from the previous page's `x-next-cursor` response header) and the server resumes strictly after that row — keyset, not O(offset) scan (docs/perf.md F2). | `200`, `400`, `401`, `422` | — |
+| `GET` | `/api/v1/tickets` <a id="tickets_list"></a> | GET /api/tickets — filtered, priority-ordered list. By default each row is the full [`TicketWithFields`] with its custom-field values fetched in one batched query; `fields=summary` opts into [`TicketSummary`] rows (no body, no custom-field values, with client and assignee names when the caller holds the matching directory permission), and `include=fields` adds custom-field values to that projection. Unknown `fields` or `include` values are a typed 422 (`validation_failed`). Pagination is envelope-compatible: the body stays the plain ticket array; deep-page walks pass the opaque `cursor` query param (from the previous page's `x-next-cursor` response header) and the server resumes strictly after that row — keyset, not O(offset) scan (docs/perf.md F2). | `200`, `400`, `401`, `422` | — |
 | `POST` | `/api/v1/tickets` <a id="tickets_create"></a> | POST /api/tickets — allocates the human ticket number, initializes SLA clocks, validates + stores any initial custom-field values (REQUIRED definitions enforced), and emits `ticket.created` — all in one transaction. Instant-first (IF1/IF2): routed through the shared idempotency gate and returns the read-your-write `mutation` metadata. | `200`, `400`, `401`, `409`, `415`, `422` | [CreateTicketRequest](#schema-createticketrequest) |
 | `GET` | `/api/v1/tickets/{id}` <a id="tickets_get_one"></a> | GET /api/tickets/{id} — a conditional read. | `200`, `304`, `400`, `401`, `404`, `422` | — |
 | `PATCH` | `/api/v1/tickets/{id}` <a id="tickets_patch"></a> | PATCH /api/tickets/{id} — partial update; validates + upserts any provided custom-field values; emits `ticket.updated`, `ticket.field_set` (per changed field), and `ticket.assigned` when the assignee changes. Instant-first (IF1/IF2): idempotency-keyed, version- gated, and returns prior + new values for undo. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [PatchTicketRequest](#schema-patchticketrequest) |
@@ -1560,6 +1560,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/tickets/{id}/time-entries` <a id="tickets_ticket_time_entries"></a> | GET /api/tickets/{id}/time-entries | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/tickets/{id}/undo-stack` <a id="tickets_undo_stack"></a> | GET /api/tickets/{id}/undo-stack — the per-field / per-record applied-state history read model for one record. | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/tickets/my-work` <a id="tickets_my_work"></a> | GET /api/tickets/my-work — everything assigned to me, not closed, across all boards, priority-then-SLA-due ordered. | `200`, `401` | — |
+| `GET` | `/api/v1/tickets/sla` <a id="tickets_sla_status_batch"></a> | GET /api/tickets/sla?ids=<csv> — the ledger's batch clock read. | `200`, `401`, `422` | — |
 
 ## time-categories
 
@@ -1705,6 +1706,12 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/workflows/runs/{id}/retry` <a id="workflow_run_retry"></a> | POST /api/workflows/runs/{id}/retry — re-run a failed run as a NEW row. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [RetryRunRequest](#schema-retryrunrequest) |
 | `GET` | `/api/v1/workflows/runs/{id}/steps` <a id="workflow_run_steps"></a> | GET /api/workflows/runs/{id}/steps — one run's step trace, paged. | `200`, `400`, `401`, `404`, `422` | — |
 
+## workspace
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `GET` | `/api/v1/workspace/bootstrap` <a id="workspace_bootstrap"></a> | GET /api/workspace/bootstrap — the shell's first-load snapshot. | `200`, `304`, `400`, `401`, `422` | — |
+
 ## Schemas
 
 | Schema | Type | Description |
@@ -1832,6 +1839,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-batchcandidaterequest"></a>`BatchCandidateRequest` | object |  |
 | <a id="schema-batchcandidateresponse"></a>`BatchCandidateResponse` | object |  |
 | <a id="schema-batchcreatedresponse"></a>`BatchCreatedResponse` | object |  |
+| <a id="schema-batchticketslaentry"></a>`BatchTicketSlaEntry` | object | One requested id's clock; `status: null` means the ticket does not exist or the caller may not see it (the batch form of the single route's 404). |
+| <a id="schema-batchticketslaresponse"></a>`BatchTicketSlaResponse` | object |  |
 | <a id="schema-batchviewresponse"></a>`BatchViewResponse` | object |  |
 | <a id="schema-billcandidatesrequest"></a>`BillCandidatesRequest` | composite | What to bill, and under which contract. |
 | <a id="schema-billedcandidatesresponse"></a>`BilledCandidatesResponse` | object |  |
@@ -3192,6 +3201,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-ticketfieldinput"></a>`TicketFieldInput` | object | One value assignment on a ticket create/patch: raw JSON validated against its definition server-side. |
 | <a id="schema-ticketlinktype"></a>`TicketLinkType` | string | A typed edge between two tickets. - `ParentChild`: `from_ticket_id` is the CHILD, `to_ticket_id` the parent — child work rolls up to the parent. - `MajorIncident`: `from_ticket_id` is a MEMBER, `to_ticket_id` the major incident it folded into. |
 | <a id="schema-ticketlistquery"></a>`TicketListQuery` | object |  |
+| <a id="schema-ticketlistrow"></a>`TicketListRow` | object | One row of the list response: the full [`TicketWithFields`] by default, or [`TicketSummary`] when the caller passed `fields=summary`. |
 | <a id="schema-ticketmatch"></a>`TicketMatch` | composite | Skills-matched staffing for one unassigned ticket. Tickets with no required skills are not listed (the plain queue ordering covers them). |
 | <a id="schema-ticketmutationresponse"></a>`TicketMutationResponse` | composite | Instant-first mutation response (IF2): the enriched ticket fields at the top level (unchanged shape) plus the additive `mutation` metadata — the applied snapshot, monotonic per-entity `seq`/`version`, and the prior and new values that make undo a core capability. |
 | <a id="schema-ticketnumber"></a>`TicketNumber` | string | Human-facing ticket number, e.g. `MAR-2841`. Globally unique per org, assigned from a per-org sequence. |
@@ -3207,6 +3217,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-ticketslastatus"></a>`TicketSlaStatus` | object | Live SLA clock readout for one ticket (badge + countdown surfaces). |
 | <a id="schema-ticketstatuscategory"></a>`TicketStatusCategory` | string | The four semantic categories every ticket status maps to (§5). Customization (labels, ordering, per-board sets) can never add, remove, or re-bind these: SLA timers, pause logic, automations, billing, and reports bind to the category, not the label. |
 | <a id="schema-ticketstatusmutationresponse"></a>`TicketStatusMutationResponse` | composite | Same additive envelope for status transitions (plain ticket body). |
+| <a id="schema-ticketsummary"></a>`TicketSummary` | object | The ledger row: the summary projection `fields=summary` returns. It carries the fields a list renders plus the client and assignee display names resolved in the list query (nulled unless the caller holds the matching directory permission), and omits `body`, the resolution timestamp and (unless `include=fields`) custom-field values. |
 | <a id="schema-ticketwithfields"></a>`TicketWithFields` | composite | A ticket payload enriched with its custom-field values (detail + list). |
 | <a id="schema-tickmutationresponse"></a>`TickMutationResponse` | object |  |
 | <a id="schema-timeapprovalaction"></a>`TimeApprovalAction` | string | The audit-trail action of a [`TimeEntryApprovalRecord`] (append-only decision trail; differs from [`ApprovalAction`] in that it names the recorded past, not the requested transition). |
@@ -3393,8 +3404,16 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worknextqueuequery"></a>`WorkNextQueueQuery` | object |  |
 | <a id="schema-worknextqueueview"></a>`WorkNextQueueView` | object | The whole queue for one technician, in curated order. |
 | <a id="schema-worknextremovalquery"></a>`WorkNextRemovalQuery` | object |  |
+| <a id="schema-workspacebootstrapquery"></a>`WorkspaceBootstrapQuery` | object |  |
+| <a id="schema-workspacebootstrapresponse"></a>`WorkspaceBootstrapResponse` | object | The caller's own identity, settings, and shell projections. |
+| <a id="schema-workspacebrand"></a>`WorkspaceBrand` | object |  |
+| <a id="schema-workspaceclientdirectory"></a>`WorkspaceClientDirectory` | object |  |
+| <a id="schema-workspacecliententry"></a>`WorkspaceClientEntry` | object |  |
+| <a id="schema-workspacecounters"></a>`WorkspaceCounters` | object |  |
+| <a id="schema-workspacestaffdirectory"></a>`WorkspaceStaffDirectory` | object |  |
+| <a id="schema-workspacestaffentry"></a>`WorkspaceStaffEntry` | object |  |
 | <a id="schema-worktype"></a>`WorkType` | string | Where a unit of project work happens. The kind changes what a coordinator needs to know before placing it: an onsite visit carries travel, a bench job needs a bench, a vendor step waits on somebody outside the company. |
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 34 operation groups; schema count 1687 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 34 operation groups; schema count 1699 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

@@ -40,14 +40,27 @@ fn manage_users() -> Permission {
     Permission::ManageUsers
 }
 
-/// Manager+ for the read-only directory (dispatchers included).
-fn require_manager(principal: &core_domain::entities::Principal) -> ApiResult<()> {
+/// Whether this caller may read the staff directory: manager+ (dispatchers
+/// included). Shared with the workspace bootstrap so both directory surfaces
+/// enforce the same boundary.
+pub(crate) fn can_read_directory(principal: &core_domain::entities::Principal) -> bool {
     check_any(
         &principal.permissions,
         &[Permission::ManageUsers, Permission::ManageBoards],
     )
     .expect()
-    .map_err(ApiError::Forbidden)
+    .is_ok()
+}
+
+/// Manager+ for the read-only directory (dispatchers included).
+fn require_manager(principal: &core_domain::entities::Principal) -> ApiResult<()> {
+    if can_read_directory(principal) {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden(
+            "requires manage_users or manage_boards".into(),
+        ))
+    }
 }
 
 fn parse_role(s: &str) -> ApiResult<BuiltinRole> {
@@ -805,6 +818,12 @@ pub async fn accept_invite(
             return Err(ApiError::NotFound);
         }
         core_db::org_users::complete_invite(&mut *ctx.tx, org_id, user_id, &password_hash)
+            .await
+            .map_err(ApiError::from)?;
+        // The active staff list rides the workspace bootstrap snapshot; this
+        // path commits no outbox event, so advance the revision explicitly in
+        // the same transaction or cached snapshots keep serving the old list.
+        core_db::workspace::bump_bootstrap_version(&mut ctx.tx, org_id)
             .await
             .map_err(ApiError::from)?;
         // In the same transaction as the activation, so an account is never

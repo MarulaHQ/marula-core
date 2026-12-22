@@ -2,7 +2,7 @@
 //! group 2 of 13).
 //!
 //! Cargo treats `tests/<dir>/main.rs` as a single target named `<dir>`, so the
-//! eight `mod` lines below compile and link into one binary instead of eight.
+//! `mod` lines below compile and link into one binary instead of many.
 //! Each module is one former `tests/` target, moved with its tests unchanged:
 //! only the duplicated harness at the top of each file now comes from
 //! `common`, so `cargo test --test tickets_core <name>` selects the same
@@ -26,5 +26,6 @@ mod dispatch_flow;
 mod dispatch_v2_flow;
 mod labels_scan_flow;
 mod merge_workbench_flow;
+mod sla_batch_flow;
 mod taxonomy_flow;
 mod ticketless_effects_flow;

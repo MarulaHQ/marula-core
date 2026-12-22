@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM outbox_events\n           WHERE org_id = $1 AND bootstrap_version IS NOT NULL\n           ORDER BY bootstrap_version DESC\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9a77bc52a520acf2d4e5917631df6556a7e9444b771e49c3f3f38802ca2eb33a"
+}

@@ -89,7 +89,8 @@ export function makeBoardSpec(
           params: { query: { board_id: boardId, limit: 100 } },
         }),
       ]);
-      return { statuses: statuses.data ?? [], tickets: tickets.data ?? [] };
+      // No `fields` query: the default projection is the full row (a superset of BoardTicket).
+      return { statuses: statuses.data ?? [], tickets: (tickets.data ?? []) as BoardTicket[] };
       });
     },
     relevant: (event) => {
@@ -117,7 +118,7 @@ export function makeBoardSpec(
         const { data } = await client.GET("/api/v1/tickets", {
           params: { query: { board_id: boardId, limit: 100 } },
         });
-        return data === undefined ? model : { ...model, tickets: data };
+        return data === undefined ? model : { ...model, tickets: data as BoardTicket[] };
       }
       return upsertBoardTicket(model, ticket);
     },

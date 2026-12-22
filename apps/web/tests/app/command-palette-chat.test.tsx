@@ -99,6 +99,9 @@ beforeEach(() => {
 async function openAsk(user: ReturnType<typeof userEvent.setup>) {
   await user.keyboard("{Meta>}k{/Meta}");
   const dialog = await screen.findByRole("dialog");
+  // The grant read starts when the palette opens; wait for the granted
+  // switch before Tab, since Tab only asks when the grant is present.
+  await within(dialog).findByRole("radio", { name: "Ask" });
   await user.keyboard("{Tab}");
   await waitFor(() => {
     expect(within(dialog).getByRole("radio", { name: "Ask" }).getAttribute("aria-checked")).toBe(

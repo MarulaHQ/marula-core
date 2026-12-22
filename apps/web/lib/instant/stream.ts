@@ -15,11 +15,11 @@
 // Resume: every SSE event carries its uuid as the `id:` field, so the
 // browser resends `Last-Event-ID` automatically on reconnect and the
 // server replays the bounded outbox gap before live frames resume. The
-// past-the-replay-buffer cutoff surfaces to the client only as a comment
-// (invisible to EventSource), so a reconnect WITH a cursor also runs one
-// idempotent snapshot rehydration sweep — surfaced honestly as a brief
-// "resyncing" state, never an error. Within the buffer the replay frames
-// arrive first and reconcile through the seq ledger; the sweep is the
+// past-the-replay-buffer cutoff arrives as a named `resync` event (comments
+// are invisible to EventSource), which triggers an idempotent snapshot
+// rehydration sweep even on a first connection — surfaced honestly as a
+// brief "resyncing" state, never an error. Within the buffer the replay
+// frames arrive first and reconcile through the seq ledger; the sweep is the
 // documented fallback (identical to the pre-resume behavior).
 //
 // Non-purpose: no cache mutation (store owns that), no React bindings
@@ -33,11 +33,11 @@ export interface WireEventSource {
   readonly readyState: number;
   close(): void;
   addEventListener(
-    type: "open" | "error" | "message",
+    type: "open" | "error" | "message" | "resync",
     fn: (ev?: unknown) => void,
   ): void;
   removeEventListener(
-    type: "open" | "error" | "message",
+    type: "open" | "error" | "message" | "resync",
     fn: (ev?: unknown) => void,
   ): void;
 }
@@ -61,9 +61,9 @@ export interface InstantStreamOptions {
   factory?: EventSourceFactory;
   maxBackoffMs?: number;
   /**
-   * The reconnect fallback sweep (full snapshot rehydration past the
-   * replay buffer). Runs once per reconnect that carried a cursor;
-   * resolves when the caches are fresh again.
+   * The fallback sweep (full snapshot rehydration past the replay buffer).
+   * Runs when a reconnect carried a cursor or the server sends the `resync`
+   * cutoff event; resolves when the caches are fresh again.
    */
   onResync?: () => Promise<void>;
 }
@@ -223,6 +223,11 @@ export class InstantStream {
       if (typeof data !== "string") return;
       this.deliver(data, scope);
     };
+    const onResyncSignal = () => {
+      // The server discarded a replay that did not fit its buffer; reconcile
+      // from snapshots even when this is the first connection (no frames yet).
+      void this.resync();
+    };
     const onError = () => {
       conn.open = false;
       this.setStatus("connecting");
@@ -238,6 +243,7 @@ export class InstantStream {
     };
     source.addEventListener("open", onOpen);
     source.addEventListener("message", onMessage);
+    source.addEventListener("resync", onResyncSignal);
     source.addEventListener("error", onError);
   }
 

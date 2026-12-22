@@ -62,6 +62,73 @@ const TICKET_COLS: &str = "id, org_id, number, board_id, status_id, title, body,
      resolved_at, created_at, updated_at, merged_into_ticket_id, type_id, category_id, \
      archived_at";
 
+/// The ledger's lean row: an explicit column list without the body, the
+/// requester, the resolution time or the custom-field values, plus the two
+/// display names the ledger otherwise fetched as whole directories.
+const TICKET_SUMMARY_COLS: &str = "id, number, title, board_id, category, priority, \
+     client_id, contact_id, assignee_id, type_id, due_at, created_at, updated_at, \
+     merged_into_ticket_id, archived_at, \
+     (SELECT c.name FROM clients c \
+       WHERE c.id = tickets.client_id AND c.org_id = tickets.org_id) AS client_name, \
+     (SELECT u.display_name FROM users u \
+       WHERE u.id = tickets.assignee_id AND u.org_id = tickets.org_id) AS assignee_name";
+
+/// One row of the summary projection: [`Ticket`]'s ledger-visible fields and
+/// no body, with the client and assignee names resolved in the same statement.
+#[derive(Debug, Clone)]
+pub struct TicketSummary {
+    pub id: Uuid,
+    pub number: String,
+    pub title: String,
+    pub board_id: Uuid,
+    pub category: TicketStatusCategory,
+    pub priority: Priority,
+    pub client_id: Option<Uuid>,
+    pub client_name: Option<String>,
+    pub contact_id: Option<Uuid>,
+    pub assignee_id: Option<Uuid>,
+    pub assignee_name: Option<String>,
+    pub type_id: Option<Uuid>,
+    pub due_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub merged_into_ticket_id: Option<Uuid>,
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn row_to_ticket_summary(row: sqlx::postgres::PgRow) -> Result<TicketSummary, sqlx::Error> {
+    use sqlx::Row;
+    Ok(TicketSummary {
+        id: row.get("id"),
+        number: row.get("number"),
+        title: row.get("title"),
+        board_id: row.get("board_id"),
+        priority: row.get::<String, _>("priority").parse().map_err(
+            |e: core_domain::DomainError| sqlx::Error::ColumnDecode {
+                index: "priority".into(),
+                source: Box::new(e),
+            },
+        )?,
+        category: row.get::<String, _>("category").parse().map_err(
+            |e: core_domain::DomainError| sqlx::Error::ColumnDecode {
+                index: "category".into(),
+                source: Box::new(e),
+            },
+        )?,
+        client_id: row.get("client_id"),
+        client_name: row.get("client_name"),
+        contact_id: row.get("contact_id"),
+        assignee_id: row.get("assignee_id"),
+        assignee_name: row.get("assignee_name"),
+        type_id: row.get("type_id"),
+        due_at: row.get("due_at"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+        merged_into_ticket_id: row.get("merged_into_ticket_id"),
+        archived_at: row.get("archived_at"),
+    })
+}
+
 pub struct NewTicket<'a> {
     pub id: Uuid,
     pub org_id: Uuid,
@@ -202,7 +269,7 @@ pub struct ClientVisibility {
 /// no client is org-level and always visible; a `client_id` whose row is gone
 /// stays visible too, so a dangling reference never hides a record. Bind
 /// slots are passed in because each statement has its own numbering.
-fn owner_visible_clause(user_bind: i32, admin_bind: i32, client_alias: &str) -> String {
+pub(crate) fn owner_visible_clause(user_bind: i32, admin_bind: i32, client_alias: &str) -> String {
     format!(
         "AND ({client_alias}.client_id IS NULL OR NOT EXISTS ( \
              SELECT 1 FROM clients c \
@@ -229,6 +296,15 @@ pub struct TicketFilter {
     /// Archived tickets are hidden by default; a staff list may ask for
     /// them (the archive view). Every other surface leaves this false.
     pub include_archived: bool,
+    /// Only tickets with no assignee — the ledger's "Unassigned" view.
+    /// `assignee_id` and this are the two ends of one axis: a caller that
+    /// sets both is a mistake the route rejects, and the SQL treats `$3` as
+    /// the requested assignee either way.
+    pub unassigned: bool,
+    /// Only archived tickets — the ledger's "Archive" view. `include_archived`
+    /// widens the page to both halves; this narrows it to the archived one, so
+    /// the two are not contradictory when both arrive.
+    pub archived_only: bool,
     pub limit: i64,
     pub offset: i64,
     /// Keyset anchor; when set, `offset` is ignored (the two mechanisms
@@ -239,6 +315,32 @@ pub struct TicketFilter {
 
 const PRIORITY_RANK: &str =
     "(CASE priority WHEN 'p1' THEN 0 WHEN 'p2' THEN 1 WHEN 'p3' THEN 2 ELSE 3 END)";
+
+/// The assignee predicate, as one of two literal shapes.
+///
+/// The ledger's "Unassigned" view is a server filter rather than a pass over a
+/// page of everybody's rows, and `IS NOT DISTINCT FROM $3` is what keeps `$3`
+/// referenced in that shape too: one bind list serves every filter combination,
+/// so the page and count statements never renumber.
+fn assignee_clause(f: &TicketFilter) -> &'static str {
+    if f.unassigned {
+        "AND assignee_id IS NOT DISTINCT FROM $3"
+    } else {
+        "AND ($3::uuid IS NULL OR assignee_id = $3)"
+    }
+}
+
+/// The archive predicate. `archived_only` is the ledger's "Archive" view;
+/// `include_archived` widens the page to both halves; the default hides them.
+fn archive_clause(f: &TicketFilter) -> &'static str {
+    if f.archived_only {
+        "AND archived_at IS NOT NULL"
+    } else if f.include_archived {
+        ""
+    } else {
+        "AND archived_at IS NULL"
+    }
+}
 
 pub async fn list_tickets<'e, E>(
     executor: E,
@@ -264,7 +366,50 @@ where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
     let sql = page_sql_visible(&f, visibility);
-    let mut query = sqlx::query(&sql)
+    let rows = bind_page(&sql, org_id, &f, visibility)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(row_to_ticket)
+        .collect::<Result<_, _>>()?)
+}
+
+/// [`list_tickets_visible`] for the opt-in summary projection: the same
+/// WHERE, ordering, bind list and visibility gate, selecting
+/// [`TICKET_SUMMARY_COLS`] instead of the whole row.
+pub async fn list_ticket_summaries_visible<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    f: TicketFilter,
+    visibility: Option<ClientVisibility>,
+) -> DbResult<Vec<TicketSummary>>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let sql = page_sql_select(TICKET_SUMMARY_COLS, &f, visibility);
+    let rows = bind_page(&sql, org_id, &f, visibility)
+        .fetch_all(executor)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(row_to_ticket_summary)
+        .collect::<Result<_, _>>()?)
+}
+
+/// The page binds, shared by the full and summary projections so the two
+/// statements cannot drift in parameter order.
+///
+/// Runtime query rather than `sqlx::query!` on purpose: the statement is
+/// assembled from the closed predicate fragments in `page_sql`, which a macro
+/// cannot expand.
+fn bind_page<'q>(
+    sql: &'q str,
+    org_id: Uuid,
+    f: &TicketFilter,
+    visibility: Option<ClientVisibility>,
+) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
+    let mut query = sqlx::query(sql)
         .bind(org_id)
         .bind(f.board_id)
         .bind(f.assignee_id)
@@ -283,11 +428,7 @@ where
             .bind(visibility.user_id.to_string())
             .bind(visibility.is_admin);
     }
-    let rows = query.fetch_all(executor).await?;
-    Ok(rows
-        .into_iter()
-        .map(row_to_ticket)
-        .collect::<Result<_, _>>()?)
+    query
 }
 
 /// The page statement for a filter, with `$1..$13` binds.
@@ -304,6 +445,14 @@ pub(crate) fn page_sql(f: &TicketFilter) -> String {
 /// [`page_sql`] plus the optional client-visibility clause, which takes binds
 /// `$14`/`$15`. `None` leaves the statement byte-identical to the plan probe's.
 fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> String {
+    page_sql_select(TICKET_COLS, f, visibility)
+}
+
+/// The page statement over a chosen select list: the full row for
+/// [`page_sql_visible`], or [`TICKET_SUMMARY_COLS`] for the summary
+/// projection. Everything from `FROM` onward is shared so the two shapes
+/// cannot disagree on predicates, ordering or binds.
+fn page_sql_select(select: &str, f: &TicketFilter, visibility: Option<ClientVisibility>) -> String {
     // Tag clause (lane 9): semi-join against ticket_tags, $9. Built as a
     // literal fragment + bound array — no value interpolation, so the
     // injection surface stays exactly the bind parameter.
@@ -312,14 +461,11 @@ fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> S
     } else {
         String::new()
     };
-    // Archive visibility (0228): a link may name an archived ticket, a staff
-    // list hides it until the archive view asks for it. Literal, not a bind,
-    // because `capacity` hands this same text to EXPLAIN with literals.
-    let archived_clause = if f.include_archived {
-        ""
-    } else {
-        "AND archived_at IS NULL"
-    };
+    // Archive and assignee visibility (0228, and the ledger's view filters):
+    // literals, not binds, because `capacity` hands this same text to EXPLAIN
+    // with literals.
+    let archived_clause = archive_clause(f);
+    let assignee_clause = assignee_clause(f);
     // Keyset resume (Wave 15 lane 3): strictly-after predicate over the
     // full sort tuple. `due_at` sorts NULLS LAST, which row-value
     // comparison cannot express, so the same-rank case is written
@@ -351,10 +497,10 @@ fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> S
     // The `id` tiebreaker makes the total order deterministic so the
     // cursor resume is exact even on (due_at, created_at) collisions.
     format!(
-        r#"SELECT {TICKET_COLS} FROM tickets
+        r#"SELECT {select} FROM tickets
            WHERE org_id = $1
              AND ($2::uuid IS NULL OR board_id = $2)
-             AND ($3::uuid IS NULL OR assignee_id = $3)
+             {assignee_clause}
              AND ($4::uuid IS NULL OR client_id = $4)
              AND ($5::text IS NULL OR category = $5)
              AND ($6::text IS NULL OR priority = $6)
@@ -369,60 +515,62 @@ fn page_sql_visible(f: &TicketFilter, visibility: Option<ClientVisibility>) -> S
     )
 }
 
+/// How far the default denominator scans before it reports "at least this
+/// many". The footer only needs to know which order of magnitude a queue is
+/// in; counting the rest of a large org's tickets is a second full scan for a
+/// number nobody reads past the first comma.
+pub const TICKET_COUNT_CAP: i64 = 1_000;
+
+/// A possibly-capped ticket count. `capped` says the real number is at least
+/// `total`; it is false only when the whole predicate was counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketCount {
+    pub total: i64,
+    pub capped: bool,
+}
+
+fn ticket_count_from(n: i64, cap: i64) -> TicketCount {
+    TicketCount {
+        total: n.min(cap),
+        capped: n > cap,
+    }
+}
+
 /// The filter's whole denominator, the `x-total-count` the list footer reads
 /// ("shown N of M"). The predicate matches [`page_sql`]'s WHERE exactly, minus
 /// the keyset resume and the page's own LIMIT/OFFSET, so page and total agree.
-/// One indexed count per list call, on the same transaction the rows were read
-/// under. String fragments are literals only — the values stay bound.
-pub async fn count_tickets<'e, E>(executor: E, org_id: Uuid, f: &TicketFilter) -> DbResult<i64>
+/// The count stops at [`TICKET_COUNT_CAP`] unless `exact` is asked for: a
+/// capped count is one index pass, not a second scan of the whole result.
+/// String fragments are literals only — the values stay bound. Runtime query
+/// rather than `sqlx::query!` on purpose: the statement is assembled from the
+/// closed predicate fragments in `count_sql`, which a macro cannot expand.
+pub async fn count_tickets<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    f: &TicketFilter,
+    exact: bool,
+) -> DbResult<TicketCount>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    count_tickets_visible(executor, org_id, f, None).await
+    count_tickets_visible(executor, org_id, f, None, exact).await
 }
 
 /// [`count_tickets`] with the same client-visibility gate the page applies, so
-/// the footer's denominator and the rows agree.
+/// the footer's denominator and the rows agree. Runtime query rather than
+/// `sqlx::query!` on purpose: `count_sql` is a closed fragment assembly.
 pub async fn count_tickets_visible<'e, E>(
     executor: E,
     org_id: Uuid,
     f: &TicketFilter,
     visibility: Option<ClientVisibility>,
-) -> DbResult<i64>
+    exact: bool,
+) -> DbResult<TicketCount>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    // Count numbers its own binds: the tag array is `$7`, so visibility takes
-    // `$8`/`$9` here rather than the page statement's `$14`/`$15`.
-    let tag_clause = if f.tag_ids.as_ref().is_some_and(|v| !v.is_empty()) {
-        // The count binds the tag array seventh; its clause must say so, or
-        // the statement asks for a parameter the bind list never supplies.
-        crate::tags::tag_filter_sql(7)
-    } else {
-        String::new()
-    };
-    let archived_clause = if f.include_archived {
-        ""
-    } else {
-        "AND archived_at IS NULL"
-    };
-    let visibility_clause = visibility
-        .map(|_| owner_visible_clause(8, 9, "tickets"))
-        .unwrap_or_default();
-    let sql = format!(
-        r#"SELECT count(*) FROM tickets
-           WHERE org_id = $1
-             AND ($2::uuid IS NULL OR board_id = $2)
-             AND ($3::uuid IS NULL OR assignee_id = $3)
-             AND ($4::uuid IS NULL OR client_id = $4)
-             AND ($5::text IS NULL OR category = $5)
-             AND ($6::text IS NULL OR priority = $6)
-             {tag_clause}
-             {archived_clause}
-             {visibility_clause}"#
-    );
-    let sql = sql.as_str();
-    let mut query = sqlx::query_as::<_, (i64,)>(sql)
+    let sql = count_sql(f, visibility, exact);
+    let mut query = sqlx::query_as::<_, (i64,)>(&sql)
         .bind(org_id)
         .bind(f.board_id)
         .bind(f.assignee_id)
@@ -436,7 +584,63 @@ where
             .bind(visibility.is_admin);
     }
     let row = query.fetch_one(executor).await?;
-    Ok(row.0)
+    Ok(if exact {
+        TicketCount {
+            total: row.0,
+            capped: false,
+        }
+    } else {
+        ticket_count_from(row.0, TICKET_COUNT_CAP)
+    })
+}
+
+/// The count statement for a filter, with its own bind numbering.
+///
+/// Split out so the page and the footer cannot drift apart: a test asserts
+/// both statements carry the same assignee and archive predicate, and the
+/// count's numbering is checked by construction rather than by reading.
+pub(crate) fn count_sql(
+    f: &TicketFilter,
+    visibility: Option<ClientVisibility>,
+    exact: bool,
+) -> String {
+    // Count numbers its own binds: the tag array is `$7`, so visibility takes
+    // `$8`/`$9` here rather than the page statement's `$14`/`$15`.
+    let tag_clause = if f.tag_ids.as_ref().is_some_and(|v| !v.is_empty()) {
+        // The count binds the tag array seventh; its clause must say so, or
+        // the statement asks for a parameter the bind list never supplies.
+        crate::tags::tag_filter_sql(7)
+    } else {
+        String::new()
+    };
+    let archived_clause = archive_clause(f);
+    // Same two shapes as the page statement, so the footer's denominator
+    // answers the same set the rows came from.
+    let assignee_clause = assignee_clause(f);
+    let visibility_clause = visibility
+        .map(|_| owner_visible_clause(8, 9, "tickets"))
+        .unwrap_or_default();
+    let predicate = format!(
+        r#"WHERE org_id = $1
+             AND ($2::uuid IS NULL OR board_id = $2)
+             {assignee_clause}
+             AND ($4::uuid IS NULL OR client_id = $4)
+             AND ($5::text IS NULL OR category = $5)
+             AND ($6::text IS NULL OR priority = $6)
+             {tag_clause}
+             {archived_clause}
+             {visibility_clause}"#
+    );
+    if exact {
+        format!("SELECT count(*) FROM tickets {predicate}")
+    } else {
+        // `cap + 1` distinguishes "exactly cap" from "more than cap" without
+        // counting the rest of the predicate.
+        format!(
+            "SELECT count(*) FROM (SELECT 1 FROM tickets {predicate} LIMIT {}) capped",
+            TICKET_COUNT_CAP + 1
+        )
+    }
 }
 
 /// Tickets for a user's my-work view: assigned to them, not closed, across
@@ -1078,6 +1282,8 @@ mod archive_tests {
             priority: None,
             tag_ids: None,
             include_archived,
+            unassigned: false,
+            archived_only: false,
             limit: 50,
             offset: 0,
             cursor: None,
@@ -1088,5 +1294,94 @@ mod archive_tests {
     fn ticket_page_hides_archived_unless_asked() {
         assert!(page_sql(&filter(false)).contains("AND archived_at IS NULL"));
         assert!(!page_sql(&filter(true)).contains("archived_at IS NULL"));
+    }
+
+    #[test]
+    fn ticket_page_narrows_to_the_archived_half_for_the_archive_view() {
+        let archived_view = TicketFilter {
+            archived_only: true,
+            ..filter(false)
+        };
+        let sql = page_sql(&archived_view);
+        assert!(sql.contains("AND archived_at IS NOT NULL"));
+        assert!(!sql.contains("AND archived_at IS NULL"));
+    }
+
+    #[test]
+    fn ticket_page_filters_an_unassignee_in_sql_not_in_the_client() {
+        let unassigned = TicketFilter {
+            unassigned: true,
+            ..filter(false)
+        };
+        let sql = page_sql(&unassigned);
+        assert!(sql.contains("AND assignee_id IS NOT DISTINCT FROM $3"));
+        // The two shapes are exclusive, so a page cannot ask for one person
+        // AND the unassigned queue at the same time.
+        assert!(!sql.contains("OR assignee_id = $3"));
+    }
+
+    #[test]
+    fn the_count_answers_the_same_assignee_and_archive_predicates() {
+        let view = TicketFilter {
+            unassigned: true,
+            archived_only: true,
+            ..filter(false)
+        };
+        let page = page_sql(&view);
+        let count = super::count_sql(&view, None, false);
+        for clause in [
+            "AND assignee_id IS NOT DISTINCT FROM $3",
+            "AND archived_at IS NOT NULL",
+        ] {
+            assert!(page.contains(clause), "page lost {clause}");
+            assert!(count.contains(clause), "count lost {clause}");
+        }
+    }
+
+    #[test]
+    fn the_default_count_is_bounded_and_exact_is_not() {
+        let f = filter(false);
+        let bounded = super::count_sql(&f, None, false);
+        assert!(bounded.contains("LIMIT 1001"));
+        let exact = super::count_sql(&f, None, true);
+        assert!(!exact.contains("LIMIT"));
+        assert!(exact.contains("SELECT count(*) FROM tickets"));
+    }
+
+    #[test]
+    fn a_count_past_the_cap_reports_capped_at_the_cap() {
+        assert_eq!(
+            super::ticket_count_from(super::TICKET_COUNT_CAP, super::TICKET_COUNT_CAP),
+            TicketCount {
+                total: super::TICKET_COUNT_CAP,
+                capped: false,
+            }
+        );
+        assert_eq!(
+            super::ticket_count_from(super::TICKET_COUNT_CAP + 1, super::TICKET_COUNT_CAP),
+            TicketCount {
+                total: super::TICKET_COUNT_CAP,
+                capped: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_summary_projection_omits_body_and_embeds_names() {
+        let f = filter(false);
+        let full = page_sql(&f);
+        let summary = page_sql_select(super::TICKET_SUMMARY_COLS, &f, None);
+        assert!(!summary.contains("body"));
+        assert!(!summary.contains("requester_id"));
+        assert!(summary.contains("AS client_name"));
+        assert!(summary.contains("AS assignee_name"));
+        // The predicate, ordering and limit are shared verbatim, so a
+        // summary page can never be a different set of rows than a full one.
+        let marker = " FROM tickets";
+        assert_eq!(
+            full.split(marker).nth(1),
+            summary.split(marker).nth(1),
+            "summary changed the predicate or ordering"
+        );
     }
 }

@@ -147,6 +147,7 @@ pub mod verification;
 pub mod webhooks;
 pub mod workflow_overrides;
 pub mod workflow_runs;
+pub mod workspace;
 
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},

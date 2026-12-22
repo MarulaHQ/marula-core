@@ -165,6 +165,8 @@ fn filter_all() -> tickets::TicketFilter {
         priority: None,
         tag_ids: None,
         include_archived: false,
+        unassigned: false,
+        archived_only: false,
         limit: 100,
         offset: 0,
         cursor: None,
