@@ -128,6 +128,7 @@
         "how-to/install-the-desktop-app",
         "how-to/upgrade",
         "how-to/tls-lifecycle",
+        "how-to/helm-tls",
         "how-to/verify-a-release",
         "how-to/export-data",
         "how-to/local-demo-stack",

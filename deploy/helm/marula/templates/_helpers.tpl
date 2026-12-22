@@ -87,7 +87,7 @@ existingSecret still rendered whichever default password sat in values.yaml. */ 
 {{- if .Values.pooler.enabled -}}
 {{- required "pooler.ownerUrl required when pooler.enabled=true" .Values.pooler.ownerUrl -}}
 {{- else if .Values.postgresql.deploy -}}
-postgres://{{ .Values.postgresql.ownerUser }}:$(POSTGRES_OWNER_PASSWORD)@{{ include "marula.fullname" . }}-postgres:5432/{{ .Values.postgresql.database }}
+postgres://{{ .Values.postgresql.ownerUser }}:$(POSTGRES_OWNER_PASSWORD)@{{ include "marula.fullname" . }}-postgres:5432/{{ .Values.postgresql.database }}{{ if .Values.tls.enabled }}?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt{{ end }}
 {{- else -}}
 {{- required "postgresql.externalUrl required when postgresql.deploy=false" (.Values.postgresql.externalUrl) -}}
 {{- end -}}
@@ -97,7 +97,7 @@ postgres://{{ .Values.postgresql.ownerUser }}:$(POSTGRES_OWNER_PASSWORD)@{{ incl
 {{- if .Values.pooler.enabled -}}
 {{- required "pooler.appUrl required when pooler.enabled=true" .Values.pooler.appUrl -}}
 {{- else if .Values.postgresql.deploy -}}
-postgres://{{ .Values.postgresql.appUser }}:$(POSTGRES_APP_PASSWORD)@{{ include "marula.fullname" . }}-postgres:5432/{{ .Values.postgresql.database }}
+postgres://{{ .Values.postgresql.appUser }}:$(POSTGRES_APP_PASSWORD)@{{ include "marula.fullname" . }}-postgres:5432/{{ .Values.postgresql.database }}{{ if .Values.tls.enabled }}?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt{{ end }}
 {{- else -}}
 {{- required "postgresql.externalAppUrl required when postgresql.deploy=false" (.Values.postgresql.externalAppUrl) -}}
 {{- end -}}
@@ -125,10 +125,78 @@ pooler is enabled and fall through to the normal one when it is not. */ -}}
 
 {{- define "marula.redisUrl" -}}
 {{- if .Values.redis.deploy -}}
+{{- if .Values.tls.enabled -}}
+rediss://{{ include "marula.fullname" . }}-redis:6380/0
+{{- else -}}
 redis://{{ include "marula.fullname" . }}-redis:6379/0
+{{- end -}}
 {{- else -}}
 {{- required "redis.externalUrl required when redis.deploy=false" .Values.redis.externalUrl -}}
 {{- end -}}
+{{- end -}}
+
+{{- /* Refuse an internal TLS configuration before any manifest renders. The
+Secret lives outside the chart, so offline `helm template` cannot inspect its
+keys; when the cluster is reachable, lookup checks them too. A missing name,
+invalid DNS name, empty key mapping or missing cluster key all fail with the
+value to fix. */ -}}
+{{- define "marula.validateTls" -}}
+{{- if .Values.tls.enabled -}}
+{{- $name := trim (toString (default "" .Values.tls.secretName)) -}}
+{{- if not $name -}}
+{{- fail "tls.enabled=true requires tls.secretName naming an existing Kubernetes Secret that carries ca.crt, bundle.crt and the in-chart service leaves" -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name) -}}
+{{- fail (printf "tls.secretName %q is not a valid Kubernetes Secret name (lowercase DNS subdomain)" $name) -}}
+{{- end -}}
+{{- if not (trim (toString (default "" .Values.tls.revision))) -}}
+{{- fail "tls.revision is required when tls.enabled=true: give the certificate material a revision so renewal can roll the workloads" -}}
+{{- end -}}
+{{- $keys := .Values.tls.secretKeys | default dict -}}
+{{- range $field := (list "ca" "bundle" "postgresCert" "postgresKey" "redisCert" "redisKey") -}}
+{{- if not (trim (toString (default "" (get $keys $field)))) -}}
+{{- fail (printf "tls.secretKeys.%s is required when tls.enabled=true: name the key in Secret %s that carries this file" $field $name) -}}
+{{- end -}}
+{{- end -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace $name -}}
+{{- if $secret -}}
+{{- $data := default dict $secret.data -}}
+{{- $required := list $keys.ca $keys.bundle -}}
+{{- if .Values.postgresql.deploy -}}
+{{- $required = append $required $keys.postgresCert -}}
+{{- $required = append $required $keys.postgresKey -}}
+{{- end -}}
+{{- if .Values.redis.deploy -}}
+{{- $required = append $required $keys.redisCert -}}
+{{- $required = append $required $keys.redisKey -}}
+{{- end -}}
+{{- range $key := (uniq $required) -}}
+{{- if not (get $data $key) -}}
+{{- fail (printf "Secret %s named by tls.secretName is missing required key %q (or it is empty)" $name $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Public trust material only: ca.crt and bundle.crt are projected into
+app pods and never the server private keys. */ -}}
+{{- define "marula.tlsCaVolume" -}}
+- name: tls-ca
+  secret:
+    secretName: {{ .Values.tls.secretName | quote }}
+    defaultMode: 420
+    items:
+      - key: {{ .Values.tls.secretKeys.ca | quote }}
+        path: ca.crt
+      - key: {{ .Values.tls.secretKeys.bundle | quote }}
+        path: bundle.crt
+{{- end -}}
+
+{{- define "marula.tlsCaVolumeMount" -}}
+- name: tls-ca
+  mountPath: /etc/marula/tls
+  readOnly: true
 {{- end -}}
 
 {{- /* One HTTP probe (lane R5). `.spec` is the values block for that probe
