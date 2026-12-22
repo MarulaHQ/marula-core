@@ -42,6 +42,12 @@ import { useCallback, useEffect, useState } from "react";
 import { api, useAuth, useRequireAuth } from "../../../lib/api";
 import { SaveBar, SettingsHeader } from "../../../components/settings/settings-shell";
 import { MANAGE_BOARDS_PERMISSION } from "../../../lib/admin/board-access";
+import {
+  getBoardsNav,
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type Board = components["schemas"]["Board"];
 type BoardGroup = components["schemas"]["BoardGroup"];
@@ -78,20 +84,28 @@ export default function BoardAdminPage() {
 
   // Org-user directory (0047): the member picker reads the same paged
   // directory the Team page uses; read access covers manage_boards.
+  const { begin: beginDirectory, isCurrent: directoryCurrent } = useLatestRequest();
+  const loadDirectory = useCallback(async () => {
+    const token = beginDirectory();
+    try {
+      const { data } = await getOrgUsers({ limit: 200 });
+      if (!directoryCurrent(token) || data === undefined) return;
+      setDirectory(data.users);
+    } catch {
+      // The picker falls back to the member id when the directory is unavailable.
+    }
+  }, [beginDirectory, directoryCurrent]);
+
   useEffect(() => {
     if (auth.status !== "authed" || !canAdmin) return;
-    let cancelled = false;
-    void api.api
-      .GET("/api/v1/org/users", { params: { query: { limit: 200 } } })
-      .then(({ data }) => {
-        if (cancelled || data === undefined) return;
-        setDirectory(data.users);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status, canAdmin]);
+    void loadDirectory();
+  }, [auth.status, canAdmin, loadDirectory]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadDirectory(); },
+    auth.status === "authed" && canAdmin,
+  );
 
   const [templateName, setTemplateName] = useState("");
   const [templateItems, setTemplateItems] = useState<string[]>([]);
@@ -113,7 +127,7 @@ export default function BoardAdminPage() {
     }
     setBoards(b.data);
     setLoadError(null);
-    const nav = await api.api.GET("/api/v1/boards/nav");
+    const nav = await getBoardsNav();
     if (nav.error === undefined && nav.data !== undefined) {
       const map: Record<string, string | null> = {};
       for (const entry of nav.data as NavEntry[]) map[entry.id] = entry.group_id ?? null;

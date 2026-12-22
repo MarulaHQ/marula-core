@@ -70,6 +70,7 @@ import {
   MoneyPillTag,
   MoneyStatPill,
 } from "../../../components/money";
+import { getClients } from "../../../lib/directory-cache";
 
 type CreditNote = components["schemas"]["CreditNote"];
 type CreditNoteDetail = components["schemas"]["CreditNoteDetail"];
@@ -217,7 +218,7 @@ function CreditNotesInner() {
   const refresh = useCallback(async () => {
     const [n, c, i] = await Promise.all([
       api.api.GET("/api/v1/credit-notes"),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
       api.api.GET("/api/v1/invoices"),
     ]);
     if (n.error !== undefined || n.data === undefined) {

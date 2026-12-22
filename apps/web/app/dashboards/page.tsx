@@ -27,7 +27,7 @@
 "use client";
 
 import { Button, Card, Spinner, SurfaceHeader } from "@marula-core/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ReportWidget } from "../../components/dashboards/report-widget";
 import { ReportDefinitionCard, type DefinitionView } from "../../components/dashboards/report-definition-card";
@@ -73,7 +73,12 @@ import type {
 } from "../../lib/dashboards";
 import { api, useRequireAuth } from "../../lib/api";
 import { friendlyMutationText } from "../../lib/error-copy";
+import { fetchDashboardSnapshot, type ReportPage } from "../../lib/reports";
 import type { ReportDraft } from "../../lib/report-authoring";
+
+/** How long the dashboard waits for the one snapshot request before
+ *  releasing the per-widget fallbacks. */
+const SNAPSHOT_WAIT_MS = 3_000;
 
 /** Why the surface is read-only, in the two cases that can cause it. */
 type ReadOnlyReason = "catalogue" | "arrangement";
@@ -111,6 +116,16 @@ export default function DashboardsPage() {
   const [definitions, setDefinitions] = useState<DefinitionView[] | null>(null);
   const [definitionsError, setDefinitionsError] = useState<string | null>(null);
   const [authoredId, setAuthoredId] = useState<string | null>(null);
+  // One snapshot request answers every widget (issue 317). Until it
+  // settles the cards wait instead of firing N per-widget report reads; if
+  // it fails or misses its deadline they fall back to their existing
+  // per-widget path.
+  const [snapshotPages, setSnapshotPages] = useState<Record<string, ReportPage>>({});
+  const [snapshotSettled, setSnapshotSettled] = useState(false);
+  // Every arrangement write moves this revision. A snapshot that was in
+  // flight while the arrangement changed may describe a removed or replaced
+  // placement, so its pages are ignored rather than restored under that id.
+  const arrangementRevision = useRef(0);
   const router = useRouter();
 
   const refreshDefinitions = useCallback(async () => {
@@ -176,6 +191,75 @@ export default function DashboardsPage() {
 
   useEffect(() => {
     if (auth.status !== "authed") return;
+    let cancelled = false;
+    let released = false;
+    const controller = new AbortController();
+    const revisionAtStart = arrangementRevision.current;
+    setSnapshotPages({});
+    setSnapshotSettled(false);
+    const release = (pages: Record<string, ReportPage>): void => {
+      if (cancelled || released) return;
+      released = true;
+      // Saved-report definitions can be edited independently of their id and
+      // placement, and the reporting connection may lag the primary, so their
+      // cards always run their own definition endpoint instead of accepting a
+      // snapshot page by definition id alone.
+      const cataloguePages = Object.fromEntries(
+        Object.entries(pages).filter(([id]) => !isDefinitionWidgetId(id)),
+      );
+      setSnapshotPages(
+        arrangementRevision.current === revisionAtStart ? cataloguePages : {},
+      );
+      setSnapshotSettled(true);
+    };
+    // A stalled snapshot must not hold every card in loading forever: after
+    // the deadline, abort it and let the per-widget fallbacks start. A late
+    // response is ignored (`released` is already true).
+    const deadline = setTimeout(() => {
+      controller.abort();
+      release({});
+    }, SNAPSHOT_WAIT_MS);
+    void (async () => {
+      let pages: Record<string, ReportPage> = {};
+      try {
+        const snapshot = await fetchDashboardSnapshot("me", {}, controller.signal);
+        if (snapshot !== null) pages = snapshot.widgets;
+      } catch {
+        pages = {};
+      }
+      clearTimeout(deadline);
+      release(pages);
+    })();
+    return () => {
+      cancelled = true;
+      clearTimeout(deadline);
+      controller.abort();
+    };
+  }, [auth.status]);
+
+  // A snapshot page belongs to a card while its placement is in the
+  // arrangement. Once the placement leaves (preset switch, removal, role
+  // change), drop its page so a later mount fetches current data instead of
+  // reusing the page fetched the first time.
+  useEffect(() => {
+    if (placements === null) return;
+    const placed = new Set(placements.map((placement) => placement.id));
+    setSnapshotPages((previous) => {
+      let dropped = false;
+      const next: Record<string, ReportPage> = {};
+      for (const [id, page] of Object.entries(previous)) {
+        if (placed.has(id)) {
+          next[id] = page;
+        } else {
+          dropped = true;
+        }
+      }
+      return dropped ? next : previous;
+    });
+  }, [placements, snapshotPages]);
+
+  useEffect(() => {
+    if (auth.status !== "authed") return;
     void refreshDefinitions();
   }, [auth.status, refreshDefinitions]);
 
@@ -208,6 +292,7 @@ export default function DashboardsPage() {
 
   const persist = useCallback(
     (next: WidgetPlacement[]) => {
+      arrangementRevision.current += 1;
       setPlacements(next);
       setSaveError(null);
       void (async () => {
@@ -708,6 +793,8 @@ export default function DashboardsPage() {
                   def={def}
                   meUserId={auth.me?.user_id ?? ""}
                   size={placement.size}
+                  page={snapshotPages[placement.id]}
+                  deferFetch={!snapshotSettled}
                   spans={vocabulary?.spans ?? []}
                   heights={vocabulary?.heights ?? []}
                   entranceDelay={Math.min(i * 30, 240)}

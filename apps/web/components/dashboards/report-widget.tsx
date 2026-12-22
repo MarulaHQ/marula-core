@@ -77,6 +77,10 @@ interface Props {
   canMoveEarlier?: boolean;
   canMoveLater?: boolean;
   onRemove?: () => void;
+  /** Pre-fetched page from the dashboard snapshot (issue 317). */
+  page?: ReportPage;
+  /** True while the snapshot request is in flight: wait instead of fanning out. */
+  deferFetch?: boolean;
 }
 
 interface LoadState {
@@ -110,6 +114,8 @@ export function ReportWidget({
   canMoveEarlier = false,
   canMoveLater = false,
   onRemove,
+  page,
+  deferFetch = false,
 }: Props) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -121,14 +127,22 @@ export function ReportWidget({
   const tableAvailable = def.viz === "bar" || def.viz === "line";
 
   useEffect(() => {
+    if (page !== undefined) {
+      setState({ status: "ready", page });
+      return;
+    }
+    if (deferFetch) {
+      setState({ status: "loading" });
+      return;
+    }
     let cancelled = false;
     setState({ status: "loading" });
     void (async () => {
       try {
-        const page = await fetchReport(def.kind, {
+        const fetched = await fetchReport(def.kind, {
           user_id: def.lens === "self" ? meUserId : undefined,
         });
-        if (!cancelled) setState({ status: "ready", page });
+        if (!cancelled) setState({ status: "ready", page: fetched });
       } catch (e) {
         if (!cancelled) {
           setState({ status: "error", error: e instanceof Error ? e.message : String(e) });
@@ -138,7 +152,7 @@ export function ReportWidget({
     return () => {
       cancelled = true;
     };
-  }, [def.kind, def.lens, meUserId, attempt]);
+  }, [page, deferFetch, def.kind, def.lens, meUserId, attempt]);
 
   const exportCsv = () => {
     void downloadReportCsv(

@@ -43,6 +43,12 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { ConfirmDestructive, SaveBar, SettingsHeader } from "../../../components/settings/settings-shell";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { ErrorNote } from "../../../components/knowledge/ledger";
+import {
+  getClients,
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type PmSchedule = components["schemas"]["PmSchedule"];
 type PmRun = components["schemas"]["PmRun"];
@@ -202,12 +208,14 @@ export default function PmSchedulesSettingsPage() {
   const [runs, setRuns] = useState<PmRun[] | null>(null);
   const [runsError, setRunsError] = useState<string | null>(null);
 
+  const { begin: beginDirectory, isCurrent: directoryCurrent } = useLatestRequest();
   const refresh = useCallback(async () => {
+    const directoryToken = beginDirectory();
     const [s, b, c, u] = await Promise.all([
       api.api.GET("/api/v1/pm-schedules"),
       api.api.GET("/api/v1/boards"),
-      api.api.GET("/api/v1/clients"),
-      api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } }),
+      getClients(),
+      getOrgUsers({ limit: 200 }),
     ]);
     if (s.error !== undefined || s.data === undefined) {
       setLoadError("Failed to load PM schedules.");
@@ -216,13 +224,24 @@ export default function PmSchedulesSettingsPage() {
     setSchedules(s.data);
     if (b.data !== undefined) setBoards(b.data);
     if (c.data !== undefined) setClients(c.data);
-    if (u.data !== undefined) setDirectory(u.data.users);
+    if (directoryCurrent(directoryToken) && u.data !== undefined) setDirectory(u.data.users);
     setLoadError(null);
-  }, []);
+  }, [beginDirectory, directoryCurrent]);
 
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status, refresh]);
+
+  const reloadDirectory = useCallback(async () => {
+    const token = beginDirectory();
+    const u = await getOrgUsers({ limit: 200 });
+    if (directoryCurrent(token) && u.data !== undefined) setDirectory(u.data.users);
+  }, [beginDirectory, directoryCurrent]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void reloadDirectory(); },
+    auth.status === "authed",
+  );
 
   const [pendingDelete, setPendingDelete] = useState<PmSchedule | null>(null);
 

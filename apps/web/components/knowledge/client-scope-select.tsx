@@ -15,6 +15,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useRequireAuth, api } from "../../lib/api";
+import { getClients } from "../../lib/directory-cache";
 
 export function ClientScopeSelect({
   clientId,
@@ -40,8 +41,7 @@ export function ClientScopeSelect({
     if (status !== "authed") return;
     let cancelled = false;
     setFailed(false);
-    api.api
-      .GET("/api/v1/clients")
+    getClients()
       .then(({ data, error }) => {
         if (cancelled) return;
         if (error !== undefined || data === undefined) {

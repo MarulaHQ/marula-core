@@ -656,7 +656,7 @@ const ENTITY: &str = "report_definition";
 
 /// READ visibility: admins see the whole org; everyone else sees
 /// org-published definitions plus their own.
-fn visible(
+pub(crate) fn visible(
     principal: &core_domain::entities::Principal,
     row: &core_db::report_defs::ReportDefinitionRow,
 ) -> bool {
@@ -698,7 +698,9 @@ fn view_of(row: core_db::report_defs::ReportDefinitionRow) -> ApiResult<ReportDe
 /// Reassembles a stored card and re-runs the same bounds and
 /// window-versus-refresh gate every write applies. A stored card that fails
 /// is an integrity fault like a stored spec that fails, never caller input.
-fn card_of(row: &core_db::report_defs::ReportDefinitionRow) -> ApiResult<Option<CardSpec>> {
+pub(crate) fn card_of(
+    row: &core_db::report_defs::ReportDefinitionRow,
+) -> ApiResult<Option<CardSpec>> {
     let Some(value) = row.card.as_ref() else {
         return Ok(None);
     };
@@ -728,7 +730,7 @@ fn card_document(card: Option<&CardSpec>) -> ApiResult<Option<Value>> {
 /// win, including the one-bound case `resolve_window` collapses to a single
 /// day. With no bounds at all, a card's `window_days` becomes the span; a
 /// definition without a card keeps the registry's trailing-30-day default.
-fn run_window_bounds(
+pub(crate) fn run_window_bounds(
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
     card: Option<&CardSpec>,

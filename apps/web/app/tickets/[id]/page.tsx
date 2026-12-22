@@ -95,6 +95,12 @@ import { TasksGateDialog, type GateBlocks } from "../../../components/notes/clos
 import { registerWrapUpTarget } from "../../../components/workbench-v2/wrap-up-bridge";
 import "../../../components/workbench-v2/workbench.css";
 import "./wb-chrome.css";
+import {
+  getOrgUsers,
+  getStockItems,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type BoardStatus = components["schemas"]["BoardStatus"];
 type StockMovementView = components["schemas"]["StockMovementView"];
@@ -228,20 +234,24 @@ export default function TicketWorkbenchPage() {
 
   // Org directory (author names).
   const [namesByUser, setNamesByUser] = useState<Map<string, string>>(new Map());
+  const { begin: beginNames, isCurrent: namesCurrent } = useLatestRequest();
+  const loadNames = useCallback(async () => {
+    const token = beginNames();
+    const { data } = await getOrgUsers({ limit: 200 });
+    if (!namesCurrent(token) || data === undefined) return;
+    const map = new Map<string, string>();
+    for (const u of data.users) map.set(u.id, u.display_name);
+    setNamesByUser(map);
+  }, [beginNames, namesCurrent]);
   useEffect(() => {
     if (auth.status !== "authed") return;
-    let cancelled = false;
-    void (async () => {
-      const { data } = await api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } });
-      if (cancelled || data === undefined) return;
-      const map = new Map<string, string>();
-      for (const u of data.users) map.set(u.id, u.display_name);
-      setNamesByUser(map);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status]);
+    void loadNames();
+  }, [auth.status, loadNames]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadNames(); },
+    auth.status === "authed",
+  );
 
   // Header names: the client + contact are directory records, not org
   // users — resolve them for the meta row (typed gaps stay "—").
@@ -496,7 +506,7 @@ async function changeStatus(statusId: string): Promise<void> {
   async function ensurePartsData(): Promise<boolean> {
     if (partsItems.length > 0 && partsLocations.length > 0) return true;
     const [itemsRes, locationsRes] = await Promise.all([
-      api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+      getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
     ]);
     if (itemsRes.data === undefined) {

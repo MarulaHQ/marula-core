@@ -43,6 +43,7 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText } from "../../../lib/error-copy";
 import { showsEmptyRegister } from "../../../lib/list-view";
+import { getClients } from "../../../lib/directory-cache";
 
 type Summary = components["schemas"]["IntakeSummary"];
 type Detail = components["schemas"]["IntakeDetailResponse"];
@@ -123,7 +124,7 @@ export default function EwastePage(): React.ReactNode {
     try {
       const [intakeRes, clientRes] = await Promise.all([
         api.api.GET("/api/v1/ewaste/intakes", { params: { query: {} } }),
-        api.api.GET("/api/v1/clients"),
+        getClients(),
       ]);
       if (seq !== requestSeq.current) return;
       if (intakeRes.data === undefined) {

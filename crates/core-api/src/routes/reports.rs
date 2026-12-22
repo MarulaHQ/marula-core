@@ -186,7 +186,11 @@ pub async fn report(
     }
 }
 
-fn kind_params(kind: ReportKind, q: &ReportQuery, now: DateTime<Utc>) -> ApiResult<KindParams> {
+pub(crate) fn kind_params(
+    kind: ReportKind,
+    q: &ReportQuery,
+    now: DateTime<Utc>,
+) -> ApiResult<KindParams> {
     let from = q.from;
     let to = q.to;
     use ReportKind::*;
@@ -267,6 +271,20 @@ pub(crate) async fn run_rows(
     core_db::set_org(&mut tx, org_id)
         .await
         .map_err(|e| sqlx::Error::Configuration(format!("set_org:{e}").into()))?;
+    let rows = run_rows_on_tx(&mut tx, sql, binds).await?;
+    // Read-only request: rollback is both correct and free.
+    tx.rollback().await?;
+    Ok(rows)
+}
+
+/// Executes a compiled statement inside a transaction whose org/user bind
+/// the caller already set. The dashboard snapshot uses this to keep every
+/// widget read on ONE reporting transaction (issue #317).
+pub(crate) async fn run_rows_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    sql: &str,
+    binds: &[Bind],
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
     let mut q = sqlx::query(sql);
     for b in binds {
         q = match b {
@@ -278,10 +296,26 @@ pub(crate) async fn run_rows(
             Bind::Bool(b) => q.bind(*b),
         };
     }
-    let rows = q.fetch_all(&mut *tx).await?;
-    // Read-only request: rollback is both correct and free.
-    tx.rollback().await?;
-    Ok(rows)
+    q.fetch_all(&mut **tx).await
+}
+
+/// Runs a compiled report's rows and summary on an already-bound
+/// transaction, returning the decoded JSON rows and summary block.
+pub(crate) async fn rows_and_summary_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    compiled: &CompiledReport,
+) -> Result<(Vec<Value>, Value), sqlx::Error> {
+    let rows = run_rows_on_tx(tx, &compiled.sql, &compiled.binds).await?;
+    let decoded = rows
+        .iter()
+        .map(|r| row_json(r, &compiled.columns))
+        .collect();
+    let summary_rows = run_rows_on_tx(tx, &compiled.summary_sql, &compiled.summary_binds).await?;
+    let summary = match summary_rows.first() {
+        Some(row) => dynamic_row_json(row),
+        None => json!({}),
+    };
+    Ok((decoded, summary))
 }
 
 /// Same scoped pattern for the single-row summary statements.

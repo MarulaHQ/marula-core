@@ -14,6 +14,7 @@
  */
 import { api, apiBaseUrl, authHeaders } from "./api";
 import type { components } from "@marula-core/sdk";
+import { getOrgUsers } from "./directory-cache";
 
 export type TimelineProject = components["schemas"]["Project"];
 export type TimelinePhase = components["schemas"]["ProjectPhase"];
@@ -284,9 +285,7 @@ export async function patchTaskDates(
 /** The org directory, so a bar can carry a name rather than a uuid. */
 export async function fetchAssigneeNames(): Promise<Map<string, string>> {
   try {
-    const { data } = await api.api.GET("/api/v1/org/users", {
-      params: { query: { limit: 200 } },
-    });
+    const { data } = await getOrgUsers({ limit: 200 });
     const map = new Map<string, string>();
     for (const user of data?.users ?? []) map.set(user.id, user.display_name);
     return map;

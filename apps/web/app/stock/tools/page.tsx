@@ -34,7 +34,7 @@ import {
 } from "@marula-core/ui";
 import type { components } from "@marula-core/sdk";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { LedgerSurface, type LedgerColumn } from "../../../components/assets-stock/ledger-surface";
 import { LedgerRow } from "../../../components/assets-stock/ledger-row";
@@ -59,6 +59,12 @@ import {
 } from "../../../lib/stock-format";
 import type { FilterClause } from "@marula-core/ui";
 import { SurfaceSubnav } from "../../../components/shell/surface-subnav";
+import {
+  getOrgUsers,
+  getStockItems,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -181,7 +187,7 @@ export default function StockToolsPage(): ReactNode {
 
   async function refresh(): Promise<void> {
     const [itemsRes, locationsRes, whereaboutsRes, availabilityRes, kitsRes] = await Promise.all([
-      api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+      getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
       api.api.GET("/api/v1/stock-serials", { params: { query: { tool_only: true, limit: 500 } } }),
       api.api.GET("/api/v1/tools/availability", { params: { query: { limit: 500 } } }),
@@ -196,7 +202,14 @@ export default function StockToolsPage(): ReactNode {
     setWhereabouts(whereaboutsRes.data ?? []);
     setAvailability(availabilityRes.data ?? []);
     setKits(kitsRes.data ?? []);
-    const usersRes = await api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } });
+    await loadHolders();
+  }
+
+  const { begin: beginHolders, isCurrent: holdersCurrent } = useLatestRequest();
+  const loadHolders = useCallback(async () => {
+    const token = beginHolders();
+    const usersRes = await getOrgUsers({ limit: 200 });
+    if (!holdersCurrent(token)) return;
     if (usersRes.data !== undefined) {
       setHolders(usersRes.data.users.map((user) => ({ id: user.id, label: user.display_name })));
       setDirectoryDenied(false);
@@ -206,12 +219,18 @@ export default function StockToolsPage(): ReactNode {
       setDirectoryDenied(true);
       setHolders(me === null ? [] : [{ id: me.user_id, label: me.display_name }]);
     }
-  }
+  }, [me, beginHolders, holdersCurrent]);
 
   useEffect(() => {
     if (auth.status !== "authed") return;
     void refresh();
   }, [auth.status, me?.user_id]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadHolders(); },
+    auth.status === "authed",
+  );
 
   /**
    * Scan-to-checkout / scan-to-check-in: an in-stock unit seeds the

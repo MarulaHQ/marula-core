@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { AuthProvider } from "../../lib/api";
 import DispatchSchedulingPage from "../../app/dispatch/scheduling/page";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
+import { instantRuntime } from "../../lib/instant/runtime";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
@@ -118,6 +119,53 @@ describe("/dispatch/scheduling — template admin", () => {
     const body = mock.lastBody<Record<string, unknown>>("POST", "/api/v1/meeting-types");
     expect(body).toMatchObject({ name: "Phone intake", duration_minutes: 30, booking_window_days: 14 });
     expect(await screen.findByTestId("template-Phone intake")).toBeInTheDocument();
+  });
+
+  it("recovers the full admin data after a failed read and Refresh", async () => {
+    const mock = setupApi();
+    let fail = true;
+    mock.on("GET", "/api/v1/meeting-types", () =>
+      fail
+        ? { status: 500, json: { error: { message: "unavailable" } } }
+        : { json: [TEMPLATE] },
+    );
+    render(page());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Scheduling admin data could not be loaded.",
+    );
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByTestId("template-On-site visit")).toBeInTheDocument();
+  });
+
+  it("keeps an open template draft when the roster refreshes", async () => {
+    const mock = setupApi();
+    render(page());
+    await screen.findByTestId("template-On-site visit");
+
+    fireEvent.click(screen.getByTestId("new-template"));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "My draft" } });
+
+    instantRuntime().stream.deliver(
+      JSON.stringify({
+        type: "user.created",
+        org_id: ME_FIXTURE.org_id,
+        entity: "user",
+        entity_id: "00000000-0000-4000-8000-00000000u003",
+        seq: 1,
+        at: "2026-12-22T12:00:00Z",
+      }),
+      null,
+    );
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/org/users").length).toBeGreaterThan(1),
+    );
+    expect(screen.getByLabelText("Name")).toHaveValue("My draft");
+    cleanup();
   });
 
   it("blocks save with typed validation errors and no POST", async () => {

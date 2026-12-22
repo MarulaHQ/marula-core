@@ -4433,6 +4433,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboards/{id}/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /api/dashboards/{id}/snapshot — one reporting-pool transaction for every widget. */
+        get: operations["dashboard_snapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/day-pack": {
         parameters: {
             query?: never;
@@ -22743,6 +22760,32 @@ export interface components {
             org_id: string;
             /** @description The customization sections. Always fully serialized. */
             sections: components["schemas"]["ManifestSections"];
+        };
+        /** @description One dashboard as a JSON object keyed by widget id. */
+        DashboardSnapshot: {
+            /** @description The requested dashboard id (`me` or a preset name). */
+            id: string;
+            /** @description Widget ids in dashboard order; every id has an entry in `widgets`. */
+            order: string[];
+            /** @description True when the arrangement exceeded the widget cap and the response was cut to the first N widgets. */
+            truncated: boolean;
+            /** @description Widget id -> report page (the same envelope per-kind runs return). */
+            widgets: {
+                [key: string]: components["schemas"]["ReportPage"];
+            };
+        };
+        /** @description Query surface for a dashboard snapshot. */
+        DashboardSnapshotQuery: {
+            /**
+             * Format: date
+             * @description Inclusive window start (UTC day, YYYY-MM-DD). Default: trailing 30 days (or each saved report card's own window).
+             */
+            from?: string | null;
+            /**
+             * Format: date
+             * @description Inclusive window end (UTC day). Max span with `from`: 366 days.
+             */
+            to?: string | null;
         };
         /** @description One technician's capacity for one day of the horizon. */
         DayCapacity: {
@@ -49351,6 +49394,51 @@ export interface operations {
                 content?: never;
             };
             415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    dashboard_snapshot: {
+        parameters: {
+            query?: {
+                /** @description Inclusive window start (UTC day, YYYY-MM-DD). Default: trailing 30 days (or each saved report card's own window). */
+                from?: string;
+                /** @description Inclusive window end (UTC day). Max span with `from`: 366 days. */
+                to?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Dashboard id: `me` or a preset name (my_day, team_load, sla_health) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dashboard snapshot (JSON object keyed by widget id) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardSnapshot"];
+                };
+            };
+            /** @description Not modified; the If-None-Match validator matched the current snapshot */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description No such dashboard */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             422: components["responses"]["ValidationFailed"];
         };
     };

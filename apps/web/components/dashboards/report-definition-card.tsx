@@ -51,6 +51,10 @@ interface Props {
   canMoveLater?: boolean;
   onRemove?: () => void;
   onOpenReports?: () => void;
+  /** Pre-fetched page from the dashboard snapshot (issue 317). */
+  page?: RunPage;
+  /** True while the snapshot request is in flight: wait instead of fanning out. */
+  deferFetch?: boolean;
 }
 
 type LoadState =
@@ -88,6 +92,8 @@ export function ReportDefinitionCard({
   canMoveLater = false,
   onRemove,
   onOpenReports,
+  page,
+  deferFetch = false,
 }: Props) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -105,6 +111,14 @@ export function ReportDefinitionCard({
   }, [def.id]);
 
   useEffect(() => {
+    if (page !== undefined) {
+      setState({ status: "ready", page });
+      return;
+    }
+    if (deferFetch) {
+      setState({ status: "loading" });
+      return;
+    }
     let cancelled = false;
     setState({ status: "loading" });
     void (async () => {
@@ -116,7 +130,7 @@ export function ReportDefinitionCard({
     return () => {
       cancelled = true;
     };
-  }, [load, attempt]);
+  }, [page, deferFetch, load, attempt]);
 
   let body: React.ReactNode;
   if (state.status === "loading") {

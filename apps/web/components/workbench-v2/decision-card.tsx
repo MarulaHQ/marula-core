@@ -27,6 +27,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { resultErrorText } from "../../lib/error-copy";
 import { announce } from "../a11y/live-region";
+import { getBoardsNav } from "../../lib/directory-cache";
 
 type SuggestionAnswer = {
   question_id: string;
@@ -151,7 +152,7 @@ export function DecisionSuggestionsCard({
     const label = answer.answer.picked_label ?? "";
     setApplying(surface);
     setDismissed((prev) => new Set(prev).add(surface));
-    const nav = await api.api.GET("/api/v1/boards/nav");
+    const nav = await getBoardsNav();
     const board = (nav.data ?? []).find((b) => (b as { name?: string }).name === label);
     if (board == null) {
       setApplying(null);

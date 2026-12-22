@@ -68,6 +68,7 @@ import {
   type TimelineTaskWire,
 } from "../lib/projects-timeline-types";
 import { ProjectTimelineShell } from "./project-timeline-shell";
+import { useDirectoryInvalidation, useLatestRequest } from "../lib/directory-cache";
 
 type Scale = "day" | "week" | "month";
 type ViewMode = "chart" | "table";
@@ -125,8 +126,10 @@ export function ProjectTimelineSurface({ projectId }: { projectId: string }): Re
     setToday(dayKey(Date.now()));
   }, []);
 
+  const { begin: beginAssignees, isCurrent: assigneesCurrent } = useLatestRequest();
   const load = useCallback(
     async (signal?: AbortSignal) => {
+      const assigneesToken = beginAssignees();
       setLoading(true);
       setError(null);
       try {
@@ -153,7 +156,7 @@ export function ProjectTimelineSurface({ projectId }: { projectId: string }): Re
         setCalendar(calendarValue);
         setBaseline(baselineValue);
         setZones(zoneRows);
-        setAssignees(names);
+        if (assigneesCurrent(assigneesToken)) setAssignees(names);
         setBurn(
           new Map(
             burnRows.map((row) => [row.phase_id, { consumed: row.consumed_minutes, alert: row.alert }]),
@@ -171,7 +174,7 @@ export function ProjectTimelineSurface({ projectId }: { projectId: string }): Re
         if (signal?.aborted !== true) setLoading(false);
       }
     },
-    [projectId],
+    [projectId, beginAssignees, assigneesCurrent],
   );
 
   useEffect(() => {
@@ -179,6 +182,17 @@ export function ProjectTimelineSurface({ projectId }: { projectId: string }): Re
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
+
+  const reloadAssignees = useCallback(async () => {
+    const token = beginAssignees();
+    const names = await fetchAssigneeNames();
+    if (!assigneesCurrent(token)) return;
+    setAssignees(names);
+  }, [beginAssignees, assigneesCurrent]);
+
+  // Subscribe from mount: an expiry or event during the initial load must
+  // supersede that load's assignee write, not wait for `project` to land.
+  useDirectoryInvalidation("orgUsers", () => { void reloadAssignees(); });
 
   const calendarModel: GanttCalendar = useMemo(
     () => ({

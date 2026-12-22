@@ -91,6 +91,7 @@ import {
   proposedPricingIndexes,
 } from "../../components/money/contract-draft-builder";
 import { contractTotal, formatMoneyMinor } from "../../components/money/draft-math";
+import { getClients } from "../../lib/directory-cache";
 
 type Contract = components["schemas"]["Contract"];
 type ContractType = components["schemas"]["ContractType"];
@@ -227,7 +228,7 @@ export default function ContractsPage(): ReactNode {
   const refresh = useCallback(async () => {
     const [c, cl] = await Promise.all([
       api.api.GET("/api/v1/contracts"),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
     ]);
     if (c.error !== undefined || c.data === undefined) {
       setLoadError("Failed to load contracts.");

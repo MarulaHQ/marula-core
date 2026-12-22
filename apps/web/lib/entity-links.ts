@@ -11,6 +11,7 @@
 
 import type { components } from "@marula-core/sdk";
 import { api } from "./api";
+import { getClients } from "./directory-cache";
 
 export interface LinkKindOption {
   value: components["schemas"]["LinkKind"];
@@ -84,7 +85,7 @@ export async function searchLinkTargets(
       .map((t) => ({ id: t.id, kind, title: `${t.number} ${t.title}`, meta: t.category }));
   }
   if (kind === "client") {
-    const { data } = await api.api.GET("/api/v1/clients");
+    const { data } = await getClients();
     return (data ?? [])
       .filter((c) => q === "" || includes(c.name, q))
       .slice(0, 50)

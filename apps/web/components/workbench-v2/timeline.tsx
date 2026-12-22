@@ -23,6 +23,7 @@ import { api, downloadAttachment } from "../../lib/api";
 import { useTimeFormat } from "../../lib/use-time-format";
 import { formatSignedQty } from "../../lib/stock-format";
 import type { Attachment, TicketComment } from "../../lib/instant/read-models";
+import { getStockItems } from "../../lib/directory-cache";
 
 type AuditEvent = components["schemas"]["AuditEvent"];
 type TimeEntry = components["schemas"]["TimeEntry"];
@@ -143,7 +144,7 @@ export function WbTimeline({ ticketId, comments, attachments, namesByUser, reloa
     let cancelled = false;
     void (async () => {
       const [itemsRes, locationsRes] = await Promise.all([
-        api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+        getStockItems({ limit: 500 }),
         api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
       ]);
       if (cancelled) return;

@@ -31,6 +31,11 @@ import {
 import type { components } from "@marula-core/sdk";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../../lib/api";
+import {
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type AllocationList = components["schemas"]["PhaseAllocationListView"];
 type Allocation = components["schemas"]["PhaseAllocationView"];
@@ -66,12 +71,14 @@ export function PhaseAllocationsPanel({
     { id: string; display_name: string }[]
   >([]);
 
+  const { begin: beginUsers, isCurrent: usersCurrent } = useLatestRequest();
   const load = useCallback(async () => {
+    const usersToken = beginUsers();
     try {
       const [allocations, projs, users] = await Promise.all([
         api.api.GET("/api/v1/dispatch/planning/allocations"),
         api.api.GET("/api/v1/projects", { params: { query: { limit: 200 } } }),
-        api.api.GET("/api/v1/org/users", { params: { query: {} } }),
+        getOrgUsers({}),
       ]);
       if (allocations.data) setList(allocations.data as AllocationList);
       if (Array.isArray(projs.data)) {
@@ -82,7 +89,11 @@ export function PhaseAllocationsPanel({
           })),
         );
       }
-      if (users.data !== undefined && Array.isArray(users.data.users)) {
+      if (
+        usersCurrent(usersToken) &&
+        users.data !== undefined &&
+        Array.isArray(users.data.users)
+      ) {
         // `/org/users` returns a PAGE, not a bare array, and the real shape
         // is already in the SDK types — so no cast is needed and a rename
         // upstream becomes a type error here rather than an undefined read.
@@ -101,11 +112,27 @@ export function PhaseAllocationsPanel({
     } finally {
       setLoading(false);
     }
-  }, [onError]);
+  }, [onError, beginUsers, usersCurrent]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const reloadUsers = useCallback(async () => {
+    const token = beginUsers();
+    const users = await getOrgUsers({});
+    if (
+      !usersCurrent(token) ||
+      users.data === undefined ||
+      !Array.isArray(users.data.users)
+    ) {
+      return;
+    }
+    setTechnicians(
+      users.data.users.map((u) => ({ id: u.id, display_name: u.display_name })),
+    );
+  }, [beginUsers, usersCurrent]);
+  useDirectoryInvalidation("orgUsers", () => { void reloadUsers(); });
 
   // Load the chosen project's phases, dated and undated alike: a phase with
   // no dates is still allocatable, because "Alice owns the migration" is a

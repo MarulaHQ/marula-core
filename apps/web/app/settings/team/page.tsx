@@ -43,7 +43,7 @@ import {
 } from "@marula-core/ui";
 import { LocalTime } from "../../../components/local-time";
 import type { components } from "@marula-core/sdk";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useRequireAuth } from "../../../lib/api";
 import { RoleMatrixEditor, type EditableRole } from "./role-editor";
 import { ConfirmDestructive, SettingsHeader } from "../../../components/settings/settings-shell";
@@ -51,6 +51,12 @@ import { InviteMemberFlow, type InviteMemberBody, type InviteSendResult } from "
 import { reasonCopy } from "../../../lib/error-copy";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { BUILTIN_ROLES } from "../../../lib/settings/roles";
+import {
+  getOrgUsers,
+  refreshOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type OrgUser = components["schemas"]["OrgUser"];
 type OrgUserListResponse = components["schemas"]["OrgUserListResponse"];
@@ -104,6 +110,8 @@ export default function TeamSettingsPage() {
   const [users, setUsers] = useState<OrgUser[] | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [revalidating, setRevalidating] = useState(false);
   const [forbidden, setForbidden] = useState(false);
 
   // Invite dialog state — the guided flow owns the draft (intent, role,
@@ -123,14 +131,31 @@ export default function TeamSettingsPage() {
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
   const [roleActionError, setRoleActionError] = useState<string | null>(null);
 
+  const usersRef = useRef<OrgUser[] | null>(null);
+  usersRef.current = users;
+  const pagingGeneration = useRef(0);
+  const revalidatingRef = useRef(false);
+  const { begin: beginFetch, isCurrent: fetchCurrent } = useLatestRequest();
+
   const fetchPage = useCallback(
-    async (offset: number, replace: boolean) => {
+    async (offset: number, replace: boolean, fresh = false) => {
+      if (!replace && revalidatingRef.current) return;
+      if (replace) {
+        revalidatingRef.current = false;
+        setRevalidating(false);
+      }
+      const token = beginFetch();
+      const generation = replace
+        ? ++pagingGeneration.current
+        : pagingGeneration.current;
       setLoadError(null);
-      const { data, error, response } = await api.api.GET("/api/v1/org/users", {
-        params: { query: { limit: PAGE_SIZE, offset } },
-      });
+      const read = fresh
+        ? refreshOrgUsers({ limit: PAGE_SIZE, offset })
+        : getOrgUsers({ limit: PAGE_SIZE, offset });
+      const { data, error, response } = await read;
+      if (!fetchCurrent(token) || generation !== pagingGeneration.current) return;
       if (error !== undefined || data === undefined) {
-        if (response.status === 403) {
+        if (response?.status === 403) {
           setForbidden(true);
           return;
         }
@@ -138,18 +163,78 @@ export default function TeamSettingsPage() {
         return;
       }
       setForbidden(false);
+      setRefreshError(null);
       const page = data as OrgUserListResponse;
       setTotal(page.total);
       setUsers((prev) =>
         replace || prev === null ? page.users : [...prev, ...page.users.filter((u) => !prev.some((p) => p.id === u.id))],
       );
     },
-    [],
+    [beginFetch, fetchCurrent],
   );
+
+  // Refresh every page the administrator already loaded, keeping the later
+  // rows visible until the full replacement lands. A background failure keeps
+  // the table on screen and reports above it instead of replacing the roster.
+  const revalidateLoadedPages = useCallback(async () => {
+    const loaded = usersRef.current;
+    if (loaded === null) return;
+    const pages = Math.max(1, Math.ceil(loaded.length / PAGE_SIZE));
+    const token = beginFetch();
+    const generation = ++pagingGeneration.current;
+    revalidatingRef.current = true;
+    setRevalidating(true);
+    try {
+      const results = await Promise.all(
+        Array.from({ length: pages }, (_, index) =>
+          getOrgUsers(
+            { limit: PAGE_SIZE, offset: index * PAGE_SIZE },
+            { fresh: true },
+          ),
+        ),
+      );
+      if (!fetchCurrent(token) || generation !== pagingGeneration.current) return;
+      const failed = results.find((result) => result.error !== undefined || result.data === undefined);
+      if (failed !== undefined) {
+        if (failed.response?.status === 403) {
+          setForbidden(true);
+          return;
+        }
+        setRefreshError("The directory could not be refreshed. Showing the members already loaded.");
+        return;
+      }
+      const merged: OrgUser[] = [];
+      const seen = new Set<string>();
+      for (const result of results) {
+        const page = result.data as OrgUserListResponse;
+        for (const user of page.users) {
+          if (seen.has(user.id)) continue;
+          seen.add(user.id);
+          merged.push(user);
+        }
+      }
+      setForbidden(false);
+      setLoadError(null);
+      setRefreshError(null);
+      setTotal((results[0]?.data as OrgUserListResponse | undefined)?.total ?? merged.length);
+      setUsers(merged);
+    } finally {
+      if (fetchCurrent(token)) {
+        revalidatingRef.current = false;
+        setRevalidating(false);
+      }
+    }
+  }, [beginFetch, fetchCurrent]);
 
   useEffect(() => {
     if (auth.status === "authed" && canRead) void fetchPage(0, true);
   }, [auth.status, canRead, fetchPage]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void revalidateLoadedPages(); },
+    auth.status === "authed" && canRead && users !== null,
+  );
 
   const MANAGE_ROLES = "special:manage_roles";
   const canManageRoles = (me?.permissions ?? []).includes(MANAGE_ROLES) ?? false;
@@ -409,7 +494,7 @@ export default function TeamSettingsPage() {
                       // send() already proved invite is present; the type
                       // still allows null, so assert the fact it established.
                       setInviteResult({ user: data, invite: data.invite as InviteInfo });
-                      void fetchPage(0, true);
+                      void fetchPage(0, true, true);
                     }}
                     cancel={{ label: "Cancel", onClick: () => setInviteOpen(false) }}
                     wide
@@ -421,6 +506,16 @@ export default function TeamSettingsPage() {
           </Dialog>
         ) : null}
       </div>
+
+      {refreshError !== null && !forbidden && users !== null ? (
+        <p
+          role="alert"
+          className="rounded-[var(--m-radius-control)] px-3 py-2 text-[13px] font-medium"
+          style={{ background: "var(--m-status-danger-bg)", color: "var(--m-status-danger-fg)" }}
+        >
+          {refreshError}
+        </p>
+      ) : null}
 
       {forbidden ? (
         <Card>
@@ -540,7 +635,12 @@ export default function TeamSettingsPage() {
           ) : null}
           {total !== null && users.length < total ? (
             <div className="flex justify-center p-3">
-              <Button variant="secondary" size="sm" onClick={() => void fetchPage(users.length, false)}>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={revalidating}
+                onClick={() => void fetchPage(users.length, false)}
+              >
                 Load more ({total - users.length} remaining)
               </Button>
             </div>

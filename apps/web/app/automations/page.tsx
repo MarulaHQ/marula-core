@@ -118,6 +118,12 @@ import {
   type NodeCatalogueView,
   type TriggerGroup,
 } from "../../lib/workflow/trigger-picker";
+import {
+  getBoardsNav,
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../lib/directory-cache";
 
 type AutomationAction = components["schemas"]["AutomationAction"];
 type BoardNavEntry = components["schemas"]["BoardNavEntry"];
@@ -415,12 +421,13 @@ export default function AutomationsPage() {
     setTestRun(data);
   };
 
+  const { begin: beginUsers, isCurrent: usersCurrent } = useLatestRequest();
   const refreshUsers = useCallback(async () => {
-    const { data } = await api.api.GET("/api/v1/org/users", {
-      params: { query: { limit: 200 } },
-    });
-    if (data !== undefined) setUsers(data.users);
-  }, []);
+    const token = beginUsers();
+    const { data } = await getOrgUsers({ limit: 200 });
+    if (!usersCurrent(token) || data === undefined) return;
+    setUsers(data.users);
+  }, [beginUsers, usersCurrent]);
 
   const refreshRules = useCallback(async () => {
     setLoading(true);
@@ -437,13 +444,19 @@ export default function AutomationsPage() {
 
   useEffect(() => {
     if (auth.status === "authed") {
-      void api.api.GET("/api/v1/boards/nav").then(({ data }) => {
+      void getBoardsNav().then(({ data }) => {
         if (data !== undefined) setBoards(data);
       });
       void refreshUsers();
       void refreshRules();
     }
   }, [auth.status, refreshUsers, refreshRules]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void refreshUsers(); },
+    auth.status === "authed",
+  );
 
   const userName = useCallback(
     (id: string) => {

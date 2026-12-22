@@ -257,6 +257,150 @@ describe("/dashboards integration", () => {
     cleanup();
   });
 
+  it("renders every widget from one snapshot request", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => ({
+      json: {
+        id: "me",
+        order: [
+          "time_by_user:self",
+          "ticket_throughput:self",
+          "ticket_aging:self",
+          "first_response:self",
+        ],
+        widgets: {
+          "time_by_user:self": TIME_SELF,
+          "ticket_throughput:self": THROUGHPUT,
+          "ticket_aging:self": AGING,
+          "first_response:self": FIRST_RESPONSE,
+        },
+        truncated: false,
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("Alice", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText("3h 30m total · 2h 30m billable")).toBeInTheDocument();
+    expect(screen.getByText("4m 20s")).toBeInTheDocument();
+
+    // The snapshot is the one report-data request; no per-widget fan-out.
+    expect(mock.callsTo("GET", "/api/v1/dashboards/me/snapshot")).toHaveLength(1);
+    for (const kind of [
+      "time_by_user",
+      "ticket_throughput",
+      "ticket_aging",
+      "first_response",
+    ]) {
+      expect(mock.callsTo("GET", `/api/v1/reports/${kind}`)).toHaveLength(0);
+    }
+    cleanup();
+  });
+
+  it("releases the per-widget fallback when the snapshot stalls (bounded wait)", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => new Promise(() => {}));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+
+    // The snapshot never answers; the deadline releases the card fallbacks.
+    expect(await screen.findByText("Alice", {}, { timeout: 8000 })).toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/reports/time_by_user").length).toBeGreaterThan(0);
+    cleanup();
+  });
+
+  it("discards a card's snapshot page when its placement leaves the arrangement", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => ({
+      json: {
+        id: "me",
+        order: [
+          "time_by_user:self",
+          "ticket_throughput:self",
+          "ticket_aging:self",
+          "first_response:self",
+        ],
+        widgets: {
+          "time_by_user:self": TIME_SELF,
+          "ticket_throughput:self": THROUGHPUT,
+          "ticket_aging:self": AGING,
+          "first_response:self": FIRST_RESPONSE,
+        },
+        truncated: false,
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText("Alice", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/reports/time_by_user")).toHaveLength(0);
+
+    // Leaving My day drops its snapshot pages, so remounting them fetches fresh.
+    fireEvent.click(screen.getByRole("tab", { name: "Apply Team load preset" }));
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/reports/time_by_client").length).toBeGreaterThan(0),
+    );
+    const beforeReturn = mock.callsTo("GET", "/api/v1/reports/time_by_user").length;
+    fireEvent.click(screen.getByRole("tab", { name: "Apply My day preset" }));
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/reports/time_by_user").length).toBeGreaterThan(beforeReturn),
+    );
+    cleanup();
+  });
+
+  it("ignores a pending snapshot after the arrangement changes", async () => {
+    const mock = setupApi(MANAGER_ME);
+    let releaseSnapshot: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", async () => {
+      await gate;
+      return {
+        json: {
+          id: "me",
+          order: [
+            "time_by_user:self",
+            "ticket_throughput:self",
+            "ticket_aging:self",
+            "first_response:self",
+          ],
+          widgets: {
+            "time_by_user:self": TIME_SELF,
+            "ticket_throughput:self": THROUGHPUT,
+            "ticket_aging:self": AGING,
+            "first_response:self": FIRST_RESPONSE,
+          },
+          truncated: false,
+        },
+      };
+    });
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    await screen.findByTestId("dashboard-grid", {}, { timeout: 5000 });
+
+    // Move away and back while the snapshot is still pending; it describes
+    // the old arrangement and must not restore pages under these ids.
+    fireEvent.click(screen.getByRole("tab", { name: "Apply Team load preset" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Apply My day preset" }));
+    releaseSnapshot?.();
+
+    expect(await screen.findByText("Alice", {}, { timeout: 8000 })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/reports/time_by_user").length).toBeGreaterThan(0),
+    );
+    cleanup();
+  });
+
   it("draws each card at the span and height the payload defaults to", async () => {
     setupApi(MANAGER_ME);
     render(
@@ -887,6 +1031,46 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
     // stored rather than silently drawn at another height.
     expect(add).toBeDisabled();
     expect(add).toHaveTextContent(/stored size is not in this catalogue/i);
+    cleanup();
+  });
+
+  it("ignores a snapshot page for a saved definition and runs its own endpoint", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.setStored(
+      JSON.stringify({
+        version: 2,
+        widgets: [
+          {
+            id: `definition:${DEFINITION_ID}`,
+            size: { span: "full", height: "tall" },
+          },
+        ],
+      }),
+    );
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => ({
+      json: {
+        id: "me",
+        order: [`definition:${DEFINITION_ID}`],
+        widgets: {
+          [`definition:${DEFINITION_ID}`]: page([], {}, "definition"),
+        },
+        truncated: false,
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+    const card = await screen.findByTestId(
+      `definition-widget-${DEFINITION_ID}`,
+      {},
+      { timeout: 5000 },
+    );
+    expect(
+      mock.callsTo("GET", `/api/v1/report-definitions/${DEFINITION_ID}/run`),
+    ).toHaveLength(1);
+    expect(await within(card).findByText("P1")).toBeInTheDocument();
     cleanup();
   });
 
