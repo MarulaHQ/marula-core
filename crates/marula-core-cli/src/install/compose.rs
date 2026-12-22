@@ -3807,10 +3807,21 @@ mod tests {
                 "{service} is started: {args:?}"
             );
         }
-        assert!(
-            plan.notes.is_empty(),
-            "a pooled plan needs no warning: {:?}",
+        assert_eq!(
+            plan.notes.len(),
+            1,
+            "the only note is the preserved cache default: {:?}",
             plan.notes
+        );
+        assert!(
+            plan.notes[0].contains("MARULA_DB_STATEMENT_CACHE"),
+            "{:?}",
+            plan.notes
+        );
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("MARULA_DB_STATEMENT_CACHE=0"),
+            "the pooled install keeps the old cache default: {env}"
         );
         // The operator's restart policy applies to the pooler too; the one-shot
         // that renders its auth file never gets one.
