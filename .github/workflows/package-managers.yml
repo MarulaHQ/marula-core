@@ -17,6 +17,7 @@ name: Package managers
 on:
   pull_request:
     paths:
+      - "scripts/release/assemble.mjs"
       - "scripts/release/packages.mjs"
       - "scripts/release/publish-packages.mjs"
       - "scripts/release/publish-homebrew.sh"
@@ -242,7 +243,7 @@ jobs:
             printf '#!/bin/sh\necho "marula-desktop %s"\n' "$version" > "$stage/usr/bin/marula-desktop"
             chmod 0755 "$stage/usr/bin/marula-desktop"
             printf '[Desktop Entry]\nName=Marula\nExec=marula-desktop\nType=Application\n' > "$stage/usr/share/applications/marula-desktop.desktop"
-            printf 'Package: marula\nVersion: %s\nArchitecture: %s\nMaintainer: Test <t@example.com>\nDepends: libgtk-3-0\nDescription: desktop fixture\n' \
+            printf 'Package: marula\nVersion: %s\nArchitecture: %s\nMaintainer: Test <t@example.com>\nDescription: desktop fixture\n' \
               "$version" "$DEB_ARCH" > "$stage/DEBIAN/control"
             dpkg-deb --root-owner-group --build "$stage" "dist/fixture/desktop-$version.deb" >/dev/null
             bash scripts/release/build-linux-packages.sh deb --version "$version" --arch "$ARCH" \
@@ -351,6 +352,12 @@ jobs:
             repo: rpm
             key: marula-archive-keyring.asc
             distro: fedora:42
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: rockylinux:10
             arch: arm64
             runner: ubuntu-24.04-arm
     steps:

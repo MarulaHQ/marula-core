@@ -59,6 +59,7 @@ Unicode True
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
 ${StrStr}
+${UnStrRep}
 !define APPNAME "Marula"
 !define VERSION "@@VERSION@@"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Marula"
@@ -129,6 +130,10 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Marula\Marula Installer.lnk"
   RMDir "$SMPROGRAMS\Marula"
   DeleteRegKey HKCU "${UNINST_KEY}"
+  ReadRegStr $0 HKCU "Environment" "Path"
+  ${UnStrRep} $0 "$0" "$INSTDIR;" ""
+  ${UnStrRep} $0 "$0" "$INSTDIR" ""
+  WriteRegExpandStr HKCU "Environment" "Path" "$0"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DetailPrint "Marula package files removed. Deployments, marula.env and data were left in place; marula uninstall --purge removes an instance."

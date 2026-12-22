@@ -98,12 +98,12 @@ gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file://$key_path
 EOF
-    dnf -y -q makecache >/dev/null
-    dnf install -y -q "marula-$VERSION-1.$arch" >/dev/null
+    dnf -y -q --setopt=install_weak_deps=False makecache >/dev/null
+    dnf install -y -q --setopt=install_weak_deps=False "marula-$VERSION-1.$arch" >/dev/null
     [ -x /usr/bin/marula ] || die "marula CLI is not installed"
     /usr/bin/marula --version >/dev/null || die "the installed marula binary does not run"
     check_data "dnf install"
-    dnf upgrade -y -q marula >/dev/null
+    dnf upgrade -y -q --setopt=install_weak_deps=False marula >/dev/null
     installed=$(rpm -q --qf '%{VERSION}' marula)
     [ "$installed" = "$NEW_VERSION" ] || die "dnf upgrade left marula at $installed, expected $NEW_VERSION"
     check_data "dnf upgrade"
@@ -111,7 +111,7 @@ EOF
     check_data "dnf remove"
     ! rpm -q marula >/dev/null 2>&1 || die "dnf remove left marula installed"
     if [ "$WITH_DESKTOP" = 1 ]; then
-      dnf install -y -q "marula-desktop-$VERSION-1.$arch" >/dev/null
+      dnf install -y -q --setopt=install_weak_deps=False "marula-desktop-$VERSION-1.$arch" >/dev/null
       [ -e /usr/bin/marula-desktop ] || die "marula-desktop binary is not installed"
       dnf remove -y -q marula-desktop >/dev/null
       [ -f "$DATA/marula.env" ] || die "dnf remove touched deployment data"

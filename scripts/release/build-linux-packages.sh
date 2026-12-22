@@ -147,7 +147,7 @@ POSTRM='#!/bin/sh
 set -e
 case "${1:-}" in
   remove|purge)
-    echo "marula: package files removed; deployments such as /srv/marula, ~/marula and marula.env were left in place. Use marula uninstall --purge to remove an instance." >&2
+    echo "Marula package files removed; deployments such as /srv/marula, ~/marula and marula.env were left in place. Use marula uninstall --purge to remove an instance." >&2
     ;;
 esac
 exit 0

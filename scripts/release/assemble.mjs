@@ -9,6 +9,7 @@
  *   dist/release/marula-<version>-<os>-<arch>/
  *     marula                     the CLI (marula.exe on Windows)
  *     installers/<kind>/…        the Tauri bundles the platform produced
+ *     installers/portable/…      the installer app binary, for package builds
  *     apps/installer/dist/       the wizard front-end, at the path
  *                                `marula install --ui` looks in by default
  *     deploy/                    the compose files and everything they mount

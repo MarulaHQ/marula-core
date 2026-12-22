@@ -159,12 +159,15 @@ async function fetchRepository(args) {
 
 export function classifyUpload(rel) {
   const clean = rel.split(sep).join("/");
+  const base = clean.split("/").pop();
   if (/\.(deb|rpm)$/.test(clean) || clean.startsWith("pool/")) return 0;
   if (/marula-archive-keyring\./.test(clean)) return 1;
-  if (clean.startsWith("dists/") && /(?:^|\/)(InRelease|Release|Release\.gpg|Packages|Packages\.gz)$/.test(clean)) {
-    return 3;
-  }
-  if (clean.endsWith("/repomd.xml") || clean.endsWith("/repomd.xml.asc")) return 3;
+  if (base === "Packages" || base === "Packages.gz") return 3;
+  if (base === "Release") return 4;
+  if (base === "Release.gpg") return 5;
+  if (base === "InRelease") return 6;
+  if (base === "repomd.xml") return 4;
+  if (base === "repomd.xml.asc") return 5;
   return 2;
 }
 
@@ -262,8 +265,11 @@ function selfTest() {
   if (classifyUpload("pool/main/m/marula/marula_1.0.0_amd64.deb") >= classifyUpload("dists/stable/InRelease")) {
     fail("self-test: package payloads must upload before indexes");
   }
-  if (classifyUpload("x86_64/repodata/repomd.xml") !== 3) {
-    fail("self-test: repomd.xml must upload with the final metadata");
+  if (classifyUpload("x86_64/repodata/repomd.xml") >= classifyUpload("x86_64/repodata/repomd.xml.asc")) {
+    fail("self-test: repomd.xml must upload before its signature");
+  }
+  if (classifyUpload("dists/stable/main/binary-amd64/Packages") >= classifyUpload("dists/stable/InRelease")) {
+    fail("self-test: InRelease must upload after Packages");
   }
   console.log("self-test: ok");
 }
