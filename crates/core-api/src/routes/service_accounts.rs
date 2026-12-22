@@ -101,6 +101,8 @@ pub fn permission_from_key(key: &str) -> Option<Permission> {
         // because moving parts is field work a custom role or a service
         // account may hold; it is not a `special:` admin power.
         "stock:move" => return Some(Permission::MoveStock),
+        "certificates:read" => return Some(Permission::ViewCertificateLifecycle),
+        "certificates:manage" => return Some(Permission::ManageCertificateLifecycle),
         // Wave 45 lane 1 (ADR 0020): RAG capability aliases resolve onto the
         // Kb matrix (`kb:view` / `kb:edit`), matching `PluginCapability::RagRead`
         // and `PluginCapability::RagWrite`.

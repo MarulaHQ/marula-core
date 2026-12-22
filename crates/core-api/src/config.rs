@@ -10,6 +10,39 @@
 #[derive(Debug, Clone, Copy)]
 pub struct SecretKey(pub [u8; 32]);
 
+/// Who owns this deployment's transport certificate issuer. `Local` means the
+/// deployment holds the core-tls CA in [`Config::tls_status_dir`] and the API
+/// may execute local lifecycle actions; `External` means a management plane or
+/// KMS owns issuance, so the lifecycle seam is read-only and refuses actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsIssuerMode {
+    Local,
+    External,
+}
+
+impl TlsIssuerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::External => "external",
+        }
+    }
+
+    /// Parses `MARULA_TLS_ISSUER`. Unset defaults to `local` when a status
+    /// directory is configured and `external` otherwise.
+    fn parse(raw: Option<&str>, has_status_dir: bool) -> Result<Self, String> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("local") => Ok(Self::Local),
+            Some("external" | "kms" | "acm" | "issuer") => Ok(Self::External),
+            Some(other) => Err(format!(
+                "MARULA_TLS_ISSUER must be local or external (got {other:?})"
+            )),
+            None if has_status_dir => Ok(Self::Local),
+            None => Ok(Self::External),
+        }
+    }
+}
+
 /// Asymmetric access-token signing material (Wave 34 lane 6, threat-model
 /// §A4 upgrade path). When present, every token this process issues is
 /// signed with EdDSA (Ed25519) and stamped with `kid`; verification
@@ -189,6 +222,19 @@ pub struct Config {
     /// `cargo run`, `cargo test` and the debug profile keep the whole local
     /// test app. See [`Config::local_dev_tools`].
     pub dev_tools: bool,
+    /// Directory holding this deployment's transport certificate lifecycle
+    /// state (`core-tls` layout: `ca.crt`, leaves, `bundle.crt`, rollover and
+    /// renewal metadata). Env `MARULA_TLS_STATUS_DIR`, falling back to
+    /// `MARULA_TLS_DIR`. `None` makes the certificate lifecycle read surface
+    /// report `not_configured` and refuses local action requests. The API
+    /// never returns private key bytes, even when it reads this directory to
+    /// verify the key/certificate match.
+    pub tls_status_dir: Option<std::path::PathBuf>,
+    /// Whether this deployment owns the transport certificate issuer
+    /// (`MARULA_TLS_ISSUER=local|external`). External/KMS issuers keep the
+    /// seam read-only: lifecycle action requests are refused with a clear
+    /// issuer-not-owned refusal so the management plane keeps key custody.
+    pub tls_issuer_mode: TlsIssuerMode,
     /// Routing provider selection (Wave 32 lane 7, ADR 0014): operator
     /// infrastructure config, env-parsed like the email transport because
     /// credentials are operator secrets — never org settings.
@@ -634,6 +680,10 @@ impl Config {
             plugin_signing_key: None,
             plugin_signing_keys: None,
             dev_tools: Self::local_dev_tools(release_build),
+            // Desktop/local profile: no deployment TLS directory is mounted;
+            // the certificate challenge is not claimed.
+            tls_status_dir: None,
+            tls_issuer_mode: TlsIssuerMode::External,
             // Desktop/test profile: NONE mode — never dials a routing
             // service the operator did not configure.
             routing: RoutingChoice::None,
@@ -1064,6 +1114,19 @@ impl Config {
             }
             _ => None,
         };
+        let tls_status_dir = std::env::var("MARULA_TLS_STATUS_DIR")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("MARULA_TLS_DIR")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .map(|v| std::path::PathBuf::from(v.trim()));
+        let tls_issuer_mode = TlsIssuerMode::parse(
+            std::env::var("MARULA_TLS_ISSUER").ok().as_deref(),
+            tls_status_dir.is_some(),
+        )?;
         let cfg = Self {
             database_url: std::env::var("DATABASE_URL").unwrap_or_else(|_| {
                 "postgres://marula_app:marula_app@localhost:15432/marula".into()
@@ -1195,6 +1258,8 @@ impl Config {
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             dev_tools,
+            tls_status_dir,
+            tls_issuer_mode,
             routing: routing_from_env(),
             trusted_proxies: crate::client_ip::TrustedProxies::from_env(),
             all_in_one: std::env::var("MARULA_ALL_IN_ONE").as_deref() == Ok("1"),
@@ -1550,6 +1615,8 @@ impl Config {
             plugin_signing_key: None,
             plugin_signing_keys: None,
             dev_tools: false,
+            tls_status_dir: None,
+            tls_issuer_mode: TlsIssuerMode::External,
             routing: RoutingChoice::None,
             trusted_proxies: crate::client_ip::TrustedProxies::from_env(),
             // Resolved from env like the rest of this test fixture, so a test
@@ -1685,6 +1752,9 @@ mod hardening_tests {
                 "SMTP_TLS_MODE",
                 "SMTP_TLS_CA",
                 "MARULA_HTTP_TLS",
+                "MARULA_TLS_STATUS_DIR",
+                "MARULA_TLS_DIR",
+                "MARULA_TLS_ISSUER",
                 "WORKER_INTERNAL_URL",
                 "OLLAMA_BASE_URL",
                 "OTEL_EXPORTER_OTLP_ENDPOINT",

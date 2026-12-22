@@ -510,6 +510,19 @@ fn permissions_from_scopes(scopes: &[String]) -> Vec<core_domain::policy::Permis
     {
         out.push(Permission::ViewObservability);
     }
+    // Transport certificate lifecycle: read and manage are separate grants.
+    // A management plane holding only `certificates:read` can observe the
+    // deployment's certificate state and is refused every lifecycle action.
+    if scopes.iter().any(|s| s.as_str() == "certificates:read")
+        && !out.contains(&Permission::ViewCertificateLifecycle)
+    {
+        out.push(Permission::ViewCertificateLifecycle);
+    }
+    if scopes.iter().any(|s| s.as_str() == "certificates:manage")
+        && !out.contains(&Permission::ManageCertificateLifecycle)
+    {
+        out.push(Permission::ManageCertificateLifecycle);
+    }
     // Wave 52 lane R16: the directory pair. Read and write are separate keys
     // on purpose — a groups-only mirror never receives role mapping — and the
     // write key does not imply the read one, so a writer carries both when it

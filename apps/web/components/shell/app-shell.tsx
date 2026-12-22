@@ -19,6 +19,7 @@ import { AppHeader } from "../app-header";
 import { TimerDock } from "../timer-dock";
 import { isHeaderlessPath } from "./chrome";
 import { DesktopUpdateStrip } from "./desktop-update-strip";
+import { CertificateHealthBanner } from "../certificates/certificate-health-banner";
 import { NavRail } from "./nav-rail";
 import { PopoutShell } from "./popout-shell";
 import { currentPopoutKey, currentShownEntity } from "../../lib/popout/window-key";
@@ -175,6 +176,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <NavRail openCount={openCount} collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <DesktopUpdateStrip />
+          <CertificateHealthBanner />
           <main id="m-main-content" className="min-h-0 flex-1 overflow-y-auto">{children}</main>
           <TimerDock />
         </div>

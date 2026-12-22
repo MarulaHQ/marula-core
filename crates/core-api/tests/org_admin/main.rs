@@ -20,6 +20,7 @@
 mod common;
 
 mod byok_flow;
+mod certificates_flow;
 mod kb_machine_key_flow;
 mod onboarding_flow;
 mod org_custom_domain_flow;

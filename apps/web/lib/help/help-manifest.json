@@ -745,6 +745,16 @@
         }
       ]
     },
+    "settings-certificates": {
+      "docs": [
+        {
+          "path": "how-to/tls-lifecycle",
+          "audience": "site",
+          "updated": "2026-12-22",
+          "title": "Keep the transport TLS certificates healthy"
+        }
+      ]
+    },
     "settings-plugin-surfaces": {
       "docs": [
         {
