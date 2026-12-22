@@ -20,8 +20,8 @@
 //!   one-slot gate before hashing so the slot-count assertion in
 //!   `mfa_hash_bound_flow` holds regardless of test order.
 //!
-//! The ignored burst/timing measurements remain `#[ignore]`d and serial; when
-//! run alone with `--ignored` they still install the configured shipped gate
+//! The ignored burst/timing measurements remain ignored and serial; when run
+//! alone with `--ignored` they still install the configured shipped gate
 //! through their first hashing request. No test was renamed, so
 //! `cargo test --test auth_bounds [filter]` selects the same functions.
 

@@ -602,7 +602,7 @@ artifacts; target-dir size is `du -sm` on the fresh target directory.
 | test executables, total | 13,905.4 MiB | 10,374.6 MiB | -3,530.9 MiB (-25.4%) | sum executable sizes from JSON artifacts |
 | fresh target dir on disk | 18,151 MiB | 14,523 MiB | -3,628 MiB (-20.0%) | `du -sm <target>` |
 
-Per consolidated group (executable MiB, old standalone targets → new target):
+Per consolidated group (executable MiB, old target(s) → new target):
 
 | Group | Targets | Before | After | Change |
 |---|---|---|---|---|
