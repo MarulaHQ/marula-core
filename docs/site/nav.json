@@ -152,6 +152,7 @@
         "reference/self-host-local-ai",
         "reference/self-host-observability",
         "reference/reverse-proxy-tls",
+        "reference/fleet-certificate-issuance",
         "reference/db-observability",
         "reference/pg18-upgrade",
         "reference/upgrade-matrix",
@@ -172,7 +173,8 @@
         "explanation/fx-additivity",
         "explanation/kb-class-categories",
         "explanation/portal-isolation",
-        "explanation/upgrade-policy"
+        "explanation/upgrade-policy",
+        "explanation/certificate-lifecycle-contract"
       ]
     },
     {
