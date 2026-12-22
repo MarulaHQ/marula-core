@@ -116,10 +116,10 @@ jobs:
             node scripts/release/packages.mjs fixture --version 0.9.0 --os "$os" --arch "$arch" --out dist/trees >/dev/null
             tar -czf "dist/release/marula-0.9.0-$os-$arch.tar.gz" -C dist/trees "marula-0.9.0-$os-$arch"
           done
-          mkdir -p dist/app/Marula.app/Contents
+          mkdir -p dist/app/Marula.app/Contents dist/release/desktop-v0.9.0
           printf '<plist><dict><key>CFBundleIdentifier</key><string>org.marula.desktop</string></dict></plist>\n' \
             > dist/app/Marula.app/Contents/Info.plist
-          (cd dist/app && zip -qr ../release/Marula-macos-arm64.zip Marula.app)
+          (cd dist/app && zip -qr ../release/desktop-v0.9.0/Marula-macos-arm64.zip Marula.app)
           python3 -m http.server 18080 --bind 127.0.0.1 --directory dist/release >/dev/null 2>&1 &
           echo $! > dist/server.pid
 
@@ -129,8 +129,8 @@ jobs:
           node scripts/release/packages.mjs homebrew \
             --version 0.9.0 --release-dir dist/release \
             --release-url http://127.0.0.1:18080 \
-            --desktop-version 0.9.0 --desktop-zip dist/release/Marula-macos-arm64.zip \
-            --desktop-url http://127.0.0.1:18080/Marula-macos-arm64.zip \
+            --desktop-version 0.9.0 --desktop-zip dist/release/desktop-v0.9.0/Marula-macos-arm64.zip \
+            --desktop-url http://127.0.0.1:18080/desktop-v0.9.0/Marula-macos-arm64.zip \
             --out dist/packages/homebrew
           if ! command -v brew >/dev/null 2>&1; then
             eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
@@ -170,11 +170,13 @@ jobs:
             node scripts/release/packages.mjs fixture --version 0.9.1 --os "$os" --arch "$arch" --out dist/trees >/dev/null
             tar -czf "dist/release/marula-0.9.1-$os-$arch.tar.gz" -C dist/trees "marula-0.9.1-$os-$arch"
           done
+          mkdir -p dist/release/desktop-v0.9.1
+          cp dist/release/desktop-v0.9.0/Marula-macos-arm64.zip dist/release/desktop-v0.9.1/Marula-macos-arm64.zip
           node scripts/release/packages.mjs homebrew \
             --version 0.9.1 --release-dir dist/release \
             --release-url http://127.0.0.1:18080 \
-            --desktop-version 0.9.1 --desktop-zip dist/release/Marula-macos-arm64.zip \
-            --desktop-url http://127.0.0.1:18080/Marula-macos-arm64.zip \
+            --desktop-version 0.9.1 --desktop-zip dist/release/desktop-v0.9.1/Marula-macos-arm64.zip \
+            --desktop-url http://127.0.0.1:18080/desktop-v0.9.1/Marula-macos-arm64.zip \
             --out dist/packages/homebrew-next
           tap_repo="$(brew --repository)/Library/Taps/marulahq/homebrew-tap"
           cp dist/packages/homebrew-next/Formula/marula.rb "$tap_repo/Formula/marula.rb"
