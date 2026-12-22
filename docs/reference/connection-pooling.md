@@ -99,7 +99,7 @@ clients on a four-statement transaction went from 889 transactions per second
 with the reset off to 738 with it on. Seventeen percent, bought back by the
 connection ceiling this whole page is about.
 
-### Prepared statements: the cache is off, and it has to be
+### Prepared statements: bounded cache unpooled, off behind the pooler
 
 sqlx caches prepared statements per connection and reuses them by name. A name
 lives on the *server* connection. Transaction pooling gives that connection to
@@ -112,34 +112,52 @@ exists. Measured through the shipped config:
 | parse once, reuse by name (`pgbench -M prepared`, sqlx cache > 0) | 0 transactions, `ERROR: prepared statement "P_0" does not exist` |
 | parse and execute inside the transaction (`pgbench -M extended`, sqlx cache 0) | 8093 transactions, 1619 tps, 2.47 ms average |
 
-`MARULA_DB_STATEMENT_CACHE` defaults to 0, which disables the cache. That is not
-the same as using unnamed statements: sqlx still sends a named `Parse` (the
-`sqlx_s_N` names in its wire protocol), it just does not retain the name for
-reuse. With the pooler's statement tracking off, the second use of that name
-reaches a backend that never parsed it, and the client sees
+`MARULA_DB_STATEMENT_CACHE` defaults to **64** on the unpooled single-node
+shape (the default compose stack, the desktop app, and the desktop's embedded
+Postgres): there is no pooler, so the same connection keeps the prepared
+statement name and reuses it. A deployment behind a transaction pooler sets
+**0** — the pooled Helm chart forces it and the compose pooler guide writes
+`MARULA_DB_STATEMENT_CACHE=0` into `marula.env` — because a cached name cannot
+survive the reset between transactions. The boot log names the resolved value
+and whether it came from the explicit knob or the unpooled default.
+
+Cache 0 is not the same as using unnamed statements: sqlx still sends a named
+`Parse` (the `sqlx_s_N` names in its wire protocol), it just does not retain
+the name for reuse. With the pooler's statement tracking off, the second use of
+that name reaches a backend that never parsed it, and the client sees
 `prepared statement "sqlx_s_1" does not exist` — measured on the e2e pooler
 profile on 2026-11-04, where the first query after boot failed exactly that way.
 So the shipped config sets `max_prepared_statements = 100`, which turns on
-PgBouncer's tracking, and keeps the client cache at 0 so nothing is retained
-across the reset. `crates/core-db/tests` asserts the capacity reaches sqlx's
-connect options rather than dying in a struct.
+PgBouncer's tracking, and the pooled deployment keeps the client cache at 0 so
+nothing is retained across the reset. `crates/core-db/tests` asserts the
+capacity reaches sqlx's connect options rather than dying in a struct.
 
-A bounded cache is possible instead, and it is the right answer for a deployment
-that runs *without* a pooler: set `max_prepared_statements` above the cache size
-and stop running the reset query after every transaction. Both halves have to
-move together. PgBouncer's tracking costs a re-parse after each reset, and that
-is the price of a client that names its statements at all. A test in
-`crates/marula-core-cli/src/deploy.rs` pins the pair: the descriptor's cache
-default, the pooler's `max_prepared_statements`, and the reset setting must
-agree.
+The unpooled default is the bounded cache measured here: with the reset query
+off on both sides so the only difference is the parse, 628 transactions per
+second cached against 572 uncached at four clients, 6.37 ms against 6.99 ms
+average on the same four-statement transaction. About 0.15 ms per statement.
+`scripts/perf-smoke.sh` measures the path; if its budget ever trips, the fix is
+to pair a cache with the pooler rather than to turn the reset query off. The
+descriptor pins the default (64) below the pooler's `max_prepared_statements`
+(100).
 
-What disabling it costs, with the reset query off on both sides so the only
-difference is the parse: 628 transactions per second cached against 572
-uncached at four clients, 6.37 ms against 6.99 ms average on the same
-four-statement transaction. About 0.15 ms per statement. That is the price of
-the shape that works, and `scripts/perf-smoke.sh` now measures it — if its
-budget ever trips, the fix is to pair a cache with the pooler rather than to
-turn the reset query off.
+## Reporting replica
+
+`MARULA_REPORTING_DATABASE_URL` optionally points the reporting pool at a
+read-only replica. Unset, it reuses `DATABASE_URL` (the primary), which is the
+single-node default. When set, the reporting pool dials that URL on the app
+role under RLS (`AppState::reporting_pool_sized`); migrations and all
+`ops.v1_*` views must already exist there.
+
+The replica is read only and lagging is expected: aggregates and report rows
+reflect the replica's replication position, not the primary's latest commit. A
+report that must be exact about a just-committed change should run on the
+primary (`MARULA_REPORTING_DATABASE_URL` unset). The connection budget changes
+too: the reporting pool's eight connections leave the primary when a replica URL
+is set, so a split instance opens 20 app + 1 LISTEN = 21 primary connections
+(plus the worker's 20+5) instead of 29 primary connections for core-api. The
+LISTEN connection stays direct either way. `docs/capacity-model.md` names the
+scaling effect.
 
 ## RLS through the pooler, measured
 

@@ -49,6 +49,7 @@ import { friendlyMutationError, rejectionText } from "../../../lib/error-copy";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { canManageOnboarding } from "../../../lib/onboarding";
 import { scanSummary } from "../../../lib/scan/routing";
+import { getBoardsNav, getStockItems } from "../../../lib/directory-cache";
 
 type ToolKitView = components["schemas"]["ToolKitView"];
 type KitDetailResponse = components["schemas"]["KitDetailResponse"];
@@ -122,8 +123,8 @@ export default function ToolboxesSettingsPage(): React.ReactNode {
     void refreshRules();
     void (async () => {
       const [itemsRes, navRes, typesRes, categoriesRes] = await Promise.all([
-        api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
-        api.api.GET("/api/v1/boards/nav"),
+        getStockItems({ limit: 500 }),
+        getBoardsNav(),
         api.api.GET("/api/v1/taxonomy/types", { params: { query: {} } }),
         api.api.GET("/api/v1/taxonomy/categories", { params: { query: {} } }),
       ]);

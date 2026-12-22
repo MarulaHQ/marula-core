@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { api } from "../../lib/api";
+import { getClients } from "../../lib/directory-cache";
 
 type Client = components["schemas"]["Client"];
 type Contact = components["schemas"]["Contact"];
@@ -224,8 +225,7 @@ function ClientPicker({
   useEffect(() => {
     let cancelled = false;
     // The clients list endpoint takes no query params; search filters client-side.
-    api.api
-      .GET("/api/v1/clients")
+    getClients()
       .then(({ data, error: err }) => {
         if (cancelled) return;
         if (err !== undefined) {

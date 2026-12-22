@@ -66,6 +66,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, useRequireAuth } from "../../lib/api";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
+import { getClients } from "../../lib/directory-cache";
 
 type Document = components["schemas"]["Document"];
 type DocumentLayout = components["schemas"]["DocumentLayout"];
@@ -129,7 +130,7 @@ export default function DocumentsPage() {
     const [d, l, c] = await Promise.all([
       api.api.GET("/api/v1/documents", { params: { query: { include_archived: true } } }),
       api.api.GET("/api/v1/documents/layouts"),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
     ]);
     if (d.error !== undefined || l.error !== undefined || c.error !== undefined) {
       setLoadError("Failed to load documents.");

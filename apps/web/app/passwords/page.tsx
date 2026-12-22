@@ -83,6 +83,7 @@ import { EntityPicker } from "../../components/entities/entity-picker";
 import { PasswordLinksPanel, SecretSharePanel, SecretTargetPicker } from "../../components/secret-share";
 import type { LinkTarget } from "../../lib/entity-links";
 import { SurfaceSubnav } from "../../components/shell/surface-subnav";
+import { getClients } from "../../lib/directory-cache";
 
 type SecretFolder = components["schemas"]["SecretFolder"];
 type SecretRecord = components["schemas"]["SecretRecord"];
@@ -257,7 +258,7 @@ export default function VaultPage() {
   const refresh = useCallback(async () => {
     const [p, c] = await Promise.all([
       api.api.GET("/api/v1/passwords"),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
     ]);
     if (p.error !== undefined || c.error !== undefined) {
       setFoldersError("Failed to load the vault.");

@@ -86,6 +86,7 @@ import {
 import { proposedLineIndexes, quoteTotals } from "../../../components/money/draft-math";
 import { lineNumbers } from "../../../components/money/draft-provenance";
 import { formatQtyMilli } from "../../../lib/stock-format";
+import { getClients, getStockItems } from "../../../lib/directory-cache";
 
 type Quote = components["schemas"]["Quote"];
 type QuoteStatus = components["schemas"]["QuoteStatus"];
@@ -254,7 +255,7 @@ export default function QuotesPage(): ReactNode {
       const [quoteRes, catalogRes, clientRes] = await Promise.all([
         api.api.GET("/api/v1/quotes"),
         api.api.GET("/api/v1/catalog-items"),
-        api.api.GET("/api/v1/clients"),
+        getClients(),
       ]);
       if (quoteRes.data === undefined) {
         setLoadError(resultErrorText(quoteRes, "Could not load quotes — try reloading."));
@@ -266,7 +267,7 @@ export default function QuotesPage(): ReactNode {
     })();
     void (async () => {
       const [stockRes, onHandRes] = await Promise.all([
-        api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+        getStockItems({ limit: 500 }),
         api.api.GET("/api/v1/stock/on-hand", { params: { query: { limit: 1000 } } }),
       ]);
       setStockItems(stockRes.data ?? []);

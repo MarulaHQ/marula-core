@@ -173,6 +173,23 @@ describe("/dispatch/travel integration", () => {
     cleanup();
   });
 
+  it("explicit Refresh bypasses the cached technician roster", async () => {
+    const mock = setupApi();
+    render(
+      <AuthProvider>
+        <TravelDraftsPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("Sam K.");
+    expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(2),
+    );
+    cleanup();
+  });
+
   it("submits a draft and the row becomes an immutable submitted entry", async () => {
     setupApi();
     const user = userEvent.setup();

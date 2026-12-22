@@ -1698,6 +1698,10 @@ pub struct Carried {
     pub dropped: Vec<String>,
     /// Names kept that this build's catalogue does not describe.
     pub unknown: Vec<String>,
+    /// A pooled split install carried no cache setting from the release
+    /// whose built-in default was 0. `MARULA_DB_STATEMENT_CACHE=0` was added
+    /// to `values` so the new unpooled 64 default cannot reach a pooler.
+    pub pooler_cache_defaulted: bool,
 }
 
 /// Chooses what an existing install keeps.
@@ -1739,6 +1743,25 @@ pub fn carry_existing(
         carried
             .values
             .insert(name.clone(), rebased(existing, overrides, value));
+    }
+    // Before the unpooled default moved to 64, a hand-managed split install
+    // behind the bundled transaction pooler could rely on the implicit 0 and
+    // carry the two URL overrides without a cache line. Keep that install
+    // pooler-safe when an update or reconfigure rewrites the env file. An
+    // explicit cache value (existing or --set) always wins.
+    if selected.name == "split"
+        && !overrides.contains_key("MARULA_DB_STATEMENT_CACHE")
+        && !existing.contains_key("MARULA_DB_STATEMENT_CACHE")
+    {
+        let mut expanded = existing.clone();
+        expand(&mut expanded);
+        if crate::install::compose::env_dials_bundled_pooler(&expanded) {
+            carried
+                .values
+                .insert("MARULA_DB_STATEMENT_CACHE".to_string(), "0".to_string());
+            carried.pooler_cache_defaulted = true;
+        }
+        drop(expanded);
     }
     carried
 }
@@ -2937,6 +2960,73 @@ mod tests {
             text.contains("the owner role's password"),
             "the infrastructure reason survives: {text}"
         );
+    }
+
+    #[test]
+    fn a_pooled_split_install_without_a_cache_line_keeps_the_pooler_safe_zero() {
+        let desc = deploy::descriptor();
+        let existing = BTreeMap::from([
+            (
+                "MARULA_APP_DATABASE_URL".to_string(),
+                "postgres://marula_app:secret@pgbouncer:6432/marula".to_string(),
+            ),
+            (
+                "MARULA_WORKER_APP_DATABASE_URL".to_string(),
+                "postgres://marula:secret@pgbouncer:6432/marula".to_string(),
+            ),
+        ]);
+        let carried = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &BTreeMap::new(),
+            &existing,
+        );
+        assert_eq!(
+            carried
+                .values
+                .get("MARULA_DB_STATEMENT_CACHE")
+                .map(String::as_str),
+            Some("0")
+        );
+        assert!(carried.pooler_cache_defaulted);
+
+        let explicit = existing
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .chain(std::iter::once((
+                "MARULA_DB_STATEMENT_CACHE".to_string(),
+                "64".to_string(),
+            )))
+            .collect::<BTreeMap<_, _>>();
+        let kept = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &BTreeMap::new(),
+            &explicit,
+        );
+        assert_eq!(
+            kept.values
+                .get("MARULA_DB_STATEMENT_CACHE")
+                .map(String::as_str),
+            Some("64")
+        );
+        assert!(!kept.pooler_cache_defaulted);
+
+        let unpooled = BTreeMap::from([(
+            "MARULA_APP_DATABASE_URL".to_string(),
+            "postgres://marula_app:secret@postgres:5432/marula".to_string(),
+        )]);
+        let direct = carry_existing(
+            &desc,
+            &profile("split"),
+            Some("split"),
+            &BTreeMap::new(),
+            &unpooled,
+        );
+        assert!(!direct.values.contains_key("MARULA_DB_STATEMENT_CACHE"));
+        assert!(!direct.pooler_cache_defaulted);
     }
 
     #[test]

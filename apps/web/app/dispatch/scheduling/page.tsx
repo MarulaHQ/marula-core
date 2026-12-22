@@ -32,11 +32,17 @@ import {
   Spinner,
 } from "@marula-core/ui";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import "../dispatch.css";
 import { useRequireAuth } from "../../../lib/api";
 import { api } from "../../../lib/api";
+import {
+  getOrgUsers,
+  refreshOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type MeetingType = components["schemas"]["MeetingType"];
 type SchedulingGroup = components["schemas"]["SchedulingGroup"];
@@ -100,9 +106,17 @@ function TemplateDialog({
   const [active, setActive] = useState(true);
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const usersRef = useRef(users);
+  usersRef.current = users;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
 
+  // Initialize on open or when the edited template changes. Roster updates
+  // refresh the assignee/group options without resetting an open draft.
   useEffect(() => {
     if (!open) return;
+    const currentUsers = usersRef.current;
+    const currentGroups = groupsRef.current;
     setErrors([]);
     if (existing === null) {
       setName("");
@@ -110,9 +124,9 @@ function TemplateDialog({
       setDuration("30");
       setBuffer("0");
       setWindowDays("14");
-      setScope(users.length > 0 ? "user" : "group");
-      setUserId(users[0]?.id ?? "");
-      setGroupId(groups[0]?.id ?? "");
+      setScope(currentUsers.length > 0 ? "user" : "group");
+      setUserId(currentUsers[0]?.id ?? "");
+      setGroupId(currentGroups[0]?.id ?? "");
       setAutoEmail(false);
       setEmailSubject("");
       setEmailBody("");
@@ -125,13 +139,13 @@ function TemplateDialog({
     setBuffer(String(existing.buffer_minutes));
     setWindowDays(String(existing.booking_window_days));
     setScope(existing.assignee_scope === "group" ? "group" : "user");
-    setUserId(existing.assignee_user_id ?? users[0]?.id ?? "");
-    setGroupId(existing.assignee_group_id ?? groups[0]?.id ?? "");
+    setUserId(existing.assignee_user_id ?? currentUsers[0]?.id ?? "");
+    setGroupId(existing.assignee_group_id ?? currentGroups[0]?.id ?? "");
     setAutoEmail(existing.auto_email_enabled);
     setEmailSubject(existing.auto_email_subject ?? "");
     setEmailBody(existing.auto_email_body ?? "");
     setActive(existing.is_active);
-  }, [open, existing, users, groups]);
+  }, [open, existing]);
 
   const save = async () => {
     const found: string[] = [];
@@ -375,31 +389,54 @@ export default function DispatchSchedulingPage() {
   const [templates, setTemplates] = useState<MeetingType[] | null>(null);
   const [groups, setGroups] = useState<SchedulingGroup[] | null>(null);
   const [users, setUsers] = useState<OrgUser[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const loadError = adminError ?? usersError;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<MeetingType | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [addMemberId, setAddMemberId] = useState("");
 
-  const refresh = useCallback(async () => {
+  const { begin: beginUsers, isCurrent: usersCurrent } = useLatestRequest();
+  const refresh = useCallback(async (fresh = false) => {
+    const usersToken = beginUsers();
     const [mt, sg, ou] = await Promise.all([
       api.api.GET("/api/v1/meeting-types"),
       api.api.GET("/api/v1/scheduling-groups"),
-      api.api.GET("/api/v1/org/users"),
+      fresh ? refreshOrgUsers() : getOrgUsers(),
     ]);
-    if (mt.error !== undefined || sg.error !== undefined || ou.error !== undefined) {
-      setLoadError("Scheduling admin data could not be loaded.");
+    if (mt.error !== undefined || sg.error !== undefined) {
+      setAdminError("Scheduling admin data could not be loaded.");
       return;
     }
+    setAdminError(null);
     setTemplates(mt.data ?? []);
     setGroups(sg.data ?? []);
+    if (!usersCurrent(usersToken)) return;
+    if (ou.error !== undefined) {
+      setUsersError("Scheduling admin data could not be loaded.");
+      return;
+    }
+    setUsersError(null);
     setUsers(ou.data?.users ?? []);
-    setLoadError(null);
-  }, []);
+  }, [beginUsers, usersCurrent]);
 
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status, refresh]);
+
+  const reloadUsers = useCallback(async () => {
+    const token = beginUsers();
+    const ou = await getOrgUsers();
+    if (!usersCurrent(token)) return;
+    if (ou.error !== undefined || ou.data === undefined) {
+      setUsersError("Scheduling admin data could not be loaded.");
+      return;
+    }
+    setUsersError(null);
+    setUsers(ou.data.users);
+  }, [beginUsers, usersCurrent]);
+  useDirectoryInvalidation("orgUsers", () => { void reloadUsers(); });
 
   const selectedGroup = useMemo(
     () => groups?.find((g) => g.id === selectedGroupId) ?? null,
@@ -481,7 +518,7 @@ export default function DispatchSchedulingPage() {
           <p className="dp-hint2">Meeting types and availability pools behind the ticket scheduling links.</p>
         </div>
         <span className="dp-sp" style={{ flex: 1 }} />
-        <Button variant="ghost" size="sm" onClick={() => void refresh()}>
+        <Button variant="ghost" size="sm" onClick={() => void refresh(true)}>
           Refresh
         </Button>
       </div>

@@ -67,6 +67,7 @@ import {
   MoneyNote,
   MoneyPillTag,
 } from "../../../components/money";
+import { getClients } from "../../../lib/directory-cache";
 
 type InvoiceDetail = components["schemas"]["InvoiceDetail"];
 type Client = components["schemas"]["Client"];
@@ -146,8 +147,7 @@ export default function InvoiceDetailPage() {
   useEffect(() => {
     if (clientId === null) return;
     let cancelled = false;
-    void api.api
-      .GET("/api/v1/clients")
+    void getClients()
       .then(({ data }) => {
         if (cancelled) return;
         setClient((data ?? []).find((c) => c.id === clientId) ?? null);

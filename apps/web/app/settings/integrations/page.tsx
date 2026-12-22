@@ -60,6 +60,7 @@ import {
   sourceRefProblem,
 } from "../../../lib/admin/webhook-sources";
 import type { IngestLogApiRow, IngestLogRow } from "../../../lib/admin/webhook-sources";
+import { getBoardsNav } from "../../../lib/directory-cache";
 
 type WebhookView = components["schemas"]["WebhookView"];
 type DeliveryAttemptView = components["schemas"]["DeliveryAttemptView"];
@@ -192,7 +193,7 @@ export default function IntegrationsSettingsPage() {
   }, []);
 
   const refreshBoards = useCallback(async () => {
-    const { data } = await api.api.GET("/api/v1/boards/nav");
+    const { data } = await getBoardsNav();
     if (data !== undefined) setBoards(data);
   }, []);
 

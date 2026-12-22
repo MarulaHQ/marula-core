@@ -4,7 +4,9 @@
 //!
 //! Transport TLS is selected by `SMTP_TLS_MODE` (and per-transport
 //! [`SmtpTlsConfig`]):
-//! - `none` (default) speaks plain SMTP for the dev stack at `mailpit:1025`.
+//! - `none` (default) speaks plain SMTP for the dev stack at `mailpit:1025`;
+//!   with `MARULA_REQUIRE_TRANSPORT_TLS=1` the client refuses it at send time
+//!   and the service refuses boot, unless `EMAIL_TRANSPORT` is not `smtp`.
 //! - `starttls` requires the server to advertise `STARTTLS` after `EHLO`,
 //!   negotiates it, and re-issues `EHLO` before any `AUTH` or mail command.
 //! - `implicit` performs the TLS handshake before the server greeting, for
@@ -54,6 +56,9 @@ pub const SMTP_TLS_CA_ENV: &str = "SMTP_TLS_CA";
 /// Container path of the internal CA the shipped stack mounts. Used when
 /// [`SMTP_TLS_CA_ENV`] is unset or blank.
 pub const DEFAULT_SMTP_TLS_CA: &str = "/etc/marula/tls/ca.crt";
+
+/// Environment variable that arms the process-wide transport TLS posture.
+const REQUIRE_TRANSPORT_TLS_ENV: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
 
 /// How the SMTP client protects the TCP connection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -350,6 +355,13 @@ impl MailTransport for SmtpTransport {
             }
             valid => valid.clone(),
         };
+        if !mode.requires_tls() && transport_tls_required() {
+            return Err(TransportError::Unavailable(format!(
+                "{}: {REQUIRE_TRANSPORT_TLS_ENV} is set, but {SMTP_TLS_MODE_ENV} is none; \
+                 plaintext SMTP is refused",
+                self.endpoint()
+            )));
+        }
 
         match mode {
             SmtpTlsMode::None => {
@@ -403,6 +415,18 @@ impl MailTransport for SmtpTransport {
             }
         }
     }
+}
+
+/// Whether the process-wide transport TLS posture requires SMTP encryption.
+fn transport_tls_required() -> bool {
+    std::env::var(REQUIRE_TRANSPORT_TLS_ENV)
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
 }
 
 /// Parses a PEM trust bundle into rustls roots. An empty or malformed bundle

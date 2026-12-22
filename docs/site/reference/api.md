@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.8.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**802 paths · 1063 operations · 1699 schemas.**
+**803 paths · 1064 operations · 1701 schemas.**
 
 ## accounting
 
@@ -457,6 +457,12 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/credit-notes/{id}/export` <a id="credit_notes_export"></a> | POST /api/credit-notes/{id}/export — send one credit note to the connection that already holds its parent invoice. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ExportRequest](#schema-exportrequest) |
 | `POST` | `/api/v1/credit-notes/{id}/refund` <a id="credit_notes_refund"></a> | POST /api/credit-notes/{id}/refund — pay part of the remaining credit back to the client. v1 approves the refund locally (none-mode provider, exactly like charges); the amount may never exceed the remaining credit. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [RefundCreditNoteRequest](#schema-refundcreditnoterequest) |
 | `POST` | `/api/v1/credit-notes/{id}/void` <a id="credit_notes_void"></a> | POST /api/credit-notes/{id}/void — withdraw a note that has moved nothing. Terminal. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoidCreditNoteRequest](#schema-voidcreditnoterequest) |
+
+## dashboards
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `GET` | `/api/v1/dashboards/{id}/snapshot` <a id="dashboard_snapshot"></a> | GET /api/dashboards/{id}/snapshot — one reporting-pool transaction for every widget. | `200`, `304`, `400`, `401`, `404`, `422` | — |
 
 ## day-pack
 
@@ -2158,6 +2164,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-customdomaininstructions"></a>`CustomDomainInstructions` | object | Manual DNS setup instructions (the seam's none-mode), ready to render. |
 | <a id="schema-customdomainview"></a>`CustomDomainView` | object | GET response: current state + verification status + whether a DNS-provider plugin is installed (A8 (F)). |
 | <a id="schema-customizationmanifest"></a>`CustomizationManifest` | object | The customization manifest envelope, `manifest_version` 1. |
+| <a id="schema-dashboardsnapshot"></a>`DashboardSnapshot` | object | One dashboard as a JSON object keyed by widget id. |
+| <a id="schema-dashboardsnapshotquery"></a>`DashboardSnapshotQuery` | object | Query surface for a dashboard snapshot. |
 | <a id="schema-daycapacity"></a>`DayCapacity` | object | One technician's capacity for one day of the horizon. |
 | <a id="schema-daypackavailabilityview"></a>`DayPackAvailabilityView` | object |  |
 | <a id="schema-daypackcounts"></a>`DayPackCounts` | object |  |
@@ -3416,4 +3424,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 34 operation groups; schema count 1699 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 34 operation groups; schema count 1701 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

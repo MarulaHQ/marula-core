@@ -94,6 +94,7 @@ import {
   VerdictMark,
 } from "../../components/money";
 import { useBillingSuggestions, useTimeCategories } from "../../lib/use-time-categories";
+import { getOrgUsers, useDirectoryInvalidation, useLatestRequest } from "../../lib/directory-cache";
 
 type Entry = components["schemas"]["TimeEntry"];
 type ApprovalRecord = components["schemas"]["TimeEntryApprovalRecord"];
@@ -411,27 +412,31 @@ export default function ApprovalsPage() {
 
   // The staff directory is manager-gated, and the people in a queue are staff:
   // without it a row reads "You" or "Another approver" rather than a guess.
+  const { begin: beginPeople, isCurrent: peopleCurrent } = useLatestRequest();
+  const loadPeople = useCallback(async () => {
+    const token = beginPeople();
+    try {
+      const { data } = await getOrgUsers({ limit: 200 });
+      if (!peopleCurrent(token) || data === undefined) return;
+      const next: Record<string, OrgUser> = {};
+      for (const user of data.users) next[user.id] = user;
+      setPeople(next);
+    } catch {
+      // A directory this approver cannot read leaves the rows nameless, which
+      // is a smaller loss than a permission error on every page load.
+    }
+  }, [beginPeople, peopleCurrent]);
+
   useEffect(() => {
     if (!isApprover) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { data } = await api.api.GET("/api/v1/org/users", {
-          params: { query: { limit: 200 } },
-        });
-        if (cancelled || data === undefined) return;
-        const next: Record<string, OrgUser> = {};
-        for (const user of data.users) next[user.id] = user;
-        setPeople(next);
-      } catch {
-        // A directory this approver cannot read leaves the rows nameless, which
-        // is a smaller loss than a permission error on every page load.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [isApprover]);
+    void loadPeople();
+  }, [isApprover, loadPeople]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadPeople(); },
+    isApprover,
+  );
 
   // ---- the audit, batched once for every row on screen ------------------
   const loadedIds = useMemo(() => (items ?? []).map((it) => it.entry.id), [items]);

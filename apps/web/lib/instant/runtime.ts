@@ -21,6 +21,8 @@ import {
   claimFlight,
   onBusMessage,
 } from "../popout/window-bus";
+import { invalidateDirectoriesForEvent } from "../directory-cache";
+import { clearQueryCache } from "../query-cache";
 import { EventBus } from "./event-bus";
 import { InstantStore, type MutationMetaLike } from "./instant-store";
 import {
@@ -205,8 +207,10 @@ function buildRuntime(): Runtime {
 
   // Live deltas: SSE contract-event frames land on the bus; the store
   // subscribes. Presence frames never touch the bus (ephemeral — the
-  // stream's presence listeners own them).
+  // stream's presence listeners own them). The directory query cache rides
+  // the same bus so a user/client/board/tag/stock event drops its entry.
   bus.subscribe((event) => store.applyEvent(event));
+  bus.subscribe((event) => invalidateDirectoriesForEvent(event));
   // Wave 38 cross-window leg: sibling windows' accepted writes apply here
   // through the same ledger-deduped path (the authoritative reconcile is
   // still each window's own SSE stream — this is the instant local echo).
@@ -283,4 +287,5 @@ export function __resetInstantRuntimeForTests(): void {
   runtime?.detach();
   runtime?.stream.stop();
   runtime = null;
+  clearQueryCache();
 }

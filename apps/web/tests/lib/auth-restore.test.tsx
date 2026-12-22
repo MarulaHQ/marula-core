@@ -13,6 +13,8 @@ import {
   sessionUserId,
   useAuth,
 } from "../../lib/api";
+import { getTags } from "../../lib/directory-cache";
+import { peekCachedQuery } from "../../lib/query-cache";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
 import { currentFetchRouter, setFetchRouter } from "../helpers/fetch-router";
 
@@ -205,5 +207,31 @@ describe("AuthProvider restore with an empty reply", () => {
     expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
     expect(loadTokens()).toBeNull();
     expect(sessionUserId()).toBeNull();
+  });
+
+  it("clears cached directory entries on sign-out", async () => {
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/workspace/bootstrap", () => ({ status: 200, bodyless: true }));
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/tags", () => ({ json: [] }));
+    mock.on("POST", "/api/v1/auth/logout", () => ({ status: 204, bodyless: true }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <StatusProbe />
+      </AuthProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("status")).toHaveTextContent("authed");
+    });
+    await getTags();
+    expect(peekCachedQuery("/api/v1/tags")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
+    });
+    expect(peekCachedQuery("/api/v1/tags")).toBeUndefined();
   });
 });

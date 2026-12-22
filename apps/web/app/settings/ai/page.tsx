@@ -51,6 +51,11 @@ import { SegmentedChoice, ToggleRow } from "../../../components/settings/setting
 import { CatalogCard, CapsCard } from "../../../components/settings/ai-catalog-caps";
 import { ByokLegacyCard } from "../../../components/settings/byok-legacy-card";
 import { MyUsageCard, OrgUsageCard } from "../../../components/settings/ai-usage-cards";
+import {
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 const AI_PROVIDERS = ["openai", "anthropic", "ollama", "custom"] as const;
 const DECISION_PROVIDERS = ["typesafe"] as const;
@@ -69,27 +74,45 @@ export default function AiSettingsPage() {
   const [users, setUsers] = useState<{ id: string; name: string }[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const { begin: beginUsers, isCurrent: usersCurrent } = useLatestRequest();
   const refresh = useCallback(async () => {
     if (auth.status !== "authed") return;
+    const usersToken = beginUsers();
     const [m, d, r, u] = await Promise.all([
       api.api.GET("/api/v1/settings/ai/matrix"),
       api.api.GET("/api/v1/settings/ai/decision"),
       api.api.GET("/api/v1/roles"),
-      api.api.GET("/api/v1/org/users"),
+      getOrgUsers(),
     ]);
     if (m.error !== undefined) setLoadError("Failed to load the AI matrix.");
     else setMatrix(m.data ?? null);
     setDecision(d.error === undefined ? d.data ?? null : null);
     setRoles((r.data as unknown as { roles?: { id: string; display_name?: string; name?: string }[] })?.roles ?? []);
-    const userRows =
-      (u.data as unknown as { users?: { id: string; name: string }[] } | undefined)?.users ?? [];
-    setUsers(userRows);
+    if (usersCurrent(usersToken)) {
+      const userRows =
+        (u.data as unknown as { users?: { id: string; name: string }[] } | undefined)?.users ?? [];
+      setUsers(userRows);
+    }
     if (loadError !== null && m.error === undefined) setLoadError(null);
-  }, [auth.status, loadError]);
+  }, [auth.status, loadError, beginUsers, usersCurrent]);
 
   useEffect(() => {
     if (auth.status === "authed") void refresh();
   }, [auth.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const reloadUsers = useCallback(async () => {
+    const token = beginUsers();
+    const u = await getOrgUsers();
+    if (!usersCurrent(token)) return;
+    const userRows =
+      (u.data as unknown as { users?: { id: string; name: string }[] } | undefined)?.users ?? [];
+    setUsers(userRows);
+  }, [beginUsers, usersCurrent]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void reloadUsers(); },
+    auth.status === "authed",
+  );
 
   const scrollToSurface = (key: string) => {
     document

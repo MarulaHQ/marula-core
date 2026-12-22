@@ -28,8 +28,9 @@ use crate::install::plan::Plan;
 use crate::install::target::{Applied, DeploymentTarget};
 
 pub use artifact::{
-    checksum_file, digest_hex, parse_sums, read_public_key, verify_signature, verify_signed_sums,
-    verify_sums, SumEntry,
+    checksum_file, digest_hex, mldsa_signature_beside, parse_sums, read_mldsa_public_key,
+    read_public_key, verify_mldsa_signature, verify_signature, verify_signed_sums, verify_sums,
+    SumEntry,
 };
 pub use manifest::{
     compare_versions, Advisory, Manifest, Release, Severity, RELEASE_SCHEMA, SCHEMA_VERSION,
@@ -43,6 +44,8 @@ pub enum UpdateError {
     Schema { found: u32, understood: u32 },
     #[error("the signature does not hold: {0}")]
     Signature(String),
+    #[error("the ML-DSA-65 signature does not hold: {0}")]
+    Mldsa(String),
     #[error("no trusted keys were supplied, so nothing can be verified")]
     NoTrustedKeys,
     #[error("a checksum is wrong: {0}")]

@@ -206,6 +206,7 @@ use utoipa::OpenApi;
         // with per-field write-trail provenance over migration 0043
         crate::routes::provenance::list,
         crate::routes::reports::report,
+        crate::routes::dashboards::snapshot,
         // coaching scorecards (Wave 14 lane 3, R5)
         crate::routes::scorecards::me,
         crate::routes::scorecards::team,
@@ -1972,6 +1973,8 @@ use utoipa::OpenApi;
         crate::routes::report_defs::CreateReportDefinitionRequest,
         crate::routes::report_defs::UpdateReportDefinitionRequest,
         crate::routes::report_defs::ReportDefinitionMutationResponse,
+        crate::routes::dashboards::DashboardSnapshot,
+        crate::routes::dashboards::DashboardSnapshotQuery,
         // report authoring (Wave 46 lane 3)
         crate::routes::report_authoring::AuthorReportRequest,
         crate::routes::report_authoring::AuthorReportResponse,

@@ -88,6 +88,12 @@ import { DetailTabs, OriginalRequest, DETAIL_TABS, type DetailTabId } from "./de
 import { TicketTags } from "../ticket-tags";
 import { TicketLinksPanel, MergedIntoBanner } from "../ticket-links";
 import { TicketMoney } from "../ticket-money";
+import {
+  getOrgUsers,
+  getTags,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../lib/directory-cache";
 
 type BoardStatus = components["schemas"]["BoardStatus"];
 type BoardTransitionsResponse = components["schemas"]["BoardTransitionsResponse"];
@@ -186,20 +192,24 @@ export function TicketWorkspaceClassic(): ReactNode {
 
   // --- org directory (author names for notes/timeline) -----------------------
   const [namesByUser, setNamesByUser] = useState<Map<string, string>>(new Map());
+  const { begin: beginNames, isCurrent: namesCurrent } = useLatestRequest();
+  const loadNames = useCallback(async () => {
+    const token = beginNames();
+    const { data } = await getOrgUsers({ limit: 200 });
+    if (!namesCurrent(token) || data === undefined) return;
+    const map = new Map<string, string>();
+    for (const u of data.users) map.set(u.id, u.display_name);
+    setNamesByUser(map);
+  }, [beginNames, namesCurrent]);
   useEffect(() => {
     if (auth.status !== "authed") return;
-    let cancelled = false;
-    void (async () => {
-      const { data } = await api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } });
-      if (cancelled || data === undefined) return;
-      const map = new Map<string, string>();
-      for (const u of data.users) map.set(u.id, u.display_name);
-      setNamesByUser(map);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status]);
+    void loadNames();
+  }, [auth.status, loadNames]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadNames(); },
+    auth.status === "authed",
+  );
 
   // --- pod state (admin + per-user) -------------------------------------------
   const rbac = rbacLevelFor(auth.me?.permissions ?? []);
@@ -1208,18 +1218,31 @@ function MyWorkList({ selectedId, onSelect }: { selectedId: string; onSelect(id:
   const [tagLoading, setTagLoading] = useState(false);
   const [tagError, setTagError] = useState<string | null>(null);
 
+  const { begin: beginTags, isCurrent: tagsCurrent } = useLatestRequest();
+  const loadOrgTags = useCallback(async () => {
+    const token = beginTags();
+    try {
+      const { data } = await getTags();
+      if (!tagsCurrent(token) || data === undefined) return;
+      const tags = data.map((tv) => tv.tag);
+      setOrgTags(tags);
+      // A deleted tag must leave the active filter too; the empty-selection
+      // effect then restores the normal list.
+      const ids = new Set(tags.map((tag) => tag.id));
+      setPickedTags((previous) => {
+        const next = previous.filter((id) => ids.has(id));
+        return next.length === previous.length ? previous : next;
+      });
+    } catch {
+      // The filter stays empty when the directory read fails.
+    }
+  }, [beginTags, tagsCurrent]);
+
   useEffect(() => {
-    let cancelled = false;
-    void api.api
-      .GET("/api/v1/tags")
-      .then(({ data }) => {
-        if (!cancelled && data !== undefined) setOrgTags(data.map((tv) => tv.tag));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void loadOrgTags();
+  }, [loadOrgTags]);
+
+  useDirectoryInvalidation("tags", () => { void loadOrgTags(); });
 
   useEffect(() => {
     if (pickedTags.length === 0) {

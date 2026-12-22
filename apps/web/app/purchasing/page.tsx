@@ -46,6 +46,7 @@ import { rejectionText, resultErrorText } from "../../lib/error-copy";
 import { money } from "../../lib/format";
 import { parseQtyToMilli } from "../../lib/stock-format";
 import type { FilterClause } from "@marula-core/ui";
+import { getStockItems } from "../../lib/directory-cache";
 
 type PurchaseOrder = components["schemas"]["PurchaseOrder"];
 /** A row of the order list: the order plus its own totals, money-gated. */
@@ -245,7 +246,7 @@ export default function PurchasingPage(): ReactNode {
     void (async () => {
       const [projectsRes, itemsRes] = await Promise.all([
         api.api.GET("/api/v1/projects", { params: { query: { limit: 200 } } }),
-        api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+        getStockItems({ limit: 500 }),
       ]);
       setProjects(projectsRes.data ?? []);
       setStockItems(itemsRes.data ?? []);

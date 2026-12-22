@@ -54,6 +54,7 @@ import { rejectionText } from "../../../lib/error-copy";
 import { dateInputValue } from "../../../lib/stock-format";
 import type { FilterClause } from "@marula-core/ui";
 import { SurfaceSubnav } from "../../../components/shell/surface-subnav";
+import { getClients, getStockItems } from "../../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -223,9 +224,9 @@ export default function StockLoansPage(): ReactNode {
     }
     setLoans(loansRes.data);
     const [itemsRes, locationsRes, clientsRes] = await Promise.all([
-      api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+      getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
     ]);
     setItems(itemsRes.data ?? []);
     setLocations(locationsRes.data ?? []);

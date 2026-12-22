@@ -53,6 +53,7 @@ import {
   type TemplatePreview,
   type ValidationReport,
 } from "./delivery-api";
+import { getClients } from "../../lib/directory-cache";
 
 interface VersionRow {
   id: string;
@@ -131,7 +132,7 @@ export function TemplateEditor() {
         setDraft(JSON.stringify(current?.spec ?? {}, null, 2));
         draftSeeded.current = true;
       }
-      const clientBody = await api.api.GET("/api/v1/clients");
+      const clientBody = await getClients();
       if (seq !== loadSeq.current) return;
       if (clientBody.data) setClients(clientBody.data as ClientRow[]);
     } catch (e) {

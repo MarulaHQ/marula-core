@@ -19,7 +19,7 @@ import { Button, Card, Spinner } from "@marula-core/ui";
 import { formatDayKey } from "@marula-core/ui";
 import { Icon } from "@marula-core/ui/kit";
 import type { components } from "@marula-core/sdk";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api } from "../../lib/api";
 import { friendlyMutationText } from "../../lib/error-copy";
@@ -44,6 +44,12 @@ import {
 import { CheckoutDialog, type HolderOption } from "../stock/checkout-dialog";
 import { MovementDialog } from "../stock/movement-dialog";
 import { PickDialog } from "../stock/pick-dialog";
+import {
+  getOrgUsers,
+  getStockItems,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -102,19 +108,23 @@ export function DayPackPanel({ date, meUserId, meName }: DayPackPanelProps): Rea
     void load();
   }, [load]);
 
-  const ensureReference = useCallback(async (): Promise<ReferenceData> => {
-    if (reference !== null) return reference;
+  const { begin: beginReference, isCurrent: referenceCurrent } = useLatestRequest();
+  const referenceRef = useRef<ReferenceData | null>(null);
+  referenceRef.current = reference;
+  const pendingReferenceRef = useRef<{ promise: Promise<ReferenceData> } | null>(null);
+
+  const fetchReference = useCallback(async (): Promise<ReferenceData> => {
     const [itemsRes, locationsRes, kitsRes, usersRes] = await Promise.all([
-      api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+      getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
       api.api.GET("/api/v1/tool-kits", { params: { query: { limit: 200 } } }),
-      api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } }),
+      getOrgUsers({ limit: 200 }),
     ]);
     const holders: HolderOption[] =
       usersRes.data !== undefined
         ? usersRes.data.users.map((user) => ({ id: user.id, label: user.display_name }))
         : [{ id: meUserId, label: meName }];
-    const data: ReferenceData = {
+    return {
       items: itemsRes.data ?? [],
       locations: locationsRes.data ?? [],
       kits: kitsRes.data ?? [],
@@ -122,9 +132,68 @@ export function DayPackPanel({ date, meUserId, meName }: DayPackPanelProps): Rea
         ? holders
         : [{ id: meUserId, label: meName }, ...holders],
     };
-    setReference(data);
-    return data;
-  }, [reference, meUserId, meName]);
+  }, [meUserId, meName]);
+
+  const runReferenceLoad = useCallback((): Promise<ReferenceData> => {
+    const token = beginReference();
+    let promise!: Promise<ReferenceData>;
+    promise = (async () => {
+      const data = await fetchReference();
+      if (!referenceCurrent(token)) {
+        const replacement = pendingReferenceRef.current;
+        if (replacement !== null && replacement.promise !== promise) {
+          return replacement.promise;
+        }
+        return referenceRef.current ?? data;
+      }
+      referenceRef.current = data;
+      setReference(data);
+      return data;
+    })().finally(() => {
+      if (pendingReferenceRef.current?.promise === promise) pendingReferenceRef.current = null;
+    });
+    pendingReferenceRef.current = { promise };
+    return promise;
+  }, [fetchReference, beginReference, referenceCurrent]);
+
+  const ensureReference = useCallback(async (): Promise<ReferenceData> => {
+    if (referenceRef.current !== null) return referenceRef.current;
+    const pending = pendingReferenceRef.current;
+    if (pending !== null) return pending.promise;
+    return runReferenceLoad();
+  }, [runReferenceLoad]);
+
+  // Only holders depend on org/users. Reload them without touching the
+  // inventory reference lists; a failed read keeps the previous holders.
+  const loadHolders = useCallback(async () => {
+    const token = beginReference();
+    const usersRes = await getOrgUsers({ limit: 200 });
+    if (!referenceCurrent(token) || usersRes.data === undefined) return;
+    const holders: HolderOption[] = usersRes.data.users.map((user) => ({
+      id: user.id,
+      label: user.display_name,
+    }));
+    const nextHolders = holders.some((h) => h.id === meUserId)
+      ? holders
+      : [{ id: meUserId, label: meName }, ...holders];
+    setReference((previous) =>
+      previous === null ? previous : { ...previous, holders: nextHolders },
+    );
+  }, [meUserId, meName, beginReference, referenceCurrent]);
+
+  // Subscribe from mount: an expiry/invalidation during the initial load
+  // must supersede that load's holders rather than waiting for `reference` to
+  // land. When no picker has loaded yet there is nothing to refresh.
+  useDirectoryInvalidation("orgUsers", () => {
+    if (referenceRef.current !== null) {
+      void loadHolders();
+      return;
+    }
+    if (pendingReferenceRef.current !== null) {
+      pendingReferenceRef.current = null;
+      void runReferenceLoad();
+    }
+  });
 
   const ticketLabels = useMemo(() => {
     const labels = new Map<string, string>();

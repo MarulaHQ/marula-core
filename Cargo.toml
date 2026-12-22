@@ -178,7 +178,7 @@ repository = "https://github.com/MarulaHQ/marula-core"
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
-axum = { version = "0.8" }
+axum = { version = "0.8", features = ["http2"] }
 sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "chrono", "json", "migrate"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -217,6 +217,10 @@ rand = "0.10"
 hex = "0.4"
 sha2 = "0.11"
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+# ML-DSA-65 (FIPS 204) detached signatures for release and plugin artifacts.
+# The 0.5 line is the final-standard implementation; only the 65 parameter set
+# is compiled, and signers supply their own randomness (no default-rng feature).
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
 hmac = "0.13"
 subtle = "2"
 futures-util = "0.3"

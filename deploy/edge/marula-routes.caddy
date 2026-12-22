@@ -65,6 +65,12 @@ handle @edge_health {
 	rewrite * /api/health
 	reverse_proxy {$CORE_API_UPSTREAM:core-api:8080} {
 		trusted_proxies private_ranges
+		# h2c upstream: core-api (axum/hyper with http2 enabled) accepts
+		# cleartext HTTP/2, so edge->API reuses one connection for many
+		# requests and multiplexes each tab's SSE stream.
+		transport http {
+			versions h2c 2
+		}
 	}
 }
 
@@ -80,14 +86,21 @@ route /api/dev/* {
 }
 
 # ---- REST seam ------------------------------------------------------------
+# h2c upstream: core-api speaks HTTP/2 prior knowledge when axum's http2
+# feature is on (Cargo.toml), so every tab's SSE stream multiplexes over one
+# edge->API connection instead of holding one HTTP/1.1 connection per tab.
 reverse_proxy @api {$CORE_API_UPSTREAM:core-api:8080} {
 	trusted_proxies private_ranges
 	header_up X-Forwarded-Proto {scheme}
+	transport http {
+		versions h2c 2
+	}
 }
 
 # ---- Everything else: the web console ------------------------------------
 # Next.js owns the routes, the static assets and the 404s. Nothing here is
-# Marula's business to re-implement.
+# Marula's business to re-implement. It stays HTTP/1.1 upstream on purpose:
+# the Node standalone server does not speak h2c.
 reverse_proxy {$WEB_UPSTREAM:web:3000}
 
 # HSTS belongs to the origin that speaks TLS: Cloudflare's own HSTS header

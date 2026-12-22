@@ -112,6 +112,52 @@ if "path /healthz" not in routes or "rewrite * /api/health" not in routes:
     problems.append("marula-routes.caddy: /healthz is not rewritten onto /api/health")
 if "path /api /api/* /openapi.json /healthz" in routes:
     problems.append("marula-routes.caddy: /healthz is passed through to core-api, which 404s it")
+# h2c upstream on the two core-api proxies only: the Next.js standalone server
+# does not speak cleartext HTTP/2, so the web proxy must stay HTTP/1.1. Read
+# each complete directive block (brace-matched) instead of counting a global
+# regex: a multiline block must be inspected whole.
+def block_for(pattern, opener_in_match):
+    m = re.search(pattern, routes, re.M)
+    if not m:
+        return None
+    if opener_in_match:
+        open_at = routes.rfind("{", m.start(), m.end())
+    else:
+        line_end = routes.find("\n", m.end())
+        if line_end == -1:
+            line_end = len(routes)
+        open_at = -1
+        j = m.end()
+        while j < line_end and routes[j] in " \t":
+            j += 1
+        if j < line_end and routes[j] == "{":
+            open_at = j
+        else:
+            return routes[m.start():line_end]
+    depth = 0
+    for i in range(open_at, len(routes)):
+        if routes[i] == "{":
+            depth += 1
+        elif routes[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return routes[m.start():i + 1]
+    return None
+
+api_block = block_for(r"reverse_proxy @api [^\n]*\{\s*$", True)
+health_block = block_for(r"handle @edge_health \{\s*$", True)
+web_block = block_for(r"reverse_proxy \{\$WEB_UPSTREAM:web:3000\}", False)
+for label, block in (("API", api_block), ("health", health_block)):
+    if block is None:
+        problems.append(f"marula-routes.caddy: {label} proxy block not found")
+    elif not re.search(r"transport http \{[^}]*versions h2c 2", block, re.S):
+        problems.append(
+            f"marula-routes.caddy: {label} proxy is missing transport http with versions h2c 2"
+        )
+if web_block is None:
+    problems.append("marula-routes.caddy: web proxy block not found")
+elif "h2c" in web_block:
+    problems.append("marula-routes.caddy: web upstream does not support h2c")
 
 # Balanced braces in every file (a Caddyfile missing one fails at parse).
 for name, text in list(modes.items()) + [("marula-routes.caddy", routes)]:

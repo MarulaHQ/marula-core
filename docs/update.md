@@ -146,13 +146,16 @@ The transport check is the other value an update can arm. When the Postgres,
 Valkey, S3 and HTTP transport switches are on, the new plan writes
 `MARULA_REQUIRE_TRANSPORT_TLS=1` beside them, and core-api and the worker
 refuse to start when a Postgres URL would connect without TLS, a Valkey URL
-uses a plaintext scheme, an S3 endpoint is not HTTPS, or an internal HTTP URL
-is not HTTPS. The preset URLs are rewritten in the same apply. SMTP transport
-TLS is opt-in in this release (`SMTP_TLS_MODE`), so the flag does not reject a
-plaintext SMTP mode yet; plaintext enforcement is staged for a later release. A
-hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
-`MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
-`sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
+uses a plaintext scheme, an S3 endpoint is not HTTPS, an internal HTTP URL is
+not HTTPS, or an active SMTP transport has `SMTP_TLS_MODE=none` (or unset). The
+preset URLs are rewritten in the same apply. If the install uses
+`EMAIL_TRANSPORT=smtp`, set `SMTP_TLS_MODE=starttls` or `implicit` (and
+`SMTP_TLS_CA` for its trust bundle) before the update; plaintext SMTP is then
+refused at boot and at send time. A hand-set `MARULA_APP_DATABASE_URL`,
+`MARULA_WORKER_APP_DATABASE_URL`, `MARULA_LISTEN_DATABASE_URL` or
+`MARULA_REPORTING_DATABASE_URL` is yours whole: give it `sslmode=verify-full`
+and `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the
+update,
 replacing any `sslmode` or `sslrootcert` it already has. A URL that already has
 a query takes `&`, not a second `?`. Without both parameters the API refuses
 boot and names the variable.
@@ -252,6 +255,16 @@ the proxy keeps the limit it was built with, so larger uploads fail. The
 renderer is run to completion
 before the restart, because `up -d` returns once the one-shot starts, and a
 pooler that restarts before the userlist is written keeps the old passwords.
+
+A hand-managed pooled install from before the unpooled statement-cache default
+may carry `MARULA_APP_DATABASE_URL` or `MARULA_WORKER_APP_DATABASE_URL` naming
+`pgbouncer:6432` without any `MARULA_DB_STATEMENT_CACHE` line. The old default
+was `0`; the new default is `64`, which a transaction pooler cannot use across
+transactions. `marula update --apply` detects that split shape and writes
+`MARULA_DB_STATEMENT_CACHE=0` when it rewrites `marula.env`; if you update
+compose by hand instead, add the line (or pass `--set
+MARULA_DB_STATEMENT_CACHE=0`) before recreating `core-api` and `worker`.
+Installer-generated installs already carry the explicit value.
 
 The next `marula update --apply` re-renders the auth file and restarts the
 pooler itself, so once the live role and `marula.env` carry the new password the

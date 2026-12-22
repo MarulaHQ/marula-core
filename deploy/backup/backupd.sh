@@ -16,7 +16,8 @@
 # different roles. Transport TLS is the same contract: `MARULA_POSTGRES_SSL=on`
 # exports PGSSLMODE and PGSSLROOTCERT once, and every tool in the pass inherits
 # them; `MARULA_S3_SSL=on` defaults each tool's CA to the bundle for the shipped
-# Garage destination when no explicit CA is set.
+# Garage destination when no explicit CA is set. WAL-G also refuses to ship a
+# base backup or WAL without encryption at rest (libsodium, CSE KMS or SSE).
 #
 # Every layer records its own outcome instead of continuing quietly, and a pass
 # with any failed layer does not advance the stamp the worker's backup-age gauge
@@ -181,6 +182,30 @@ walg_credentials_ok() {
   log "ERROR: no WAL-G destination credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
   log "       (or AWS_SHARED_CREDENTIALS_FILE, or WALG_USE_IAM_ROLE=1 on a cloud instance profile)."
   log "       deploy/backup/wal-g.env is ignored and must never be committed; supply them there."
+  return 1
+}
+
+# WAL-G encrypts backups and WAL at rest before anything leaves the database:
+# either client-side with WALG_LIBSODIUM_KEY / WALG_LIBSODIUM_KEY_PATH (optionally
+# WALG_LIBSODIUM_KEY_TRANSFORM=base64|hex) or WALG_CSE_KMS_ID, or server-side
+# with WALG_S3_SSE=AES256 / aws:kms (WALG_S3_SSE_KMS_ID names the KMS key).
+# Restic encrypts natively with RESTIC_PASSWORD. A missing WAL-G encryption
+# setting fails the WAL-G layer before wal-g can ship plaintext.
+walg_encryption_ok() {
+  if [ -n "${WALG_LIBSODIUM_KEY:-}" ] || [ -n "${WALG_LIBSODIUM_KEY_PATH:-}" ]; then
+    return 0
+  fi
+  if [ -n "${WALG_CSE_KMS_ID:-}" ]; then
+    return 0
+  fi
+  case "${WALG_S3_SSE:-}" in
+    AES256|aws:kms|aws:kms:dsse)
+      return 0
+      ;;
+  esac
+  log "ERROR: no WAL-G encryption at rest configured: set WALG_LIBSODIUM_KEY"
+  log "       (or WALG_LIBSODIUM_KEY_PATH, WALG_CSE_KMS_ID, or WALG_S3_SSE=AES256/aws:kms)."
+  log "       WAL-G will not ship unencrypted backups or WAL; supply the setting in wal-g.env."
   return 1
 }
 
@@ -410,7 +435,13 @@ run_once() {
   fi
   # PG dump layer: WAL-G when PITR is configured, else a nightly logical dump.
   if [ -n "${WALG_S3_PREFIX:-}" ]; then
-    if walg_credentials_ok; then
+    if ! walg_credentials_ok; then
+      log "ERROR: wal-g layer skipped — the backup destination cannot be authenticated"
+      failed=1
+    elif ! walg_encryption_ok; then
+      log "ERROR: wal-g layer skipped — backups would be unencrypted"
+      failed=1
+    else
       log "wal-g backup-push --verify (data page checksums)"
       warn_if_page_checksums_off
       if ! wal-g backup-push --verify; then log "ERROR: wal-g backup-push failed"; failed=1; fi
@@ -430,9 +461,6 @@ run_once() {
       if [ -n "${WALG_RETAIN_FULL:-}" ]; then
         if ! retention_cull; then failed=1; fi
       fi
-    else
-      log "ERROR: wal-g layer skipped — the backup destination cannot be authenticated"
-      failed=1
     fi
   else
     mkdir -p "${PGDUMPS_DIR:-/pgdumps}"

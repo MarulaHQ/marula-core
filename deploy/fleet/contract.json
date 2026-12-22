@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "contract": "marula-internal-tls-v1",
+  "containerDir": "/etc/marula/tls",
+  "hostDefaultDir": "deploy/tls",
+  "environment": {
+    "tlsDir": "MARULA_TLS_DIR",
+    "requireTransportTls": "MARULA_REQUIRE_TRANSPORT_TLS"
+  },
+  "layout": {
+    "rootCa": "ca.crt",
+    "rootKey": "ca.key",
+    "bundle": "bundle.crt",
+    "leafCert": "<service>.crt",
+    "leafKey": "<service>.key",
+    "stagingDir": "staging",
+    "generationsDir": "generations",
+    "currentLink": "current",
+    "previousRootCa": "ca.previous.crt",
+    "rolloverRecord": "ca.rollover.json",
+    "renewalRecord": "renewal.json",
+    "schedule": "schedule.json"
+  },
+  "bundle": {
+    "order": ["public-roots", "internal-ca"],
+    "rolloverInternalOrder": ["new-root", "previous-root"],
+    "publicRootsSource": "webpki_root_certs (crates/core-tls/src/cert.rs)"
+  },
+  "lifetimes": {
+    "singleHost": {
+      "rootValidityDays": 3650,
+      "leafValidityDays": 90,
+      "renewWithinDays": 30,
+      "caOverlapDays": 7,
+      "notBeforeSkewHours": 1
+    },
+    "fleet": {
+      "offlineRootValidityDays": 3650,
+      "onlineIntermediateValidityDays": 90,
+      "leafTtlHours": 24,
+      "renewBeforeHours": 8,
+      "rolloverOverlapHours": 168
+    }
+  },
+  "reload": {
+    "postgres": "reload",
+    "pgbouncer": "restart",
+    "redis": "restart",
+    "garage": "restart s3-tls terminator",
+    "http-proxy": "restart once for core-api, worker, ollama and otel-collector",
+    "core-api": "restart when it holds CA-backed clients (S3, HTTP)",
+    "worker": "restart when it holds CA-backed clients (Valkey, S3, HTTP)",
+    "smtp": "pending"
+  },
+  "keyCustody": {
+    "rootKeyInWorkload": false,
+    "issuerKeyInWorkload": false,
+    "rootKeyWritableByWorkload": false,
+    "globalTenantCa": false
+  }
+}

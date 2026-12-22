@@ -58,6 +58,8 @@ pub struct Request {
 pub struct Fetched {
     pub manifest: String,
     pub signature: String,
+    /// Optional second, post-quantum signature over the same manifest bytes.
+    pub mldsa_signature: Option<String>,
 }
 
 /// The URL a check reads.
@@ -126,6 +128,7 @@ pub fn parse(body: &str) -> Result<Fetched, String> {
         schema: Option<String>,
         manifest: Option<String>,
         signature: Option<String>,
+        mldsa_signature: Option<String>,
     }
     let envelope: Envelope = serde_json::from_str(body).map_err(|error| {
         format!(
@@ -146,9 +149,17 @@ pub fn parse(body: &str) -> Result<Fetched, String> {
         .signature
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| "the channel answer carries no signature".to_string())?;
+    let mldsa_signature = match envelope.mldsa_signature {
+        None => None,
+        Some(text) if text.trim().is_empty() => {
+            return Err("the channel answer carries an empty ML-DSA-65 signature".to_string())
+        }
+        Some(text) => Some(text),
+    };
     Ok(Fetched {
         manifest,
         signature,
+        mldsa_signature,
     })
 }
 
@@ -200,6 +211,23 @@ pub fn verify(
     result
 }
 
+/// Verifies the envelope's optional ML-DSA-65 signature over its exact manifest
+/// bytes. When an ML-DSA-65 trust anchor is configured the field is REQUIRED:
+/// a channel answer without it refuses rather than counting as verified.
+pub fn verify_mldsa(
+    fetched: &Fetched,
+    keys: &[plugin_host::distribution::TrustedSigningKey],
+) -> Result<(), String> {
+    let Some(signature) = fetched.mldsa_signature.as_deref() else {
+        return Err(
+            "the channel answer carries no ML-DSA-65 signature, and --mldsa-key requires one"
+                .to_string(),
+        );
+    };
+    artifact::verify_mldsa_signature(keys, fetched.manifest.as_bytes(), signature)
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +272,60 @@ mod tests {
         }"#;
         let fetched = parse(body).expect("the envelope");
         assert_eq!(fetched.manifest, r#"{"version":"0.9.0"}"#);
+    }
+
+    #[test]
+    fn the_envelope_carries_an_optional_mldsa_signature() {
+        let body = r#"{
+            "schema": "marula.channel/1",
+            "manifest": "{\"version\":\"0.9.0\"}",
+            "signature": "-----BEGIN SSH SIGNATURE-----\nabc\n-----END SSH SIGNATURE-----",
+            "mldsa_signature": "00ff"
+        }"#;
+        let fetched = parse(body).expect("the envelope");
+        assert_eq!(fetched.mldsa_signature.as_deref(), Some("00ff"));
+
+        let refused = parse(
+            r#"{"schema":"marula.channel/1","manifest":"{}","signature":"x","mldsa_signature":"  "}"#,
+        )
+        .expect_err("an empty ML-DSA signature refuses");
+        assert!(refused.contains("empty ML-DSA-65"), "{refused}");
+    }
+
+    #[test]
+    fn an_mldsa_key_makes_the_channel_signature_required_and_verifying() {
+        let secret = crate::artifact_signing::parse_secret_key(&format!(
+            "mldsa65-seed:{}",
+            hex::encode([7u8; 32])
+        ))
+        .expect("test key");
+        let key_path =
+            std::env::temp_dir().join(format!("marula-channel-mldsa-{}.pub", uuid::Uuid::now_v7()));
+        std::fs::write(&key_path, format!("{}\n", secret.public_key_anchor())).expect("anchor");
+        let keys = [crate::update::read_mldsa_public_key(&key_path).expect("key")];
+        let manifest = r#"{"version":"0.9.0"}"#;
+        let signature =
+            crate::artifact_signing::sign_message(&secret, manifest.as_bytes()).expect("sign");
+        let fetched = Fetched {
+            manifest: manifest.to_string(),
+            signature: "-----BEGIN SSH SIGNATURE-----\nabc".to_string(),
+            mldsa_signature: Some(signature),
+        };
+        verify_mldsa(&fetched, &keys).expect("the ML-DSA signature verifies");
+
+        let missing = Fetched {
+            mldsa_signature: None,
+            ..fetched.clone()
+        };
+        let refused = verify_mldsa(&missing, &keys).expect_err("missing refuses");
+        assert!(refused.contains("no ML-DSA-65 signature"), "{refused}");
+
+        let tampered = Fetched {
+            manifest: manifest.replace("0.9.0", "0.9.1"),
+            ..fetched
+        };
+        assert!(verify_mldsa(&tampered, &keys).is_err());
+        let _ = std::fs::remove_file(&key_path);
     }
 
     #[test]
@@ -360,6 +442,7 @@ mod tests {
         let fetched = Fetched {
             manifest: manifest.to_string(),
             signature: signature.clone(),
+            mldsa_signature: None,
         };
         verify(&fetched, Some(&allowed), "releases@getmarula.com")
             .expect("the published signature");
@@ -367,6 +450,7 @@ mod tests {
         let tampered = Fetched {
             manifest: manifest.replace("0.9.0", "0.9.1"),
             signature,
+            mldsa_signature: None,
         };
         assert!(
             verify(&tampered, Some(&allowed), "releases@getmarula.com").is_err(),

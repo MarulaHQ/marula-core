@@ -66,6 +66,7 @@ import {
 import { api, useRequireAuth } from "../../lib/api";
 import { useTimeFormat } from "../../lib/use-time-format";
 import { rejectionText, envelopeOf, friendlyMutationText } from "../../lib/error-copy";
+import { getBoardsNav } from "../../lib/directory-cache";
 
 type AlertSourceView = components["schemas"]["AlertSourceView"];
 type AlertView = components["schemas"]["AlertView"];
@@ -167,7 +168,7 @@ export default function AlertsPage() {
   const density = useDensity();
 
   const refreshBoards = useCallback(async () => {
-    const { data } = await api.api.GET("/api/v1/boards/nav");
+    const { data } = await getBoardsNav();
     if (data !== undefined) {
       setBoards(data);
       if (data.length > 0) setSelectedBoardId((cur) => (cur === "" ? data[0]!.id : cur));

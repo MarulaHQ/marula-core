@@ -50,6 +50,12 @@ pub struct Config {
     /// a direct URL whenever `DATABASE_URL` names a pooler
     /// (`docs/reference/connection-pooling.md`).
     pub listen_database_url: Option<String>,
+    /// Postgres URL for the reporting pool (`MARULA_REPORTING_DATABASE_URL`).
+    /// Unset reuses `database_url` (the primary). When set, reports run
+    /// against this replica on the app role under RLS; the replica is read
+    /// only and replication lag is visible in aggregates
+    /// (`docs/reference/connection-pooling.md`). Issue #322.
+    pub reporting_database_url: Option<String>,
     pub redis_url: String,
     pub bind_addr: String,
     pub jwt_secret: String,
@@ -238,14 +244,12 @@ pub struct Config {
     /// the app role under RLS, a different privilege profile from the app
     /// pool, so it carries its own ceiling.
     pub reporting_pool_max: u32,
-    /// sqlx's per-connection prepared-statement cache capacity (Wave 52 lane
-    /// P9). Env `MARULA_DB_STATEMENT_CACHE`, default
-    /// [`core_db::DEFAULT_STATEMENT_CACHE_CAPACITY`] (0, disabled), which is
-    /// what a transaction pooler requires. Raise it only up to the pooler's
-    /// `max_prepared_statements` and only with the pooler's reset query
-    /// switched off — the trade is written down in
-    /// `docs/reference/connection-pooling.md`. Applies to both the app pool
-    /// and the reporting pool.
+    /// sqlx's per-connection prepared-statement cache capacity. Env
+    /// `MARULA_DB_STATEMENT_CACHE`; default
+    /// [`core_db::DEFAULT_STATEMENT_CACHE_CAPACITY`] (64), the bounded cache
+    /// for an unpooled single-node install. A deployment behind a
+    /// transaction pooler sets 0 explicitly. Applies to the app pool, the
+    /// reporting pool, and the worker's pools.
     pub statement_cache_capacity: u32,
     /// All-in-one hosting (Wave 49 lane R4): env `MARULA_ALL_IN_ONE=1` runs
     /// the worker loops inside THIS process, so a demo/tiny install needs
@@ -580,6 +584,7 @@ impl Config {
             // The local profile has no pooler; the single LISTEN connection
             // dials the same database the pool does.
             listen_database_url: None,
+            reporting_database_url: None,
             // core-api never connects to Redis in-process (its live event
             // stream rides Postgres LISTEN); the field exists for compose
             // wiring, so an unreachable placeholder documents that.
@@ -690,6 +695,60 @@ impl Config {
             .unwrap_or(&self.database_url)
     }
 
+    /// The URL the reporting pool dials: `MARULA_REPORTING_DATABASE_URL`
+    /// when set, otherwise the primary app URL. The replica pool is read-only
+    /// and subject to replication lag; reports run there when configured.
+    #[must_use]
+    pub fn reporting_url(&self) -> &str {
+        self.reporting_database_url
+            .as_deref()
+            .unwrap_or(&self.database_url)
+    }
+
+    /// An explicit reporting-replica URL must connect as the RLS-scoped
+    /// `marula_app` role. A different role cannot be silently rewritten:
+    /// preserving an owner or superuser credential would bypass RLS on
+    /// report reads, and replacing the credential could only fail later at
+    /// pool connect. Refuse at boot with a message that names the variable
+    /// and never echoes the URL.
+    fn validate_reporting_url(&self) -> Result<(), String> {
+        let Some(url) = self.reporting_database_url.as_deref() else {
+            return Ok(());
+        };
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must be a postgres:// URL naming the marula_app role"
+                    .into(),
+            );
+        };
+        if scheme != "postgres" && scheme != "postgresql" {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must be a postgres:// or postgresql:// URL naming the marula_app role"
+                    .into(),
+            );
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let Some((userinfo, host)) = authority.rsplit_once('@') else {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must name the RLS-scoped app role marula_app".into(),
+            );
+        };
+        if host.is_empty() {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must name a host after the app-role credentials"
+                    .into(),
+            );
+        }
+        let user = userinfo.split(':').next().unwrap_or_default();
+        if user != "marula_app" {
+            return Err(
+                "MARULA_REPORTING_DATABASE_URL must connect as the RLS-scoped app role marula_app"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// The transport posture: with `MARULA_REQUIRE_TRANSPORT_TLS` set, refuse
     /// to start when a Postgres URL or the Valkey URL this process will dial
     /// can connect in plaintext.
@@ -710,6 +769,10 @@ impl Config {
                 "MARULA_LISTEN_DATABASE_URL",
                 self.listen_database_url.as_deref(),
             ),
+            (
+                "MARULA_REPORTING_DATABASE_URL",
+                self.reporting_database_url.as_deref(),
+            ),
             ("MARULA_WORKER_DATABASE_URL", worker_url),
         ])?;
         core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(self.redis_url.as_str()))])?;
@@ -717,7 +780,7 @@ impl Config {
             core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])?;
         }
         if let TransportKind::Smtp { host, tls, .. } = &self.email_transport {
-            core_db::transport_tls::validate_smtp_tls_mode(
+            core_db::transport_tls::require_smtp_tls(
                 "smtp",
                 Some(tls.mode.as_str()),
                 Some(host.as_str()),
@@ -1009,6 +1072,10 @@ impl Config {
                 .ok()
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
+            reporting_database_url: std::env::var("MARULA_REPORTING_DATABASE_URL")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             redis_url: std::env::var("REDIS_URL")
                 .unwrap_or_else(|_| "redis://localhost:16379/0".into()),
             bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
@@ -1160,6 +1227,7 @@ impl Config {
         // preconditions.
         cfg.validate_machine_seam()?;
         cfg.validate_all_in_one()?;
+        cfg.validate_reporting_url()?;
         cfg.validate_transport_tls()?;
         Ok(cfg)
     }
@@ -1404,6 +1472,7 @@ impl Config {
         Self {
             database_url: String::new(),
             listen_database_url: None,
+            reporting_database_url: None,
             redis_url: String::new(),
             bind_addr: String::new(),
             jwt_secret: secret.to_string(),
@@ -1600,6 +1669,7 @@ mod hardening_tests {
                 // expects a plaintext URL to be refused.
                 "DATABASE_URL",
                 "MARULA_LISTEN_DATABASE_URL",
+                "MARULA_REPORTING_DATABASE_URL",
                 "MARULA_WORKER_DATABASE_URL",
                 "REDIS_URL",
                 "OBJECT_STORE",
@@ -1736,6 +1806,67 @@ mod hardening_tests {
     }
 
     #[test]
+    fn the_transport_flag_refuses_a_plaintext_reporting_replica_url() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var(
+            "MARULA_REPORTING_DATABASE_URL",
+            "postgres://marula_app:replicasecret@replica:5432/marula",
+        );
+        std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+
+        let error = Config::from_env().expect_err("a plaintext replica URL must refuse boot");
+        assert!(error.contains("MARULA_REPORTING_DATABASE_URL"), "{error}");
+        assert!(error.contains("replica:5432"), "{error}");
+        assert!(!error.contains("replicasecret"), "{error}");
+    }
+
+    #[test]
+    fn a_reporting_replica_url_must_name_the_app_role() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::remove_var("MARULA_REQUIRE_TRANSPORT_TLS");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var(
+            "MARULA_REPORTING_DATABASE_URL",
+            "postgres://marula:ownersecret@replica:5432/marula",
+        );
+
+        let error = Config::from_env().expect_err("a reporting replica must use the app role");
+        assert!(error.contains("MARULA_REPORTING_DATABASE_URL"), "{error}");
+        assert!(error.contains("marula_app"), "{error}");
+        assert!(!error.contains("ownersecret"), "{error}");
+
+        std::env::set_var(
+            "MARULA_REPORTING_DATABASE_URL",
+            "postgres://marula_app:replicasecret@replica:5432/marula",
+        );
+        Config::from_env().expect("an app-role reporting URL boots");
+    }
+
+    #[test]
     fn the_transport_flag_refuses_a_plaintext_s3_endpoint_at_boot() {
         let _guard = CleanEnv::snapshot();
         std::env::remove_var("MARULA_DEV_TOOLS");
@@ -1771,7 +1902,7 @@ mod hardening_tests {
     }
 
     #[test]
-    fn the_transport_flag_does_not_yet_refuse_plaintext_smtp() {
+    fn the_transport_flag_refuses_a_plaintext_smtp_transport_at_boot() {
         let _guard = CleanEnv::snapshot();
         std::env::remove_var("MARULA_DEV_TOOLS");
         std::env::set_var("JWT_SECRET", "f".repeat(64));
@@ -1787,18 +1918,25 @@ mod hardening_tests {
         );
         std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
         std::env::set_var("EMAIL_TRANSPORT", "smtp");
-        std::env::set_var("SMTP_HOST", "mailpit");
-        std::env::set_var("SMTP_PORT", "1025");
+        std::env::set_var("SMTP_HOST", "smtp.internal");
+        std::env::set_var("SMTP_PORT", "587");
         std::env::set_var("SMTP_PASSWORD", "smtpsecret");
         std::env::remove_var("SMTP_TLS_MODE");
         std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
 
-        Config::from_env().expect("SMTP TLS enforcement is staged for a later release");
+        let error = Config::from_env().expect_err("plaintext SMTP must refuse boot");
+        assert!(error.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{error}");
+        assert!(error.contains("SMTP_TLS_MODE"), "{error}");
+        assert!(error.contains("smtp.internal"), "{error}");
+        assert!(!error.contains("smtpsecret"), "{error}");
 
         std::env::set_var("SMTP_TLS_MODE", "startls");
         let error = Config::from_env().expect_err("an unrecognised SMTP_TLS_MODE must refuse boot");
         assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
         assert!(error.contains("not a recognised mode"), "{error}");
+
+        std::env::set_var("SMTP_TLS_MODE", "starttls");
+        Config::from_env().expect("starttls satisfies the transport posture");
     }
 
     #[test]
@@ -2301,14 +2439,16 @@ mod pool_max_tests {
         }
     }
 
-    /// The statement-cache capacity takes zero, which is the pooler-safe
-    /// default (Wave 52 lane P9), and refuses anything absurd or unparseable.
+    /// Unset takes the unpooled single-node default (64); an explicit value
+    /// wins (0 for a pooled deployment); absurd or unparseable values refuse
+    /// boot rather than silently reverting.
     #[test]
-    fn statement_cache_parsing_takes_zero_and_refuses_garbage() {
+    fn statement_cache_parsing_defaults_to_unpooled_and_refuses_garbage() {
         assert_eq!(
             parse_statement_cache_value(None, "MARULA_DB_STATEMENT_CACHE").unwrap(),
             core_db::DEFAULT_STATEMENT_CACHE_CAPACITY
         );
+        assert_eq!(core_db::DEFAULT_STATEMENT_CACHE_CAPACITY, 64);
         assert_eq!(
             parse_statement_cache_value(Some("0".into()), "MARULA_DB_STATEMENT_CACHE").unwrap(),
             0
@@ -2336,6 +2476,20 @@ mod pool_max_tests {
         assert_eq!(c.listen_url(), "postgres://app@postgres:5432/marula");
         c.listen_database_url = Some("postgres://app@direct:5432/marula".into());
         assert_eq!(c.listen_url(), "postgres://app@direct:5432/marula");
+    }
+
+    /// `MARULA_REPORTING_DATABASE_URL` is optional; unset means the primary,
+    /// and a set replica URL is what the reporting pool dials.
+    #[test]
+    fn the_reporting_url_falls_back_to_the_primary() {
+        let mut c = Config::test_with_secret("s");
+        c.database_url = "postgres://app@postgres:5432/marula".into();
+        assert_eq!(c.reporting_url(), "postgres://app@postgres:5432/marula");
+        c.reporting_database_url = Some("postgres://marula_app:pw@replica:5432/marula".into());
+        assert_eq!(
+            c.reporting_url(),
+            "postgres://marula_app:pw@replica:5432/marula"
+        );
     }
 }
 

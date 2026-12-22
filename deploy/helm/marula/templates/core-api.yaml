@@ -6,6 +6,7 @@ for more than one core-api replica instead of silently overriding the
 operator's value; shared storage (objectStore.mode=s3, with Garage or an
 external S3 endpoint) is what lifts the limit.
 */ -}}
+{{- include "marula.validateTls" . }}
 {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
 {{- if .Values.coreApi.autoscaling.enabled }}
 {{- fail "coreApi.autoscaling.enabled=true cannot run with the local object store: objectStore.mode=local mounts a ReadWriteOnce volume on core-api, so only one replica can run. Set coreApi.autoscaling.enabled=false, or switch to shared object storage with objectStore.mode=s3 (Garage or an external S3 endpoint)." }}
@@ -48,6 +49,10 @@ spec:
         app.kubernetes.io/name: {{ include "marula.name" . }}
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: core-api
+      {{- if .Values.tls.enabled }}
+      annotations:
+        marula.io/tls-revision: {{ .Values.tls.revision | quote }}
+      {{- end }}
     spec:
       securityContext:
         {{- $ctx := deepCopy .Values.podSecurityContext -}}
@@ -87,8 +92,21 @@ spec:
             - name: MARULA_DB_STATEMENT_CACHE
               value: "0"
             {{- end }}
+            {{- if .Values.coreApi.reportingDatabaseUrlSecret.name }}
+            - name: MARULA_REPORTING_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.coreApi.reportingDatabaseUrlSecret.name | quote }}
+                  key: {{ .Values.coreApi.reportingDatabaseUrlSecret.key | default "MARULA_REPORTING_DATABASE_URL" | quote }}
+            {{- end }}
             - name: REDIS_URL
               value: {{ include "marula.redisUrl" . | quote }}
+            {{- if .Values.tls.enabled }}
+            - name: MARULA_REQUIRE_TRANSPORT_TLS
+              value: "1"
+            - name: MARULA_REDIS_TLS_CA
+              value: /etc/marula/tls/ca.crt
+            {{- end }}
             - name: BIND_ADDR
               value: {{ .Values.coreApi.bindAddr | quote }}
             - name: JWT_SECRET
@@ -231,20 +249,30 @@ spec:
                 # this pod still get answered; then SIGTERM starts the drain.
                 command: ["sleep", {{ .Values.coreApi.preStopSleepSeconds | quote }}]
           resources: {{- toYaml (default .Values.resources .Values.coreApi.resources) | nindent 12 }}
-          {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
-          # Local object store: the PVC the chart creates (objectstore-pvc.yaml)
-          # must be consumed or it never binds, and the API would point at a
-          # directory that does not exist. Same condition as the PVC: Garage
-          # and external S3 modes need no local volume.
+          {{- if or .Values.tls.enabled (and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local")) }}
           volumeMounts:
+            {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+            # Local object store: the PVC the chart creates (objectstore-pvc.yaml)
+            # must be consumed or it never binds, and the API would point at a
+            # directory that does not exist. Same condition as the PVC: Garage
+            # and external S3 modes need no local volume.
             - name: objects
               mountPath: {{ .Values.objectStore.localDir | quote }}
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            {{- include "marula.tlsCaVolumeMount" . | nindent 12 }}
+            {{- end }}
           {{- end }}
-      {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
+      {{- if or .Values.tls.enabled (and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local")) }}
       volumes:
+        {{- if and (not .Values.garage.enabled) (eq .Values.objectStore.mode "local") }}
         - name: objects
           persistentVolumeClaim:
             claimName: {{ include "marula.fullname" . }}-objects
+        {{- end }}
+        {{- if .Values.tls.enabled }}
+        {{- include "marula.tlsCaVolume" . | nindent 8 }}
+        {{- end }}
       {{- end }}
       terminationGracePeriodSeconds: {{ .Values.coreApi.terminationGracePeriodSeconds }}
       {{- with .Values.topologySpread }}

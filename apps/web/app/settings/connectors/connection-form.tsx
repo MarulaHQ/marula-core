@@ -60,6 +60,7 @@ import type {
 import { connectorDisplayName } from "../../../lib/connectors/roster";
 import { AudienceEditor } from "./audience-editor";
 import { usePinnedSchema } from "./pinned-schema";
+import { getClients } from "../../../lib/directory-cache";
 
 const EMPTY_SCHEMA: SettingsSchemaNode = { type: "object", properties: {} };
 
@@ -125,7 +126,7 @@ export function CreateConnectionDialog({
     setClients(null);
     setClientsError(null);
     try {
-      const result = await api.api.GET("/api/v1/clients");
+      const result = await getClients();
       if (result.data === undefined) {
         setClientsError(resultErrorText(result, "The client list could not be loaded."));
         return;

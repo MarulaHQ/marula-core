@@ -68,6 +68,7 @@ import {
   RecordTabs,
   SummaryCard,
 } from "../../../components/records/record-frame";
+import { getClients } from "../../../lib/directory-cache";
 
 type ContractDetail = components["schemas"]["ContractDetail"];
 type ContractMutationResponse = components["schemas"]["ContractMutationResponse"];
@@ -166,7 +167,7 @@ export default function ContractDetailPage(): ReactNode {
     // The client's name, resolved separately from the contract payload.
     // A failure here is not a page failure: the column falls back to a
     // neutral label and the contract's own fields still read.
-    void api.api.GET("/api/v1/clients").then(({ data: cs }) => {
+    void getClients().then(({ data: cs }) => {
       const found = (cs ?? []).find((c) => c.id === data.client_id);
       if (found !== undefined) setContractClientName(found.name);
     });

@@ -53,6 +53,7 @@ import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText } from "../../../lib/error-copy";
 import { money } from "../../../lib/format";
 import { formatQtyMilli, parseQtyToMilli } from "../../../lib/stock-format";
+import { getStockItems } from "../../../lib/directory-cache";
 
 type PurchaseOrderDetail = components["schemas"]["PurchaseOrderDetail"];
 type PurchaseOrderLineView = components["schemas"]["PurchaseOrderLineView"];
@@ -211,7 +212,7 @@ export default function PurchaseOrderPage(): ReactNode {
     void refresh();
     void (async () => {
       const [itemsRes, ticketsRes] = await Promise.all([
-        api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+        getStockItems({ limit: 500 }),
         api.api.GET("/api/v1/tickets", { params: { query: { limit: 200 } } }),
       ]);
       setStockItems(itemsRes.data ?? []);

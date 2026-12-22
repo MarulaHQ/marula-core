@@ -1,0 +1,23 @@
+# Reference external issuer for the fleet certificate reference.
+#
+# Replace the placeholder email, DNS name and solver with the cluster's values.
+# step-ca exposes one ACME directory per provisioner at
+# https://<ca-host>/acme/<provisioner-name>/directory; the provisioner name
+# here must match "marula-leaf" in deploy/fleet/step-ca/ca.template.json.
+# cert-manager writes each issued leaf to its own Secret; deploy/fleet's
+# renderer assembles those leaves and the offline root into the contract
+# Secret, or an external issuer integration writes the same contract keys.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: marula-fleet-step-ca
+spec:
+  acme:
+    email: tls-ops@example.com
+    server: https://step-ca.fleet.internal:9000/acme/marula-leaf/directory
+    privateKeySecretRef:
+      name: marula-fleet-acme-account
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx

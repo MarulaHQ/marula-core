@@ -78,6 +78,7 @@ import { api, useAuth, useRequireAuth } from "../../../lib/api";
 import { friendlyMutationError } from "../../../lib/error-copy";
 import { newIdempotencyKey } from "../../../lib/envelope-write";
 import { SurfaceSubnav } from "../../../components/shell/surface-subnav";
+import { getClients } from "../../../lib/directory-cache";
 
 type SecretFolder = components["schemas"]["SecretFolder"];
 type SecretRecord = components["schemas"]["SecretRecord"];
@@ -237,7 +238,7 @@ export default function SecretsVaultPage() {
 
   useEffect(() => {
     if (auth.status === "authed") {
-      api.api.GET("/api/v1/clients").then(({ data }) => {
+      getClients().then(({ data }) => {
         if (data !== undefined) setClients([...data]);
       });
     }

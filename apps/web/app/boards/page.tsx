@@ -48,6 +48,7 @@ import { api, useRequireAuth } from "../../lib/api";
 import { useDataSurfacePrefs, type SavedSurfaceView } from "../../lib/data-surface-prefs";
 import { Table, Td, Th, Tr } from "@marula-core/ui";
 import { CATEGORY_LABEL, relativeTime } from "../../lib/ticket-ops";
+import { getBoardsNav } from "../../lib/directory-cache";
 
 type NavEntry = components["schemas"]["BoardNavEntry"];
 type Group = { id: string; name: string; position: number };
@@ -124,7 +125,7 @@ export default function BoardsIndexPage() {
   const refresh = useCallback(async () => {
     setRows(null);
     setError(null);
-    const nav = await api.api.GET("/api/v1/boards/nav");
+    const nav = await getBoardsNav();
     if (nav.error !== undefined || nav.data === undefined) {
       setError("Failed to load boards. Check your connection and retry.");
       setRows([]);

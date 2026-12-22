@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { broadcastSession, onBusMessage } from "./popout/window-bus";
+import { clearQueryCache } from "./query-cache";
 import {
   applySettingPatch,
   bootstrapCacheGeneration,
@@ -92,6 +93,9 @@ export function onSessionUserChange(fn: (userId: string | null) => void): () => 
 function setSessionUser(userId: string | null): void {
   if (sessionUser === userId) return;
   sessionUser = userId;
+  // One session's cached directories must not carry into the next session
+  // (sign-out, expiry, or a different user signing in without a reload).
+  clearQueryCache();
   for (const fn of [...sessionUserListeners]) fn(userId);
 }
 

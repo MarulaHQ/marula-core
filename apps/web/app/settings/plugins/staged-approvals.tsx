@@ -20,11 +20,16 @@ import {
   Input,
   Spinner,
 } from "@marula-core/ui";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../../../lib/api";
 import { reasonCopy } from "../../../lib/error-copy";
 import { ConsentSummary, ManifestCoverageBadge } from "./consent";
 import { RatingPanel, VerifiedBadge } from "./marketplace-v2";
+import {
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type StagedItemView = components["schemas"]["StagedItemView"];
 type ConsentView = components["schemas"]["ConsentView"];
@@ -238,24 +243,23 @@ export function StagedApprovalsTab({
    * their own stagings). */
   const [uploaders, setUploaders] = useState<Record<string, string>>({});
   const missing = staged?.some((item) => !(item.uploaded_by in uploaders)) ?? false;
+  const { begin: beginUploaders, isCurrent: uploadersCurrent } = useLatestRequest();
+  const loadUploaders = useCallback(async () => {
+    const token = beginUploaders();
+    const { data } = await getOrgUsers({ limit: 100 });
+    if (!uploadersCurrent(token) || !data) return;
+    const list = (data as { users: { id: string; display_name: string; email: string }[] }).users ?? [];
+    setUploaders(Object.fromEntries(list.map((u) => [u.id, `${u.display_name} (${u.email})`])));
+  }, [beginUploaders, uploadersCurrent]);
   useEffect(() => {
     if (staged === null || !missing) return;
-    let cancelled = false;
-    const run = async () => {
-      const { data } = await api.api.GET("/api/v1/org/users", {
-        params: { query: { limit: 100 } },
-      });
-      if (!cancelled && data) {
-        const list = (data as { users: { id: string; display_name: string; email: string }[] }).users ?? [];
-        setUploaders(Object.fromEntries(list.map((u) => [u.id, `${u.display_name} (${u.email})`])));
-      }
-      cancelled = true;
-    };
-    void run();
-    return () => {
-      cancelled = true;
-    };
-  }, [staged, missing]);
+    void loadUploaders();
+  }, [staged, missing, loadUploaders]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadUploaders(); },
+    staged !== null,
+  );
   const pending = (staged ?? []).filter((s) => s.status === "pending");
   const decided = (staged ?? []).filter((s) => s.status !== "pending");
   return (

@@ -69,6 +69,12 @@ import {
   useInstantCollection,
   useInstantWrite,
 } from "../../../lib/use-instant";
+import {
+  getBoardsNav,
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 type BoardMemberView = components["schemas"]["BoardMemberView"];
 type Priority = components["schemas"]["Priority"];
@@ -702,7 +708,7 @@ export default function BoardPage() {
     if (boardId === "" || !authed) return;
     let cancelled = false;
     void (async () => {
-      const res = await api.api.GET("/api/v1/boards/nav");
+      const res = await getBoardsNav();
       if (cancelled || res.data === undefined) return;
       const entry = res.data.find((b) => b.id === boardId);
       if (entry === undefined) return;
@@ -1030,19 +1036,26 @@ function AssigneeFilter({
 }) {
   const [directory, setDirectory] = useState<OrgUser[] | null>(null);
   const auth = useAuth();
+  const { begin: beginDirectory, isCurrent: directoryCurrent } = useLatestRequest();
+  const loadDirectory = useCallback(async () => {
+    const token = beginDirectory();
+    try {
+      const { data } = await getOrgUsers({ limit: 200 });
+      if (!directoryCurrent(token) || data === undefined) return;
+      setDirectory(data.users);
+    } catch {
+      // The filter simply omits directory names when the read fails.
+    }
+  }, [beginDirectory, directoryCurrent]);
   useEffect(() => {
     if (auth.status !== "authed") return;
-    let cancelled = false;
-    void api.api
-      .GET("/api/v1/org/users", { params: { query: { limit: 200 } } })
-      .then(({ data }) => {
-        if (!cancelled && data !== undefined) setDirectory(data.users);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [auth.status]);
+    void loadDirectory();
+  }, [auth.status, loadDirectory]);
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadDirectory(); },
+    auth.status === "authed",
+  );
 
   const active = value !== null && directory?.some((u) => u.id === value);
   return (

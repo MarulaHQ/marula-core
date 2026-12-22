@@ -34,7 +34,7 @@ import {
 } from "@marula-core/ui";
 import type { components } from "@marula-core/sdk";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { LedgerSurface, type LedgerColumn } from "../../../components/assets-stock/ledger-surface";
 import { LedgerRow } from "../../../components/assets-stock/ledger-row";
@@ -45,6 +45,11 @@ import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import { LabelPrintButton } from "../../../components/labels/label-print-button";
 import type { FilterClause } from "@marula-core/ui";
+import {
+  getOrgUsers,
+  useDirectoryInvalidation,
+  useLatestRequest,
+} from "../../../lib/directory-cache";
 
 const LOCATION_VIEWS = [
   { id: "locations", label: "Locations" },
@@ -163,7 +168,14 @@ export default function StockLocationsPage(): ReactNode {
     }
     setLocations(locationsRes.data);
     setOnHand(onHandRes.data ?? []);
-    const usersRes = await api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } });
+    await loadDirectory();
+  }
+
+  const { begin: beginDirectory, isCurrent: directoryCurrent } = useLatestRequest();
+  const loadDirectory = useCallback(async () => {
+    const token = beginDirectory();
+    const usersRes = await getOrgUsers({ limit: 200 });
+    if (!directoryCurrent(token)) return;
     if (usersRes.data !== undefined) {
       setDirectory(usersRes.data.users.map((user) => ({ id: user.id, label: user.display_name })));
       setDirectoryDenied(false);
@@ -173,12 +185,18 @@ export default function StockLocationsPage(): ReactNode {
       setDirectoryDenied(true);
       setDirectory(me === null ? [] : [{ id: me.user_id, label: me.display_name }]);
     }
-  }
+  }, [me, beginDirectory, directoryCurrent]);
 
   useEffect(() => {
     if (auth.status !== "authed") return;
     void refresh();
   }, [auth.status, me?.user_id]);
+
+  useDirectoryInvalidation(
+    "orgUsers",
+    () => { void loadDirectory(); },
+    auth.status === "authed",
+  );
 
   const nameOf = useMemo(() => {
     const map = new Map((locations ?? []).map((location) => [location.id, location.name]));

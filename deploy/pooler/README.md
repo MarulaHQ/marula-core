@@ -53,14 +53,20 @@ The `pooler` profile starts PgBouncer. Postgres keeps the published port
 application keeps dialing `postgres:5432` until the two URL variables name the
 pooler, and a container keeps the environment it was created with.
 
-Add these two lines to `marula.env`, replacing each bracketed name with the value
+Add these three lines to `marula.env`, replacing each bracketed name with the value
 the installer wrote for it. They are literal lines: Compose replaces variables in
 the compose file, not inside an env file, so an expression here would reach the
-pooler as text.
+pooler as text. The statement cache line is required: a cached statement name
+cannot survive the pooler's `DISCARD ALL` between transactions. If you enabled
+this pooler before the unpooled `64` default, `marula update --apply` writes
+`MARULA_DB_STATEMENT_CACHE=0` into `marula.env` for a split install whose URL
+overrides name `pgbouncer:6432` and whose cache was unset; a compose-only
+update should add the line and recreate `core-api` and `worker` itself.
 
 ```sh
 MARULA_APP_DATABASE_URL=postgres://marula_app:<MARULA_APP_PASSWORD>@pgbouncer:6432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt
 MARULA_WORKER_APP_DATABASE_URL=postgres://marula:<POSTGRES_PASSWORD>@pgbouncer:6432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt
+MARULA_DB_STATEMENT_CACHE=0
 ```
 
 Those are the TLS form. The applications verify the pooler's leaf against the
@@ -255,7 +261,7 @@ keep `max_db_connections` as the hard stop.
 ## Rollback
 
 Point `DATABASE_URL` back at Postgres (`MARULA_APP_DATABASE_URL` overrides it
-in compose), clear `MARULA_LISTEN_DATABASE_URL`, and either set
-`MARULA_DB_STATEMENT_CACHE` to a capacity you have made room for or leave it at
-0. The connection ceiling returns with it: one instance is 54, two are 108
-against a default Postgres of 100.
+in compose), clear `MARULA_LISTEN_DATABASE_URL`, and remove
+`MARULA_DB_STATEMENT_CACHE=0` so the unpooled default (64) applies (or keep 0
+deliberately). The connection ceiling returns with it: one instance is 54, two
+are 108 against a default Postgres of 100.
