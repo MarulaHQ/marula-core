@@ -177,14 +177,30 @@ run bash "$INSTALLER" "--bin=$HOME_DIR/not-marula" --go
 assert_status 2 "foreign binary name with equals flag"
 assert_file "$HOME_DIR/not-marula" "foreign binary name with equals flag was removed"
 
-echo "installer: offline bundle shape is accepted"
+echo "installer: offline bundle shape and a stale unpack staging dir are accepted"
 new_home
 write_release "$BUNDLE/marula-1.2.3-offline-linux-x64" "marula-1.2.3-linux-x64"
 printf 'images\n' >"$BUNDLE/marula-1.2.3-offline-linux-x64/images.list"
+mkdir -p "$BUNDLE/.unpack.123"
+printf 'partial\n' >"$BUNDLE/.unpack.123/partial"
 run bash "$INSTALLER" --go
 assert_status 0 "offline bundle"
 assert_absent "$BUNDLE" "offline bundle"
 assert_file "$INSTANCE/marula.env" "offline bundle touched the instance"
+
+echo "installer: refuses a removal target that contains the instance"
+new_home
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+NESTED_INSTANCE="$BUNDLE/marula-1.2.3-linux-x64/instance"
+mkdir -p "$NESTED_INSTANCE"
+printf 'keep\n' >"$NESTED_INSTANCE/marula.env"
+run bash "$INSTALLER" --go --instance "$NESTED_INSTANCE"
+assert_status 2 "instance inside bundle"
+assert_contains "contains the instance" "instance inside bundle"
+assert_file "$NESTED_INSTANCE/marula.env" "instance inside bundle was removed"
+run bash "$INSTALLER" --purge --go --instance "$NESTED_INSTANCE"
+assert_status 2 "purge with instance inside bundle"
+[ ! -s "$MARULA_TEST_LOG" ] || fail "overlap check called the engine before refusing"
 
 echo "installer: --purge calls the engine before removing the installer"
 new_home
@@ -239,6 +255,23 @@ run bash "$INSTALLER" --app "$FOREIGN_APP" --go
 assert_status 2 "foreign app"
 assert_file "$FOREIGN_APP/Contents/Info.plist" "foreign app was removed"
 
+echo "installer: fallback identifier parsing rejects an extended identifier"
+new_home
+FAKE_BIN="$CASE_DIR/fake-bin"
+mkdir -p "$FAKE_BIN"
+printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/plutil"
+chmod +x "$FAKE_BIN/plutil"
+EXTENDED_APP="$CASE_DIR/Extended.app"
+write_app "$EXTENDED_APP" "org.marula.installer2"
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$EXTENDED_APP" --go
+assert_status 2 "extended app identifier"
+assert_file "$EXTENDED_APP/Contents/Info.plist" "extended app identifier was removed"
+GOOD_FALLBACK_APP="$CASE_DIR/Fallback.app"
+write_app "$GOOD_FALLBACK_APP" "org.marula.installer"
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$GOOD_FALLBACK_APP" --go
+assert_status 0 "fallback app identifier"
+assert_absent "$GOOD_FALLBACK_APP" "fallback app identifier kept the app"
+
 echo "installer: a foreign default app path is skipped without blocking removal"
 new_home
 write_fake_cli "$BIN"
@@ -283,6 +316,17 @@ run bash "$DESKTOP" --app "$OTHER_APP" --go
 assert_status 2 "desktop foreign app"
 assert_contains "refuse $OTHER_APP" "desktop foreign app refusal"
 assert_file "$OTHER_APP/Contents/Info.plist" "desktop foreign app was removed"
+
+new_home
+FAKE_BIN="$CASE_DIR/fake-bin"
+mkdir -p "$FAKE_BIN"
+printf '#!/bin/sh\nexit 1\n' >"$FAKE_BIN/plutil"
+chmod +x "$FAKE_BIN/plutil"
+EXTENDED_DESKTOP_APP="$CASE_DIR/Extended.app"
+write_app "$EXTENDED_DESKTOP_APP" "org.marula.desktop2"
+run env PATH="$FAKE_BIN:$PATH" bash "$DESKTOP" --app "$EXTENDED_DESKTOP_APP" --go
+assert_status 2 "desktop extended app identifier"
+assert_file "$EXTENDED_DESKTOP_APP/Contents/Info.plist" "desktop extended app identifier was removed"
 
 echo "desktop: a foreign default app path is skipped without blocking removal"
 new_home

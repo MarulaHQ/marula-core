@@ -74,7 +74,8 @@ is_marula_bundle() {
     identifier=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)
   fi
   if [ -z "$identifier" ]; then
-    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null | grep -o 'org\.marula\.[a-z.]*' | head -1 || true)
+    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null |
+      tr '\n' ' ' | sed -n 's/.*<string>\([^<]*\)<\/string>.*/\1/p' | head -1 || true)
   fi
   [ "$identifier" = "$BUNDLE_ID" ]
 }
@@ -90,14 +91,14 @@ for dir in "${app_dirs[@]}"; do
 done
 
 consider_app() {
-  local app="$1" named="$2"
+  local app="$1" named="$2" existing
   case "$app" in
     /*) ;;
     *) app="$PWD/$app" ;;
   esac
-  case " ${FOUND[*]:-} " in
-    *" $app "*) return 0 ;;
-  esac
+  for existing in ${FOUND[@]+"${FOUND[@]}"}; do
+    [ "$existing" = "$app" ] && return 0
+  done
   if is_marula_bundle "$app"; then
     FOUND+=("$app")
   elif [ -e "$app" ] || [ -L "$app" ]; then

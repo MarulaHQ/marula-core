@@ -48,7 +48,8 @@ Usage: scripts/uninstall-installer.sh [options]
   --instance <path>  Instance directory passed to `marula uninstall --purge`.
                      Default: ~/marula.
   --purge            Also run `marula uninstall --purge` for the instance.
-                     Nothing is removed if that command fails.
+                     Installer files stay in place if that command fails;
+                     resources the engine already removed are not restored.
   --go               Apply. Without it the script prints the plan and stops.
   --help             Print this.
 
@@ -145,7 +146,8 @@ is_marula_app() {
     identifier=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)
   fi
   if [ -z "$identifier" ]; then
-    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null | grep -o 'org\.marula\.[a-z.]*' | head -1 || true)
+    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null |
+      tr '\n' ' ' | sed -n 's/.*<string>\([^<]*\)<\/string>.*/\1/p' | head -1 || true)
   fi
   [ "$identifier" = "$BUNDLE_ID" ]
 }
@@ -244,11 +246,11 @@ find_bundle_cli() {
 }
 
 consider_app() {
-  local app="$1" named="$2"
+  local app="$1" named="$2" existing
   app=$(abs_path "$app")
-  case " ${FOUND_APPS[*]:-} " in
-    *" $app "*) return 0 ;;
-  esac
+  for existing in ${FOUND_APPS[@]+"${FOUND_APPS[@]}"}; do
+    [ "$existing" = "$app" ] && return 0
+  done
   if is_marula_app "$app"; then
     FOUND_APPS+=("$app")
   elif [ -e "$app" ] || [ -L "$app" ]; then
@@ -291,6 +293,64 @@ fi
 
 if [ "$REFUSED" -ne 0 ]; then
   echo "Refusing to remove anything: a named path does not carry Marula's identifier." >&2
+  exit 2
+fi
+
+canonical_path() {
+  local path="$1" dir base
+  if [ -d "$path" ]; then
+    (cd "$path" 2>/dev/null && pwd -P) && return 0
+    printf '%s\n' "$path"
+    return 0
+  fi
+  dir=$(dirname "$path")
+  base=$(basename "$path")
+  if [ -d "$dir" ] && dir=$(cd "$dir" 2>/dev/null && pwd -P); then
+    if [ "$dir" = "/" ]; then
+      printf '/%s\n' "$base"
+    else
+      printf '%s/%s\n' "$dir" "$base"
+    fi
+    return 0
+  fi
+  printf '%s\n' "$path"
+}
+
+path_contains() {
+  local container contained
+  container=$(canonical_path "$1")
+  contained=$(canonical_path "$2")
+  [ "$container" = "$contained" ] && return 0
+  container="${container%/}/"
+  case "$contained" in
+    "$container"*) return 0 ;;
+  esac
+  return 1
+}
+
+refuse_if_instance_inside() {
+  local target="$1"
+  [ -n "$target" ] || return 0
+  if path_contains "$target" "$INSTANCE_DIR"; then
+    echo "refuse $target — it contains the instance at $INSTANCE_DIR" >&2
+    REFUSED=1
+  fi
+}
+
+for app in ${FOUND_APPS[@]+"${FOUND_APPS[@]}"}; do
+  refuse_if_instance_inside "$app"
+done
+if [ "${#FOUND_APPS[@]}" -gt 0 ] && { [ -d "$APP_SUPPORT" ] || [ -L "$APP_SUPPORT" ]; }; then
+  refuse_if_instance_inside "$APP_SUPPORT"
+fi
+if [ -n "$FOUND_BUNDLE" ]; then
+  refuse_if_instance_inside "$FOUND_BUNDLE"
+fi
+if [ -n "$FOUND_BIN" ]; then
+  refuse_if_instance_inside "$FOUND_BIN"
+fi
+if [ "$REFUSED" -ne 0 ]; then
+  echo "Refusing to remove anything: a removal target contains the instance or a backup." >&2
   exit 2
 fi
 
