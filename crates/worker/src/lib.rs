@@ -144,7 +144,7 @@ pub async fn run(
             .map_err(anyhow::Error::msg)?;
     }
     if let core_mail::TransportKind::Smtp { host, tls, .. } = &config.email.transport_kind {
-        core_db::transport_tls::require_smtp_tls(
+        core_db::transport_tls::validate_smtp_tls_mode(
             "smtp",
             Some(tls.mode.as_str()),
             Some(host.as_str()),

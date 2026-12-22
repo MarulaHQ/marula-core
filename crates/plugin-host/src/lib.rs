@@ -40,7 +40,6 @@ pub mod host_fns;
 pub mod isolation;
 pub mod kv;
 pub mod lifecycle;
-pub mod mldsa;
 pub mod runtime;
 pub mod surface;
 pub mod wire;

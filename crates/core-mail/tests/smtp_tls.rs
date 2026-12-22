@@ -629,9 +629,9 @@ async fn an_oversized_ehlo_reply_is_refused() {
 }
 
 #[tokio::test]
-async fn plaintext_mode_ignores_tls_settings() {
+async fn plaintext_mode_ignores_tls_settings_and_staged_flag() {
     let _guard = ENV_LOCK.lock().await;
-    std::env::remove_var("MARULA_REQUIRE_TRANSPORT_TLS");
+    std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -647,29 +647,9 @@ async fn plaintext_mode_ignores_tls_settings() {
         tls_config(SmtpTlsMode::None, Some("/nonexistent/unused-ca.crt".into())),
         true,
     );
-    t.send(&message()).await.expect("plain mode still sends");
+    let result = t.send(&message()).await;
+    std::env::remove_var("MARULA_REQUIRE_TRANSPORT_TLS");
+    result.expect("plain mode still sends while SMTP enforcement is staged");
     server.await.expect("server task");
     // The default mode is unchanged: plaintext commands and no TLS upgrade.
-}
-
-#[tokio::test]
-async fn transport_flag_refuses_plaintext_smtp_at_send_time() {
-    let _guard = ENV_LOCK.lock().await;
-    std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
-    let t = SmtpTransport {
-        host: "127.0.0.1".into(),
-        port: 1,
-        username: None,
-        password: None,
-        tls: SmtpTlsConfig::default(),
-    };
-    let error = t
-        .send(&message())
-        .await
-        .expect_err("the posture flag must refuse plaintext SMTP");
-    std::env::remove_var("MARULA_REQUIRE_TRANSPORT_TLS");
-    let text = error.to_string();
-    assert!(matches!(error, TransportError::Unavailable(_)), "{text}");
-    assert!(text.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{text}");
-    assert!(text.contains("plaintext SMTP is refused"), "{text}");
 }

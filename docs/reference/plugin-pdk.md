@@ -139,11 +139,6 @@ from its own tooling.
 # Sign a catalog entry with the publisher key. The statement binds the artifact
 # digest and the canonical manifest digest. See bin/sign.mjs for the exact bytes.
 node packages/plugin-kit/bin/sign.mjs catalog.json --key publisher.pem --key-id 2026-q4
-
-# Optional ML-DSA-65 second signature over the same statement message. Node has
-# no native ML-DSA binding, so the kit invokes the marula CLI signer.
-node packages/plugin-kit/bin/sign.mjs catalog.json --key publisher.pem --key-id 2026-q4 \
-  --mldsa-key ~/.marula-release/mldsa65.secret --mldsa-helper ./target/release/marula
 ```
 
 Publishing a registry entry, staging it, and approving it are admin actions. The

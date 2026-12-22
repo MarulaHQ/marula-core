@@ -19,4 +19,3 @@ If you want a step-by-step lesson, start in [Tutorials](../tutorials/index.md). 
 - [The portal isolation model](portal-isolation.md) — How client portal accounts, ticket boards, and Knowledge Base searches are fenced off per client company. Audience: both.
 - [AI: deny-by-default and the decision harness](ai-deny-by-default.md) — Why the master AI switch ships **OFF**, how per-role surface grants work, and how triage/routing models record their probability scores for inspection. Audience: both.
 - [The upgrade compatibility policy](upgrade-policy.md) — How the N-2 upgrade guarantee and expand-then-contract database migrations keep self-hosted upgrades predictable. Audience: admin.
-- [The certificate lifecycle contract](certificate-lifecycle-contract.md) — The shared internal TLS artifact layout, bundle order, SAN inventory, reload/apply rules, key custody, and the path from one host to a fleet. Audience: site.

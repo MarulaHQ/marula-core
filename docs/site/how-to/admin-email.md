@@ -187,11 +187,12 @@ worker and set `SMTP_TLS_CA` to the mounted path. `SMTP_TLS_MODE` and
 configured per workspace in Settings, because the settings page has no TLS
 field of its own.
 
-With `MARULA_REQUIRE_TRANSPORT_TLS=1`, `SMTP_TLS_MODE=none` (or unset) is
-refused at service startup for an active `smtp` transport, and the client
-refuses to send plaintext for a relay chosen per workspace too. Select
-`starttls` or `implicit` to encrypt the connection; the client never falls
-back to plaintext when the selected mode requires TLS.
+Plaintext SMTP enforcement is staged for a later release: in this release
+`MARULA_REQUIRE_TRANSPORT_TLS=1` does not reject `SMTP_TLS_MODE=none`, so an
+existing Mailpit-backed install keeps booting. Select `starttls` or `implicit`
+to encrypt the connection; the client itself never falls back to plaintext
+when the selected mode requires TLS, including for a relay chosen per
+workspace.
 
 ## 4. Notification email and the daily digest
 
