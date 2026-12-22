@@ -338,6 +338,64 @@ run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$TRAILING_APP" --go
 assert_status 0 "valid identifier followed by unrelated string"
 assert_absent "$TRAILING_APP" "valid identifier followed by unrelated string was kept"
 
+NESTED_SPOOF_APP="$CASE_DIR/NestedSpoof.app"
+write_app_body "$NESTED_SPOOF_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Nested</key>
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>org.marula.installer</string>
+  </dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.example.other</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$NESTED_SPOOF_APP" --go
+assert_status 2 "nested identifier cannot spoof a foreign bundle"
+assert_contains "refuse $NESTED_SPOOF_APP" "nested identifier cannot spoof a foreign bundle"
+assert_file "$NESTED_SPOOF_APP/Contents/Info.plist" "nested identifier cannot spoof a foreign bundle was removed"
+
+NESTED_ONLY_APP="$CASE_DIR/NestedOnly.app"
+write_app_body "$NESTED_ONLY_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Nested</key>
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>org.marula.installer</string>
+  </dict>
+  <key>CFBundleDisplayName</key>
+  <string>Marula Installer</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$NESTED_ONLY_APP" --go
+assert_status 2 "nested identifier is not a top-level identifier"
+assert_file "$NESTED_ONLY_APP/Contents/Info.plist" "nested identifier is not a top-level identifier was removed"
+
+NESTED_BEFORE_GOOD_APP="$CASE_DIR/NestedBeforeGood.app"
+write_app_body "$NESTED_BEFORE_GOOD_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Nested</key>
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.example.other</string>
+  </dict>
+  <key>CFBundleIdentifier</key>
+  <string>org.marula.installer</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$NESTED_BEFORE_GOOD_APP" --go
+assert_status 0 "nested foreign identifier does not hide a top-level identifier"
+assert_absent "$NESTED_BEFORE_GOOD_APP" "nested foreign identifier does not hide a top-level identifier"
+
 MALFORMED_APP="$CASE_DIR/Malformed.app"
 write_app_body "$MALFORMED_APP" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -436,6 +494,45 @@ run env PATH="$FAKE_BIN:$PATH" bash "$DESKTOP" --app "$SPOOF_DESKTOP_APP" --go
 assert_status 2 "desktop foreign identifier followed by matching string"
 assert_contains "refuse $SPOOF_DESKTOP_APP" "desktop foreign identifier followed by matching string"
 assert_file "$SPOOF_DESKTOP_APP/Contents/Info.plist" "desktop foreign identifier followed by matching string was removed"
+
+NESTED_DESKTOP_SPOOF_APP="$CASE_DIR/NestedSpoof.app"
+write_app_body "$NESTED_DESKTOP_SPOOF_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Nested</key>
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>org.marula.desktop</string>
+  </dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.example.other</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$DESKTOP" --app "$NESTED_DESKTOP_SPOOF_APP" --go
+assert_status 2 "desktop nested identifier cannot spoof a foreign bundle"
+assert_contains "refuse $NESTED_DESKTOP_SPOOF_APP" "desktop nested identifier cannot spoof a foreign bundle"
+assert_file "$NESTED_DESKTOP_SPOOF_APP/Contents/Info.plist" "desktop nested identifier cannot spoof a foreign bundle was removed"
+
+NESTED_DESKTOP_ONLY_APP="$CASE_DIR/NestedOnly.app"
+write_app_body "$NESTED_DESKTOP_ONLY_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Nested</key>
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>org.marula.desktop</string>
+  </dict>
+  <key>CFBundleDisplayName</key>
+  <string>Marula</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$DESKTOP" --app "$NESTED_DESKTOP_ONLY_APP" --go
+assert_status 2 "desktop nested identifier is not a top-level identifier"
+assert_file "$NESTED_DESKTOP_ONLY_APP/Contents/Info.plist" "desktop nested identifier is not a top-level identifier was removed"
 
 echo "desktop: a foreign default app path is skipped without blocking removal"
 new_home

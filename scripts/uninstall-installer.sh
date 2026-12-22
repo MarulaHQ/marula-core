@@ -146,17 +146,29 @@ read_bundle_identifier() {
   fi
   if [ -z "$identifier" ]; then
     identifier=$(awk '
-      BEGIN { in_comment = 0; want = 0; found = 0; bad = 0 }
+      BEGIN { in_comment = 0; depth = 0; root_done = 0; want = 0; found = 0; bad = 0 }
       function scan(s,   tag, endtag, idx, val) {
         while (match(s, /<[^>]+>/)) {
           tag = substr(s, RSTART + 1, RLENGTH - 2)
           s = substr(s, RSTART + RLENGTH)
+          if (tag == "dict") {
+            if (want || (depth == 0 && root_done)) { bad = 1; return 0 }
+            depth++
+            continue
+          }
+          if (tag == "/dict") {
+            if (want || depth == 0) { bad = 1; return 0 }
+            depth--
+            if (depth == 0) root_done = 1
+            continue
+          }
           if (tag == "key" || tag == "string") {
             endtag = "</" tag ">"
             idx = index(s, endtag)
             if (idx == 0) { bad = 1; return 0 }
             val = substr(s, 1, idx - 1)
             s = substr(s, idx + length(endtag))
+            if (depth != 1) continue
             if (tag == "key") {
               if (want) { bad = 1; return 0 }
               want = (val == "CFBundleIdentifier")
