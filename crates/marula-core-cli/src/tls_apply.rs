@@ -66,6 +66,7 @@ struct TlsSwitches {
     postgres: bool,
     redis: bool,
     s3: bool,
+    http: bool,
 }
 
 impl TlsSwitches {
@@ -75,6 +76,7 @@ impl TlsSwitches {
                 postgres: active.contains("postgres") || active.contains("pgbouncer"),
                 redis: active.contains("redis"),
                 s3: active.contains("s3-tls"),
+                http: active.contains("http-proxy"),
             };
         };
         let value = |name: &str| {
@@ -95,6 +97,7 @@ impl TlsSwitches {
             postgres: on("MARULA_POSTGRES_SSL"),
             redis: on("MARULA_REDIS_SSL"),
             s3: on("MARULA_S3_SSL"),
+            http: on("MARULA_HTTP_TLS"),
         }
     }
 
@@ -105,6 +108,7 @@ impl TlsSwitches {
                 "postgres" | "pgbouncer" => self.postgres,
                 "redis" => self.redis,
                 "garage" | "s3-tls" => self.s3,
+                "http-proxy" => self.http,
                 _ => true,
             })
             .collect()
@@ -280,7 +284,7 @@ fn filter_enabled_services(
 /// PostgreSQL itself is plaintext.
 fn copy_oneshots(active: &BTreeSet<String>, switches: TlsSwitches) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if (switches.redis || switches.s3) && !out.contains(&"postgres-tls") {
+    if (switches.redis || switches.s3 || switches.http) && !out.contains(&"postgres-tls") {
         out.push("postgres-tls");
     }
     for entry in APPLY_CONTRACT {
@@ -323,12 +327,14 @@ pub fn dry_run_text() -> String {
             }
             None => "no proof yet".to_string(),
         };
+        let label = if entry.leaf == entry.service {
+            entry.service.to_string()
+        } else {
+            format!("{} ({})", entry.service, entry.leaf)
+        };
         out.push_str(&format!(
-            "  {}: {}; {}; {}\n",
-            entry.service,
-            copy,
-            action_text(entry),
-            proof
+            "  {label}: {copy}; {}; {proof}\n",
+            action_text(entry)
         ));
     }
     out
@@ -378,6 +384,7 @@ fn verify_proof(
     options: &ApplyOptions,
     dir: &Path,
     service: &str,
+    leaf: &str,
     proof: LiveProof,
 ) -> Result<(), ApplyFailure> {
     let LiveProof::CertificateFingerprint {
@@ -386,7 +393,7 @@ fn verify_proof(
         servername,
         starttls,
     } = proof;
-    let expected = std::fs::read_to_string(leaf_cert_path(dir, service))
+    let expected = std::fs::read_to_string(leaf_cert_path(dir, leaf))
         .ok()
         .and_then(|text| certificate_fingerprint(&text))
         .ok_or_else(|| ApplyFailure {
@@ -453,6 +460,7 @@ fn apply_active(
     switches: TlsSwitches,
 ) -> Result<Vec<String>, ApplyFailure> {
     let mut done = Vec::new();
+    let mut restarted: BTreeSet<&str> = BTreeSet::new();
     for oneshot in copy_oneshots(active, switches) {
         let args = compose_args(options, &["run", "--rm", oneshot]);
         run_tls(runner, options, &args).map_err(|message| ApplyFailure {
@@ -466,11 +474,13 @@ fn apply_active(
         {
             continue;
         }
-        run_action(runner, options, entry)?;
-        done.push(action_text(entry));
+        if restarted.insert(entry.action_service) {
+            run_action(runner, options, entry)?;
+            done.push(action_text(entry));
+        }
         if let Some(proof) = entry.proof {
-            verify_proof(runner, options, dir, entry.service, proof)?;
-            done.push(format!("verified {}", entry.service));
+            verify_proof(runner, options, dir, entry.service, entry.leaf, proof)?;
+            done.push(format!("verified {}", entry.leaf));
         }
     }
     // core-api and the worker hold clients built from the CA bytes they read
@@ -760,8 +770,9 @@ mod tests {
                     .and_then(|index| args.get(index + 1))
                     .cloned()
                     .unwrap_or_default();
-                let service = connect.split(':').next().unwrap_or("");
-                let cert = fs::read_to_string(leaf_cert_path(&self.dir, service))
+                let host = connect.split(':').next().unwrap_or("");
+                let leaf = host.strip_suffix("-tls").unwrap_or(host);
+                let cert = fs::read_to_string(leaf_cert_path(&self.dir, leaf))
                     .map_err(|error| error.to_string())?;
                 return Ok(format!("CONNECTED\n{cert}\n"));
             }
@@ -796,11 +807,87 @@ mod tests {
             "redis: copy via valkey-tls; restart redis; verify served certificate fingerprint",
             "garage: copy via garage-tls; restart s3-tls; verify served certificate fingerprint at garage:3900",
             "smtp: no copy yet; pending: SMTP STARTTLS",
-            "otel-collector: no copy yet; pending: otel-collector OTLP listener not yet served over TLS",
-            "http-listeners: no copy yet; pending: HTTP listeners not yet served over TLS",
+            "http-proxy (otel-collector): copy via http-tls; restart http-proxy; verify served certificate fingerprint",
+            "http-proxy (core-api): copy via http-tls; restart http-proxy; verify served certificate fingerprint",
+            "http-proxy (worker): copy via http-tls; restart http-proxy; verify served certificate fingerprint",
+            "http-proxy (ollama): copy via http-tls; restart http-proxy; verify served certificate fingerprint",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
         }
+    }
+
+    #[test]
+    fn the_http_proxy_restarts_once_and_proves_every_seam_leaf() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let env_path = temp.path().join("marula.env");
+        std::fs::write(&env_path, "MARULA_HTTP_TLS=on\n").expect("env");
+        let options = env_options(&env_path);
+        let mut runner = FakeRunner::new(&dir);
+        let active: BTreeSet<String> = ["core-api", "worker", "http-proxy"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let result = perform_rotation(&dir, &mut runner, &options, Some(active), false)
+            .expect("http seam rotation succeeds");
+        for leaf in ["core-api", "worker", "ollama", "otel-collector"] {
+            assert!(result.contains(&format!("verified {leaf}")), "{result}");
+        }
+        assert_eq!(
+            runner
+                .calls
+                .iter()
+                .filter(|call| call.contains("restart http-proxy"))
+                .count(),
+            1,
+            "one restart reloads every leaf the shared proxy serves: {:?}",
+            runner.calls
+        );
+        assert_eq!(
+            runner
+                .calls
+                .iter()
+                .filter(|call| call.contains("run --rm http-tls"))
+                .count(),
+            1,
+            "one copy publishes every HTTP leaf: {:?}",
+            runner.calls
+        );
+        assert!(runner
+            .calls
+            .iter()
+            .any(|call| call.contains("s_client -connect core-api-tls:8443")));
+        assert!(runner
+            .calls
+            .iter()
+            .any(|call| call.contains("s_client -connect otel-collector-tls:8443")));
+    }
+
+    #[test]
+    fn an_absent_http_switch_leaves_the_proxy_out_of_the_rotation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let env_path = temp.path().join("marula.env");
+        std::fs::write(&env_path, "MARULA_POSTGRES_SSL=on\n").expect("env");
+        let options = env_options(&env_path);
+        let mut runner = FakeRunner::new(&dir);
+        let active: BTreeSet<String> = ["postgres", "http-proxy"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let result = perform_rotation(&dir, &mut runner, &options, Some(active), false)
+            .expect("postgres rotation succeeds");
+        assert!(!result.contains("http-proxy"), "{result}");
+        assert!(
+            !runner
+                .calls
+                .iter()
+                .any(|call| call.contains("http-tls") || call.contains("http-proxy")),
+            "{:?}",
+            runner.calls
+        );
     }
 
     #[test]

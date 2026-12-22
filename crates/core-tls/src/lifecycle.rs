@@ -1682,6 +1682,10 @@ pub struct ApplyContract {
     /// The compose service that loads the leaf. It differs from `service`
     /// when a terminator serves the leaf in front of the backend.
     pub action_service: &'static str,
+    /// The leaf file stem this entry applies (`<leaf>.crt` / `<leaf>.key`).
+    /// Equal to `service` where the service reads its own leaf; the shared
+    /// `http-proxy` carries four leaves, one per internal HTTP seam.
+    pub leaf: &'static str,
     pub copy_oneshot: Option<&'static str>,
     pub action: ApplyAction,
     pub proof: Option<LiveProof>,
@@ -1692,6 +1696,7 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
     ApplyContract {
         service: "postgres",
         action_service: "postgres",
+        leaf: "postgres",
         copy_oneshot: Some("postgres-tls"),
         action: ApplyAction::Reload,
         proof: Some(LiveProof::CertificateFingerprint {
@@ -1704,6 +1709,7 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
     ApplyContract {
         service: "pgbouncer",
         action_service: "pgbouncer",
+        leaf: "pgbouncer",
         copy_oneshot: Some("postgres-tls"),
         action: ApplyAction::Restart,
         proof: Some(LiveProof::CertificateFingerprint {
@@ -1716,6 +1722,7 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
     ApplyContract {
         service: "redis",
         action_service: "redis",
+        leaf: "redis",
         copy_oneshot: Some("valkey-tls"),
         action: ApplyAction::Restart,
         proof: Some(LiveProof::CertificateFingerprint {
@@ -1731,6 +1738,7 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
         // which resolves to the terminator on the compose network.
         service: "garage",
         action_service: "s3-tls",
+        leaf: "garage",
         copy_oneshot: Some("garage-tls"),
         action: ApplyAction::Restart,
         proof: Some(LiveProof::CertificateFingerprint {
@@ -1743,23 +1751,62 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
     ApplyContract {
         service: "smtp",
         action_service: "smtp",
+        leaf: "smtp",
         copy_oneshot: None,
         action: ApplyAction::Pending("SMTP STARTTLS not yet wired"),
         proof: None,
     },
     ApplyContract {
-        service: "otel-collector",
-        action_service: "otel-collector",
-        copy_oneshot: None,
-        action: ApplyAction::Pending("otel-collector OTLP listener not yet served over TLS"),
-        proof: None,
+        service: "http-proxy",
+        action_service: "http-proxy",
+        leaf: "otel-collector",
+        copy_oneshot: Some("http-tls"),
+        action: ApplyAction::Restart,
+        proof: Some(LiveProof::CertificateFingerprint {
+            client_service: "postgres",
+            connect: "otel-collector-tls:8443",
+            servername: "otel-collector-tls",
+            starttls: None,
+        }),
     },
     ApplyContract {
-        service: "http-listeners",
-        action_service: "http-listeners",
-        copy_oneshot: None,
-        action: ApplyAction::Pending("HTTP listeners not yet served over TLS"),
-        proof: None,
+        service: "http-proxy",
+        action_service: "http-proxy",
+        leaf: "core-api",
+        copy_oneshot: Some("http-tls"),
+        action: ApplyAction::Restart,
+        proof: Some(LiveProof::CertificateFingerprint {
+            client_service: "postgres",
+            connect: "core-api-tls:8443",
+            servername: "core-api-tls",
+            starttls: None,
+        }),
+    },
+    ApplyContract {
+        service: "http-proxy",
+        action_service: "http-proxy",
+        leaf: "worker",
+        copy_oneshot: Some("http-tls"),
+        action: ApplyAction::Restart,
+        proof: Some(LiveProof::CertificateFingerprint {
+            client_service: "postgres",
+            connect: "worker-tls:8443",
+            servername: "worker-tls",
+            starttls: None,
+        }),
+    },
+    ApplyContract {
+        service: "http-proxy",
+        action_service: "http-proxy",
+        leaf: "ollama",
+        copy_oneshot: Some("http-tls"),
+        action: ApplyAction::Restart,
+        proof: Some(LiveProof::CertificateFingerprint {
+            client_service: "postgres",
+            connect: "ollama-tls:8443",
+            servername: "ollama-tls",
+            starttls: None,
+        }),
     },
 ];
 
@@ -2157,7 +2204,7 @@ mod tests {
             "redis",
             "garage",
             "smtp",
-            "otel-collector",
+            "http-proxy",
         ] {
             assert!(
                 services.contains(&required),
@@ -2178,12 +2225,38 @@ mod tests {
         assert_eq!(garage.copy_oneshot, Some("garage-tls"));
         assert_eq!(garage.action, ApplyAction::Restart);
         assert_eq!(garage.action_service, "s3-tls");
+        assert_eq!(garage.leaf, "garage");
         assert!(garage.proof.is_some());
         let smtp = APPLY_CONTRACT
             .iter()
             .find(|entry| entry.service == "smtp")
             .expect("smtp");
         assert!(matches!(smtp.action, ApplyAction::Pending(_)));
+        let http: Vec<&ApplyContract> = APPLY_CONTRACT
+            .iter()
+            .filter(|entry| entry.service == "http-proxy")
+            .collect();
+        assert_eq!(http.len(), 4, "one verified leaf per HTTP seam");
+        for leaf in ["core-api", "worker", "ollama", "otel-collector"] {
+            let entry = http
+                .iter()
+                .find(|entry| entry.leaf == leaf)
+                .unwrap_or_else(|| panic!("missing HTTP leaf {leaf}"));
+            assert_eq!(entry.action_service, "http-proxy");
+            assert_eq!(entry.copy_oneshot, Some("http-tls"));
+            assert_eq!(entry.action, ApplyAction::Restart);
+            assert!(entry.proof.is_some(), "no proof for {leaf}");
+        }
+        for entry in APPLY_CONTRACT {
+            assert!(
+                SERVICES.iter().any(|service| service.name == entry.leaf),
+                "{} names a leaf absent from the inventory",
+                entry.leaf
+            );
+            if entry.service != "http-proxy" {
+                assert_eq!(entry.leaf, entry.service, "one leaf per service");
+            }
+        }
     }
 
     #[test]

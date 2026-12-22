@@ -46,7 +46,7 @@ pub async fn run_email_loop(
         );
         return;
     }
-    let client = reqwest::Client::new();
+    let client = crate::internal_http::client_for(&config.core_api_url);
     tracing::info!(
         api = %config.core_api_url,
         poll_secs = config.poll_secs,

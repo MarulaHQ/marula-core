@@ -41,6 +41,7 @@ pub mod effects;
 pub mod email;
 pub mod embedding_reindex;
 pub mod health;
+pub mod internal_http;
 pub mod mail_config;
 pub mod notifier;
 pub mod object_gc_sweep;
@@ -145,6 +146,13 @@ pub async fn run(
         )
         .map_err(anyhow::Error::msg)?;
     }
+    let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
+    core_db::transport_tls::require_http_tls([
+        ("CORE_API_URL", Some(config.email.core_api_url.as_str())),
+        ("INTERNAL_API_URL", Some(config.internal_api_url.as_str())),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", otlp.as_deref()),
+    ])
+    .map_err(anyhow::Error::msg)?;
     install_retry(&config);
     // The embedding model is an instance choice (Wave 52 lane R14). Resolving it
     // here is not the worker's job — core-api embeds — but both processes read

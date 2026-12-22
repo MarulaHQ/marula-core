@@ -723,7 +723,14 @@ impl Config {
                 Some(host.as_str()),
             )?;
         }
-        Ok(())
+        let worker_internal = std::env::var("WORKER_INTERNAL_URL").ok();
+        let ollama = std::env::var("OLLAMA_BASE_URL").ok();
+        let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
+        core_db::transport_tls::require_http_tls([
+            ("WORKER_INTERNAL_URL", worker_internal.as_deref()),
+            ("OLLAMA_BASE_URL", ollama.as_deref()),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", otlp.as_deref()),
+        ])
     }
 
     /// The machine-seam precondition (Wave 54 lane S3d, both token halves from
@@ -1597,6 +1604,10 @@ mod hardening_tests {
                 "SMTP_PASSWORD",
                 "SMTP_TLS_MODE",
                 "SMTP_TLS_CA",
+                "MARULA_HTTP_TLS",
+                "WORKER_INTERNAL_URL",
+                "OLLAMA_BASE_URL",
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
                 "MARULA_INTERNAL_TOKEN",
                 "MARULA_ALL_IN_ONE",
             ] {
@@ -1773,6 +1784,43 @@ mod hardening_tests {
 
         std::env::set_var("SMTP_TLS_MODE", "starttls");
         Config::from_env().expect("starttls satisfies the transport posture");
+    }
+
+    #[test]
+    fn the_http_switch_refuses_a_plaintext_internal_http_seam_at_boot() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+        std::env::set_var("MARULA_HTTP_TLS", "on");
+        std::env::remove_var("OLLAMA_BASE_URL");
+        std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT");
+        std::env::set_var("WORKER_INTERNAL_URL", "http://u:sup3rsecret@worker:8082");
+
+        let error = Config::from_env().expect_err("a plaintext worker URL must refuse boot");
+        assert!(error.contains("WORKER_INTERNAL_URL"), "{error}");
+        assert!(error.contains("worker:8082"), "{error}");
+        assert!(!error.contains("sup3rsecret"), "{error}");
+
+        // Legacy install: switch absent, so the plaintext internal default
+        // still boots until the upgrade turns the seam on.
+        std::env::remove_var("MARULA_HTTP_TLS");
+        Config::from_env().expect("legacy install keeps booting");
+
+        std::env::set_var("MARULA_HTTP_TLS", "on");
+        std::env::set_var("WORKER_INTERNAL_URL", "https://worker-tls:8443");
+        Config::from_env().expect("HTTPS worker URL boots");
     }
 
     #[test]

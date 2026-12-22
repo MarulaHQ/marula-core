@@ -1,0 +1,46 @@
+{
+	# Static internal-only terminator: no ACME, no admin API, no persisted
+	# state. Each site presents its own internal-CA leaf and serves TLS 1.3
+	# with Go's hybrid-preferring key-exchange defaults (X25519MLKEM768).
+	admin off
+	auto_https off
+	persist_config off
+}
+
+https://core-api-tls:8443 {
+	tls /etc/marula/tls/core-api/core-api.crt /etc/marula/tls/core-api/core-api.key {
+		protocols tls1.3
+	}
+	reverse_proxy core-api:8080
+}
+
+# The all-in-one shape serves the embedded worker health endpoint on 8082
+# inside the same container as core-api; this port is unused in the split
+# shape.
+https://core-api-tls:8444 {
+	tls /etc/marula/tls/core-api/core-api.crt /etc/marula/tls/core-api/core-api.key {
+		protocols tls1.3
+	}
+	reverse_proxy core-api:8082
+}
+
+https://worker-tls:8443 {
+	tls /etc/marula/tls/worker/worker.crt /etc/marula/tls/worker/worker.key {
+		protocols tls1.3
+	}
+	reverse_proxy worker:8082
+}
+
+https://ollama-tls:8443 {
+	tls /etc/marula/tls/ollama/ollama.crt /etc/marula/tls/ollama/ollama.key {
+		protocols tls1.3
+	}
+	reverse_proxy ollama:11434
+}
+
+https://otel-collector-tls:8443 {
+	tls /etc/marula/tls/otel-collector/otel-collector.crt /etc/marula/tls/otel-collector/otel-collector.key {
+		protocols tls1.3
+	}
+	reverse_proxy otel-collector:4318
+}

@@ -23,6 +23,12 @@ use std::str::FromStr;
 /// The environment variable that turns the gate on.
 pub const REQUIRE_ENV: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
 
+/// The switch that governs the internal HTTP seams. Read beside the shared
+/// flag so an install that predates the HTTP seam (flag on from the database
+/// and cache phase, switch absent, plaintext URLs still live) keeps booting
+/// until its own upgrade turns the seam on.
+pub const HTTP_TLS_SWITCH_ENV: &str = "MARULA_HTTP_TLS";
+
 /// The encrypted modes libpq and sqlx understand.
 ///
 /// `require` encrypts without checking the peer's name, and `verify-ca` checks
@@ -300,6 +306,78 @@ fn flag_is_on(flag: Option<&str>) -> Result<bool, String> {
         Some(_) => Err(format!(
             "{REQUIRE_ENV} is not a recognised boolean (use 1, true, yes, on, 0, false, no, off, \
              or unset it); a value the gate cannot read must not be treated as off"
+        )),
+    }
+}
+
+/// Refuses boot when the transport flag and the HTTP seam switch are both on
+/// and any named internal HTTP URL uses a plaintext scheme.
+///
+/// The shipped URLs are `https://...:8443` when the switch is on. A checkout
+/// and the test stack leave the switch off, so `http://localhost` stays a
+/// valid non-link. The refusal names the environment variable and the host
+/// without echoing URL credentials.
+pub fn require_http_tls<'a, I>(urls: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    let flag = std::env::var(REQUIRE_ENV).ok();
+    let http_switch = std::env::var(HTTP_TLS_SWITCH_ENV).ok();
+    check_http(flag.as_deref(), http_switch.as_deref(), urls)
+}
+
+/// The same gate with both switches supplied, for isolated tests.
+pub fn check_http<'a, I>(
+    flag: Option<&str>,
+    http_switch: Option<&str>,
+    urls: I,
+) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    if !flag_is_on(flag)? {
+        return Ok(());
+    }
+    if !flag_is_on_named(http_switch, HTTP_TLS_SWITCH_ENV)? {
+        // The additive phase: an older install has the flag from the database
+        // and cache links but has not turned the HTTP switch on yet.
+        return Ok(());
+    }
+    for (name, url) in urls {
+        let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+            continue;
+        };
+        let parsed = url::Url::parse(url).map_err(|_| {
+            format!(
+                "{REQUIRE_ENV} is set, but {name} is not a URL this service can check; \
+                 fix the URL or unset {REQUIRE_ENV}"
+            )
+        })?;
+        if parsed.scheme().eq_ignore_ascii_case("https") {
+            continue;
+        }
+        let host = parsed.host_str().unwrap_or("<unknown>");
+        let port = parsed
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        let scheme = parsed.scheme().to_ascii_lowercase();
+        return Err(format!(
+            "{REQUIRE_ENV} is set, but {name} ({host}{port}) uses {scheme}://, which can send \
+             internal traffic in plaintext. Use https:// with \
+             MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
+        ));
+    }
+    Ok(())
+}
+
+fn flag_is_on_named(flag: Option<&str>, name: &str) -> Result<bool, String> {
+    match flag.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") | Some("0") | Some("false") | Some("no") | Some("off") => Ok(false),
+        Some("1") | Some("true") | Some("yes") | Some("on") => Ok(true),
+        Some(_) => Err(format!(
+            "{name} is not a recognised boolean (use 1, true, yes, on, 0, false, no, off, or \
+             unset it); a value the gate cannot read must not be treated as off"
         )),
     }
 }
@@ -735,5 +813,76 @@ mod tests {
             .expect_err("a typo in the flag must refuse, not disable the gate");
         assert!(error.contains("recognised boolean"), "{error}");
     }
-}
 
+    fn http_refused(flag: &str, switch: &str, url: &str) -> String {
+        check_http(
+            Some(flag),
+            Some(switch),
+            [("WORKER_INTERNAL_URL", Some(url))],
+        )
+        .expect_err("the URL must be refused")
+    }
+
+    #[test]
+    fn a_plaintext_http_seam_is_refused_when_both_switches_are_on_without_credentials() {
+        for (name, url) in [
+            ("WORKER_INTERNAL_URL", "http://worker:8082"),
+            ("CORE_API_URL", "http://core-api:8080"),
+            ("OLLAMA_BASE_URL", "http://u:sup3rsecret@ollama:11434"),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318"),
+        ] {
+            let error = check_http(Some("1"), Some("on"), [(name, Some(url))])
+                .expect_err("plaintext HTTP seam must refuse");
+            assert!(error.contains(name), "{error}");
+            assert!(error.contains("plaintext"), "{error}");
+            assert!(!error.contains("sup3rsecret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_https_http_seam_is_admitted_and_unset_values_are_skipped() {
+        check_http(
+            Some("1"),
+            Some("on"),
+            [
+                ("WORKER_INTERNAL_URL", Some("https://worker-tls:8443")),
+                ("OLLAMA_BASE_URL", Some("https://ollama-tls:8443")),
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", None),
+                ("CORE_API_URL", Some("  ")),
+            ],
+        )
+        .expect("HTTPS seams and unset URLs");
+    }
+
+    #[test]
+    fn the_http_gate_keeps_a_legacy_install_bootable_until_its_switch_is_on() {
+        for switch in [None, Some(""), Some("off"), Some("0")] {
+            check_http(
+                Some("1"),
+                switch,
+                [("WORKER_INTERNAL_URL", Some("http://worker:8082"))],
+            )
+            .expect("an install without the HTTP switch has not migrated the seam yet");
+        }
+        check_http(
+            None,
+            Some("on"),
+            [("WORKER_INTERNAL_URL", Some("http://worker:8082"))],
+        )
+        .expect("the shared flag is off");
+    }
+
+    #[test]
+    fn an_http_switch_typo_or_malformed_url_is_refused_without_echoing_it() {
+        let error = http_refused("1", "maybe", "http://worker:8082");
+        assert!(error.contains("MARULA_HTTP_TLS"), "{error}");
+        assert!(error.contains("recognised boolean"), "{error}");
+
+        let error = http_refused("1", "on", "this is not a url with sup3rsecret");
+        assert!(error.contains("WORKER_INTERNAL_URL"), "{error}");
+        assert!(!error.contains("sup3rsecret"), "{error}");
+
+        let error = http_refused("1", "on", "ftp://worker:8082");
+        assert!(error.contains("ftp://"), "{error}");
+    }
+}

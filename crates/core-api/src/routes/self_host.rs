@@ -81,11 +81,13 @@ pub async fn get(
     tx.commit().await.map_err(ApiError::from)?;
 
     // --- stack sweep (bounded) ---
-    let client = reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
-        .build()
-        .unwrap_or_default();
     let worker_url = env_text("WORKER_INTERNAL_URL");
+    let builder = reqwest::Client::builder().timeout(PROBE_TIMEOUT);
+    let builder = match worker_url.as_deref() {
+        Some(url) => crate::internal_http::add_internal_ca(builder, url),
+        None => builder,
+    };
+    let client = builder.build().unwrap_or_default();
     let worker = probe_optional_http(&client, worker_url.as_deref()).await;
     let database = probe_database(&state).await;
     let valkey = probe_valkey(&state.config.redis_url).await;

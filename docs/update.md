@@ -133,6 +133,20 @@ replacing any `sslmode` or `sslrootcert` it already has. A URL that already has
 a query takes `&`, not a second `?`. Without both parameters the API refuses
 boot and names the variable.
 
+The update also turns the internal HTTP seam TLS on: the plan writes
+`MARULA_HTTP_TLS=on` and the derived `https://` values for the internal HTTP
+seams and the OTLP endpoint, and starts `http-proxy` beside the stack.
+A hand-set `WORKER_INTERNAL_URL`, `CORE_API_URL`, `INTERNAL_API_URL`,
+`OLLAMA_BASE_URL` or `OTEL_EXPORTER_OTLP_ENDPOINT` is yours whole: change it
+to an `https://` alias the leaf names (or leave it unset and take the derived
+value) before the update, and point `MARULA_HTTP_TLS_CA` at the CA if you moved
+it from `/etc/marula/tls/ca.crt`. A leaf that is missing or missing a shipped
+SAN (the new seams add `core-api`, `worker` and `ollama`) is reissued by the
+update and applied through the verified rotation step. A stack whose `.env`
+predates the switch keeps the HTTP seams on plaintext until its update runs,
+and an old `.env` with `MARULA_REQUIRE_TRANSPORT_TLS=1` still boots because the
+HTTP check is gated by the switch.
+
 The update also turns Valkey TLS on: the plan writes `MARULA_REDIS_SSL=on`,
 removes the derived plaintext URL and writes
 `MARULA_REDIS_TLS_URL=rediss://redis:6380/0`, and the boot check now refuses a

@@ -7,11 +7,12 @@
 
 | Directory | What it is |
 |---|---|
-| `docker-compose.yml` | The local stack: Postgres, Valkey, migrations, core-api, worker, web, plus the `pooler`, `stage2`, `observability`, `ai` and `backup` profiles. It ships no secret value and requires eight (`JWT_SECRET`, `MARULA_SECRET_KEY`, the two seam tokens, `POSTGRES_PASSWORD`, `MARULA_APP_PASSWORD`, `GARAGE_RPC_SECRET` and `GLITCHTIP_SECRET_KEY`). The internal service links serve TLS when the install switches are on; there is no public front door in the base file. |
+| `docker-compose.yml` | The local stack: Postgres, Valkey, migrations, core-api, worker, web, plus the `pooler`, `stage2`, `observability`, `ai` and `backup` profiles. It ships no secret value and requires eight (`JWT_SECRET`, `MARULA_SECRET_KEY`, the two seam tokens, `POSTGRES_PASSWORD`, `MARULA_APP_PASSWORD`, `GARAGE_RPC_SECRET` and `GLITCHTIP_SECRET_KEY`). The internal service links serve TLS when the install switches are on; there is no public front door in the base file (use `edge/` for that). |
 | `dev.env` | The dev marker as a file: the repository's published dev values plus `MARULA_DEV_TOOLS=1`, passed with `--env-file`. Never for a host you do not own. The stack warns at boot while it is in use. |
 | `pooler/` | The PgBouncer config for installs that turn the `pooler` profile on: transaction mode, `DISCARD ALL` after every transaction, no prepared-statement cache. `docs/reference/connection-pooling.md` says why each setting is load-bearing. |
 | `Dockerfile.rust` / `Dockerfile.web` | The workspace images. `NEXT_PUBLIC_API_URL` is baked into the web bundle at build time. |
 | `edge/` | **The public front door.** A Caddy proxy that terminates TLS, the three TLS modes (Direct ACME, Cloudflare Origin CA, Cloudflare DNS-01), and the origin firewall helper. |
+| `http/` | The internal HTTP seam terminator: Caddy config for `core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls`, the one-shot leaf copy, and the renderer test. |
 | `preview/` | The per-PR preview environment: sizing overlay, publishing options, and the CI definition for it. |
 | `postgres/` | The opt-in Postgres image carrying `pg_cron` and `hypopg`, and the compose overlay that swaps it in. The database instrumentation itself (statement statistics, slow-plan logging) is in `docker-compose.yml`, because the stock image already has it. |
 | `helm/marula/` | The Helm chart, with the same routing and both TLS modes expressed through `ingress`. |
@@ -136,6 +137,18 @@ and the boot check refuses it when `MARULA_REQUIRE_TRANSPORT_TLS=1`. A
 connection that sets `sslmode=disable` is refused by the server. The same is
 true of the pooler when that profile is on: PgBouncer requires TLS from its
 clients and verifies Postgres on its own hop.
+
+The internal HTTP seams take the same posture when `MARULA_HTTP_TLS=on`: the
+`http-tls` one-shot copies four leaves from `staging/` into a volume only
+`http-proxy` mounts, and the Caddy terminator serves TLS 1.3 under
+`core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls` on 8443
+(the all-in-one worker health seam uses `core-api-tls:8444`). The compose
+defaults dial `https://` aliases and the API/worker HTTP clients add the
+internal CA to their compiled public roots; the OTLP exporter keeps OTLP/HTTP
+with a blocking HTTPS client built the same way. With the switch off, the
+plaintext defaults keep working without a CA and `http-proxy` exits. A missing
+leaf fails in `http-tls` before the proxy starts, and `marula tls rotate
+--apply` restarts `http-proxy` and verifies each seam's served certificate.
 
 A single-node stack dials Postgres directly. core-api and the worker hold 54
 connections per instance, which fits inside the 100 a stock Postgres allows, so
