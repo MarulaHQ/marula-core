@@ -929,6 +929,8 @@ async fn archived_records_leave_lists_and_links_until_restored() {
         priority: None,
         tag_ids: None,
         include_archived: false,
+        unassigned: false,
+        archived_only: false,
         limit: 50,
         offset: 0,
         cursor: None,

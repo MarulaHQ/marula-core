@@ -21,7 +21,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-fn time_perm(action: Action) -> Permission {
+pub(crate) fn time_perm(action: Action) -> Permission {
     Permission::Matrix {
         module: Module::Time,
         action,

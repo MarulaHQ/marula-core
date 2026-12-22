@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tickets (id, org_id, number, board_id, status_id, title, priority, category) SELECT gen_random_uuid(), $1, 'CAP-' || g, $2::uuid, $3::uuid, 'Capped ' || g, 'p3', 'open' FROM generate_series(1, 1005) g",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e20d120f93f34ce71dcf99f4c42fcc45be82a3716370c48cfaaec50a2a6c3a93"
+}

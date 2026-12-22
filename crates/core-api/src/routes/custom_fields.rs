@@ -304,7 +304,7 @@ async fn site_zones(
     Ok(sites.into_iter().map(|s| (s.id, s.timezone)).collect())
 }
 
-fn project_values(
+pub(crate) fn project_values(
     rows: Vec<core_db::custom_fields::FieldValueRow>,
 ) -> ApiResult<Vec<TicketCustomFieldValue>> {
     rows.into_iter()

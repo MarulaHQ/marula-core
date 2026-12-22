@@ -30,6 +30,7 @@ import {
 } from "./offline-queue";
 import { InstantStream } from "./stream";
 import type { InstantTransport, InstantTransportResult } from "./instant-write";
+import { cachedBootstrapEventsCursor } from "../workspace-bootstrap";
 
 export interface Runtime {
   store: InstantStore;
@@ -52,6 +53,11 @@ function streamUrl(scope: string | null): string | null {
   u.pathname = "/api/events/stream";
   u.searchParams.set("token", tokens.access_token);
   if (scope !== null) u.searchParams.set("ticket", scope);
+  // First open has no Last-Event-ID header; carry the snapshot's outbox
+  // cursor so the server replays anything committed between the bootstrap
+  // snapshot and this subscription. Later reconnects' header wins server-side.
+  const cursor = cachedBootstrapEventsCursor();
+  if (cursor !== null) u.searchParams.set("last_event_id", cursor);
   return u.toString();
 }
 

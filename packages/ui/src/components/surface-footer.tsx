@@ -49,6 +49,9 @@ export interface SurfaceFooterProps {
    * reason this prop is optional rather than required.
    */
   total?: number;
+  /** The API stopped counting at `total`: print it as `1,000+` rather than
+   *  claiming the queue ends at the cap. Ignored when `total` is omitted. */
+  totalCapped?: boolean;
   /** Singular noun, e.g. "ticket", "entry", "article". */
   noun: string;
   /** Override the plural when "…s" is wrong, e.g. "entries". */
@@ -79,6 +82,7 @@ export interface SurfaceFooterProps {
 export function SurfaceFooter({
   shown,
   total,
+  totalCapped = false,
   noun,
   nounPlural,
   onLoadMore,
@@ -108,7 +112,11 @@ export function SurfaceFooter({
         <b className="m-surface-footer-num">{formatNumber(shown)}</b>{" "}
         {total === undefined ? null : (
           <>
-            of <b className="m-surface-footer-num">{formatNumber(total)}</b>{" "}
+            of{" "}
+            <b className="m-surface-footer-num">
+              {formatNumber(total)}
+              {totalCapped ? "+" : ""}
+            </b>{" "}
           </>
         )}
         {word}

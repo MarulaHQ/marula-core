@@ -180,6 +180,24 @@ describe("InstantStream", () => {
     expect(stream.resyncingNow()).toBe(false);
   });
 
+  it("resyncs on the server resync cutoff event even on a first connection", async () => {
+    const created: FakeSource[] = [];
+    const rehydrate = vi.fn().mockResolvedValue(undefined);
+    const { stream } = makeStream(created, rehydrate);
+    const resyncStates: boolean[] = [];
+    stream.onResyncing((v) => resyncStates.push(v));
+    stream.subscribeOrg();
+    created[0]!.open();
+    await Promise.resolve();
+    expect(rehydrate).not.toHaveBeenCalled();
+
+    created[0]!.listeners.get("resync")?.forEach((fn) => fn());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rehydrate).toHaveBeenCalledTimes(1);
+    expect(resyncStates).toContain(true);
+    expect(resyncStates[resyncStates.length - 1]).toBe(false);
+  });
+
   it("does not resync on first open (no cursor yet)", async () => {
     const created: FakeSource[] = [];
     const rehydrate = vi.fn().mockResolvedValue(undefined);

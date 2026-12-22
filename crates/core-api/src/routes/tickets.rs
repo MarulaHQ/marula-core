@@ -24,7 +24,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::board_access::authorize_board_op;
-use super::custom_fields::{TicketFieldInput, TicketWithFields};
+use super::custom_fields::{TicketCustomFieldValue, TicketFieldInput, TicketWithFields};
 use core_domain::policy::BoardOp;
 
 pub(crate) fn tickets(action: core_domain::policy::Action) -> Permission {
@@ -251,6 +251,113 @@ pub struct TicketListQuery {
     /// them. Every other surface leaves this false.
     #[serde(default)]
     pub include_archived: bool,
+    /// Only tickets with no assignee — the ledger's "Unassigned" view. This
+    /// is the opposite end of the same axis as `assignee_id`; sending both is
+    /// rejected rather than resolved silently.
+    #[serde(default)]
+    pub unassigned: bool,
+    /// Only archived tickets — the ledger's "Archive" view.
+    /// `include_archived` widens the page to archived and live rows; this
+    /// narrows it to the archived half.
+    #[serde(default)]
+    pub archived_only: bool,
+    /// Ask for the exact denominator instead of the bounded one. Default
+    /// counts stop at 1,000 rows and mark `x-total-capped: true`; exports and
+    /// pagination that must agree with a full walk ask for the exact number.
+    #[serde(default, deserialize_with = "deserialize_exact_total")]
+    pub exact_total: bool,
+    /// Opt-in row projection. `summary` returns [`TicketSummary`] rows (no
+    /// `body`, no custom-field values, with `client_name` and `assignee_name`
+    /// embedded); absent keeps the full [`TicketWithFields`] row.
+    #[serde(default)]
+    pub fields: Option<String>,
+    /// Comma-separated additive members for a projection. `fields` returns
+    /// custom-field values on `fields=summary`.
+    #[serde(default)]
+    pub include: Option<String>,
+}
+
+/// Accepts `1`/`0` as well as serde's `true`/`false` for `exact_total`: the
+/// query extractor hands every value over as a string, and the documented
+/// spelling on the route (`?exact_total=1`) is the numeric one.
+fn deserialize_exact_total<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.trim() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "invalid exact_total value `{other}`: accepted spellings are 1, 0, true and false"
+        ))),
+    }
+}
+
+/// The ledger row: the summary projection `fields=summary` returns. It
+/// carries the fields a list renders plus the client and assignee display
+/// names resolved in the list query (nulled unless the caller holds the
+/// matching directory permission), and omits `body`, the resolution
+/// timestamp and (unless `include=fields`) custom-field values.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TicketSummary {
+    pub id: Uuid,
+    pub number: String,
+    pub title: String,
+    pub board_id: Uuid,
+    pub category: TicketStatusCategory,
+    pub priority: Priority,
+    pub client_id: Option<Uuid>,
+    pub client_name: Option<String>,
+    pub contact_id: Option<Uuid>,
+    pub assignee_id: Option<Uuid>,
+    pub assignee_name: Option<String>,
+    pub type_id: Option<Uuid>,
+    pub due_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub merged_into_ticket_id: Option<Uuid>,
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Present only when `include=fields` asked for custom-field values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_fields: Option<Vec<TicketCustomFieldValue>>,
+}
+
+impl TicketSummary {
+    fn from_row(
+        row: core_db::tickets::TicketSummary,
+        custom_fields: Option<Vec<TicketCustomFieldValue>>,
+    ) -> Self {
+        TicketSummary {
+            id: row.id,
+            number: row.number,
+            title: row.title,
+            board_id: row.board_id,
+            category: row.category,
+            priority: row.priority,
+            client_id: row.client_id,
+            client_name: row.client_name,
+            contact_id: row.contact_id,
+            assignee_id: row.assignee_id,
+            assignee_name: row.assignee_name,
+            type_id: row.type_id,
+            due_at: row.due_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            merged_into_ticket_id: row.merged_into_ticket_id,
+            archived_at: row.archived_at,
+            custom_fields,
+        }
+    }
+}
+
+/// One row of the list response: the full [`TicketWithFields`] by default,
+/// or [`TicketSummary`] when the caller passed `fields=summary`.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum TicketListRow {
+    Full(TicketWithFields),
+    Summary(TicketSummary),
 }
 
 /// Instant-first mutation response (IF2): the enriched ticket fields at the
@@ -403,8 +510,61 @@ where
     Ok(Some(Option::<Uuid>::deserialize(deserializer)?))
 }
 
-/// GET /api/tickets — filtered, priority-ordered list; each row carries its
-/// custom-field values fetched in one batched query.
+/// Parses the list's opt-in `include` members. Unknown names are a typed 422
+/// instead of a silently ignored typo.
+fn parse_include(raw: Option<&str>) -> ApiResult<bool> {
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    let mut fields = false;
+    for token in raw.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        match token {
+            "fields" => fields = true,
+            other => {
+                return Err(ApiError::Validation(format!(
+                    "include={other} is not supported; supported: fields"
+                )))
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// Sort key of a full list page's last row.
+type PageAnchor = (
+    Priority,
+    Option<chrono::DateTime<chrono::Utc>>,
+    chrono::DateTime<chrono::Utc>,
+    Uuid,
+);
+
+/// The keyset anchor for a full page's last row, or `None` when the page is
+/// short. Shared by both projections so the cursor contract cannot drift.
+fn page_next_cursor(
+    returned: usize,
+    limit: i64,
+    last: Option<PageAnchor>,
+) -> Option<core_db::tickets::TicketCursor> {
+    if (returned as i64) < limit {
+        return None;
+    }
+    last.map(
+        |(priority, due_at, created_at, id)| core_db::tickets::TicketCursor {
+            priority_rank: priority_rank(priority),
+            due_at,
+            created_at,
+            id,
+        },
+    )
+}
+
+/// GET /api/tickets — filtered, priority-ordered list. By default each row is
+/// the full [`TicketWithFields`] with its custom-field values fetched in one
+/// batched query; `fields=summary` opts into [`TicketSummary`] rows (no body,
+/// no custom-field values, with client and assignee names when the caller
+/// holds the matching directory permission), and
+/// `include=fields` adds custom-field values to that projection. Unknown
+/// `fields` or `include` values are a typed 422 (`validation_failed`).
 /// Pagination is envelope-compatible: the body stays the plain ticket
 /// array; deep-page walks pass the opaque `cursor` query param (from the
 /// previous page's `x-next-cursor` response header) and the server resumes
@@ -412,11 +572,13 @@ where
 #[utoipa::path(operation_id = "tickets_list", get, path = "/api/tickets", tag = "tickets", security(("bearer" = [])),
     params(TicketListQuery),
     responses(
-        (status = 200, body = [TicketWithFields],
+        (status = 200, body = [TicketListRow],
          headers(("x-next-cursor" = String,
                   description = "Opaque keyset cursor for the next page; present when this page is full and the walk may continue"),
                  ("x-total-count" = i64,
-                  description = "Total tickets matching this call's filter, before pagination — the list footer's N-of-M denominator")))
+                  description = "Total tickets matching this call's filter, before pagination — the list footer's N-of-M denominator; bounded at 1,000 unless exact_total=1"),
+                 ("x-total-capped" = bool,
+                  description = "Present as `true` when `x-total-count` stopped at the 1,000-row cap and the real total is higher")))
     )
 )]
 pub async fn list(
@@ -430,6 +592,24 @@ pub async fn list(
         tickets(core_domain::policy::Action::View),
     )?;
     let org_id = authed.principal.user.org_id;
+    // Two query parameters that name opposite ends of one predicate cannot
+    // both be honoured: answering one would silently ignore the other.
+    if q.unassigned && q.assignee_id.is_some() {
+        return Err(ApiError::Validation(
+            "assignee_id and unassigned select opposite ends of the assignee filter; send one"
+                .into(),
+        ));
+    }
+    let summary = match q.fields.as_deref().map(str::trim) {
+        None | Some("") => false,
+        Some("summary") => true,
+        Some(other) => {
+            return Err(ApiError::Validation(format!(
+                "fields={other} is not a projection; supported: summary"
+            )))
+        }
+    };
+    let include_fields = parse_include(q.include.as_deref())?;
     let limit = q.limit.clamp(1, 200);
     let anchor = q.cursor.as_deref().and_then(decode_cursor);
     // RLS-scoped read (pool carries no app.org_id GUC).
@@ -452,49 +632,125 @@ pub async fn list(
             ids.ok()
         }),
         include_archived: q.include_archived,
+        unassigned: q.unassigned,
+        archived_only: q.archived_only,
         limit,
         // Keyset and offset are different callers' mechanisms: a
         // cursor walk resumes on its own anchor, so offset zeroes.
         offset: if anchor.is_some() { 0 } else { q.offset.max(0) },
         cursor: anchor,
     };
-    let rows = core_db::tickets::list_tickets_visible(
-        &mut *tx,
-        org_id,
-        filter.clone(),
-        Some(visibility_of(&authed.principal)),
-    )
-    .await?;
-    let enriched = TicketWithFields::load_many(&mut tx, org_id, rows).await?;
+    let visibility = Some(visibility_of(&authed.principal));
+    let (rows, next_cursor) = if summary {
+        let summaries = core_db::tickets::list_ticket_summaries_visible(
+            &mut *tx,
+            org_id,
+            filter.clone(),
+            visibility,
+        )
+        .await?;
+        let next_cursor = page_next_cursor(
+            summaries.len(),
+            limit,
+            summaries
+                .last()
+                .map(|r| (r.priority, r.due_at, r.created_at, r.id)),
+        );
+        // `include=fields` batches the values exactly as the default list
+        // does, so a projection never pays a per-row read.
+        let mut grouped = if include_fields {
+            let ids: Vec<Uuid> = summaries.iter().map(|r| r.id).collect();
+            Some(
+                core_db::custom_fields::list_values_many(&mut *tx, org_id, &ids)
+                    .await
+                    .map_err(ApiError::from)?,
+            )
+        } else {
+            None
+        };
+        let mut rows = Vec::with_capacity(summaries.len());
+        // The ledger-derived labels stay behind the same directory gates as
+        // the directory endpoints: a caller who can read a ticket sees its
+        // linked ids, but only a caller with Clients:View sees the client's
+        // display name and only a manager+ (ManageUsers/ManageBoards) sees the
+        // assignee's name.
+        let can_view_clients = crate::auth::middleware::require_permission(
+            &authed.principal,
+            super::clients::client_view_permission(),
+        )
+        .is_ok();
+        let can_read_staff = super::org_users::can_read_directory(&authed.principal);
+        for row in summaries {
+            let values = match grouped.as_mut() {
+                Some(map) => Some(super::custom_fields::project_values(
+                    map.remove(&row.id).unwrap_or_default(),
+                )?),
+                None => None,
+            };
+            let mut summary = TicketSummary::from_row(row, values);
+            if !can_view_clients {
+                summary.client_name = None;
+            }
+            if !can_read_staff {
+                summary.assignee_name = None;
+            }
+            rows.push(TicketListRow::Summary(summary));
+        }
+        (rows, next_cursor)
+    } else {
+        let tickets =
+            core_db::tickets::list_tickets_visible(&mut *tx, org_id, filter.clone(), visibility)
+                .await?;
+        let next_cursor = page_next_cursor(
+            tickets.len(),
+            limit,
+            tickets
+                .last()
+                .map(|t| (t.priority, t.due_at, t.created_at, t.id)),
+        );
+        let enriched = TicketWithFields::load_many(&mut tx, org_id, tickets).await?;
+        (
+            enriched.into_iter().map(TicketListRow::Full).collect(),
+            next_cursor,
+        )
+    };
     // The denominator rides the SAME transaction, so the page and its total
     // answer the same database state. `count_tickets` matches this call's
-    // filter; the cursor/offset/limit scrolls the window, not the set.
+    // filter; the cursor/offset/limit scrolls the window, not the set. The
+    // count is bounded unless the caller asks for the exact number.
     let total = core_db::tickets::count_tickets_visible(
         &mut *tx,
         org_id,
         &filter,
-        Some(visibility_of(&authed.principal)),
+        visibility,
+        q.exact_total,
     )
     .await?;
     tx.commit().await.map_err(ApiError::from)?;
-    // A full page hints another exists; anchor it to the LAST row (the
-    // sort order is global + id-tiebroken, so this anchor is exact).
-    let next_cursor = if enriched.len() as i64 >= limit {
-        enriched.last().map(|t| core_db::tickets::TicketCursor {
-            priority_rank: priority_rank(t.ticket.priority),
-            due_at: t.ticket.due_at,
-            created_at: t.ticket.created_at,
-            id: t.ticket.id,
-        })
-    } else {
-        None
-    };
-    let mut response = Json(enriched).into_response();
+    if !summary {
+        // Policy §3: a deprecation must be surfaced at runtime as a warning
+        // header or structured log. The full default row is deprecated in
+        // 0.9.0 with removal target 2.0.0; the payload stays unchanged.
+        tracing::warn!(
+            org_id = %org_id,
+            deprecation = "tickets_list_full_row",
+            deprecated_in = "0.9.0",
+            removal_target = "2.0.0",
+            "default ticket list row is deprecated; use fields=summary"
+        );
+    }
+    let mut response = Json(rows).into_response();
     // Header, not body: the response envelope stays the plain array, and the
     // footer's denominator rides the same header the cursor does (CORS exposes
     // both, so the app reads them cross-origin).
-    if let Ok(value) = axum::http::HeaderValue::from_str(&total.to_string()) {
+    if let Ok(value) = axum::http::HeaderValue::from_str(&total.total.to_string()) {
         response.headers_mut().insert("x-total-count", value);
+    }
+    if total.capped {
+        response.headers_mut().insert(
+            "x-total-capped",
+            axum::http::HeaderValue::from_static("true"),
+        );
     }
     if let Some(cursor) = next_cursor {
         // Header, not body: the response envelope stays the plain array.
@@ -1277,6 +1533,209 @@ pub async fn sla_status(
     )
     .await?;
     Ok(Json(status))
+}
+
+/// Most ticket ids one batch SLA read accepts. The ledger shows up to 100
+/// rows a page; a larger set is a caller bug the server refuses rather than a
+/// silently truncated answer.
+const MAX_SLA_BATCH_IDS: usize = 100;
+
+#[derive(Debug, Deserialize)]
+pub struct BatchSlaQuery {
+    /// Comma-separated ticket ids (1..=100). Duplicates collapse to one entry.
+    pub ids: Option<String>,
+}
+
+/// One requested id's clock; `status: null` means the ticket does not exist
+/// or the caller may not see it (the batch form of the single route's 404).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BatchTicketSlaEntry {
+    pub ticket_id: Uuid,
+    #[schema(nullable = true)]
+    pub status: Option<TicketSlaStatus>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BatchTicketSlaResponse {
+    pub statuses: Vec<BatchTicketSlaEntry>,
+}
+
+fn parse_sla_ids(raw: Option<&str>) -> ApiResult<Vec<Uuid>> {
+    let raw = raw.unwrap_or("");
+    let mut ids: Vec<Uuid> = Vec::new();
+    let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+    if raw.trim().is_empty() {
+        return Err(ApiError::Validation(
+            "ids must name at least one ticket".into(),
+        ));
+    }
+    for part in raw.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            return Err(ApiError::Validation(
+                "ids contains an empty ticket id".into(),
+            ));
+        }
+        let id = Uuid::parse_str(token).map_err(|_| {
+            ApiError::Validation(format!("ids contains an invalid ticket id: {token}"))
+        })?;
+        if seen.insert(id) {
+            ids.push(id);
+        }
+    }
+    if ids.len() > MAX_SLA_BATCH_IDS {
+        return Err(ApiError::Validation(format!(
+            "ids accepts at most {MAX_SLA_BATCH_IDS} tickets per request"
+        )));
+    }
+    Ok(ids)
+}
+
+fn sla_status_from_position(
+    state_row: core_domain::entities::TicketSlaState,
+    calendar: Option<&core_domain::entities::BusinessCalendar>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> TicketSlaStatus {
+    let minutes_remaining = calendar.and_then(|calendar| {
+        core_domain::sla_engine::position(
+            calendar,
+            created_at,
+            now,
+            state_row.resolution_due,
+            state_row.paused_business_secs,
+            state_row.paused_since,
+        )
+        .map(|p| ((p.budget_secs - p.consumed_secs) / 60).max(i64::MIN / 2))
+    });
+    let paused = state_row.paused_since.is_some();
+    let breached = state_row.breached;
+    TicketSlaStatus {
+        applied: true,
+        state: Some(state_row),
+        minutes_remaining,
+        paused,
+        breached,
+    }
+}
+
+/// GET /api/tickets/sla?ids=<csv> — the ledger's batch clock read.
+///
+/// One SQL statement loads the visible tickets and their SLA state; calendars
+/// resolve per distinct policy through the same cache the single route uses.
+/// A missing or hidden id is `null` for that id (the single route's 404), and
+/// a visible ticket with no applicable policy is the `applied: false` shape.
+/// Over-bound or malformed input is a typed validation error, never a
+/// truncated answer.
+#[utoipa::path(operation_id = "tickets_sla_status_batch", get, path = "/api/tickets/sla", tag = "tickets", security(("bearer" = [])),
+    params(("ids" = String, Query, description = "Comma-separated ticket ids, 1..=100")),
+    responses((status = 200, body = BatchTicketSlaResponse),
+              (status = 422, description = "ids is empty, malformed, or names more than 100 tickets")))]
+pub async fn sla_status_batch(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Query(q): Query<BatchSlaQuery>,
+) -> ApiResult<Json<BatchTicketSlaResponse>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(
+        &authed.principal,
+        tickets(core_domain::policy::Action::View),
+    )?;
+    let ids = parse_sla_ids(q.ids.as_deref())?;
+    let org_id = authed.principal.user.org_id;
+    let visibility = visibility_of(&authed.principal);
+
+    let statuses = org_tx::with_org_tx(
+        &state,
+        org_id,
+        authed.principal.user.id,
+        |mut ctx| async move {
+            let rows =
+                core_db::sla::list_ticket_states_visible(&mut ctx.tx, org_id, &ids, visibility)
+                    .await?;
+            let mut by_id: std::collections::HashMap<Uuid, core_db::sla::BatchTicketSlaRow> =
+                rows.into_iter().map(|row| (row.ticket_id, row)).collect();
+            let mut calendars: std::collections::HashMap<
+                Uuid,
+                Option<core_domain::entities::BusinessCalendar>,
+            > = std::collections::HashMap::new();
+            let now = chrono::Utc::now();
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                let Some(row) = by_id.remove(&id) else {
+                    out.push(BatchTicketSlaEntry {
+                        ticket_id: id,
+                        status: None,
+                    });
+                    continue;
+                };
+                let Some(state_row) = row.state else {
+                    out.push(BatchTicketSlaEntry {
+                        ticket_id: id,
+                        status: Some(TicketSlaStatus {
+                            applied: false,
+                            state: None,
+                            minutes_remaining: None,
+                            paused: false,
+                            breached: false,
+                        }),
+                    });
+                    continue;
+                };
+                let policy_id = state_row.policy_id;
+                let calendar = match calendars.get(&policy_id) {
+                    Some(calendar) => calendar.clone(),
+                    None => {
+                        let cal_key =
+                            crate::routes::sla_admin::policy_calendar_key(org_id, policy_id);
+                        let resolved = match cache::caches()
+                            .get_ref::<core_domain::entities::BusinessCalendar>(&cal_key)
+                        {
+                            Some(calendar) => Some(calendar),
+                            None => {
+                                match core_db::sla::get_policy_record(
+                                    &mut *ctx.tx,
+                                    org_id,
+                                    policy_id,
+                                )
+                                .await
+                                {
+                                    Ok(record) => {
+                                        let calendar = core_db::sla::resolve_policy_calendar(
+                                            &mut *ctx.tx,
+                                            &record,
+                                        )
+                                        .await
+                                        .unwrap_or_else(|_| record.calendar.clone());
+                                        cache::caches().put_ref(cal_key, calendar.clone());
+                                        Some(calendar)
+                                    }
+                                    // A policy row that cannot be read still leaves the
+                                    // visible clock state; only the live estimate needs the
+                                    // calendar.
+                                    Err(_) => None,
+                                }
+                            }
+                        };
+                        calendars.insert(policy_id, resolved.clone());
+                        resolved
+                    }
+                };
+                out.push(BatchTicketSlaEntry {
+                    ticket_id: id,
+                    status: Some(sla_status_from_position(
+                        state_row,
+                        calendar.as_ref(),
+                        row.ticket_created_at,
+                        now,
+                    )),
+                });
+            }
+            Ok((ctx, out))
+        },
+    )
+    .await?;
+    Ok(Json(BatchTicketSlaResponse { statuses }))
 }
 
 /// GET /api/tickets/{id}/comments — internal notes require ticket view;

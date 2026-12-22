@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO users (id, org_id, email, display_name, password_hash, timezone)\n           SELECT gen_random_uuid(), $1, 'bulk-' || g || '@staff.test',\n                  'Staff ' || lpad(g::text, 3, '0'), 'x', 'UTC'\n           FROM generate_series(1, 200) g",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "745510a303c3f85aebf5dba9da32a0635956d51f1042dd54b8354263ededfee4"
+}

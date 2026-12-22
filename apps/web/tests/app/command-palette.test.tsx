@@ -92,15 +92,18 @@ describe("command palette without the general_chat grant", () => {
     renderHost();
     const user = userEvent.setup();
 
-    // Let the grant read settle first: absence must hold with the answer in
-    // hand, not only while the read is in flight.
-    await waitFor(() => {
-      expect(api.callsTo("GET", "/api/v1/ai/me/surfaces").length).toBe(1);
-    });
+    // The grant read is deferred: nothing about AI is fetched until the
+    // palette actually opens.
+    expect(api.callsTo("GET", "/api/v1/ai/me/surfaces").length).toBe(0);
 
     await user.keyboard("{Meta>}k{/Meta}");
 
     const dialog = await screen.findByRole("dialog");
+    // Opening the palette triggers the read; wait until its answer is in
+    // hand, so absence holds with the denial settled, not only in flight.
+    await waitFor(() => {
+      expect(api.callsTo("GET", "/api/v1/ai/me/surfaces").length).toBe(1);
+    });
     expect(dialog).toBeTruthy();
     const input = within(dialog).getByRole("combobox", { name: "Search or jump to" });
     expect(document.activeElement).toBe(input);

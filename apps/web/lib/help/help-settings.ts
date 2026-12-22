@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { components } from "@marula-core/sdk";
-import { api } from "../api";
+import { api, useAuth } from "../api";
 
 type UserSettingKey = components["schemas"]["UpdateUserSettingRequest"]["key"];
 type OrgSettingKey = components["schemas"]["UpdateSettingRequest"]["key"];
@@ -103,7 +103,19 @@ export interface ToursState {
  * never re-nags while the wire write is in flight (or offline); the
  * server row stays the source of truth across devices.
  */
+function settingFrom(
+  rows: { key: string; value: unknown }[] | undefined,
+  key: string,
+): string | boolean | null {
+  const row = (rows ?? []).find((v) => v.key === key);
+  return row === undefined ? null : (row.value as string | boolean);
+}
+
 export function useToursState(enabled: boolean): ToursState {
+  const auth = useAuth();
+  const bootstrap = auth.bootstrap;
+  const refreshBootstrap = auth.refreshBootstrap;
+  const patchBootstrapSetting = auth.patchBootstrapSetting;
   const [loaded, setLoaded] = useState(false);
   const [disabled, setDisabledState] = useState(false);
   const [orgDisabled, setOrgDisabled] = useState(false);
@@ -114,11 +126,22 @@ export function useToursState(enabled: boolean): ToursState {
     if (!enabled) return;
     let cancelled = false;
     void (async () => {
-      const [d, o, c] = await Promise.all([
-        readSetting("user", KEY_TOURS_DISABLED),
-        readSetting("org", KEY_TOURS_ORG_DISABLED),
-        readSetting("user", KEY_TOURS_COMPLETED),
-      ]);
+      let d: string | boolean | null;
+      let o: string | boolean | null;
+      let c: string | boolean | null;
+      if (bootstrap !== null) {
+        // Effective user/org settings ride the shell snapshot, so tours
+        // suppression takes no settings reads on a cold load.
+        d = settingFrom(bootstrap.user_settings, KEY_TOURS_DISABLED);
+        o = settingFrom(bootstrap.org_settings, KEY_TOURS_ORG_DISABLED);
+        c = settingFrom(bootstrap.user_settings, KEY_TOURS_COMPLETED);
+      } else {
+        [d, o, c] = await Promise.all([
+          readSetting("user", KEY_TOURS_DISABLED),
+          readSetting("org", KEY_TOURS_ORG_DISABLED),
+          readSetting("user", KEY_TOURS_COMPLETED),
+        ]);
+      }
       if (cancelled) return;
       if (typeof d === "boolean") setDisabledState(d);
       if (typeof o === "boolean") setOrgDisabled(o);
@@ -137,12 +160,13 @@ export function useToursState(enabled: boolean): ToursState {
     return () => {
       cancelled = true;
     };
-  }, [enabled, nonce]);
+  }, [enabled, nonce, bootstrap]);
 
   const setDisabled = useCallback(async (next: boolean) => {
     setDisabledState(next);
-    await writeSetting("user", KEY_TOURS_DISABLED, next);
-  }, []);
+    const ok = await writeSetting("user", KEY_TOURS_DISABLED, next);
+    if (ok) patchBootstrapSetting("user", KEY_TOURS_DISABLED, next);
+  }, [patchBootstrapSetting]);
 
   const markCompleted = useCallback(async (tourId: string) => {
     setCompleted((prev) => {
@@ -161,11 +185,21 @@ export function useToursState(enabled: boolean): ToursState {
     const current = parseCompletedTours(row);
     if (!current.includes(tourId)) {
       const next = [...current, tourId].slice(-COMPLETED_CAP);
-      await writeSetting("user", KEY_TOURS_COMPLETED, JSON.stringify(next));
+      const value = JSON.stringify(next);
+      const ok = await writeSetting("user", KEY_TOURS_COMPLETED, value);
+      if (ok) patchBootstrapSetting("user", KEY_TOURS_COMPLETED, value);
+    } else {
+      patchBootstrapSetting("user", KEY_TOURS_COMPLETED, JSON.stringify(current));
     }
-  }, []);
+  }, [patchBootstrapSetting]);
 
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const reload = useCallback(() => {
+    if (bootstrap !== null) {
+      void refreshBootstrap();
+      return;
+    }
+    setNonce((n) => n + 1);
+  }, [bootstrap, refreshBootstrap]);
 
   return { loaded, disabled, orgDisabled, completed, setDisabled, markCompleted, reload };
 }

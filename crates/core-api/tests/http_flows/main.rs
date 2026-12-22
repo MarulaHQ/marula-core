@@ -1,8 +1,8 @@
-//! One test binary for five HTTP-surface flows (pilot for consolidating the
+//! One test binary for the HTTP-surface flows (pilot for consolidating the
 //! `tests/*_flow.rs` targets).
 //!
 //! Cargo treats `tests/<dir>/main.rs` as a single target named `<dir>`, so the
-//! five `mod` lines below compile and link into one binary instead of five.
+//! `mod` lines below compile and link into one binary instead of many.
 //! Each module is one former `tests/<name>_flow.rs` target, moved unchanged
 //! apart from importing the harness from `common` — no test was renamed, so
 //! `cargo test --test http_flows <name>` still selects the same functions.
@@ -32,3 +32,4 @@ mod connector_inbound_flow;
 mod connector_install_flow;
 mod fx_flow;
 mod scorecards_flow;
+mod workspace_bootstrap_flow;

@@ -11,7 +11,7 @@
 import type { components } from "@marula-core/sdk";
 import { Button } from "@marula-core/ui";
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, useAuth } from "../lib/api";
 import { useDialogA11y } from "../lib/a11y/use-dialog-a11y";
 
 type NavEntry = components["schemas"]["BoardNavEntry"];
@@ -27,14 +27,20 @@ function Star({ filled }: { filled: boolean }) {
 }
 
 export function BoardNav() {
-  const [entries, setEntries] = useState<NavEntry[] | null>(null);
-  const [groups, setGroups] = useState<Group[]>([]);
+  const auth = useAuth();
+  const bootstrap = auth.bootstrap;
+  const refreshBootstrap = auth.refreshBootstrap;
+  const [fetchedEntries, setEntries] = useState<NavEntry[] | null>(null);
+  const [fetchedGroups, setGroups] = useState<Group[]>([]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // Mobile boards drawer is modal: trap + Escape + focus restore.
   const drawerClose = useCallback(() => setDrawerOpen(false), []);
   const drawerRef = useDialogA11y<HTMLDivElement>(drawerOpen, drawerClose);
+
+  const entries = bootstrap !== null ? bootstrap.boards : fetchedEntries;
+  const groups: Group[] = bootstrap !== null ? bootstrap.board_groups : fetchedGroups;
 
   const refresh = useCallback(async () => {
     try {
@@ -52,14 +58,19 @@ export function BoardNav() {
   }, []);
 
   useEffect(() => {
+    if (bootstrap !== null) return;
+    // A bare context default (no AuthProvider) has status "loading" forever;
+    // only a real provider still restoring has a snapshot coming.
+    if (auth.provider && auth.status !== "authed") return;
     void refresh();
-  }, [refresh]);
+  }, [auth.provider, auth.status, bootstrap, refresh]);
 
   async function toggleFavorite(entry: NavEntry) {
     await api.api.POST("/api/v1/boards/favorite", {
       body: { board_id: entry.id, favorite: !entry.favorite },
     });
-    void refresh();
+    if (bootstrap !== null) await refreshBootstrap();
+    else void refresh();
   }
 
   function toggleGroup(key: string) {

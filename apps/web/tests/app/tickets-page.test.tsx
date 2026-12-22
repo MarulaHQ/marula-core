@@ -8,6 +8,7 @@ import { Profiler } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AuthProvider } from "../../lib/api";
 import { clearTicketSlaCache } from "../../lib/ticket-sla";
+import { clearBootstrapCache } from "../../lib/workspace-bootstrap";
 import TicketsListPage from "../../app/tickets/page";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
 
@@ -77,10 +78,20 @@ const MERGED = ticket({
 
 const TICKETS = [AT_RISK, UNDATED, MERGED];
 
-function setupApi(rows: unknown[] = TICKETS): MockApi {
+function setupApi(
+  rows: unknown[] = TICKETS,
+  ledger?: (ctx: { query: Record<string, string> }) => {
+    json: unknown;
+    headers?: Record<string, string>;
+  },
+): MockApi {
   const mock = new MockApi();
   mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
-  mock.on("GET", "/api/v1/tickets", () => ({ json: rows, headers: { "x-total-count": "12" } }));
+  mock.on(
+    "GET",
+    "/api/v1/tickets",
+    ledger ?? (() => ({ json: rows, headers: { "x-total-count": "12" } })),
+  );
   mock.on("GET", "/api/v1/settings/user", () => ({ json: [] }));
   mock.on("PUT", "/api/v1/settings/user", () => ({ json: { key: "appearance.data_surfaces", value: "{}" } }));
   mock.on("GET", "/api/v1/org/users", () => ({ json: { users: [] } }));
@@ -101,10 +112,26 @@ function setupApi(rows: unknown[] = TICKETS): MockApi {
 /** The endpoint is a typed empty state, never a 404 (docs: TicketSlaStatus). */
 const TYPED_EMPTY_SLA = { applied: false, breached: false, minutes_remaining: null, paused: false, state: null };
 
+const WIDE_VIEWPORT_MATCH_MEDIA = ((query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  addListener: () => {},
+  removeListener: () => {},
+  dispatchEvent: () => false,
+})) as unknown as typeof window.matchMedia;
+
 beforeEach(() => {
+  // The ledger drops the client column below the xl breakpoint through
+  // matchMedia. jsdom's shim normally answers false, but pin it here so the
+  // full-column assertions do not depend on the environment's viewport shim.
+  window.matchMedia = WIDE_VIEWPORT_MATCH_MEDIA;
   // The SLA cache is module-level by design (one read per ticket per session),
   // so each case starts from an empty cache or it would inherit the last one's.
   clearTicketSlaCache();
+  clearBootstrapCache();
   // The countdown reads the wall clock, so a suite that drifts by a minute
   // would turn "10m left" into "9m left" and fail for the wrong reason.
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -287,6 +314,145 @@ describe("/tickets ledger", () => {
 
     expect(
       await screen.findByText("Nothing is assigned to you right now.", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("asks the server for each view instead of filtering one shared page", async () => {
+    const unassignedRow = ticket({
+      id: "00000000-0000-4000-8000-0000000000b1",
+      number: "MAR-200",
+      title: "Nobody owns this yet",
+      assignee_id: null,
+    });
+    const archivedRow = ticket({
+      id: "00000000-0000-4000-8000-0000000000b2",
+      number: "MAR-201",
+      title: "Filed away last month",
+      assignee_id: null,
+      archived_at: iso(-HOUR),
+    });
+    const mock = setupApi(TICKETS, ({ query }) => {
+      if (query.unassigned === "true") {
+        return { json: [unassignedRow], headers: { "x-total-count": "1" } };
+      }
+      if (query.archived_only === "true") {
+        return { json: [archivedRow], headers: { "x-total-count": "1" } };
+      }
+      return { json: TICKETS, headers: { "x-total-count": "3" } };
+    });
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Switch uplink flapping", {}, { timeout: 5000 });
+    const first = mock.callsTo("GET", "/api/v1/tickets")[0];
+    expect(first?.query).toMatchObject({
+      limit: "50",
+      offset: "0",
+      assignee_id: ME_FIXTURE.user_id,
+    });
+    // The archive half is asked for by the view that wants it, not by every
+    // page — the old request sent `include_archived: true` everywhere.
+    expect(first?.query.archived_only).toBeUndefined();
+    expect(first?.query.unassigned).toBeUndefined();
+
+    fireEvent.click(screen.getByRole("radio", { name: /^Unassigned/ }));
+    await screen.findByText("Nobody owns this yet", {}, { timeout: 5000 });
+    const second = mock.callsTo("GET", "/api/v1/tickets").at(-1);
+    expect(second?.query).toMatchObject({ offset: "0", unassigned: "true" });
+    expect(second?.query.assignee_id).toBeUndefined();
+
+    fireEvent.click(screen.getByRole("radio", { name: /^Archived/ }));
+    await screen.findByText("Filed away last month", {}, { timeout: 5000 });
+    const third = mock.callsTo("GET", "/api/v1/tickets").at(-1);
+    expect(third?.query).toMatchObject({ offset: "0", archived_only: "true" });
+    expect(third?.query.assignee_id).toBeUndefined();
+
+    // "All tickets" asks for neither end of the assignee axis, and the page
+    // still carries its view filter: the server, not the browser, narrows.
+    fireEvent.click(screen.getByRole("radio", { name: /^All tickets/ }));
+    await waitFor(() => {
+      const last = mock.callsTo("GET", "/api/v1/tickets").at(-1);
+      expect(last?.query).toEqual({ limit: "50", offset: "0", fields: "summary" });
+    });
+    cleanup();
+  });
+
+  it("reads the summary projection and renders embedded names without directory reads", async () => {
+    const named = ticket({
+      id: "00000000-0000-4000-8000-0000000000b3",
+      number: "MAR-210",
+      title: "Named client row",
+      client_id: "00000000-0000-4000-8000-0000000000c1",
+      client_name: "Acme Corporation",
+      assignee_id: ME_FIXTURE.user_id,
+      assignee_name: "Ada Lovelace",
+    });
+    const mock = setupApi([named], () => ({
+      json: [named],
+      headers: { "x-total-count": "1" },
+    }));
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Named client row", {}, { timeout: 5000 });
+    expect(screen.getByText("Acme Corporation")).toBeInTheDocument();
+    expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/tickets")[0]?.query.fields).toBe("summary");
+    expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/v1/org/users")).toHaveLength(0);
+    cleanup();
+  });
+
+  it("cold-loads the ledger in three requests: bootstrap, page, and one SLA batch", async () => {
+    const mock = setupApi();
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Switch uplink flapping", {}, { timeout: 5000 });
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/tickets/sla")).toHaveLength(1);
+    });
+
+    const batch = mock.callsTo("GET", "/api/v1/tickets/sla")[0];
+    const requested = (batch?.query.ids ?? "").split(",").filter((id) => id !== "");
+    expect(requested.sort()).toEqual(TICKETS.map((row) => row.id).sort());
+    const requests = mock.calls.map((call) => `${call.method} ${call.path}`);
+    expect(requests.sort()).toEqual([
+      "GET /api/v1/tickets",
+      "GET /api/v1/tickets/sla",
+      "GET /api/v1/workspace/bootstrap",
+    ]);
+    cleanup();
+  });
+
+  it("prints a capped total with a plus instead of claiming the queue ends at the cap", async () => {
+    setupApi(TICKETS, () => ({
+      json: TICKETS,
+      headers: { "x-total-count": "1000", "x-total-capped": "true" },
+    }));
+    render(
+      <AuthProvider>
+        <TicketsListPage />
+      </AuthProvider>,
+    );
+
+    await screen.findByText("Switch uplink flapping", {}, { timeout: 5000 });
+    expect(
+      screen.getByText(
+        (_content, element) =>
+          element?.classList.contains("m-surface-footer-count") === true &&
+          /^3 of 1,000\+ tickets$/.test(element.textContent ?? ""),
+      ),
     ).toBeInTheDocument();
     cleanup();
   });

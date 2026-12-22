@@ -536,6 +536,8 @@ pub async fn test_run_rule(
                 priority: None,
                 tag_ids: None,
                 include_archived: false,
+                unassigned: false,
+                archived_only: false,
                 limit: TEST_RUN_SAMPLE,
                 offset: 0,
                 cursor: None,
