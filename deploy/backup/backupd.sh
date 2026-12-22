@@ -15,7 +15,8 @@
 # PGUSER, this runner set PG_USER, and the two halves of one pass could address
 # different roles. Transport TLS is the same contract: `MARULA_POSTGRES_SSL=on`
 # exports PGSSLMODE and PGSSLROOTCERT once, and every tool in the pass inherits
-# them; `MARULA_S3_SSL=on` exports the CA bundle to WAL-G and restic.
+# them; `MARULA_S3_SSL=on` defaults each tool's CA to the bundle for the shipped
+# Garage destination when no explicit CA is set.
 #
 # Every layer records its own outcome instead of continuing quietly, and a pass
 # with any failed layer does not advance the stamp the worker's backup-age gauge
@@ -68,36 +69,58 @@ until_next_run() {
 }
 
 log() { echo "[backup $(date -u +%FT%TZ)] $*"; }
-# S3 transport TLS follows the stack switch. The shipped Garage endpoint below
+# S3 transport TLS follows the stack switch. The shipped Garage destination
 # tracks the listener in both directions: with MARULA_S3_SSL=on the runner
 # rewrites http://garage:3900 to https://garage:3900 (same bucket/path) and
-# exports the internal CA bundle; with the switch off it rewrites the https
-# form back to plaintext. WAL-G and restic take separate CA settings, and both
-# point at the bundle (public roots followed by the internal CA) because naming
-# only the internal CA would replace the system roots for a destination outside
-# Garage. A custom endpoint outside garage:3900 is left exactly as written; set
-# its trust settings yourself.
+# defaults the tool's CA to the internal bundle; with the switch off it
+# rewrites the https form back to plaintext. WAL-G and restic take separate CA
+# settings, and the bundle carries public roots followed by the internal CA so
+# a public destination keeps verifying beside Garage. A custom endpoint
+# outside garage:3900 keeps its URL and its CA settings exactly as written: a
+# custom private CA stays in place, and an unset CA is left unset so the tool's
+# default trust applies. A CA the operator set for Garage is kept too; only an
+# unset or empty value takes the shipped bundle.
 if [ "${MARULA_S3_SSL:-off}" = "on" ]; then
-  WALG_S3_CA_CERT_FILE=/etc/marula/tls/bundle.crt; export WALG_S3_CA_CERT_FILE
-  RESTIC_CACERT=/etc/marula/tls/bundle.crt; export RESTIC_CACERT
   case "${WALG_S3_ENDPOINT:-}" in
-    http://garage:3900|http://garage:3900/)
-      WALG_S3_ENDPOINT=https://garage:3900; export WALG_S3_ENDPOINT ;;
+    http://garage:3900|http://garage:3900/|https://garage:3900|https://garage:3900/)
+      case "${WALG_S3_ENDPOINT:-}" in
+        http://garage:3900|http://garage:3900/)
+          WALG_S3_ENDPOINT=https://garage:3900
+          export WALG_S3_ENDPOINT
+          ;;
+      esac
+      if [ -z "${WALG_S3_CA_CERT_FILE:-}" ]; then
+        WALG_S3_CA_CERT_FILE=/etc/marula/tls/bundle.crt
+        export WALG_S3_CA_CERT_FILE
+      fi
+      ;;
   esac
   case "${RESTIC_REPOSITORY:-}" in
-    s3:http://garage:3900/*)
-      RESTIC_REPOSITORY="s3:https://garage:3900/${RESTIC_REPOSITORY#s3:http://garage:3900/}"
-      export RESTIC_REPOSITORY ;;
+    s3:http://garage:3900/*|s3:https://garage:3900/*)
+      case "${RESTIC_REPOSITORY:-}" in
+        s3:http://garage:3900/*)
+          RESTIC_REPOSITORY="s3:https://garage:3900/${RESTIC_REPOSITORY#s3:http://garage:3900/}"
+          export RESTIC_REPOSITORY
+          ;;
+      esac
+      if [ -z "${RESTIC_CACERT:-}" ]; then
+        RESTIC_CACERT=/etc/marula/tls/bundle.crt
+        export RESTIC_CACERT
+      fi
+      ;;
   esac
 else
   case "${WALG_S3_ENDPOINT:-}" in
     https://garage:3900|https://garage:3900/)
-      WALG_S3_ENDPOINT=http://garage:3900; export WALG_S3_ENDPOINT ;;
+      WALG_S3_ENDPOINT=http://garage:3900
+      export WALG_S3_ENDPOINT
+      ;;
   esac
   case "${RESTIC_REPOSITORY:-}" in
     s3:https://garage:3900/*)
       RESTIC_REPOSITORY="s3:http://garage:3900/${RESTIC_REPOSITORY#s3:https://garage:3900/}"
-      export RESTIC_REPOSITORY ;;
+      export RESTIC_REPOSITORY
+      ;;
   esac
 fi
 

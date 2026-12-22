@@ -17,8 +17,10 @@
 //!
 //! TLS: an `https://` endpoint uses a blocking reqwest client built with the
 //! public roots and, when configured, the internal CA at `MARULA_HTTP_TLS_CA`
-//! (explicit, or `/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on`), TLS
-//! 1.3 only, and the aws-lc-rs provider. With the switch off and no explicit
+//! (explicit, or `/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on`). TLS 1.3
+//! is preferred with the aws-lc-rs provider and its hybrid key-exchange group;
+//! TLS 1.2 is permitted so a public collector that only speaks it keeps
+//! exporting. With the switch off and no explicit
 //! CA the client uses the public roots alone so a public collector needs no
 //! internal CA file. The client is handed
 //! to the exporter through `with_http_client`, so no `SSL_CERT_FILE` replacement

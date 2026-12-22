@@ -195,8 +195,19 @@ same switch to WAL-G and restic, which then verify against
 `/etc/marula/tls/bundle.crt`; backupd.sh rewrites the shipped
 `garage:3900` endpoint between HTTP and HTTPS as the switch changes, so an
 existing `wal-g.env` or `restic.env` copy that still names the shipped endpoint
-follows the listener. A custom destination URL is yours whole and needs its own
-trust settings. A stack whose `.env` predates the switches keeps Valkey and S3
+follows the listener. Recreate the optional `backup` profile after the update
+(`docker compose --profile backup up -d --force-recreate backup` beside the
+same compose file) so its container receives the new switch and env files: a
+running backup container keeps the old environment and sends plaintext until
+it is recreated, and its failed passes do not advance the success stamp. A
+custom destination URL is yours whole and needs its own trust settings; set
+`WALG_S3_CA_CERT_FILE` or `RESTIC_CACERT` for its private CA, since the runner
+keeps explicit CA paths and defaults the bundle only for the shipped Garage
+destination. If you enable the WAL-G archiver override, recreate PostgreSQL
+after the switch and verify `pg_stat_archiver` advances and WAL can be
+replayed: the archiver normalizes a shipped `garage:3900` endpoint and keeps
+explicit CA settings too, but reads its environment only at container
+creation. A stack whose `.env` predates the switches keeps Valkey and S3
 plaintext until its update runs. The full certificate lifecycle is in
 [docs/site/how-to/tls-lifecycle.md](site/how-to/tls-lifecycle.md).
 

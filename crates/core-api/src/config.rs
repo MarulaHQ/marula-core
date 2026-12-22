@@ -724,12 +724,16 @@ impl Config {
             )?;
         }
         let worker_internal = std::env::var("WORKER_INTERNAL_URL").ok();
-        let ollama = std::env::var("OLLAMA_BASE_URL").ok().or_else(|| {
-            self.embedding
-                .provider
-                .eq_ignore_ascii_case("ollama")
-                .then(|| "http://localhost:11434".to_string())
-        });
+        // Chat and transcription can select Ollama per org with an
+        // `api_key`/`ollama` credential, which boot cannot see. Every Ollama
+        // consumer falls back to the plaintext loopback default when the
+        // variable is omitted, so the gate validates that default rather than
+        // skipping it for an install whose embedding provider is cloud.
+        let ollama = std::env::var("OLLAMA_BASE_URL")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| Some("http://localhost:11434".to_string()));
         let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
         core_db::transport_tls::require_http_tls([
             ("WORKER_INTERNAL_URL", worker_internal.as_deref()),
@@ -1830,12 +1834,22 @@ mod hardening_tests {
         Config::from_env().expect("legacy install keeps booting");
 
         // An omitted OLLAMA_BASE_URL resolves to the Ollama consumer's
-        // localhost default, so the HTTP gate must refuse it rather than skip.
+        // localhost default, so the HTTP gate refuses it rather than skip.
+        // Select the provider explicitly so a developer's exported value does
+        // not decide the test's outcome.
         std::env::set_var("MARULA_HTTP_TLS", "on");
+        std::env::set_var("MARULA_EMBEDDING_PROVIDER", "ollama");
         std::env::set_var("WORKER_INTERNAL_URL", "https://worker-tls:8443");
         let error = Config::from_env().expect_err("the default Ollama endpoint is plaintext");
         assert!(error.contains("OLLAMA_BASE_URL"), "{error}");
         assert!(error.contains("localhost:11434"), "{error}");
+
+        // A cloud embedding provider does not close the per-org chat or
+        // transcription Ollama credential path; the default stays refused.
+        std::env::set_var("MARULA_EMBEDDING_PROVIDER", "openai");
+        std::env::set_var("MARULA_EMBEDDING_API_KEY", "test-embedding-key");
+        let error = Config::from_env().expect_err("the Ollama default covers every consumer");
+        assert!(error.contains("OLLAMA_BASE_URL"), "{error}");
 
         std::env::set_var("OLLAMA_BASE_URL", "https://ollama-tls:8443");
         Config::from_env().expect("HTTPS worker and Ollama URLs boot");

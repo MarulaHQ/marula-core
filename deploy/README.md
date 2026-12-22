@@ -128,8 +128,10 @@ so plaintext `garage:3900` cannot bypass it. The object-store client trusts the 
 `MARULA_S3_TLS_CA`, passed to `object_store` as an additional root rather than
 through `SSL_CERT_FILE`. WAL-G and restic follow the same switch: backupd.sh
 rewrites the shipped `garage:3900` endpoint between HTTP and HTTPS in both
-directions and exports the bundle as their CA, while a custom destination keeps
-its own URL and trust settings. A checkout and the test stack
+directions and, for that Garage destination only, defaults an unset CA to the
+bundle; explicit CA paths and custom destinations keep their own URL and trust
+settings. Recreating the backup container lets it read a changed switch. A
+checkout and the test stack
 have no CA, so the switch reads off, the terminator proxies plaintext HTTP on
 3900, and `http://garage:3900` keeps working.
 

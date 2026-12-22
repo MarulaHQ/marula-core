@@ -2229,7 +2229,12 @@ pub fn plan(
     // from those same bytes: reading it again for the hash would let an edit
     // between the two reads be recorded as the expected value and overwritten.
     let mut overlays: BTreeMap<String, Option<String>> = BTreeMap::new();
-    if shape_changes {
+    // A transport switch can add or retire a long-running service without a
+    // shape change (`MARULA_HTTP_TLS=on` adds `http-proxy`, pooled URLs add or
+    // drop `pgbouncer`), so the restart override follows the service set, not
+    // only the profile name.
+    let service_membership_changed = old_services != new_services;
+    if shape_changes || service_membership_changed {
         let restart = if record.files.contains_key("marula.restart.yml") {
             target.regenerate(&next, "marula.restart.yml", &after)?
         } else {
@@ -2256,13 +2261,19 @@ pub fn plan(
                         path,
                         contents: restart,
                     },
-                    reason: "names the services the new shape keeps up, so the restart policy \
-                             follows the shape"
+                    reason: "names the services the stack keeps up, so the restart policy follows \
+                             the service set"
                         .to_string(),
-                    source: format!("profiles.{}.services", to_profile.name),
+                    source: if shape_changes {
+                        format!("profiles.{}.services", to_profile.name)
+                    } else {
+                        "the transport switches".to_string()
+                    },
                 });
             }
         }
+    }
+    if shape_changes {
         // A registry install pins one digest per service it starts, and the pin
         // file names the shape's services. A shape that adds one needs its digest,
         // which an install of the other shape never recorded: refusing here is
@@ -4101,6 +4112,30 @@ mod tests {
             vec!["core-api".to_string(), "worker".to_string()]
         );
         assert!(plan.services.recreate.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enabling_http_tls_rewrites_the_restart_override_for_the_proxy() {
+        let dir = scratch("http-service-set");
+        write_env(&dir, ENV);
+        std::fs::write(dir.join("marula.restart.yml"), "services: {}\n").expect("restart override");
+        write_env(&dir, ENV);
+        let plan = built(&dir, &Request::default(), plan::VolumeState::Absent).expect("plan");
+        let restart = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::WriteFile { path, contents } if path.ends_with("marula.restart.yml") => {
+                    Some(contents.clone())
+                }
+                _ => None,
+            })
+            .expect("the same-profile HTTP switch change rewrites the restart override");
+        assert!(
+            restart.contains("http-proxy:"),
+            "the added proxy gets the recorded restart policy: {restart}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

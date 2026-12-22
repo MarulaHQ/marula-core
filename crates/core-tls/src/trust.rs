@@ -167,24 +167,41 @@ pub fn root_store_with_ca(ca_pem: &[u8]) -> Result<RootCertStore, TrustError> {
 }
 
 fn client_config_with_roots(roots: RootCertStore) -> Result<ClientConfig, TrustError> {
+    client_config_with_roots_and_versions(
+        roots,
+        &[&rustls::version::TLS13, &rustls::version::TLS12],
+    )
+}
+
+/// Builds a client configuration from `roots` with the given protocol
+/// versions. The aws-lc-rs provider keeps the hybrid X25519MLKEM768 group
+/// ahead of X25519 on every TLS 1.3 handshake.
+fn client_config_with_roots_and_versions(
+    roots: RootCertStore,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<ClientConfig, TrustError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
+        .with_protocol_versions(versions)
         .map_err(|source| TrustError::Config { source })?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(config)
 }
 
-/// A TLS 1.3-only rustls client configuration that trusts the public roots and
-/// the internal CA from `ca_pem`, and uses the aws-lc-rs provider so the
-/// hybrid group is offered ahead of X25519.
+/// A rustls client configuration that trusts the public roots and the
+/// internal CA from `ca_pem`, prefers TLS 1.3 with the aws-lc-rs provider so
+/// the hybrid group is offered ahead of X25519, and permits TLS 1.2 for a
+/// public collector that only speaks it. The internal proxy still serves
+/// TLS 1.3 only, so an internal handshake cannot fall back.
 pub fn client_config_with_ca(ca_pem: &[u8]) -> Result<ClientConfig, TrustError> {
     client_config_with_roots(root_store_with_ca(ca_pem)?)
 }
 
-/// A TLS 1.3-only rustls client configuration that trusts the public roots
-/// only, for an HTTPS collector or seam that does not use an internal CA.
+/// A rustls client configuration that trusts the public roots only, for an
+/// HTTPS collector or seam that does not use an internal CA. TLS 1.3 is
+/// preferred with the hybrid group; TLS 1.2 is permitted so a public
+/// collector that previously negotiated TLS 1.2 keeps exporting.
 pub fn client_config_public() -> Result<ClientConfig, TrustError> {
     client_config_with_roots(root_store_public()?)
 }
@@ -414,6 +431,68 @@ mod tests {
             config.alpn_protocols.is_empty(),
             "the HTTP client negotiates HTTP/1.1 without an ALPN override"
         );
+    }
+
+    #[test]
+    fn the_client_configuration_permits_a_tls12_public_collector() {
+        use std::io::{Read as _, Write as _};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let generation = crate::cert::init(dir.path(), false).expect("init");
+        let leaf = generation
+            .leaves
+            .iter()
+            .find(|leaf| leaf.service == "postgres")
+            .expect("postgres leaf");
+        let cert_pem = std::fs::read(&leaf.cert).expect("cert");
+        let key_pem = std::fs::read(&leaf.key).expect("key");
+        let cert_block = pem::parse(&cert_pem).expect("cert pem");
+        let key_block = pem::parse(&key_pem).expect("key pem");
+        let certs = vec![CertificateDer::from(cert_block.into_contents())];
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key_block.into_contents()),
+        );
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .expect("TLS 1.2 server")
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("server cert");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut tls = rustls::StreamOwned::new(
+                rustls::ServerConnection::new(Arc::new(server)).expect("server conn"),
+                stream,
+            );
+            let mut buffer = [0_u8; 16];
+            let _ = tls.read(&mut buffer);
+            let _ = tls.write_all(b"ok");
+            let _ = tls.flush();
+        });
+        let ca_pem = std::fs::read(&generation.ca_cert).expect("ca");
+        let config = client_config_with_ca(&ca_pem).expect("client config");
+        let mut tls = rustls::StreamOwned::new(
+            rustls::ClientConnection::new(
+                Arc::new(config),
+                rustls::pki_types::ServerName::try_from("localhost").expect("server name"),
+            )
+            .expect("client conn"),
+            std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect"),
+        );
+        tls.write_all(b"hi").expect("write");
+        tls.flush().expect("flush");
+        let mut reply = [0_u8; 2];
+        let read = tls.read(&mut reply).expect("read");
+        assert_eq!(&reply[..read], b"ok");
+        assert_eq!(
+            tls.conn.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_2),
+            "a TLS 1.2-only collector still completes the handshake"
+        );
+        handle.join().expect("join");
     }
 
     #[test]

@@ -595,7 +595,10 @@ while `MARULA_HTTP_TLS=on`. For Postgres that is no `sslmode`, or `disable`,
 verification; for S3 it is an `http://` endpoint or an unreadable one. The HTTP
 seams are `WORKER_INTERNAL_URL`, `OLLAMA_BASE_URL` and
 `OTEL_EXPORTER_OTLP_ENDPOINT` on core-api, and `CORE_API_URL`,
-`INTERNAL_API_URL` and `OTEL_EXPORTER_OTLP_ENDPOINT` on the worker. The refusal
+`INTERNAL_API_URL` and `OTEL_EXPORTER_OTLP_ENDPOINT` on the worker. An omitted
+`OLLAMA_BASE_URL` resolves to Ollama's plaintext loopback default and is refused
+under the switch, because chat and transcription can select Ollama per org even
+when embeddings use another provider; set it to the HTTPS alias. The refusal
 names the variable and the host, never the credential. `verify-full` and
 `verify-ca` also need `sslrootcert`, because sqlx verifies against its
 compiled-in public roots and cannot see the internal CA otherwise. An install
@@ -618,9 +621,13 @@ and its certificate must verify against `MARULA_S3_TLS_CA` (default
 additional root next to the platform trust store, so public S3 endpoints keep
 verifying. The backup service passes the same switch to WAL-G and restic;
 backupd.sh rewrites the shipped `garage:3900` endpoint to HTTPS (and back when
-the switch is off) and sets `/etc/marula/tls/bundle.crt` as their trust bundle,
-which carries the public roots before the internal CA so a destination outside
-Garage keeps verifying.
+the switch is off) and, for the shipped Garage destination with the switch on,
+defaults an unset CA to `/etc/marula/tls/bundle.crt`, which carries the public
+roots before the internal CA. An explicit `WALG_S3_CA_CERT_FILE` or
+`RESTIC_CACERT` is kept, and a custom destination keeps its URL and trust
+settings; set those variables in the env file for its private CA, or leave
+them unset to use the tool's default trust. Recreate the optional backup
+container after changing the switch so it reads the new environment.
 
 ## SMTP TLS
 
@@ -783,7 +790,8 @@ so a public HTTPS collector needs no private CA file. A CA path you set
 explicitly wins with either switch position and is read and named if it is
 missing. The OTLP exporter keeps
 OTLP/HTTP and uses a blocking reqwest client built with the public roots and,
-when configured, the internal CA, TLS 1.3 only, through the exporter's
+when configured, the internal CA, preferring TLS 1.3 with the hybrid group and
+permitting a TLS 1.2 collector, through the exporter's
 `with_http_client` hook; no `SSL_CERT_FILE` is required, each signal keeps its
 own `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` (falling back to
 `OTEL_EXPORTER_OTLP_TIMEOUT`), and a configured-but-missing CA names the path.
