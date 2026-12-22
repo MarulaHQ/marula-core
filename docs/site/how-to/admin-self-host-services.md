@@ -175,9 +175,11 @@ docker compose --profile stage2 exec garage /garage bucket allow --read --write 
 ```
 
 The card's **S3 mode** tag comes from core-api's own object-store config,
-and the endpoint and bucket rows show what it is pointed at. Access keys
-never appear. The admin API reference is linked from the card. Storage
-usage reporting lives with the attachment surfaces, not here.
+and the endpoint and bucket rows show what it is pointed at. On a new install
+that endpoint is the HTTPS terminator `https://garage:3900`, not the plaintext
+Garage backend, which stays on the private compose network. Access keys never
+appear. The admin API reference is linked from the card. Storage usage
+reporting lives with the attachment surfaces, not here.
 
 ## When a row is down
 

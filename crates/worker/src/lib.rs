@@ -133,6 +133,10 @@ pub async fn run(
     .map_err(anyhow::Error::msg)?;
     core_db::transport_tls::require_redis_tls([("REDIS_URL", Some(config.redis_url.as_str()))])
         .map_err(anyhow::Error::msg)?;
+    if let core_store::StoreChoice::S3(cfg) = &config.object_store {
+        core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])
+            .map_err(anyhow::Error::msg)?;
+    }
     install_retry(&config);
     // The embedding model is an instance choice (Wave 52 lane R14). Resolving it
     // here is not the worker's job — core-api embeds — but both processes read

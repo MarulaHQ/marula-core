@@ -40,7 +40,7 @@ An absent or blank value uses `$INSTALL/tls`.
 | Restore the CA pair on a new host | `MARULA_TLS_BACKUP_PASSPHRASE=... marula tls restore --dir "$TLS_DIR" --input ca-backup.json` |
 | Refresh the staging copy only | `marula tls sync --dir "$TLS_DIR"` |
 | Create a brand new CA | `marula tls init --dir "$TLS_DIR"` |
-| Rotation drill in CI | `cargo test -p core-tls lifecycle::tests` plus `deploy/postgres/check-pg-tls.sh` and `deploy/valkey/check-valkey-tls.sh` |
+| Rotation drill in CI | `cargo test -p core-tls lifecycle::tests` plus `deploy/postgres/check-pg-tls.sh`, `deploy/valkey/check-valkey-tls.sh` and `deploy/garage/check-garage-tls.sh` |
 
 ## Check status, expiry and drift
 
@@ -157,14 +157,16 @@ the new leaf. It also includes the install's generated `marula.images.yml` and
 | Postgres | `postgres-tls` one-shot | `select pg_reload_conf()` | Served certificate fingerprint on `postgres:5432` |
 | PgBouncer | `postgres-tls` one-shot | Restart `pgbouncer` | Served certificate fingerprint on `pgbouncer:6432` |
 | Valkey (`redis`) | `valkey-tls` one-shot | Restart `redis` | Served certificate fingerprint on `redis:6380` |
+| Garage (`s3-tls` terminator) | `garage-tls` one-shot | Restart `s3-tls` | Served certificate fingerprint on `garage:3900` |
 
 When Valkey TLS is on, the worker is restarted after the copies so its Valkey
-client rebuilds trust from the current CA in the shared volume.
+client rebuilds trust from the current CA in the shared volume. When S3 TLS is
+on, core-api and the worker are restarted too, because both hold object-store
+clients built from the CA bytes they read at start.
 
-Garage (S3 terminator), SMTP and HTTP listeners have explicit pending slots in
-the same contract. They are not yet served over transport TLS and the command
-does not claim to reload them. `--dry-run` names every service and action
-before anything is written:
+SMTP and HTTP listeners have explicit pending slots in the same contract. They
+are not yet served over transport TLS and the command does not claim to reload
+them. `--dry-run` names every service and action before anything is written:
 
 ```sh
 ./marula tls rotate --dir "$TLS_DIR" --dry-run
@@ -280,10 +282,11 @@ and applies them.
 | `$TLS_DIR/<service>.crt`, `.key` | Service leaf pairs. Keys mode `0600` | Host operator and the one-shot that copies each leaf |
 | `$TLS_DIR/current` | Symlink to the active `generations/<id>` directory | Host and containers through the mounts below |
 | `$TLS_DIR/generations/` | Active and previous complete generations | Host operator |
-| `$TLS_DIR/staging/` | Copies of `ca.crt` and the leaf pairs, never `ca.key` | The `postgres-tls` and `valkey-tls` one-shots, read-only at `/src` |
-| `postgres-tls` volume | Postgres leaf, CA, `pg_hba.conf`, plus the PgBouncer leaf in `poolertls` | Postgres uid 70. `poolertls` only PgBouncer uid 65532 |
+| `$TLS_DIR/staging/` | Copies of `ca.crt`, `bundle.crt` and the leaf pairs, never `ca.key` | The `postgres-tls`, `valkey-tls` and `garage-tls` one-shots, read-only at `/src` |
+| `postgres-tls` volume | Postgres leaf, CA, bundle and `pg_hba.conf`, plus the PgBouncer leaf in `poolertls` | Postgres uid 70, applications and backup read the CA and bundle. `poolertls` only PgBouncer uid 65532 |
 | `redistls` volume | Valkey leaf, CA and generated config, swapped by generation | Valkey uid 65532 only |
 | `poolertls` volume | PgBouncer leaf and CA | PgBouncer uid 65532 only |
+| `garagetls` volume | Garage leaf and the generated Caddyfile, swapped by generation | The `s3-tls` terminator uid 65532 only |
 
 The copy one-shots mount only `$TLS_DIR/staging`, never `$TLS_DIR` itself, so
 `ca.key` is not reachable from a container that copies leaves. Inside each

@@ -835,10 +835,25 @@ pub const REDIS_PUBLISH_PORT_NAME: &str = "MARULA_REDIS_PUBLISH_PORT";
 /// The env name that turns Valkey TLS on.
 pub const REDIS_SSL_NAME: &str = "MARULA_REDIS_SSL";
 
+/// The shipped S3 endpoint when the stack serves S3 TLS: the terminator in
+/// front of Garage, reached by the shipped S3 hostname the garage leaf names.
+pub const S3_TLS_URL: &str = "https://garage:3900";
+
+/// The env name that carries [`S3_TLS_URL`] to the compose defaults.
+pub const S3_TLS_URL_NAME: &str = "MARULA_S3_TLS_URL";
+
+/// The env name that turns S3 TLS on.
+pub const S3_SSL_NAME: &str = "MARULA_S3_SSL";
+
 /// The switch that chooses the Valkey transport, and the values derived from
 /// it. Kept beside the Postgres ones so both links resolve the same way.
 fn shipped_redis_url(url: &str) -> bool {
     matches!(url, "redis://redis:6379/0" | REDIS_TLS_URL)
+}
+
+/// The shipped S3 endpoints: the plaintext default and the TLS terminator.
+fn shipped_s3_url(url: &str) -> bool {
+    matches!(url, "http://garage:3900" | S3_TLS_URL)
 }
 
 /// The values the compose file interpolates for Postgres transport TLS.
@@ -857,6 +872,9 @@ pub struct ComposeState {
     pub postgres_tls: bool,
     /// Whether Valkey offers TLS on 6380 and the stack's clients dial it.
     pub redis_tls: bool,
+    /// Whether the S3 terminator serves TLS on 3900 and the stack's clients
+    /// dial it.
+    pub s3_tls: bool,
     /// The lines written into `marula.env`.
     pub values: BTreeMap<&'static str, String>,
 }
@@ -898,6 +916,9 @@ impl ComposeState {
         let redis_tls = pick(REDIS_SSL_NAME)
             .map(|value| !is_off(&value))
             .unwrap_or(true);
+        let s3_tls = pick(S3_SSL_NAME)
+            .map(|value| !is_off(&value))
+            .unwrap_or(true);
         let mut values = BTreeMap::new();
         values.insert("MARULA_TLS_DIR", compose_path(&tls_dir));
         values.insert(
@@ -908,6 +929,7 @@ impl ComposeState {
             REDIS_SSL_NAME,
             if redis_tls { "on" } else { "off" }.to_string(),
         );
+        values.insert(S3_SSL_NAME, if s3_tls { "on" } else { "off" }.to_string());
         // The clients read the same switch the server does. Empty is a real
         // value here: the compose defaults interpolate it into a URL, and an
         // install with no CA must produce an unmodified plaintext URL rather
@@ -933,12 +955,27 @@ impl ComposeState {
         } else if let Some(custom) = custom_redis_url {
             values.insert("REDIS_URL", custom.to_string());
         }
+        // The S3 endpoint follows the switch the same way: a shipped or absent
+        // URL becomes the terminator's https://garage:3900, while any other
+        // URL is the operator's and stays whole.
+        let s3_endpoint = pick("S3_ENDPOINT");
+        let custom_s3_endpoint = s3_endpoint.as_deref().filter(|url| !shipped_s3_url(url));
+        if s3_tls {
+            if let Some(custom) = custom_s3_endpoint {
+                values.insert("S3_ENDPOINT", custom.to_string());
+            } else {
+                values.insert(S3_TLS_URL_NAME, S3_TLS_URL.to_string());
+            }
+        } else if let Some(custom) = custom_s3_endpoint {
+            values.insert("S3_ENDPOINT", custom.to_string());
+        }
         // The posture follows the switches, so an install that turns a link
         // off does not keep a check that would refuse that link's own plaintext
         // URL. A new install starts with Postgres already refusing `host`
-        // connections and Valkey's clients on rediss; the clients had a release
-        // to migrate, and a hand-set URL is the operator's step.
-        if postgres_tls && redis_tls {
+        // connections, Valkey's clients on rediss and S3 clients on the HTTPS
+        // terminator; the clients had a release to migrate, and a hand-set URL
+        // is the operator's step.
+        if postgres_tls && redis_tls && s3_tls {
             values.insert(REQUIRE_TRANSPORT_TLS_NAME, "1".to_string());
         }
         // No entry when a switch is false. `render_env_for` writes a new file
@@ -950,6 +987,7 @@ impl ComposeState {
             tls_dir,
             postgres_tls,
             redis_tls,
+            s3_tls,
             values,
         }
     }
@@ -967,10 +1005,13 @@ impl ComposeState {
             "MARULA_TLS_DIR"
                 | "MARULA_POSTGRES_SSL"
                 | REDIS_SSL_NAME
+                | S3_SSL_NAME
                 | POSTGRES_TLS_PARAMS_NAME
                 | REDIS_TLS_URL_NAME
                 | REDIS_PUBLISH_PORT_NAME
+                | S3_TLS_URL_NAME
                 | "REDIS_URL"
+                | "S3_ENDPOINT"
                 | REQUIRE_TRANSPORT_TLS_NAME
         )
     }
@@ -1048,8 +1089,17 @@ fn compose_state_reason(name: &str) -> &'static str {
         "REDIS_URL" => {
             "the Valkey URL the services dial. A value other than the shipped plaintext or TLS URL is kept whole and must use rediss:// when transport TLS is required."
         }
+        S3_SSL_NAME => {
+            "makes the Caddy terminator in front of Garage serve HTTPS on 3900 with the internal CA leaf and switches the stack's S3 clients to https://garage:3900. Garage itself listens in plaintext only on the private proxy network. Set it to off to keep the S3 link unencrypted."
+        }
+        S3_TLS_URL_NAME => {
+            "the shipped S3 endpoint when MARULA_S3_SSL is on: the HTTPS terminator on 3900. Derived from the switch; an operator's S3_ENDPOINT wins whole."
+        }
+        "S3_ENDPOINT" => {
+            "the S3 endpoint the services dial. A value other than the shipped plaintext or TLS URL is kept whole and must use https:// when transport TLS is required."
+        }
         REQUIRE_TRANSPORT_TLS_NAME => {
-            "refuses to start core-api or the worker when one of its Postgres or Valkey URLs would connect without TLS. Derived from the two switches; an install with either link plaintext does not carry it."
+            "refuses to start core-api or the worker when one of its Postgres or Valkey URLs would connect without TLS or its S3 endpoint is not HTTPS. Derived from the three switches; an install with any link plaintext does not carry it."
         }
         _ => "read by the compose file.",
     }
@@ -1142,8 +1192,14 @@ pub fn render_env_for(
         // resolved a relative path against the install directory. Writing the
         // raw override here would leave Compose to resolve it against the
         // compose file instead, and the server would read a different path
-        // from the one `tls init` wrote.
-        if written.contains(&name.as_str()) || state.values.contains_key(name.as_str()) {
+        // from the one `tls init` wrote. A regenerated switch or endpoint that
+        // `state` omitted (a shipped URL when the switch decides it) is not
+        // written back raw either: that would put a plaintext URL back beside
+        // the derived TLS one.
+        if written.contains(&name.as_str())
+            || state.values.contains_key(name.as_str())
+            || ComposeState::is_regenerated(name)
+        {
             continue;
         }
         if let Some(param) = find_param(desc, name) {
@@ -1239,6 +1295,10 @@ pub fn optional_image_vars() -> &'static [(&'static str, &'static str)] {
         ("MARULA_IMAGE_VALKEY", "The Valkey image."),
         ("MARULA_IMAGE_PGBOUNCER", "The PgBouncer image."),
         ("MARULA_IMAGE_GARAGE", "The object-store image."),
+        (
+            "MARULA_IMAGE_CADDY",
+            "The S3 TLS terminator image in front of Garage.",
+        ),
         ("MARULA_IMAGE_MAILPIT", "The development mail catcher."),
         ("MARULA_IMAGE_OTEL_COLLECTOR", "The OpenTelemetry collector."),
         ("MARULA_IMAGE_PROMETHEUS", "The Prometheus image."),
@@ -1278,7 +1338,10 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | "MARULA_TLS_DIR"
                 | "MARULA_POSTGRES_SSL"
                 | REDIS_SSL_NAME
+                | S3_SSL_NAME
+                | S3_TLS_URL_NAME
                 | "MARULA_REDIS_TLS_CA"
+                | "MARULA_S3_TLS_CA"
         )
 }
 

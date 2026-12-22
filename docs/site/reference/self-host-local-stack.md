@@ -27,7 +27,7 @@ and the [backup/restore runbook](backup-restore.md).
 | core-api | 8080 | the single write surface |
 | worker | 8082 | health port |
 | web console | 3000 | `NEXT_PUBLIC_API_URL` baked at build |
-| Garage (stage2 profile) | 3900-3903 | S3-compatible object storage (S3 API 3900, admin 3903) |
+| Garage (stage2 profile) | 3900-3903 | S3-compatible object storage: `s3-tls` terminates the S3 API on 3900, Garage serves admin on 3903 and RPC on 3901 |
 | Mailpit (stage2 profile) | 1025 / 8025 | SMTP sink + web UI |
 | otel-collector (observability profile) | 4317 / 4318 / 18899 | OTLP gRPC/HTTP + Prometheus exposition |
 | Tempo (observability profile) | 3200 | traces |

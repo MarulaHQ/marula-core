@@ -41,7 +41,7 @@ several adapters, zero vendor leakage.
 |---|---|---|
 | Object storage | `OBJECT_STORE=local` (default) | Bytes persist under `OBJECT_STORE_LOCAL_DIR`, so a single-node deployment is fully functional. |
 | Object storage | unset store env (`none`) | Upload and download endpoints degrade cleanly. Nothing durable is written. |
-| Object storage | `OBJECT_STORE=s3` | Requires `S3_BUCKET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`. `S3_ENDPOINT` selects MinIO/R2 (empty = real AWS). |
+| Object storage | `OBJECT_STORE=s3` | Requires `S3_BUCKET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`. `S3_ENDPOINT` selects MinIO/R2 (empty = real AWS). For an `https://` endpoint, `MARULA_S3_TLS_CA` adds the PEM roots to the platform trust store instead of replacing it. |
 
 ## Non-purpose
 

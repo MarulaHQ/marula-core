@@ -41,6 +41,11 @@ impl S3Store {
             .endpoint
             .as_deref()
             .is_some_and(|e| e.starts_with("http://"));
+        let https = config
+            .endpoint
+            .as_deref()
+            .and_then(|endpoint| reqwest::Url::parse(endpoint).ok())
+            .is_some_and(|url| url.scheme() == "https");
         let usable = match &config.endpoint {
             None => true,
             Some(endpoint) => match reqwest::Url::parse(endpoint) {
@@ -50,6 +55,30 @@ impl S3Store {
                 _ => false,
             },
         };
+        let mut client_options = object_store::ClientOptions::default();
+        if usable && https {
+            if let Some(path) = config
+                .ca_file
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+            {
+                match load_root_certificates(path) {
+                    Ok(certificates) => {
+                        for certificate in certificates {
+                            client_options = client_options.with_root_certificate(certificate);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error, %path, "s3 store CA bundle is unusable");
+                        return Self {
+                            inner: placeholder_client(),
+                            usable: false,
+                        };
+                    }
+                }
+            }
+        }
         let mut builder = object_store::aws::AmazonS3Builder::new()
             .with_bucket_name(&config.bucket)
             .with_region(&config.region)
@@ -63,6 +92,7 @@ impl S3Store {
             // the object would stay. Nothing here deletes in bulk, so this
             // keeps every delete a plain `DELETE /key`.
             .with_disable_bulk_delete(true)
+            .with_client_options(client_options)
             .with_allow_http(allow_http);
         if let Some(endpoint) = &config.endpoint {
             builder = builder.with_endpoint(endpoint);
@@ -96,6 +126,22 @@ impl S3Store {
         object_store::path::Path::parse(key)
             .map_err(|e| StoreError::InvalidKey(format!("{key}: {e}")))
     }
+}
+
+/// Reads the PEM roots an internal `https://` S3 endpoint should trust.
+///
+/// `with_root_certificate` adds the certificates to the platform trust store
+/// rather than replacing it, so public endpoints still verify. A file with no
+/// certificate block is refused instead of building a client that fails every
+/// handshake later.
+fn load_root_certificates(path: &str) -> Result<Vec<object_store::Certificate>, String> {
+    let pem = std::fs::read(path).map_err(|error| format!("read CA bundle: {error}"))?;
+    let certificates = object_store::Certificate::from_pem_bundle(&pem)
+        .map_err(|error| format!("parse CA bundle: {error}"))?;
+    if certificates.is_empty() {
+        return Err("CA bundle contains no CERTIFICATE block".to_string());
+    }
+    Ok(certificates)
 }
 
 /// A syntactically-valid-but-unroutable client for the misconfigured
@@ -241,12 +287,173 @@ mod tests {
             region: "us-east-1".into(),
             access_key_id: "k".into(),
             secret_access_key: "s".into(),
+            ca_file: None,
         });
         let err = st
             .get("org/x/attachments/abc")
             .await
             .expect_err("deferred failure");
         assert!(matches!(err, StoreError::Unavailable(_)));
+    }
+
+    /// A missing CA file on an `https://` endpoint is a misconfiguration: the
+    /// store degrades to Unavailable instead of trusting the platform store by
+    /// accident or panicking at boot.
+    #[tokio::test]
+    async fn missing_ca_file_on_https_is_unavailable() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let missing = directory.path().join("missing-ca.crt");
+        let st = S3Store::new(S3Config {
+            endpoint: Some("https://garage:3900".into()),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            access_key_id: "k".into(),
+            secret_access_key: "s".into(),
+            ca_file: Some(missing.display().to_string()),
+        });
+        let err = st
+            .get("org/x/attachments/abc")
+            .await
+            .expect_err("an unusable CA bundle fails closed");
+        assert!(matches!(err, StoreError::Unavailable(_)), "{err:?}");
+    }
+
+    /// A PEM with no certificate block must not leave a client that looks
+    /// usable and fails every request with a TLS error.
+    #[tokio::test]
+    async fn ca_file_without_a_certificate_is_unavailable() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let ca = directory.path().join("ca.crt");
+        std::fs::write(&ca, "not a certificate\n").expect("write");
+        let st = S3Store::new(S3Config {
+            endpoint: Some("https://garage:3900".into()),
+            bucket: "b".into(),
+            region: "us-east-1".into(),
+            access_key_id: "k".into(),
+            secret_access_key: "s".into(),
+            ca_file: Some(ca.display().to_string()),
+        });
+        let err = st
+            .get("org/x/attachments/abc")
+            .await
+            .expect_err("an invalid CA bundle fails closed");
+        assert!(matches!(err, StoreError::Unavailable(_)), "{err:?}");
+    }
+
+    /// A plain `http://` endpoint never reads the CA path: the checkout and
+    /// the test stack have no internal CA and must keep using plaintext.
+    #[tokio::test]
+    async fn http_endpoint_ignores_a_missing_ca_file() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let port = listener.local_addr().expect("stub addr").port();
+        let stub = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                    break;
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        });
+        let store = S3Store::new(S3Config {
+            endpoint: Some(format!("http://127.0.0.1:{port}")),
+            bucket: "marula".into(),
+            region: "us-east-1".into(),
+            access_key_id: "key".into(),
+            secret_access_key: "secret".into(),
+            ca_file: Some("/nonexistent/ca.crt".into()),
+        });
+        store.delete("org/x/attachments/abc").await.expect("delete");
+        stub.join().expect("stub thread");
+    }
+
+    /// One-link proof against a local HTTPS endpoint: the internal CA passed
+    /// through `ClientOptions::with_root_certificate` is honoured when the
+    /// endpoint is set, and a store with no CA does not trust the same leaf.
+    #[tokio::test]
+    async fn https_endpoint_verifies_the_configured_ca() {
+        use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::TlsAcceptor;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let directory = tempfile::tempdir().expect("tempdir");
+        let generated =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("cert");
+        let ca_path = directory.path().join("ca.crt");
+        std::fs::write(&ca_path, generated.cert.pem()).expect("write ca");
+        let cert = CertificateDer::from(generated.cert.der().to_vec());
+        let key = PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key.into())
+        .expect("server config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                let hits = server_hits.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let mut buf = [0u8; 2048];
+                    let _ = tls.read(&mut buf).await;
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let _ = tls
+                        .write_all(
+                            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+
+        let config = |ca_file: Option<String>| S3Config {
+            endpoint: Some(format!("https://localhost:{port}")),
+            bucket: "marula".into(),
+            region: "us-east-1".into(),
+            access_key_id: "key".into(),
+            secret_access_key: "secret".into(),
+            ca_file,
+        };
+        let trusted = S3Store::new(config(Some(ca_path.display().to_string())));
+        trusted
+            .delete("org/x/attachments/abc")
+            .await
+            .expect("the configured internal CA verifies the endpoint");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let untrusted = S3Store::new(config(None));
+        let error = untrusted
+            .delete("org/x/attachments/abc")
+            .await
+            .expect_err("without the CA the leaf is not trusted");
+        assert!(matches!(error, StoreError::Unavailable(_)), "{error:?}");
+        server.abort();
     }
 
     /// Live smoke against a real MinIO (`--ignored`; see crate README).
@@ -260,6 +467,7 @@ mod tests {
             region: std::env::var("S3_REGION").unwrap_or_else(|_| "us-east-1".into()),
             access_key_id: std::env::var("S3_ACCESS_KEY_ID").expect("access key"),
             secret_access_key: std::env::var("S3_SECRET_ACCESS_KEY").expect("secret"),
+            ca_file: std::env::var("MARULA_S3_TLS_CA").ok(),
         };
         let st = S3Store::new(cfg);
         let key = format!("smoke/{}", uuid::Uuid::now_v7());
@@ -320,6 +528,7 @@ mod tests {
             region: "us-east-1".into(),
             access_key_id: "key".into(),
             secret_access_key: "secret".into(),
+            ca_file: None,
         });
         let deleted = store.delete("org/x/attachments/abc").await;
 

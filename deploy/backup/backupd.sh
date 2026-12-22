@@ -15,7 +15,7 @@
 # PGUSER, this runner set PG_USER, and the two halves of one pass could address
 # different roles. Transport TLS is the same contract: `MARULA_POSTGRES_SSL=on`
 # exports PGSSLMODE and PGSSLROOTCERT once, and every tool in the pass inherits
-# them.
+# them; `MARULA_S3_SSL=on` exports the CA bundle to WAL-G and restic.
 #
 # Every layer records its own outcome instead of continuing quietly, and a pass
 # with any failed layer does not advance the stamp the worker's backup-age gauge
@@ -68,6 +68,15 @@ until_next_run() {
 }
 
 log() { echo "[backup $(date -u +%FT%TZ)] $*"; }
+# S3 transport TLS follows the stack switch. WAL-G and restic take separate CA
+# settings, and both point at the bundle (public roots followed by the internal
+# CA) because naming only the internal CA would replace the system roots for a
+# destination outside Garage. With the switch off neither is exported, so a
+# checkout and the test stack keep using plaintext http://garage:3900.
+if [ "${MARULA_S3_SSL:-off}" = "on" ]; then
+  WALG_S3_CA_CERT_FILE=/etc/marula/tls/bundle.crt; export WALG_S3_CA_CERT_FILE
+  RESTIC_CACERT=/etc/marula/tls/bundle.crt; export RESTIC_CACERT
+fi
 
 BACKUP_VERIFY="${BACKUP_VERIFY:-1}"
 DRILL_EVERY_DAYS="${DRILL_EVERY_DAYS:-7}"

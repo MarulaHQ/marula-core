@@ -1,11 +1,11 @@
 //! The boot-time transport TLS gate.
 //!
 //! `MARULA_REQUIRE_TRANSPORT_TLS=1` makes a service refuse to start when one of
-//! its Postgres URLs can complete in plaintext or its Valkey URL uses a
-//! plaintext scheme. The URL is the deployment's claim; this check reads it the
-//! way the client will, and names the variable and the host without the
-//! credential, so a refusal is actionable rather than a handshake error from
-//! inside the pool.
+//! its Postgres URLs can complete in plaintext, its Valkey URL uses a
+//! plaintext scheme, or its S3 endpoint is not HTTPS. The URL is the
+//! deployment's claim; this check reads it the way the client will, and names
+//! the variable and the host without the credential, so a refusal is
+//! actionable rather than a handshake error from inside the pool.
 //!
 //! Non-purpose: this is not the enforcement. Postgres refuses a plaintext
 //! client through `hostssl` in `pg_hba.conf`, PgBouncer refuses one through
@@ -151,6 +151,72 @@ fn require_one_redis(name: &str, url: &str) -> Result<(), String> {
         }
         _ => Err(format!(
             "{REQUIRE_ENV} is set, but {name} is not a Redis URL this service can check; \
+             fix the URL or unset {REQUIRE_ENV}"
+        )),
+    }
+}
+
+/// Refuses boot when the flag is set and the S3 endpoint would send objects in
+/// plaintext.
+///
+/// `endpoints` pairs the environment name with its value. An unset endpoint
+/// means the SDK's AWS default, which is HTTPS. A custom `http://` endpoint is
+/// refused; the refusal names the host and never echoes userinfo or a query.
+pub fn require_s3_tls<'a, I>(endpoints: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    let flag = std::env::var(REQUIRE_ENV).ok();
+    check_s3(flag.as_deref(), endpoints)
+}
+
+/// The same gate with the flag supplied, so a test never mutates the process
+/// environment and every branch is exercised in isolation.
+pub fn check_s3<'a, I>(flag: Option<&str>, endpoints: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    if !flag_is_on(flag)? {
+        return Ok(());
+    }
+    for (name, endpoint) in endpoints {
+        let Some(endpoint) = endpoint.map(str::trim).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        require_one_s3(name, endpoint)?;
+    }
+    Ok(())
+}
+
+fn require_one_s3(name: &str, endpoint: &str) -> Result<(), String> {
+    // `url` accepts a special-scheme URL without the `//` authority and
+    // normalizes `https:without-a-host` into a host named `without-a-host`.
+    // An endpoint has to spell the authority separator itself.
+    let lower = endpoint.to_ascii_lowercase();
+    let scheme_prefix = lower.starts_with("https://") || lower.starts_with("http://");
+    let parsed = scheme_prefix
+        .then(|| url::Url::parse(endpoint).ok())
+        .flatten();
+    match parsed.as_ref().map(url::Url::scheme) {
+        Some("https") if parsed.as_ref().and_then(url::Url::host_str).is_some() => Ok(()),
+        Some("http") if parsed.as_ref().and_then(url::Url::host_str).is_some() => {
+            let target = parsed.as_ref().and_then(|url| url.host_str()).map(|host| {
+                format!(
+                    "{host}:{}",
+                    parsed.as_ref().and_then(url::Url::port).unwrap_or(80)
+                )
+            });
+            let at = target
+                .map(|target| format!(" ({target})"))
+                .unwrap_or_default();
+            Err(format!(
+                "{REQUIRE_ENV} is set, but {name}{at} uses http://, which sends object data and \
+                 credentials in plaintext. Use https:// with \
+                 MARULA_S3_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
+            ))
+        }
+        _ => Err(format!(
+            "{REQUIRE_ENV} is set, but {name} is not an http(s) URL this service can check; \
              fix the URL or unset {REQUIRE_ENV}"
         )),
     }
@@ -508,6 +574,50 @@ mod tests {
         for flag in [None, Some(""), Some("0"), Some("off")] {
             check_redis(flag, [("REDIS_URL", Some("redis://cache:6379/0"))])
                 .expect("the gate is off");
+        }
+    }
+
+    #[test]
+    fn a_plaintext_s3_endpoint_is_refused_without_its_credentials() {
+        let error = check_s3(
+            Some("1"),
+            [(
+                "S3_ENDPOINT",
+                Some("http://u:sup3rsecret@garage:3900/marula?x=y"),
+            )],
+        )
+        .expect_err("an http S3 endpoint can send objects in plaintext");
+        assert!(error.contains("S3_ENDPOINT"), "{error}");
+        assert!(error.contains("garage:3900"), "{error}");
+        assert!(error.contains("plaintext"), "{error}");
+        assert!(!error.contains("sup3rsecret"), "{error}");
+    }
+
+    #[test]
+    fn an_https_s3_endpoint_is_admitted_and_unset_means_aws() {
+        for endpoint in [Some("https://garage:3900"), None, Some("   ")] {
+            check_s3(Some("1"), [("S3_ENDPOINT", endpoint)]).expect("HTTPS or AWS default");
+        }
+    }
+
+    #[test]
+    fn an_unparseable_s3_endpoint_is_refused_without_echoing_it() {
+        for endpoint in [
+            "not a url with sup3rsecret",
+            "https:without-a-host",
+            "https://",
+        ] {
+            let error = check_s3(Some("1"), [("S3_ENDPOINT", Some(endpoint))])
+                .expect_err("an unreadable endpoint must not pass the gate");
+            assert!(error.contains("S3_ENDPOINT"), "{error}");
+            assert!(!error.contains("sup3rsecret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_s3_gate_obeys_the_same_off_flag() {
+        for flag in [None, Some(""), Some("0"), Some("off")] {
+            check_s3(flag, [("S3_ENDPOINT", Some("http://garage:3900"))]).expect("the gate is off");
         }
     }
 }

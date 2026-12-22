@@ -120,11 +120,11 @@ be told apart, so the update refuses and asks for `--profile` rather than
 guessing. A value the new release dropped is kept in `marula.env` and named in
 the update's output, not removed.
 
-The transport check is the other value an update can arm. When both transport
-switches are on, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1` beside
-them, and core-api and the worker refuse to start when a Postgres URL would
-connect without TLS or a Valkey URL uses a plaintext scheme. The preset URLs
-are rewritten in the same apply. A
+The transport check is the other value an update can arm. When all three
+transport switches are on, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1`
+beside them, and core-api and the worker refuse to start when a Postgres URL
+would connect without TLS, a Valkey URL uses a plaintext scheme or an S3
+endpoint is not HTTPS. The preset URLs are rewritten in the same apply. A
 hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
 `MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
 `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
@@ -142,8 +142,17 @@ renewal window, missing or missing a shipped SAN is reissued by the update
 itself and applied through the verified rotation step. The plan names the
 reissue. You can check the result with `marula tls status --dir <install>/tls` (or the
 directory in `MARULA_TLS_DIR`) or `marula doctor`.
-A stack whose `.env` predates the switch keeps Valkey plaintext until its update
-runs. The full certificate lifecycle is in
+The update also turns S3 TLS on: the plan writes `MARULA_S3_SSL=on` and
+`MARULA_S3_TLS_URL=https://garage:3900`, and recreates the Caddy terminator in
+front of Garage with the garage leaf. A hand-set `S3_ENDPOINT` is yours whole:
+change it to `https://garage:3900` (or your own HTTPS endpoint with a
+certificate the internal CA or platform roots verify) before the update, or
+the boot check refuses the plaintext endpoint. The backup service passes the
+same switch to WAL-G and restic, which then verify against
+`/etc/marula/tls/bundle.crt`; update the `wal-g.env` and `restic.env` copies
+you created under `deploy/backup/` to the `https://garage:3900` URLs the
+templates now carry. A stack whose `.env` predates the switches keeps Valkey and S3 plaintext
+until its update runs. The full certificate lifecycle is in
 [docs/site/how-to/tls-lifecycle.md](site/how-to/tls-lifecycle.md).
 
 `--set NAME=value` changes one value during the update and nothing else.

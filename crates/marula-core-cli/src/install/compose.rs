@@ -225,6 +225,8 @@ const ONE_SHOTS: &[&str] = &[
     "migrate",
     "postgres-tls",
     "valkey-tls",
+    "garage-init",
+    "garage-tls",
     "pooler-auth",
     "dev-posture",
     "app-role-password",
@@ -813,6 +815,9 @@ const FILE_OWNED: &[&str] = &[
     "MARULA_REDIS_SSL",
     "MARULA_REDIS_TLS_URL",
     "MARULA_REDIS_PUBLISH_PORT",
+    "MARULA_S3_SSL",
+    "MARULA_S3_TLS_URL",
+    "MARULA_S3_TLS_CA",
     "MARULA_REQUIRE_TRANSPORT_TLS",
 ];
 
@@ -1278,7 +1283,11 @@ impl DeploymentTarget for ComposeTarget {
                 profile.name
             ));
         }
-        if compose_state.postgres_tls || compose_state.redis_tls || compose_state.tls_dir.exists() {
+        if compose_state.postgres_tls
+            || compose_state.redis_tls
+            || compose_state.s3_tls
+            || compose_state.tls_dir.exists()
+        {
             let tls_status = core_tls::lifecycle::status(&compose_state.tls_dir);
             if tls_status.ca.present || tls_status.leaves.iter().any(|leaf| leaf.present) {
                 if !tls_status.ok {
@@ -2040,9 +2049,9 @@ pub(crate) struct TlsApply {
     pub apply_now: bool,
 }
 
-/// Whether either transport TLS switch in an env map is on.
+/// Whether any transport TLS switch in an env map is on.
 pub(crate) fn tls_switches_on(env: &BTreeMap<String, String>) -> bool {
-    ["MARULA_POSTGRES_SSL", "MARULA_REDIS_SSL"]
+    ["MARULA_POSTGRES_SSL", "MARULA_REDIS_SSL", "MARULA_S3_SSL"]
         .iter()
         .any(|name| {
             env.get(*name).is_some_and(|value| {
@@ -2439,6 +2448,12 @@ fn staging_is_current(tls_dir: &Path) -> bool {
     ) {
         return false;
     }
+    if !same(
+        &core_tls::bundle_path(tls_dir),
+        &staging.join(core_tls::BUNDLE_FILE),
+    ) {
+        return false;
+    }
     for service in core_tls::cert::SERVICES {
         let cert = core_tls::leaf_cert_path(tls_dir, service.name);
         let key = core_tls::leaf_key_path(tls_dir, service.name);
@@ -2482,7 +2497,7 @@ pub(crate) fn tls_steps(
         });
     }
     let exe = cli_executable();
-    if compose_state.postgres_tls || compose_state.redis_tls {
+    if compose_state.postgres_tls || compose_state.redis_tls || compose_state.s3_tls {
         let tls_dir = &compose_state.tls_dir;
         let anchor = core_tls::cert::ca_cert_path(tls_dir).exists();
         let leaf = |service: &str| {
@@ -2490,7 +2505,8 @@ pub(crate) fn tls_steps(
                 && core_tls::cert::leaf_key_path(tls_dir, service).exists()
         };
         let has_leaves = (!compose_state.postgres_tls || leaf("postgres"))
-            && (!compose_state.redis_tls || leaf("redis"));
+            && (!compose_state.redis_tls || leaf("redis"))
+            && (!compose_state.s3_tls || leaf("garage"));
         if !anchor {
             steps.push(Step {
                 kind: StepKind::Run {
@@ -2505,7 +2521,7 @@ pub(crate) fn tls_steps(
                 reason: "mints the internal CA and the service leaves the switches name, before the environment that points at it and the start that reads it"
                     .to_string(),
                 source:
-                    "MARULA_POSTGRES_SSL=on or MARULA_REDIS_SSL=on with no complete leaf in MARULA_TLS_DIR"
+                    "MARULA_POSTGRES_SSL=on, MARULA_REDIS_SSL=on or MARULA_S3_SSL=on with no complete leaf in MARULA_TLS_DIR"
                         .to_string(),
             });
         } else {
@@ -2735,6 +2751,14 @@ mod tests {
             env.contains("MARULA_REDIS_PUBLISH_PORT=6380"),
             "the published host port follows the listener: {env}"
         );
+        assert!(
+            env.contains("MARULA_S3_SSL=on"),
+            "a new install serves S3 TLS by default: {env}"
+        );
+        assert!(
+            env.contains("MARULA_S3_TLS_URL=https://garage:3900"),
+            "the S3 clients dial the HTTPS terminator: {env}"
+        );
         assert!(mints_a_ca(&plan), "the plan mints the leaf it names");
         assert!(
             plan.steps
@@ -2833,6 +2857,8 @@ mod tests {
             "postgres.key",
             "redis.crt",
             "redis.key",
+            "garage.crt",
+            "garage.key",
         ] {
             std::fs::write(dir.join("tls").join(name), "an existing file\n").expect("file");
         }
@@ -2944,6 +2970,7 @@ mod tests {
         let mut selection = Selection::new("split", &dir);
         selection.set("MARULA_POSTGRES_SSL=off").expect("a boolean");
         selection.set("MARULA_REDIS_SSL=off").expect("a boolean");
+        selection.set("MARULA_S3_SSL=off").expect("a boolean");
 
         let plan = target
             .plan(&facts(8, 16384, 100, true), &selection)
@@ -2952,6 +2979,11 @@ mod tests {
         let env = env_contents(&plan);
         assert!(env.contains("MARULA_POSTGRES_SSL=off"));
         assert!(env.contains("MARULA_REDIS_SSL=off"));
+        assert!(env.contains("MARULA_S3_SSL=off"));
+        assert!(
+            !env.contains("MARULA_S3_TLS_URL"),
+            "a plaintext S3 install names no TLS terminator URL: {env}"
+        );
         assert!(
             !env.contains("MARULA_POSTGRES_TLS_PARAMS"),
             "a plaintext install names no certificate file: {env}"
@@ -3064,6 +3096,96 @@ mod tests {
             "a plaintext install must not carry a check that refuses its own URLs: {env}"
         );
         assert!(env.contains("MARULA_POSTGRES_SSL=off"), "{env}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turning_postgres_or_valkey_off_keeps_s3_tls_and_a_hand_set_s3_endpoint_wins() {
+        let dir = temp("s3-tls-endpoint");
+        let split_target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_REDIS_SSL=on\n\
+             MARULA_S3_SSL=on\n\
+             MARULA_S3_TLS_URL=https://garage:3900\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
+        )
+        .expect("an existing env");
+        let plan = split_target
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_S3_SSL=on"), "{env}");
+        assert!(
+            env.contains("MARULA_S3_TLS_URL=https://garage:3900"),
+            "{env}"
+        );
+        assert_eq!(env.matches("MARULA_S3_TLS_URL=").count(), 1, "{env}");
+        assert_eq!(
+            env.matches("MARULA_REQUIRE_TRANSPORT_TLS=").count(),
+            1,
+            "{env}"
+        );
+
+        let custom_dir = temp("s3-tls-custom");
+        let custom_target = target(&custom_dir);
+        std::fs::write(
+            custom_dir.join("marula.env"),
+            "MARULA_APP_PASSWORD=appsecret\n\
+             S3_ENDPOINT=https://s3.internal:9000\n",
+        )
+        .expect("an existing env");
+        let custom = custom_target
+            .plan(
+                &facts(8, 16384, 100, true),
+                &Selection::new("split", &custom_dir),
+            )
+            .expect("a plan");
+        let custom_env = env_contents(&custom);
+        assert!(
+            custom_env.contains("S3_ENDPOINT=https://s3.internal:9000"),
+            "the operator's endpoint is kept whole: {custom_env}"
+        );
+        assert!(
+            !custom_env.contains("MARULA_S3_TLS_URL"),
+            "no derived URL is written over the operator's: {custom_env}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&custom_dir);
+    }
+
+    #[test]
+    fn turning_s3_tls_off_drops_its_url_and_the_boot_check() {
+        let dir = temp("s3-tls-turn-off");
+        let target = target(&dir);
+        std::fs::write(
+            dir.join("marula.env"),
+            "MARULA_TLS_DIR=/srv/marula/tls\n\
+             MARULA_POSTGRES_SSL=on\n\
+             MARULA_POSTGRES_TLS_PARAMS=?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt\n\
+             MARULA_REDIS_SSL=on\n\
+             MARULA_REDIS_TLS_URL=rediss://redis:6380/0\n\
+             MARULA_REDIS_PUBLISH_PORT=6380\n\
+             MARULA_S3_SSL=on\n\
+             MARULA_S3_TLS_URL=https://garage:3900\n\
+             MARULA_REQUIRE_TRANSPORT_TLS=1\n",
+        )
+        .expect("an existing env");
+        let mut selection = Selection::new("split", &dir);
+        selection.set("MARULA_S3_SSL=off").expect("a boolean");
+        let plan = target
+            .plan(&facts(8, 16384, 100, true), &selection)
+            .expect("a plan");
+        let env = env_contents(&plan);
+        assert!(env.contains("MARULA_S3_SSL=off"), "{env}");
+        assert!(!env.contains("MARULA_S3_TLS_URL"), "{env}");
+        assert!(
+            !env.contains("MARULA_REQUIRE_TRANSPORT_TLS"),
+            "the boot check would refuse the plaintext S3 URL: {env}"
+        );
+        assert!(env.contains("MARULA_REDIS_TLS_URL"), "{env}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4766,7 +4888,7 @@ mod tests {
             "/../../deploy/docker-compose.yml"
         ))
         .expect("the base compose file is part of the release");
-        for service in ["postgres-tls", "valkey-tls"] {
+        for service in ["postgres-tls", "valkey-tls", "garage-tls"] {
             let block = service_block(&compose, service);
             assert!(
                 block.contains("${MARULA_TLS_DIR:-./tls}/staging:/src:ro"),
@@ -4781,22 +4903,30 @@ mod tests {
                     block.contains("/tls/current"),
                     "postgres-tls swaps the current generation atomically"
                 );
-            } else {
+            } else if service == "valkey-tls" {
                 assert!(
                     block.contains("/valkey/write-valkey-tls.sh"),
                     "valkey-tls runs the extracted renderer: {block}"
                 );
+            } else {
+                assert!(
+                    block.contains("/garage/write-garage-tls.sh"),
+                    "garage-tls runs the extracted renderer: {block}"
+                );
             }
         }
-        let valkey = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../deploy/valkey/write-valkey-tls.sh"
-        ))
-        .expect("the Valkey renderer is part of the release");
-        assert!(
-            valkey.contains("current") && valkey.contains("generations"),
-            "the Valkey renderer swaps a generation directory through current"
-        );
+        for (service, script) in [
+            ("valkey-tls", "deploy/valkey/write-valkey-tls.sh"),
+            ("garage-tls", "deploy/garage/write-garage-tls.sh"),
+        ] {
+            let renderer =
+                std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), script))
+                    .expect("the renderer is part of the release");
+            assert!(
+                renderer.contains("current") && renderer.contains("generations"),
+                "{service} swaps a generation directory through current"
+            );
+        }
     }
 
     #[test]
