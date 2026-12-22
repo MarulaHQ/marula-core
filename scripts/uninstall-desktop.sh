@@ -27,6 +27,7 @@ BUNDLE_ID="org.marula.desktop"
 
 APPLY=0
 PURGE=0
+REFUSED=0
 APPS=()
 
 usage() {
@@ -93,10 +94,16 @@ for app in "${DEFAULT_APPS[@]}" "${APPS[@]:-}"; do
   esac
   if is_marula_bundle "$app"; then
     FOUND+=("$app")
-  elif [ -e "$app" ]; then
-    echo "skip $app — not a Marula app bundle (identifier is not $BUNDLE_ID)"
+  elif [ -e "$app" ] || [ -L "$app" ]; then
+    echo "refuse $app — not a Marula app bundle (identifier is not $BUNDLE_ID)" >&2
+    REFUSED=1
   fi
 done
+
+if [ "$REFUSED" -ne 0 ]; then
+  echo "Refusing to remove anything: a named path does not carry Marula's identifier." >&2
+  exit 2
+fi
 
 if [ "${#FOUND[@]}" -eq 0 ] && [ "$PURGE" -eq 0 ]; then
   echo "Nothing to remove: no Marula.app found in the default locations, and --purge was not given."

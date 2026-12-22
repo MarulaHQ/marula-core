@@ -97,6 +97,42 @@ app](install-the-desktop-app.md). A Kubernetes or cloud release is removed by
 the tool that owns it. `marula uninstall` refuses a record for another target
 and names the owner.
 
+## Remove the installer or the desktop app
+
+Removing the installer is a separate act from removing an instance. None of the
+paths below removes `~/marula`, another install directory, its volumes or a
+running stack.
+
+- **Linux, installer package.** `sudo apt remove marula-installer` or `sudo dnf
+  remove marula-installer` removes the package, its desktop entry and its
+  icons. `sudo apt purge marula-installer` also removes package configuration
+  files. None of those commands removes `~/marula`, Docker volumes or the
+  release bundle under `~/.local/share/marula`.
+- **macOS, installer app.** `scripts/uninstall-installer.sh --app "/Applications/Marula Installer.app" --go`
+  removes `Marula Installer.app` and lists and removes its installer-only
+  app-support directory `~/Library/Application Support/org.marula.installer`.
+  Dragging the app to the Trash removes the bundle alone and leaves that support
+  directory for you to delete. Neither touches `~/marula` or Docker.
+- **Windows, installer app.** Uninstall `Marula Installer` from Settings, Apps.
+  Its NSIS uninstaller removes the app, its shortcuts and its registry entries.
+  It does not remove `%USERPROFILE%\marula`, the release bundle under
+  `%LOCALAPPDATA%\marula`, Docker Desktop or any volume. The Windows app has no
+  "remove my instance" option; remove the instance with `marula uninstall`.
+- **Release bundle, macOS and Linux.** `scripts/uninstall-installer.sh` prints
+  its plan and removes nothing until `--go`. With `--go` it removes
+  `~/.local/bin/marula` and the release bundle under `~/.local/share/marula`.
+  `--purge --go` first runs `marula uninstall --dir <instance> --purge --apply`
+  (default instance `~/marula`; override with `--instance`) and removes the
+  installer files only if that command succeeds. The script refuses a path
+  whose binary does not carry Marula's CLI marker or whose bundle does not hold
+  `marula.release/1` directories, and it never calls Docker itself.
+- **Desktop client.** `scripts/uninstall-desktop.sh` is the one removal path.
+  Its dry run lists the app bundle and, with `--purge`, the data-directory
+  entries it would delete; `--go` removes the bundle and `--purge --go` also
+  removes the data directory. It checks `org.marula.desktop` before removing a
+  bundle and never touches a server instance. See [install the desktop
+  app](install-the-desktop-app.md#uninstall).
+
 ## Exit codes
 
 - `0` — the plan was printed, or the removal completed.

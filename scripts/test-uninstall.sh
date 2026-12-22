@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# test-uninstall.sh — refusal and preserve-data checks for the uninstall scripts.
+#
+# Both scripts remove only what carries Marula's identifier, and neither takes
+# an instance with it. These tests run them against a temporary home, a fake
+# engine binary and fake app bundles, so nothing on the real machine is touched.
+#
+#   scripts/test-uninstall.sh
+set -euo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+INSTALLER="$REPO/scripts/uninstall-installer.sh"
+DESKTOP="$REPO/scripts/uninstall-desktop.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/marula-uninstall-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+OUT=""
+STATUS=0
+
+run() {
+  set +e
+  OUT=$("$@" 2>&1)
+  STATUS=$?
+  set -e
+}
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+assert_status() {
+  [ "$STATUS" -eq "$1" ] || fail "$2 (status $STATUS, expected $1): $OUT"
+}
+
+assert_contains() {
+  case "$OUT" in
+    *"$1"*) ;;
+    *) fail "$2 (missing '$1'): $OUT" ;;
+  esac
+}
+
+assert_file() {
+  [ -e "$1" ] || fail "$2 (missing $1)"
+}
+
+assert_absent() {
+  [ ! -e "$1" ] || fail "$2 (left $1)"
+}
+
+assert_log_contains() {
+  [ -f "$MARULA_TEST_LOG" ] || fail "$2 (engine was not called)"
+  grep -Fq -- "$1" "$MARULA_TEST_LOG" || fail "$2 (missing '$1' in engine log: $(cat "$MARULA_TEST_LOG"))"
+}
+
+new_home() {
+  CASE_DIR=$(mktemp -d "$TMP/case.XXXXXX")
+  HOME_DIR="$CASE_DIR/home"
+  mkdir -p "$HOME_DIR/.local/bin" "$HOME_DIR/.local/share"
+  export HOME="$HOME_DIR"
+  export XDG_DATA_HOME="$HOME_DIR/.local/share"
+  unset MARULA_BUNDLE_DIR MARULA_INSTALL_DIR MARULA_BIN MARULA_TEST_EXIT || true
+  export MARULA_TEST_LOG="$CASE_DIR/engine.log"
+  INSTANCE="$HOME_DIR/marula"
+  mkdir -p "$INSTANCE"
+  printf 'keep this instance\n' >"$INSTANCE/marula.env"
+  BUNDLE="$HOME_DIR/.local/share/marula"
+  BIN="$HOME_DIR/.local/bin/marula"
+}
+
+write_fake_cli() {
+  local path="$1"
+  mkdir -p "$(dirname "$path")"
+  cat >"$path" <<'CLI'
+#!/bin/sh
+# Marula PSA operations CLI
+if [ "${1:-}" = "uninstall" ]; then
+  if [ -n "${MARULA_TEST_LOG:-}" ]; then
+    printf '%s\n' "$*" >>"$MARULA_TEST_LOG"
+  fi
+  exit "${MARULA_TEST_EXIT:-0}"
+fi
+exit 0
+CLI
+  chmod +x "$path"
+}
+
+write_release() {
+  local root="$1" name="$2"
+  mkdir -p "$root/$name"
+  cat >"$root/$name/release.json" <<'JSON'
+{
+  "schema": "marula.release/1",
+  "version": "1.2.3"
+}
+JSON
+}
+
+write_app() {
+  local app="$1" identifier="$2"
+  mkdir -p "$app/Contents"
+  cat >"$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>$identifier</string>
+</dict>
+</plist>
+PLIST
+}
+
+app_support_dir() {
+  if [ "$(uname -s)" = "Darwin" ]; then
+    printf '%s\n' "$HOME/Library/Application Support/org.marula.installer"
+  else
+    printf '%s\n' "$XDG_DATA_HOME/org.marula.installer"
+  fi
+}
+
+desktop_data_dir() {
+  if [ "$(uname -s)" = "Darwin" ]; then
+    printf '%s\n' "$HOME/Library/Application Support/Marula"
+  else
+    printf '%s\n' "$HOME/.local/share/Marula"
+  fi
+}
+
+echo "installer: dry run leaves everything in place"
+new_home
+write_fake_cli "$BIN"
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+run bash "$INSTALLER"
+assert_status 0 "dry run"
+assert_contains "Dry run. Nothing was removed." "dry run"
+assert_contains "rm -f \"$BIN\"" "dry run names the binary"
+assert_contains "rm -rf \"$BUNDLE\"" "dry run names the bundle"
+assert_contains "is not touched" "dry run says the instance is preserved"
+assert_file "$BIN" "dry run removed the binary"
+assert_file "$BUNDLE/marula-1.2.3-linux-x64/release.json" "dry run removed the bundle"
+assert_file "$INSTANCE/marula.env" "dry run touched the instance"
+[ ! -s "$MARULA_TEST_LOG" ] || fail "dry run called the engine"
+
+echo "installer: --go removes only the installer, never the instance"
+run bash "$INSTALLER" --go
+assert_status 0 "apply without purge"
+assert_absent "$BIN" "apply kept the binary"
+assert_absent "$BUNDLE" "apply kept the bundle"
+assert_file "$INSTANCE/marula.env" "apply touched the instance"
+assert_contains "was not touched" "apply names the preserved instance"
+[ ! -s "$MARULA_TEST_LOG" ] || fail "apply without purge called the engine"
+
+echo "installer: refuses foreign paths without removing anything"
+new_home
+mkdir -p "$BUNDLE"
+printf 'not a release\n' >"$BUNDLE/notes.txt"
+printf 'keep\n' >"$BIN"
+chmod +x "$BIN"
+run bash "$INSTALLER" --go
+assert_status 2 "foreign paths"
+assert_contains "refuse" "foreign paths"
+assert_file "$BUNDLE/notes.txt" "refusal removed a foreign bundle"
+assert_file "$BIN" "refusal removed a foreign binary"
+
+new_home
+write_fake_cli "$HOME_DIR/not-marula"
+run bash "$INSTALLER" --bin "$HOME_DIR/not-marula" --go
+assert_status 2 "foreign binary name"
+assert_file "$HOME_DIR/not-marula" "foreign binary name was removed"
+
+echo "installer: offline bundle shape is accepted"
+new_home
+write_release "$BUNDLE/marula-1.2.3-offline-linux-x64" "marula-1.2.3-linux-x64"
+printf 'images\n' >"$BUNDLE/marula-1.2.3-offline-linux-x64/images.list"
+run bash "$INSTALLER" --go
+assert_status 0 "offline bundle"
+assert_absent "$BUNDLE" "offline bundle"
+assert_file "$INSTANCE/marula.env" "offline bundle touched the instance"
+
+echo "installer: --purge calls the engine before removing the installer"
+new_home
+write_fake_cli "$BIN"
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+CUSTOM_INSTANCE="$CASE_DIR/custom-instance"
+mkdir -p "$CUSTOM_INSTANCE"
+run bash "$INSTALLER" --purge --go --instance "$CUSTOM_INSTANCE"
+assert_status 0 "purge success"
+assert_log_contains "uninstall --dir $CUSTOM_INSTANCE --purge --apply" "purge success engine args"
+assert_absent "$BIN" "purge success kept the binary"
+assert_absent "$BUNDLE" "purge success kept the bundle"
+
+echo "installer: a failed --purge leaves the installer in place"
+new_home
+write_fake_cli "$BIN"
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+run env MARULA_TEST_EXIT=7 bash "$INSTALLER" --purge --go
+assert_status 1 "purge failure"
+assert_contains "left in place" "purge failure"
+assert_file "$BIN" "failed purge removed the binary"
+assert_file "$BUNDLE/marula-1.2.3-linux-x64/release.json" "failed purge removed the bundle"
+
+echo "installer: --purge finds the CLI inside the release bundle"
+new_home
+write_fake_cli "$BUNDLE/marula-1.2.3-linux-x64/marula"
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+run bash "$INSTALLER" --purge --go
+assert_status 0 "bundle engine purge"
+assert_log_contains "uninstall --dir $INSTANCE --purge --apply" "bundle engine purge args"
+assert_absent "$BUNDLE" "bundle engine purge kept the bundle"
+assert_file "$INSTANCE/marula.env" "bundle engine purge script removed the instance"
+
+echo "installer: macOS app bundle and its app support remove without the instance"
+new_home
+GOOD_APP="$CASE_DIR/Marula Installer.app"
+write_app "$GOOD_APP" "org.marula.installer"
+SUPPORT=$(app_support_dir)
+mkdir -p "$SUPPORT"
+printf 'webview data\n' >"$SUPPORT/data.txt"
+run bash "$INSTALLER" --app "$GOOD_APP" --go
+assert_status 0 "app removal"
+assert_absent "$GOOD_APP" "app removal kept the app"
+assert_absent "$SUPPORT" "app removal kept app support"
+assert_file "$INSTANCE/marula.env" "app removal touched the instance"
+
+echo "installer: foreign app bundle is refused"
+new_home
+FOREIGN_APP="$CASE_DIR/Other.app"
+write_app "$FOREIGN_APP" "com.example.other"
+run bash "$INSTALLER" --app "$FOREIGN_APP" --go
+assert_status 2 "foreign app"
+assert_file "$FOREIGN_APP/Contents/Info.plist" "foreign app was removed"
+
+echo "desktop: dry run names exactly what --purge would delete"
+new_home
+DESKTOP_APP="$CASE_DIR/Marula.app"
+write_app "$DESKTOP_APP" "org.marula.desktop"
+DESKTOP_DATA=$(desktop_data_dir)
+mkdir -p "$DESKTOP_DATA/pgdata"
+for entry in connection.json desktop-secret printers.json window-state.json; do
+  printf '%s\n' "$entry" >"$DESKTOP_DATA/$entry"
+done
+run bash "$DESKTOP" --app "$DESKTOP_APP" --purge
+assert_status 0 "desktop dry run"
+assert_contains "rm -rf \"$DESKTOP_APP\"" "desktop dry run names the app"
+assert_contains "rm -rf \"$DESKTOP_DATA\"" "desktop dry run names the data dir"
+for entry in connection.json desktop-secret printers.json window-state.json pgdata; do
+  assert_contains "  $entry" "desktop dry run names $entry"
+done
+assert_file "$DESKTOP_APP/Contents/Info.plist" "desktop dry run removed the app"
+assert_file "$DESKTOP_DATA/connection.json" "desktop dry run removed the data"
+
+echo "desktop: --purge --go removes the bundle and data"
+run bash "$DESKTOP" --app "$DESKTOP_APP" --purge --go
+assert_status 0 "desktop purge"
+assert_absent "$DESKTOP_APP" "desktop purge kept the app"
+assert_absent "$DESKTOP_DATA" "desktop purge kept the data"
+
+echo "desktop: a bundle without the desktop identifier is not removed"
+new_home
+OTHER_APP="$CASE_DIR/Other.app"
+write_app "$OTHER_APP" "com.example.other"
+run bash "$DESKTOP" --app "$OTHER_APP" --go
+assert_status 2 "desktop foreign app"
+assert_contains "not a Marula app bundle" "desktop foreign app refusal"
+assert_file "$OTHER_APP/Contents/Info.plist" "desktop foreign app was removed"
+
+echo "uninstall scripts: nothing to remove and bad arguments"
+new_home
+run bash "$INSTALLER"
+assert_status 0 "nothing to remove"
+assert_contains "Nothing to remove" "nothing to remove"
+
+run bash "$INSTALLER" --unknown
+assert_status 2 "unknown argument"
+
+echo "all uninstall checks passed"

@@ -64,6 +64,8 @@ on:
       - "apps/installer/**"
       - "deploy/**"
       - "scripts/release/**"
+      - "scripts/uninstall-*.sh"
+      - "scripts/test-uninstall.sh"
       - ".github/workflows/release-installer.yml"
       - ".github/workflows/release-images.yml"
   workflow_dispatch:
@@ -201,6 +203,10 @@ jobs:
           # is the contract, so it is checked as POSIX.
           dash -n scripts/release/bootstrap-install.sh
           shellcheck -s sh -S warning scripts/release/bootstrap-install.sh
+          bash -n scripts/uninstall-desktop.sh scripts/uninstall-installer.sh scripts/test-uninstall.sh
+          shellcheck -S warning scripts/uninstall-desktop.sh scripts/uninstall-installer.sh scripts/test-uninstall.sh
+      - name: Uninstall scripts — refusal and preserve-data tests
+        run: scripts/test-uninstall.sh
       # The release key is pinned in three places: the trust anchor, and the two
       # one-line bootstraps. A drift would leave one platform trusting a key the
       # others refuse, so the three are compared here rather than in review.

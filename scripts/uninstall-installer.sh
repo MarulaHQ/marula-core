@@ -1,0 +1,372 @@
+#!/usr/bin/env bash
+# Remove the Marula installer from this machine, without touching an instance.
+#
+# Two halves, and they are separate on purpose:
+#
+#   1. the installer artifacts — the macOS `Marula Installer.app` bundle (and
+#      its app-support directory) and the release bundle the one-line installer
+#      keeps (`~/.local/bin/marula`, `~/.local/share/marula`);
+#   2. the Marula instance itself, only with `--purge`, and only by calling
+#      `marula uninstall --purge`. This script never deletes Docker resources,
+#      volumes or an install directory itself.
+#
+# Removing the installer is not removing the product. A host that runs a stack
+# keeps `~/marula`, its volumes and its running services when the installer is
+# removed; the instance has its own removal verb. `--purge` runs that verb
+# first, and refuses to remove the installer files if it fails.
+#
+# Dry run by default, like scripts/uninstall-desktop.sh: run it, read the plan,
+# then pass --go.
+#
+#   scripts/uninstall-installer.sh                          # what would be removed
+#   scripts/uninstall-installer.sh --go                     # remove the installer only
+#   scripts/uninstall-installer.sh --purge --go             # and the instance at ~/marula
+#   scripts/uninstall-installer.sh --purge --go --instance /srv/marula
+#   scripts/uninstall-installer.sh --app "/Applications/Marula Installer.app" --go
+set -euo pipefail
+
+BUNDLE_ID="org.marula.installer"
+BINARY_MARKER="Marula PSA operations CLI"
+
+APPLY=0
+PURGE=0
+REFUSED=0
+APPS=()
+TARGET_BIN="${MARULA_BIN:-$HOME/.local/bin/marula}"
+TARGET_BUNDLE="${MARULA_BUNDLE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/marula}"
+INSTANCE_DIR="${MARULA_INSTALL_DIR:-$HOME/marula}"
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/uninstall-installer.sh [options]
+
+  --app <path>       Also remove this Marula Installer app bundle (repeatable).
+                     The bundle's identifier must be org.marula.installer.
+  --bin <path>       Remove this CLI path instead of ~/.local/bin/marula.
+  --bundle <path>    Remove this release-bundle root instead of
+                     ~/.local/share/marula.
+  --instance <path>  Instance directory passed to `marula uninstall --purge`.
+                     Default: ~/marula.
+  --purge            Also run `marula uninstall --purge` for the instance.
+                     Nothing is removed if that command fails.
+  --go               Apply. Without it the script prints the plan and stops.
+  --help             Print this.
+
+The installer's removal path never removes an instance on its own. Docker,
+volumes and the install directory are left alone unless --purge asks the engine
+to remove the instance.
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --app)
+      [ $# -ge 2 ] || { echo "error: --app needs a path" >&2; exit 2; }
+      APPS+=("$2")
+      shift 2
+      ;;
+    --bin)
+      [ $# -ge 2 ] || { echo "error: --bin needs a path" >&2; exit 2; }
+      TARGET_BIN="$2"
+      shift 2
+      ;;
+    --bundle)
+      [ $# -ge 2 ] || { echo "error: --bundle needs a path" >&2; exit 2; }
+      TARGET_BUNDLE="$2"
+      shift 2
+      ;;
+    --instance)
+      [ $# -ge 2 ] || { echo "error: --instance needs a path" >&2; exit 2; }
+      INSTANCE_DIR="$2"
+      shift 2
+      ;;
+    --purge) PURGE=1; shift ;;
+    --go) APPLY=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+abs_path() {
+  local path="$1"
+  case "$path" in
+    /*) printf '%s\n' "$path" ;;
+    *) printf '%s\n' "$PWD/$path" ;;
+  esac
+}
+
+TARGET_BIN=$(abs_path "$TARGET_BIN")
+TARGET_BUNDLE=$(abs_path "$TARGET_BUNDLE")
+INSTANCE_DIR=$(abs_path "$INSTANCE_DIR")
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  APP_SUPPORT="$HOME/Library/Application Support/org.marula.installer"
+  DEFAULT_APPS=("/Applications/Marula Installer.app" "$HOME/Applications/Marula Installer.app")
+else
+  APP_SUPPORT="${XDG_DATA_HOME:-$HOME/.local/share}/org.marula.installer"
+  DEFAULT_APPS=()
+fi
+
+# The app bundle's identifier is the only proof that a `.app` is ours. A path
+# that does not carry it is named and refused, never removed.
+is_marula_app() {
+  local app="$1" plist identifier=""
+  [ -d "$app" ] && [ ! -L "$app" ] || return 1
+  plist="$app/Contents/Info.plist"
+  [ -f "$plist" ] || return 1
+  if command -v plutil >/dev/null 2>&1; then
+    identifier=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)
+  fi
+  if [ -z "$identifier" ]; then
+    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null | grep -o 'org\.marula\.[a-z.]*' | head -1 || true)
+  fi
+  [ "$identifier" = "$BUNDLE_ID" ]
+}
+
+# The CLI binary carries the product's clap description in its bytes. Reading
+# that marker proves the path is our binary without executing it during an
+# uninstall.
+is_marula_binary() {
+  local path="$1"
+  [ -f "$path" ] && [ -x "$path" ] || return 1
+  [ "$(basename "$path")" = "marula" ] || return 1
+  grep -aqF "$BINARY_MARKER" "$path" 2>/dev/null
+}
+
+has_release_schema() {
+  local manifest="$1"
+  [ -f "$manifest" ] || return 1
+  grep -Eq '"schema"[[:space:]]*:[[:space:]]*"marula\.release/1"' "$manifest" 2>/dev/null
+}
+
+# A release directory is named `marula-<version>-<os>-<arch>` (or the offline
+# wrapper) and holds the signed-release marker `release.json`. The offline
+# wrapper keeps one nested release directory inside it.
+is_marula_release_dir() {
+  local dir="$1" base inner
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+  base=$(basename "$dir")
+  [[ "$base" =~ ^marula-[0-9][^/]*-[a-z0-9][a-z0-9-]*-[a-z0-9][a-z0-9-]*$ ]] || return 1
+  if has_release_schema "$dir/release.json"; then
+    return 0
+  fi
+  case "$base" in
+    *-offline-*)
+      local nested=()
+      shopt -s nullglob
+      nested=("$dir"/marula-*)
+      shopt -u nullglob
+      [ "${#nested[@]}" -eq 1 ] || return 1
+      inner="${nested[0]}"
+      [ -d "$inner" ] && [ ! -L "$inner" ] || return 1
+      has_release_schema "$inner/release.json"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# The bundle root holds only release directories. An unexpected file or
+# directory means the path is not ours to delete, so the whole run refuses.
+bundle_is_marula() {
+  local root="$1" entry
+  local entries=()
+  [ -d "$root" ] && [ ! -L "$root" ] || return 1
+  shopt -s nullglob dotglob
+  entries=("$root"/*)
+  shopt -u nullglob dotglob
+  [ "${#entries[@]}" -gt 0 ] || return 1
+  for entry in "${entries[@]}"; do
+    is_marula_release_dir "$entry" || return 1
+  done
+  return 0
+}
+
+find_bundle_cli() {
+  local root="$1" dir inner
+  local dirs=()
+  local nested=()
+  shopt -s nullglob
+  dirs=("$root"/marula-*)
+  shopt -u nullglob
+  for dir in "${dirs[@]}"; do
+    if is_marula_binary "$dir/marula"; then
+      printf '%s\n' "$dir/marula"
+      return 0
+    fi
+    shopt -s nullglob
+    nested=("$dir"/marula-*)
+    shopt -u nullglob
+    if [ "${#nested[@]}" -eq 1 ]; then
+      inner="${nested[0]}"
+      if is_marula_binary "$inner/marula"; then
+        printf '%s\n' "$inner/marula"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+FOUND_APPS=()
+for app in "${DEFAULT_APPS[@]}" "${APPS[@]:-}"; do
+  [ -n "$app" ] || continue
+  app=$(abs_path "$app")
+  case " ${FOUND_APPS[*]:-} " in
+    *" $app "*) continue ;;
+  esac
+  if is_marula_app "$app"; then
+    FOUND_APPS+=("$app")
+  elif [ -e "$app" ] || [ -L "$app" ]; then
+    echo "refuse $app — not a Marula Installer app (identifier is not $BUNDLE_ID)" >&2
+    REFUSED=1
+  fi
+done
+
+FOUND_BIN=""
+if [ -e "$TARGET_BIN" ] || [ -L "$TARGET_BIN" ]; then
+  if is_marula_binary "$TARGET_BIN"; then
+    FOUND_BIN="$TARGET_BIN"
+  else
+    echo "refuse $TARGET_BIN — not a Marula CLI binary" >&2
+    REFUSED=1
+  fi
+fi
+
+FOUND_BUNDLE=""
+if [ -e "$TARGET_BUNDLE" ] || [ -L "$TARGET_BUNDLE" ]; then
+  if bundle_is_marula "$TARGET_BUNDLE"; then
+    FOUND_BUNDLE="$TARGET_BUNDLE"
+  else
+    echo "refuse $TARGET_BUNDLE — not a Marula release bundle (no marula.release/1 directory)" >&2
+    REFUSED=1
+  fi
+fi
+
+if [ "$REFUSED" -ne 0 ]; then
+  echo "Refusing to remove anything: a named path does not carry Marula's identifier." >&2
+  exit 2
+fi
+
+if [ "${#FOUND_APPS[@]}" -eq 0 ] && [ -z "$FOUND_BIN" ] && [ -z "$FOUND_BUNDLE" ] && [ "$PURGE" -eq 0 ]; then
+  echo "Nothing to remove: no Marula installer found at the default locations, and --purge was not given."
+  echo "Pass --app, --bin or --bundle if the installer lives somewhere else."
+  exit 0
+fi
+
+ENGINE=""
+if [ -n "$FOUND_BIN" ]; then
+  ENGINE="$FOUND_BIN"
+elif [ -n "$FOUND_BUNDLE" ]; then
+  ENGINE=$(find_bundle_cli "$FOUND_BUNDLE" || true)
+fi
+
+echo "Marula installer uninstall"
+echo
+if [ "${#FOUND_APPS[@]}" -gt 0 ]; then
+  echo "Installer app bundles:"
+  for app in "${FOUND_APPS[@]}"; do
+    echo "  rm -rf \"$app\""
+  done
+else
+  echo "Installer app bundles: none found"
+fi
+
+if [ "${#FOUND_APPS[@]}" -gt 0 ] && { [ -d "$APP_SUPPORT" ] || [ -L "$APP_SUPPORT" ]; }; then
+  echo
+  if [ -d "$APP_SUPPORT" ] && [ ! -L "$APP_SUPPORT" ]; then
+    SIZE=$(du -sh "$APP_SUPPORT" 2>/dev/null | cut -f1)
+    echo "App support ($SIZE): $APP_SUPPORT"
+    shopt -s dotglob nullglob
+    for entry in "$APP_SUPPORT"/*; do
+      echo "  $(basename "$entry")"
+    done
+    shopt -u dotglob nullglob
+    echo "  rm -rf \"$APP_SUPPORT\""
+  else
+    echo "App support: refuse $APP_SUPPORT — not an installer app-support directory"
+    REFUSED=1
+  fi
+fi
+
+echo
+if [ -n "$FOUND_BIN" ]; then
+  echo "CLI binary:"
+  echo "  rm -f \"$FOUND_BIN\""
+else
+  echo "CLI binary: none at $TARGET_BIN"
+fi
+
+echo
+if [ -n "$FOUND_BUNDLE" ]; then
+  echo "Release bundle:"
+  echo "  rm -rf \"$FOUND_BUNDLE\""
+else
+  echo "Release bundle: none at $TARGET_BUNDLE"
+fi
+
+if [ "$REFUSED" -ne 0 ]; then
+  echo
+  echo "Refusing to remove anything: the installer app-support path is not ours." >&2
+  exit 2
+fi
+
+if [ "$PURGE" -eq 1 ]; then
+  echo
+  echo "Instance purge:"
+  if [ -n "$ENGINE" ]; then
+    echo "  \"$ENGINE\" uninstall --dir \"$INSTANCE_DIR\" --purge --apply"
+  else
+    echo "  marula uninstall --dir \"$INSTANCE_DIR\" --purge --apply"
+  fi
+  echo "  Runs the engine's backup, typed confirmation and ownership checks; the script never removes Docker resources itself."
+  echo "  If that command fails, no installer file is removed."
+else
+  echo
+  echo "The instance at $INSTANCE_DIR is not touched. Pass --purge to call its engine uninstall, or use marula uninstall directly."
+fi
+
+if [ "$APPLY" -eq 0 ]; then
+  echo
+  echo "Dry run. Nothing was removed. Re-run with --go to apply."
+  exit 0
+fi
+
+if [ "$PURGE" -eq 1 ]; then
+  if [ -z "$ENGINE" ]; then
+    echo "refuse: no verified marula CLI was found to run the instance uninstall; nothing was removed." >&2
+    exit 2
+  fi
+  if ! "$ENGINE" uninstall --dir "$INSTANCE_DIR" --purge --apply; then
+    echo "refused: marula uninstall --purge failed; the installer files were left in place." >&2
+    exit 1
+  fi
+fi
+
+for app in "${FOUND_APPS[@]:-}"; do
+  [ -n "$app" ] || continue
+  rm -rf "$app"
+  echo "removed $app"
+done
+
+if [ "${#FOUND_APPS[@]}" -gt 0 ] && [ -d "$APP_SUPPORT" ] && [ ! -L "$APP_SUPPORT" ]; then
+  rm -rf "$APP_SUPPORT"
+  echo "removed $APP_SUPPORT"
+fi
+
+if [ -n "$FOUND_BIN" ]; then
+  rm -f "$FOUND_BIN"
+  echo "removed $FOUND_BIN"
+fi
+
+if [ -n "$FOUND_BUNDLE" ]; then
+  rm -rf "$FOUND_BUNDLE"
+  echo "removed $FOUND_BUNDLE"
+fi
+
+if [ "$PURGE" -eq 1 ]; then
+  echo "the instance at $INSTANCE_DIR was removed by marula uninstall"
+else
+  echo "the instance at $INSTANCE_DIR was not touched"
+fi
+
+echo "done"

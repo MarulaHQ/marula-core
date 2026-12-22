@@ -174,3 +174,12 @@ Docker itself, the installer, the desktop client and a Kubernetes or cloud
 release are outside this verb. A target that cannot remove refuses and names who
 owns the act, rather than removing part of a release it does not control. The
 decision behind this page is [ADR 0038](adr/0038-removal-target.md).
+
+On macOS and Linux, `scripts/uninstall-installer.sh` removes the CLI binary and
+the release bundle under `~/.local/share/marula` without touching an instance.
+Its `--purge` flag hands the instance to `marula uninstall --purge` and removes
+nothing if that command fails. The desktop client keeps its own script,
+`scripts/uninstall-desktop.sh`. [Remove the installer or the desktop
+app](site/how-to/remove-an-install.md#remove-the-installer-or-the-desktop-app)
+has one paragraph per platform for the installer app, the release bundle and
+the desktop client.
