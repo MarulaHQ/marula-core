@@ -354,12 +354,7 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             request.allow_unfit,
         )?;
         if !request.json {
-            if request.output.progress() {
-                eprintln!("\ndoctor:");
-                for check in &outcome.checks {
-                    eprintln!("{}", check.render());
-                }
-            }
+            grammar::report_doctor_checks(&outcome.checks, request.output);
             println!(
                 "nothing to repair.\n\n{}",
                 grammar::status_next(&record_dir)
@@ -409,11 +404,8 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
         &record_dir,
         request.allow_unfit,
     )?;
-    if !request.json && request.output.progress() {
-        eprintln!("\ndoctor:");
-        for check in &checks {
-            eprintln!("{}", check.render());
-        }
+    if !request.json {
+        grammar::report_doctor_checks(&checks, request.output);
     }
     outcome.checks = checks;
     if let Err(error) = confirm_checks(&outcome.checks) {
@@ -1270,7 +1262,7 @@ fn render_human(
     } else {
         format!(
             "Run `marula repair --dir {} --apply` to apply these steps.",
-            dir.display()
+            grammar::shell_arg(&dir.display().to_string())
         )
     };
     doc.finish(Some(&next))

@@ -24,6 +24,7 @@ diff before you apply it.
 ```sh
 marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090
 marula reconfigure --dir /srv/marula --set MARULA_HTTP_PORT=8090 --apply
+marula reconfigure --dir /srv/marula --profile all-in-one
 marula reconfigure --dir /srv/marula --profile all-in-one --apply
 ```
 

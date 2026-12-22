@@ -1078,12 +1078,18 @@ fn uninstall_next(dir: &Path, request: &Request) -> String {
     if request.apply {
         grammar::status_next(dir)
     } else {
-        let mut command = format!("marula uninstall --dir {}", dir.display());
+        let mut command = format!(
+            "marula uninstall --dir {}",
+            grammar::shell_arg(&dir.display().to_string())
+        );
         if request.purge {
             command.push_str(" --purge");
         }
         if request.remove_images {
             command.push_str(" --remove-images");
+        }
+        if request.no_backup {
+            command.push_str(" --no-backup");
         }
         command.push_str(" --apply");
         format!("Run `{command}` to remove it.")
@@ -1467,8 +1473,8 @@ fn no_record_message(dir: &Path, adopted: Option<&str>) -> String {
          from before `install.json` can be adopted first with `marula install --dir {} --apply`, \
          then run this again.",
         dir.display(),
-        dir.display(),
-        dir.display()
+        grammar::shell_arg(&dir.display().to_string()),
+        grammar::shell_arg(&dir.display().to_string())
     );
     if let Some(profile) = adopted {
         message.push_str(&format!(

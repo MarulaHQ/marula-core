@@ -470,22 +470,39 @@ sign_update_fixture() {
   [ -f "${manifest}.sig" ] || die "ssh-keygen did not write ${manifest}.sig"
 }
 
+# The secret values in an env file, one per line. The caller checks that the
+# collection is nonempty before trusting it.
+read_secret_values() {
+  local env_file=$1
+  [ -r "$env_file" ] || return 1
+  sed -n -E 's/^[A-Z0-9_]*(PASSWORD|SECRET|KEY|TOKEN)[A-Z0-9_]*=//p' "$env_file" |
+    awk 'length($0) >= 8'
+}
+
+assert_no_secret_values() {
+  local label=$1
+  local output=$2
+  local values=$3
+  local value
+  [ -n "$values" ] || die "$label has no captured secret values to check"
+  while IFS= read -r value; do
+    [ -n "$value" ] || continue
+    case "$output" in
+      *"$value"*) die "$label printed a secret value from marula.env" ;;
+    esac
+  done <<< "$values"
+}
+
 # A leaked credential in a command's own output fails the leg. The values are
 # read from the install's env file, so a rotation or a new secret is covered
 # without editing a list here.
 assert_no_secret_output() {
   local label=$1
   local output=$2
-  local value
-  while IFS= read -r value; do
-    [ -n "$value" ] || continue
-    case "$output" in
-      *"$value"*) die "$label printed a secret value from marula.env" ;;
-    esac
-  done < <(
-    sed -n -E 's/^[A-Z0-9_]*(PASSWORD|SECRET|KEY|TOKEN)[A-Z0-9_]*=//p' "$INSTALL_DIR/marula.env" 2>/dev/null |
-      awk 'length($0) >= 8'
-  )
+  local values
+  values=$(read_secret_values "$INSTALL_DIR/marula.env") ||
+    die "$label could not read marula.env for secret values"
+  assert_no_secret_values "$label" "$output" "$values"
 }
 
 run_lifecycle() {
@@ -629,12 +646,16 @@ run_lifecycle() {
     die "docker volume create returned no name, so the purge's ownership check cannot be read"
 
   say "lifecycle: a purge removes this install's volumes, files and backups"
-  local purge_output
+  local purge_output purge_secrets
+  purge_secrets=$(read_secret_values "$INSTALL_DIR/marula.env") ||
+    die "could not read marula.env for secret values before the purge"
+  [ -n "$purge_secrets" ] ||
+    die "no secret values were captured before the purge; the leak check would be empty"
   if ! purge_output=$("$ROOT/marula" uninstall --dir "$INSTALL_DIR" --purge \
     --confirm "$(basename "$INSTALL_DIR")" --apply 2>&1); then
     die "the purge failed: $purge_output"
   fi
-  assert_no_secret_output 'the purge receipt' "$purge_output"
+  assert_no_secret_values 'the purge receipt' "$purge_output" "$purge_secrets"
   assert_no_containers 'the purge'
   [ ! -f "$INSTALL_DIR/marula.env" ] || die "the purge left marula.env behind"
   while IFS= read -r volume; do

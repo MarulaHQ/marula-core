@@ -14,7 +14,11 @@ marula artifact checksum marula
 `update --dry-run` and `update --plan` build the same update plan without writing
 anything; `--plan` prints only the numbered steps. `update --json` prints one
 stable object with `schema`, `installed`, `target`, `plan`, `changes`, `keeps`,
-`manual` and `error`, plus the check result. Human output uses the shared
+`manual` and `error`, plus the check result. A failed apply keeps its recovery
+facts in that object: `rolled_back`, `restored`, `restore_error`,
+`needs_operator` and `backup`. A refusal before writing exits `2`, a failed
+apply exits `1` when the files were restored, and it exits `3` when restoration
+was incomplete and a person must recover from the backup. Human output uses the shared
 `Marula` header and `Health` line, `Update`, `What changes`, `What stays` and
 `After this` in that order, and ends with the next command to run. `--quiet`
 drops progress lines, `--verbose` adds each step's descriptor field and the
@@ -273,8 +277,10 @@ and [upgrade to the latest release](site/how-to/upgrade.md).
 6. Runs the doctor against the result, writes the new version to `VERSION`, and
    the install record already names it from the plan.
 
-If the apply fails, or the doctor disagrees, the files are restored from the
-backup and the command exits non-zero with the reason:
+If the apply fails, or the doctor disagrees, the command attempts to restore
+the files from the backup and exits non-zero with the reason. If it cannot
+restore every file, it reports that failure and names the retained backup
+instead of claiming a rollback:
 
 ```text
 update rolled back: the doctor reports the install is not healthy after the update (1 checks failed)

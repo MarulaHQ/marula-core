@@ -12,7 +12,7 @@ safely.
 
 > [!WARNING]
 > Take a backup that has restored once, and run `marula upgrade --check`
-> before you touch the deployment. A failed upgrade is recoverable; a missing
+> before you touch the deployment. A failed upgrade is recoverable. A missing
 > backup is not.
 
 ## Choose the update path
@@ -21,11 +21,14 @@ When the release publishes a signed update document, use `marula update` or the
 installer's Update screen. The command checks the signature against the release
 key, backs up the files the install owns, pins the signed image digests, applies
 the new release through the same deployment target, and runs the doctor. A
-failed apply or a failed doctor restores the files and reports the rollback.
-`marula update --check --manifest release.json --key <allowed_signers>` reports
-whether an update exists; `--apply --manifest release.json --release <unpacked
-release directory>` applies it. The Update screen takes the same signed document
-and unpacked directory and shows the doctor and rollback result.
+failed apply or a failed doctor attempts to restore the files and reports the
+rollback. If restoration cannot replace every file, the command says so and
+names the retained backup.
+`marula update --check --dir /srv/marula --manifest release.json --key <allowed_signers>`
+reports whether an update exists. The
+`marula update --apply --dir /srv/marula --manifest release.json --release <unpacked release directory> --key <allowed_signers>`
+command applies it. The Update screen takes the same signed document and unpacked
+directory and shows the doctor and rollback result.
 
 When you are installing from an unpacked release archive instead, the archive's
 own installer can replace the release over the existing directory:
@@ -34,11 +37,13 @@ own installer can replace the release over the existing directory:
 ./install.sh --dir /srv/marula --images registry --apply
 ```
 
-That path reads `install.json` and keeps the shape, values, restart policy and
-image source too. Use the signed update path for an install that follows a
+That path reads `install.json` and keeps the shape and values, and also
+preserves the restart policy. For a build install, `--images registry` switches
+it to registry images, overriding its recorded image source. Omit `--images
+registry` to keep the current source. Use the signed update path for an install that follows a
 release's update document, and the archive path when you are placing a release
 archive by hand. Whichever path you use, the preflight and backup below still
-apply; rollback restores files, not the database or object store.
+apply. Rollback restores files, not the database or object store.
 [`docs/update.md`](../../update.md) has the signature and release directory
 details.
 
@@ -119,6 +124,6 @@ everything your org customized — it doubles as backup documentation.
 An update reissues the internal transport TLS leaves when a leaf is inside the
 renewal window, missing or drifted, and applies them with a verified reload.
 Check the result with `marula doctor` or `marula tls status --dir <install>/tls`
-(use the directory in `MARULA_TLS_DIR`, or `<install>/tls` when it is unset);
+(use the directory in `MARULA_TLS_DIR`, or `<install>/tls` when it is unset).
 the full lifecycle is in
 [Keep the transport TLS certificates healthy](tls-lifecycle.md).

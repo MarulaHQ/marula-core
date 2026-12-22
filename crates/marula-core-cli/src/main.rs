@@ -762,6 +762,104 @@ enum PluginKeyAction {
     },
 }
 
+#[derive(Debug)]
+struct UpdateFailure {
+    message: String,
+    kind: &'static str,
+    code: i32,
+    applied: Vec<String>,
+    rolled_back: bool,
+    restored: Vec<String>,
+    restore_error: Option<String>,
+    manual: Vec<String>,
+    backup: Option<String>,
+}
+
+impl std::fmt::Display for UpdateFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for UpdateFailure {}
+
+fn update_failure_json(
+    dir: &std::path::Path,
+    installed: &str,
+    kind: &str,
+    message: String,
+    failure: Option<&UpdateFailure>,
+) -> serde_json::Value {
+    let (applied, rolled_back, restored, restore_error, manual, backup) = match failure {
+        Some(failure) => (
+            failure.applied.clone(),
+            failure.rolled_back,
+            failure.restored.clone(),
+            failure.restore_error.clone(),
+            failure.manual.clone(),
+            failure.backup.clone(),
+        ),
+        None => (Vec::new(), false, Vec::new(), None, Vec::new(), None),
+    };
+    serde_json::json!({
+        "schema": "marula.update/1",
+        "installed": {
+            "dir": dir.display().to_string(),
+            "profile": serde_json::Value::Null,
+            "version": installed,
+        },
+        "target": "compose",
+        "plan": serde_json::Value::Null,
+        "changes": serde_json::Value::Null,
+        "keeps": serde_json::Value::Null,
+        "manual": manual,
+        "error": {
+            "kind": kind,
+            "message": message,
+            "applied": applied,
+            "rolled_back": rolled_back,
+            "restored": restored,
+            "restore_error": restore_error,
+            "needs_operator": restore_error_requires_operator(&failure),
+            "backup": backup,
+        },
+    })
+}
+
+fn restore_error_requires_operator(failure: &Option<&UpdateFailure>) -> bool {
+    failure
+        .and_then(|failure| failure.restore_error.as_ref())
+        .is_some()
+}
+
+fn write_panic_log(info: &str) -> Option<std::path::PathBuf> {
+    let mut dir = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
+        })?;
+    dir.push("marula");
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let path = dir.join(format!("panic-{}.log", uuid::Uuid::now_v7()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).ok()?;
+    use std::io::Write as _;
+    file.write_all(info.as_bytes()).ok()?;
+    Some(path)
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -773,17 +871,19 @@ async fn main() {
     };
     let debug = output.debug;
     std::panic::set_hook(Box::new(move |info| {
-        let path = std::env::temp_dir().join("marula-panic.log");
-        let _ = std::fs::write(&path, format!("{info}\n"));
         eprintln!(
             "{}",
             output.failure("error: marula stopped on an internal error")
         );
         eprintln!("why: {info}");
-        eprintln!(
-            "next: the panic log is at {}; run again with --debug for the trace.",
-            path.display()
-        );
+        if let Some(path) = write_panic_log(&format!("{info}\n")) {
+            eprintln!(
+                "next: panic details were written to {}; run again with --debug for the trace.",
+                path.display()
+            );
+        } else {
+            eprintln!("next: run again with --debug for the trace.");
+        }
         if debug {
             eprintln!("debug: {info}");
         }
@@ -802,7 +902,7 @@ fn report_error(error: &anyhow::Error, output: Output) {
     let why = rest
         .first()
         .copied()
-        .unwrap_or("the command refused or failed, and nothing else ran.");
+        .unwrap_or("the command did not complete successfully.");
     let next = rest
         .iter()
         .rev()
@@ -957,34 +1057,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await;
             if let Err(error) = result {
+                let message = format!("{error:#}");
+                let failure = error.downcast_ref::<UpdateFailure>();
+                let (kind, code) = match failure {
+                    Some(failure) => (failure.kind, failure.code),
+                    None if message.to_ascii_lowercase().contains("backup") => ("needs-person", 3),
+                    None => ("refused", 2),
+                };
                 if json {
-                    let message = format!("{error:#}");
-                    let kind = if message.contains("did not take") {
-                        "failed"
-                    } else {
-                        "refused"
-                    };
                     let installed = update::installed_version(&json_dir);
-                    let value = serde_json::json!({
-                        "schema": "marula.update/1",
-                        "installed": {
-                            "dir": json_dir.display().to_string(),
-                            "profile": serde_json::Value::Null,
-                            "version": installed,
-                        },
-                        "target": "compose",
-                        "plan": serde_json::Value::Null,
-                        "changes": serde_json::Value::Null,
-                        "keeps": serde_json::Value::Null,
-                        "manual": serde_json::Value::Null,
-                        "error": { "kind": kind, "message": message },
-                    });
+                    let value = update_failure_json(&json_dir, &installed, kind, message, failure);
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
                     );
                 }
-                return Err(error);
+                report_error(&error, output);
+                std::process::exit(code);
             }
             Ok(())
         }
@@ -1148,6 +1237,8 @@ fn verify_manifest_file(
     signature: Option<&std::path::Path>,
     keys: &[std::path::PathBuf],
     identity: &str,
+    output: Output,
+    json: bool,
 ) -> anyhow::Result<bool> {
     let Some(path) = signature else {
         return Ok(false);
@@ -1162,22 +1253,26 @@ fn verify_manifest_file(
             )
         })?;
         update::artifact::verify_ssh_signature(manifest, path, anchor, identity)?;
-        println!(
-            "the signature over {} holds, against {}",
-            manifest.display(),
-            anchor.display()
-        );
+        if !json && output.progress() {
+            eprintln!(
+                "the signature over {} holds, against {}",
+                manifest.display(),
+                anchor.display()
+            );
+        }
     } else {
         let trusted = keys
             .iter()
             .map(|path| update::read_public_key(path))
             .collect::<Result<Vec<_>, _>>()?;
         update::verify_signature(&trusted, text.as_bytes(), &detached)?;
-        println!(
-            "the signature over {} holds, against {} key(s)",
-            manifest.display(),
-            trusted.len()
-        );
+        if !json && output.progress() {
+            eprintln!(
+                "the signature over {} holds, against {} key(s)",
+                manifest.display(),
+                trusted.len()
+            );
+        }
     }
     Ok(true)
 }
@@ -1210,6 +1305,14 @@ async fn update_command(
     use install::DeploymentTarget as _;
 
     let manifest_path = manifest.clone();
+    let channel_arg = channel.clone();
+    let signature_arg = signature.clone();
+    let keys_arg = keys.clone();
+    let release_arg = release.clone();
+    let compose_arg = compose_file.clone();
+    let set_arg = set.clone();
+    let profile_arg = profile.clone();
+    let identity_arg = identity.clone();
     let preview = dry_run || plan_only;
     anyhow::ensure!(
         !(check && (apply || preview)),
@@ -1246,8 +1349,15 @@ async fn update_command(
             // common command is the verified one, and an explicit --signature
             // still wins.
             let signature = signature.or_else(|| signature_beside(manifest));
-            let verified =
-                verify_manifest_file(manifest, &text, signature.as_deref(), &keys, &identity)?;
+            let verified = verify_manifest_file(
+                manifest,
+                &text,
+                signature.as_deref(),
+                &keys,
+                &identity,
+                output,
+                json,
+            )?;
             (text, verified)
         }
         (None, Some(channel)) => {
@@ -1280,23 +1390,54 @@ async fn update_command(
                 .await
                 .map_err(anyhow::Error::msg)?
             else {
-                println!(
-                    "no release is published on channel {channel} for {os}-{arch} yet; nothing to \
-                     check."
-                );
+                if json {
+                    let installed_version = request.installed.clone();
+                    let value = serde_json::json!({
+                        "schema": "marula.update/1",
+                        "installed": {
+                            "dir": dir.display().to_string(),
+                            "profile": serde_json::Value::Null,
+                            "version": installed_version,
+                        },
+                        "target": "compose",
+                        "plan": serde_json::Value::Null,
+                        "changes": serde_json::Value::Null,
+                        "keeps": serde_json::Value::Null,
+                        "manual": serde_json::Value::Null,
+                        "update": {
+                            "available": serde_json::Value::Null,
+                            "availability": "no-release",
+                            "severity": serde_json::Value::Null,
+                            "revoked": false,
+                            "advisories": [],
+                        },
+                        "error": serde_json::Value::Null,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
+                    );
+                } else {
+                    println!(
+                        "no release is published on channel {channel} for {os}-{arch} yet; nothing \
+                         to check."
+                    );
+                }
                 return Ok(());
             };
             update::channel::verify(&fetched, anchor.as_deref(), &identity)
                 .map_err(anyhow::Error::msg)?;
-            match &anchor {
-                Some(path) => println!(
-                    "the signature over the channel document holds, against {}",
-                    path.display()
-                ),
-                None => println!(
-                    "the signature over the channel document holds, against the project's pinned \
-                     release key"
-                ),
+            if !json && output.progress() {
+                match &anchor {
+                    Some(path) => eprintln!(
+                        "the signature over the channel document holds, against {}",
+                        path.display()
+                    ),
+                    None => eprintln!(
+                        "the signature over the channel document holds, against the project's \
+                         pinned release key"
+                    ),
+                }
             }
             (fetched.manifest, true)
         }
@@ -1321,7 +1462,10 @@ async fn update_command(
     let manifest = update::Manifest::parse(&text)?;
     let installed = update::installed_version(&dir);
     let report = update::check(&manifest, &installed, os, arch);
-    let status_view = install::status::view(&dir);
+    let status_dir = dir.clone();
+    let status_view = tokio::task::spawn_blocking(move || install::status::view(&status_dir))
+        .await
+        .map_err(|error| anyhow::anyhow!("reading the install status failed: {error}"))?;
     let header_version = status_view
         .installed
         .as_ref()
@@ -1355,14 +1499,98 @@ async fn update_command(
         body
     };
     let next_update = |apply_flags: &str| -> String {
-        let manifest_arg = manifest_path
-            .as_ref()
-            .map(|path| format!(" --manifest {}", path.display()))
-            .unwrap_or_default();
-        format!(
-            "Run `marula update {apply_flags}{manifest_arg} --dir {}` to apply this update.",
-            dir.display()
-        )
+        let dir_arg = grammar::shell_arg(&dir.display().to_string());
+        let mut parts: Vec<String> = vec![
+            "marula".to_string(),
+            "update".to_string(),
+            apply_flags.to_string(),
+            "--dir".to_string(),
+            dir_arg,
+        ];
+        let mut notes: Vec<String> = Vec::new();
+        if let Some(manifest) = &manifest_path {
+            parts.push("--manifest".to_string());
+            parts.push(grammar::shell_arg(&manifest.display().to_string()));
+            if let Some(signature) = &signature_arg {
+                parts.push("--signature".to_string());
+                parts.push(grammar::shell_arg(&signature.display().to_string()));
+            }
+            if keys_arg.is_empty() {
+                parts.push("--key".to_string());
+                parts.push("<allowed_signers>".to_string());
+                notes.push(
+                    "Replace <allowed_signers> with the trust file the release published."
+                        .to_string(),
+                );
+            } else {
+                for key in &keys_arg {
+                    parts.push("--key".to_string());
+                    parts.push(grammar::shell_arg(&key.display().to_string()));
+                }
+            }
+            if identity_arg != "releases@getmarula.com" {
+                parts.push("--identity".to_string());
+                parts.push(grammar::shell_arg(&identity_arg));
+            }
+            if let Some(profile) = &profile_arg {
+                parts.push("--profile".to_string());
+                parts.push(grammar::shell_arg(profile));
+            }
+            if let Some(release) = &release_arg {
+                parts.push("--release".to_string());
+                parts.push(grammar::shell_arg(&release.display().to_string()));
+            } else if let Some(compose) = &compose_arg {
+                parts.push("--compose-file".to_string());
+                parts.push(grammar::shell_arg(&compose.display().to_string()));
+            } else {
+                parts.push("--release".to_string());
+                parts.push("<unpacked-release-dir>".to_string());
+                notes.push(
+                    "Unpack the release archive and replace <unpacked-release-dir>; a build \
+                     install uses --compose-file instead."
+                        .to_string(),
+                );
+            }
+            for assignment in &set_arg {
+                let label = assignment
+                    .split_once('=')
+                    .map_or(assignment.as_str(), |(name, _)| name.trim());
+                let upper = label.to_ascii_uppercase();
+                let value = if ["PASSWORD", "SECRET", "TOKEN", "KEY"]
+                    .iter()
+                    .any(|needle| upper.contains(needle))
+                {
+                    format!("{label}=…")
+                } else {
+                    assignment.clone()
+                };
+                parts.push("--set".to_string());
+                parts.push(grammar::shell_arg(&value));
+            }
+            if allow_unfit {
+                parts.push("--allow-unfit".to_string());
+            }
+        } else {
+            parts.extend([
+                "--manifest".to_string(),
+                "<release.json>".to_string(),
+                "--key".to_string(),
+                "<allowed_signers>".to_string(),
+                "--release".to_string(),
+                "<unpacked-release-dir>".to_string(),
+            ]);
+            let channel_label = channel_arg.as_deref().unwrap_or("<channel>");
+            notes.push(format!(
+                "The channel {channel_label} check only reports what is published; download \
+                 the signed release.json, unpack the archive, and replace the placeholders."
+            ));
+        }
+        let note = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", notes.join(" "))
+        };
+        format!("Run `{}` to apply this update.{note}", parts.join(" "))
     };
     let check_json = |error: Option<serde_json::Value>| -> serde_json::Value {
         serde_json::json!({
@@ -1642,7 +1870,34 @@ async fn update_command(
             })
         })
         .collect();
-    let update_json = |applied: &[String], error: Option<serde_json::Value>| -> serde_json::Value {
+    let update_json = |applied: &[String],
+                       error: Option<serde_json::Value>,
+                       checks: &[install::view::CheckView]|
+     -> serde_json::Value {
+        let doctor_lines: Vec<serde_json::Value> = checks
+            .iter()
+            .map(|check| {
+                serde_json::json!({
+                    "name": check.name,
+                    "ok": check.ok,
+                    "warning": check.warning,
+                    "detail": check.detail,
+                })
+            })
+            .collect();
+        let waived_floors: Vec<String> = if checks.is_empty() {
+            plan.notes
+                .iter()
+                .filter(|note| note.contains("waived by --allow-unfit"))
+                .cloned()
+                .collect()
+        } else {
+            checks
+                .iter()
+                .filter(|check| check.detail.starts_with("waived by --allow-unfit"))
+                .map(|check| check.detail.clone())
+                .collect()
+        };
         serde_json::json!({
             "schema": "marula.update/1",
             "installed": {
@@ -1658,8 +1913,11 @@ async fn update_command(
                 "the volumes and their data",
                 "backups/",
             ],
-            "manual": plan.manual,
+            "manual": plan.manual.clone(),
+            "notes": plan.notes.clone(),
             "applied": applied,
+            "doctor": doctor_lines,
+            "waived_floors": waived_floors,
             "update": {
                 "available": report.latest,
                 "severity": report.severity.map(update::Severity::word),
@@ -1724,7 +1982,7 @@ async fn update_command(
         if json {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&update_json(&[], None))
+                serde_json::to_string_pretty(&update_json(&[], None, &[]))
                     .unwrap_or_else(|_| "{}".to_string())
             );
         }
@@ -1741,9 +1999,12 @@ async fn update_command(
             backup.dir.display()
         );
     }
+    let doctor_checks = std::cell::RefCell::new(Vec::<install::view::CheckView>::new());
     let outcome = update::run(&target, &plan, &backup, || {
         match session.doctor_waived(&profile, allow_unfit) {
-            Ok(verdict) if verdict.ok => {}
+            Ok(verdict) if verdict.ok => {
+                *doctor_checks.borrow_mut() = verdict.checks;
+            }
             Ok(verdict) => {
                 return Err(format!(
                 "the doctor reports the install is not healthy after the update ({} checks failed)",
@@ -1768,6 +2029,7 @@ async fn update_command(
             eprintln!("  ok  {line}");
         }
     }
+    let checks = doctor_checks.into_inner();
     if let Some(reason) = &outcome.rolled_back {
         let message = match &outcome.restore_error {
             Some(error) => format!(
@@ -1782,21 +2044,41 @@ async fn update_command(
             ),
         };
         eprintln!("{}", output.failure(&message));
-        anyhow::bail!("the update did not take");
+        let partial = outcome.restore_error.is_some();
+        return Err(anyhow::Error::new(UpdateFailure {
+            message: "the update did not take".to_string(),
+            kind: if partial { "needs-person" } else { "failed" },
+            code: if partial { 3 } else { 1 },
+            applied: outcome.applied.done.clone(),
+            rolled_back: true,
+            restored: outcome.restored.clone(),
+            restore_error: outcome.restore_error.clone(),
+            manual: outcome.manual.clone(),
+            backup: Some(backup.dir.display().to_string()),
+        }));
     }
+    let waived: Vec<String> = checks
+        .iter()
+        .filter(|check| check.detail.starts_with("waived by --allow-unfit"))
+        .map(|check| check.detail.clone())
+        .collect();
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&update_json(&outcome.applied.done, None))
+            serde_json::to_string_pretty(&update_json(&outcome.applied.done, None, &checks))
                 .unwrap_or_else(|_| "{}".to_string())
         );
     } else {
-        println!(
-            "updated to {} ({} steps).\n\n{}",
+        let mut text = format!(
+            "updated to {} ({} steps).",
             report.latest.as_deref().unwrap_or("the new release"),
-            outcome.applied.done.len(),
-            grammar::status_next(&dir)
+            outcome.applied.done.len()
         );
+        for line in &waived {
+            text.push_str(&format!("\nwaiver: {line}"));
+        }
+        text.push_str(&format!("\n\n{}", grammar::status_next(&dir)));
+        println!("{text}");
     }
     Ok(())
 }
@@ -4094,5 +4376,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn update_failure_json_reports_recovery_state() {
+        let failure = UpdateFailure {
+            message: "the update did not take".to_string(),
+            kind: "needs-person",
+            code: 3,
+            applied: vec!["wrote VERSION".to_string()],
+            rolled_back: true,
+            restored: Vec::new(),
+            restore_error: Some("could not restore marula.env".to_string()),
+            manual: vec!["restore from backup".to_string()],
+            backup: Some("/srv/marula/backups/0.9.0".to_string()),
+        };
+        let value = update_failure_json(
+            std::path::Path::new("/srv/marula"),
+            "0.9.0",
+            failure.kind,
+            failure.message.clone(),
+            Some(&failure),
+        );
+        assert_eq!(value["schema"], "marula.update/1");
+        assert_eq!(value["error"]["kind"], "needs-person");
+        assert_eq!(value["error"]["rolled_back"], true);
+        assert_eq!(value["error"]["needs_operator"], true);
+        assert_eq!(
+            value["error"]["restore_error"],
+            "could not restore marula.env"
+        );
+        assert_eq!(value["error"]["backup"], "/srv/marula/backups/0.9.0");
+        assert_eq!(value["manual"][0], "restore from backup");
     }
 }

@@ -817,8 +817,10 @@ the model, the tier, both numbers and the two levers that fix it.
 
 Once an install exists, the same CLI and installer app manage it without
 walking the first-run wizard again. `marula status --dir /srv/marula` reports
-what is installed and whether it is healthy; add `--json` for scripts. Each
-mutating verb prints its plan and writes nothing until `--apply`:
+what is installed and whether it is healthy; add `--json` for scripts. `repair`,
+`reconfigure` and `uninstall` print their plan and write nothing until
+`--apply`; `update` requires an explicit `--check`, `--apply`, `--dry-run` or
+`--plan` mode:
 
 ```sh
 marula status --dir /srv/marula
@@ -949,7 +951,9 @@ local object-store volume.
 
 A keep-data uninstall leaves the volumes, `marula.env`, the overlays, `VERSION`,
 `install.json` and `backups/`. Running `marula install --dir /srv/marula --apply`
-adopts them again, so the same install comes back with its values and data.
+from the unpacked release directory, so its `deploy/docker-compose.yml` is
+found, or passing `--compose-file <path>` adopts them again. The same install
+comes back with its values and data.
 
 A purge removes the volumes whose labels prove they belong to this install, the
 files the record owns, earlier backups and `install.json`. Files the record does

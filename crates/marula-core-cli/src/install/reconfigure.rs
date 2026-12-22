@@ -555,10 +555,11 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
     outcome.plan = Some(planned.clone());
 
     if !request.apply {
-        if !request.json && marker_present(&record_dir)? && request.output.progress() {
+        if !request.json && marker_present(&record_dir)? {
             eprintln!(
                 "\na previous reconfigure wrote its values but did not finish verifying the \
-                 stack; the next --apply resumes that check."
+                 stack; run `marula reconfigure --dir {} --apply` to resume that check.",
+                grammar::shell_arg(&record_dir.display().to_string())
             );
         }
         return Ok(());
@@ -588,10 +589,8 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             if !request.json {
                 if request.output.progress() {
                     eprintln!("\nverifying the previous reconfigure:");
-                    for check in &outcome.checks {
-                        eprintln!("{}", check.render());
-                    }
                 }
+                grammar::report_doctor_checks(&outcome.checks, request.output);
                 if result.is_ok() {
                     println!(
                         "verified {} (no values changed).\n\n{}",
@@ -626,11 +625,8 @@ fn converge(dir: &Path, request: &Request, outcome: &mut Outcome) -> Result<(), 
             for line in &outcome.applied {
                 eprintln!("  + {line}");
             }
-            eprintln!("\ndoctor:");
-            for check in &outcome.checks {
-                eprintln!("{}", check.render());
-            }
         }
+        grammar::report_doctor_checks(&outcome.checks, request.output);
         println!(
             "reconfigured {} ({} step{}).\n\n{}",
             planned.dir.display(),

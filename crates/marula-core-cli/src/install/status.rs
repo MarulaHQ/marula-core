@@ -194,13 +194,13 @@ impl StatusView {
                     Some(reason) => {
                         text.push_str(&format!(
                             "cannot read the install — {reason}\n\nRun `marula install --dir {} --apply` to adopt this directory.",
-                            self.dir
+                            grammar::shell_arg(&self.dir)
                         ));
                     }
                     None => {
                         text.push_str(&format!(
                             "no install here\n\nRun `marula install --dir {}` to plan one.",
-                            self.dir
+                            grammar::shell_arg(&self.dir)
                         ));
                     }
                 }

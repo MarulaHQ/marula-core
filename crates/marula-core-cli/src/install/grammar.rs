@@ -212,12 +212,34 @@ pub fn step_line(
     }
 }
 
+/// Quote one shell argument for a command shown to the operator.
+///
+/// A path with spaces or quotes must stay one argument when copied, so the
+/// generated next command uses the platform's quoting rather than raw display
+/// text.
+#[must_use]
+pub fn shell_arg(value: &str) -> String {
+    if !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(character, '-' | '_' | '.' | '/' | ':' | '@' | '+' | ',')
+        })
+    {
+        return value.to_string();
+    }
+    if cfg!(windows) {
+        format!("\"{}\"", value.replace('"', "\\\""))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 /// The next command that reads the current state back.
 #[must_use]
 pub fn status_next(dir: &Path) -> String {
     format!(
         "Run `marula status --dir {}` to see the install.",
-        dir.display()
+        shell_arg(&dir.display().to_string())
     )
 }
 
@@ -226,8 +248,28 @@ pub fn status_next(dir: &Path) -> String {
 pub fn install_next(dir: &Path) -> String {
     format!(
         "Run `marula install --dir {}` to plan a new install.",
-        dir.display()
+        shell_arg(&dir.display().to_string())
     )
+}
+
+/// Print the doctor checks to stderr. With `--quiet`, successful progress
+/// checks are dropped but failures stay visible: a failure message that says
+/// the output names each one must not point at nothing.
+pub fn report_doctor_checks(checks: &[super::doctor::Check], output: Output) {
+    if output.progress() {
+        eprintln!("\ndoctor:");
+        for check in checks {
+            eprintln!("{}", check.render());
+        }
+        return;
+    }
+    let failed: Vec<_> = checks.iter().filter(|check| !check.ok).collect();
+    if !failed.is_empty() {
+        eprintln!("\ndoctor:");
+        for check in failed {
+            eprintln!("{}", check.render());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +339,13 @@ mod tests {
         assert_eq!(titles[6], "After this");
         assert_eq!(titles[7], "Receipt");
         assert_eq!(titles[8], "Update");
+    }
+
+    #[test]
+    fn shell_arguments_with_spaces_and_quotes_stay_one_argument() {
+        assert_eq!(shell_arg("/srv/marula"), "/srv/marula");
+        assert_eq!(shell_arg("/srv/Marula Install"), "'/srv/Marula Install'");
+        assert_eq!(shell_arg("it's here"), "'it'\\''s here'");
     }
 
     #[test]

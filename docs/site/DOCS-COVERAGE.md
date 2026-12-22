@@ -271,6 +271,8 @@ The maintenance verbs now have how-to pages beside the install pages:
 - [Remove an install](how-to/remove-an-install.md) — keep-data and purge reaches, typed confirmation, backup and receipt.
 
 The per-verb CLI references live in the repository docs:
-[`status.md`](../status.md), [`repair.md`](../repair.md),
-[`reconfigure.md`](../reconfigure.md), [`uninstall.md`](../uninstall.md)
-and [`update.md`](../update.md).
+[`status.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/status.md),
+[`repair.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/repair.md),
+[`reconfigure.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/reconfigure.md),
+[`uninstall.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/uninstall.md)
+and [`update.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/update.md).
