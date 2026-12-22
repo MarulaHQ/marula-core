@@ -424,7 +424,9 @@ For release publishing the channels expect:
   submit` uses to open the manifest pull request on `microsoft/winget-pkgs`.
 - `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`: the R2 buckets
   `marula-apt` and `marula-rpm`, exposed at `apt.getmarula.com` and
-  `rpm.getmarula.com`.
+  `rpm.getmarula.com`. Before the first signed publish the domains must
+  resolve and answer 404 for missing indexes; a network failure aborts the
+  publish rather than replacing the repository with a one-version index.
 
 The signing key is a different trust root from the SSH release key. The
 release key signs archives and `SHA256SUMS`; the package key signs repository

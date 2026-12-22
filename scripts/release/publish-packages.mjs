@@ -102,9 +102,20 @@ export function parseAptPackages(text) {
 }
 
 export function parseRpmPrimary(xml) {
-  const files = new Set();
-  for (const match of xml.matchAll(/<location\s+href="([^"]+\.rpm)"/g)) files.add(match[1]);
-  return [...files];
+  const entries = [];
+  for (const pkg of xml.matchAll(/<package\b[^>]*>[\s\S]*?<\/package>/g)) {
+    const block = pkg[0];
+    const location = /<location\s+href="([^"]+\.rpm)"/.exec(block);
+    if (!location) continue;
+    const checksum =
+      /<checksum[^>]*\btype="sha256"[^>]*>([0-9a-fA-F]{64})<\/checksum>/.exec(block) ||
+      /<checksum[^>]*>([0-9a-fA-F]{64})<\/checksum>/.exec(block);
+    entries.push({
+      href: location[1],
+      sha256: checksum ? checksum[1].toLowerCase() : null,
+    });
+  }
+  return entries;
 }
 
 export function parseRepomdPrimary(xml) {
@@ -131,6 +142,9 @@ async function fetchRepository(args) {
         if (entry.filename.includes("..") || entry.filename.startsWith("/")) {
           fail(`unsafe package path in ${indexPath}: ${entry.filename}`);
         }
+        if (!entry.sha256 || !/^[0-9a-f]{64}$/i.test(entry.sha256)) {
+          fail(`${indexPath} names ${entry.filename} without a SHA256 checksum`);
+        }
         await download(`${base}/${entry.filename}`, join(out, entry.filename), entry.sha256);
         packages += 1;
       }
@@ -150,11 +164,14 @@ async function fetchRepository(args) {
       } else {
         fail(`unsupported primary metadata compression: ${primaryHref} (expected .gz)`);
       }
-      for (const href of parseRpmPrimary(xml)) {
-        if (href.includes("..") || href.startsWith("/")) {
-          fail(`unsafe package path in ${arch} primary metadata: ${href}`);
+      for (const entry of parseRpmPrimary(xml)) {
+        if (entry.href.includes("..") || entry.href.startsWith("/")) {
+          fail(`unsafe package path in ${arch} primary metadata: ${entry.href}`);
         }
-        await download(`${base}/${arch}/${href}`, join(out, arch, href));
+        if (!entry.sha256) {
+          fail(`${arch} primary metadata names ${entry.href} without a sha256 checksum`);
+        }
+        await download(`${base}/${arch}/${entry.href}`, join(out, arch, entry.href), entry.sha256);
         packages += 1;
       }
     }
@@ -182,13 +199,14 @@ export function classifyUpload(rel) {
 }
 
 function contentType(rel) {
+  const base = rel.split("/").pop();
   if (rel.endsWith(".deb")) return "application/vnd.debian.binary-package";
   if (rel.endsWith(".rpm")) return "application/x-rpm";
   if (rel.endsWith(".gz")) return "application/gzip";
   if (rel.endsWith(".xz")) return "application/x-xz";
   if (rel.endsWith(".bz2")) return "application/x-bzip2";
   if (rel.endsWith(".sqlite")) return "application/vnd.sqlite3";
-  if (rel.endsWith(".asc") || rel.endsWith(".gpg") || rel === "InRelease" || rel === "Release" || rel.startsWith("Packages")) {
+  if (rel.endsWith(".asc") || rel.endsWith(".gpg") || base === "InRelease" || base === "Release" || base.startsWith("Packages")) {
     return "text/plain; charset=utf-8";
   }
   if (rel.endsWith(".xml")) return "application/xml";
@@ -264,10 +282,13 @@ function selfTest() {
   if (apt.length !== 2 || apt[0].filename !== "pool/main/m/marula/marula_1.0.0_amd64.deb") {
     fail("self-test: apt Packages parser lost an entry");
   }
+  const sum = "b".repeat(64);
   const primary = parseRpmPrimary(
-    '<package><location href="marula-1.0.0-1.x86_64.rpm"/></package><package><location href="marula-1.0.0-1.x86_64.rpm"/></package>',
+    `<package><checksum type="sha256">${sum}</checksum><location href="marula-1.0.0-1.x86_64.rpm"/></package>`,
   );
-  if (primary.length !== 1) fail("self-test: rpm primary parser did not deduplicate packages");
+  if (primary.length !== 1 || primary[0].sha256 !== sum) {
+    fail("self-test: rpm primary parser lost the package checksum");
+  }
   const repomd = parseRepomdPrimary(
     '<data type="primary"><location href="repodata/abc-primary.xml.gz"/></data>',
   );

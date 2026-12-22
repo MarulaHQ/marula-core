@@ -492,7 +492,8 @@ export function writeFixture(args) {
   rmSync(root, { recursive: true, force: true });
   mkdirSync(join(root, "deploy"), { recursive: true });
   mkdirSync(join(root, "apps", "installer", "dist"), { recursive: true });
-  write(join(root, "deploy", "docker-compose.yml"), "services: {}\n");
+  write(join(root, "deploy", "docker-compose.yml"), "services: {}\n")
+  write(join(root, "deploy", "Dockerfile"), "FROM scratch\n");
   write(join(root, "apps", "installer", "dist", "index.html"), "<!doctype html><title>Marula Installer</title>\n");
   write(join(root, "env.example"), "MARULA_PROFILE=split\n");
   write(join(root, "gen-env.sh"), "#!/bin/sh\necho fixture\n");

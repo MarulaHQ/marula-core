@@ -33,12 +33,7 @@ on:
       - ".github/workflows/package-managers.yml"
   release:
     types: [published]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version to package (without v)"
-        type: string
-        required: false
+  workflow_dispatch: {}
 
 permissions: {}
 
@@ -438,6 +433,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           winget --version
           winget validate --manifest pkg/manifests/m/MarulaHQ/Marula/0.9.0
           winget validate --manifest pkg/manifests/m/MarulaHQ/MarulaDesktop/0.9.0
@@ -445,6 +441,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $installer0 = (Resolve-Path 'pkg/marula-0.9.0-windows-x64-setup.exe').Path
           $installer1 = (Resolve-Path 'pkg/marula-0.9.1-windows-x64-setup.exe').Path
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Marula'
@@ -454,7 +451,7 @@ jobs:
           Set-Content -Path (Join-Path $data 'marula.env') -Value 'MARULA_PROFILE=split'
 
           Start-Process -FilePath $installer0 -ArgumentList '/S' -Wait
-          foreach ($rel in @('marula.exe', 'marula-installer.exe', 'deploy\docker-compose.yml', 'apps\installer\dist\index.html', 'Uninstall.exe')) {
+          foreach ($rel in @('marula.exe', 'marula-installer.exe', 'deploy\docker-compose.yml', 'deploy\Dockerfile', 'apps\installer\dist\index.html', 'Uninstall.exe')) {
             if (-not (Test-Path (Join-Path $dir $rel))) { throw "install 0.9.0 is missing $rel" }
           }
           $entry = Get-ItemProperty $uninstallKey
@@ -747,6 +744,7 @@ jobs:
       contents: read
     env:
       WINGET_SUBMIT_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -756,7 +754,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ github.event.release.tag_name }}' -replace '^v',''
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:RELEASE_TAG -replace '^v',''
           $manifest = "pkg/manifests/m/MarulaHQ/Marula/$version"
           winget settings --enable LocalManifestFiles
           winget validate --manifest $manifest
@@ -773,7 +772,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ github.event.release.tag_name }}' -replace '^v',''
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:RELEASE_TAG -replace '^v',''
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
           & .\wingetcreate.exe submit --prtitle "Update: MarulaHQ.Marula to $version" --token $env:WINGET_SUBMIT_TOKEN --no-open "pkg/manifests/m/MarulaHQ/Marula/$version"
           $desktop = "pkg/manifests/m/MarulaHQ/MarulaDesktop/$version"
@@ -1011,7 +1011,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: winget-desktop-${{ github.event.release.tag_name }}
-          path: dist/packages/manifests
+          path: dist/packages
           if-no-files-found: error
 
   release-desktop-winget-test:
@@ -1023,6 +1023,7 @@ jobs:
       contents: read
     env:
       WINGET_SUBMIT_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -1032,14 +1033,16 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ github.event.release.tag_name }}' -replace '^desktop-v',''
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:RELEASE_TAG -replace '^desktop-v',''
           winget validate --manifest "pkg/manifests/m/MarulaHQ/MarulaDesktop/$version"
       - name: Submit the desktop manifest
         if: env.WINGET_SUBMIT_TOKEN != ''
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '${{ github.event.release.tag_name }}' -replace '^desktop-v',''
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:RELEASE_TAG -replace '^desktop-v',''
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
           & .\wingetcreate.exe submit --prtitle "Update: MarulaHQ.MarulaDesktop to $version" --token $env:WINGET_SUBMIT_TOKEN --no-open "pkg/manifests/m/MarulaHQ/MarulaDesktop/$version"
       - name: Say why the desktop manifest was not submitted

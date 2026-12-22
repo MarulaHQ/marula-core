@@ -276,12 +276,13 @@ EOF
 
 build_package() {
   local stage=$1 package=$2 version=$3
+  local package_version=${version//-/\~}
   if [ "$KIND" = deb ]; then
-    build_deb_from_stage "$stage" "$package" "$version" "$DEB_ARCH" "$OUT/${package}_${version}_${DEB_ARCH}.deb"
-    say "built $OUT/${package}_${version}_${DEB_ARCH}.deb"
+    build_deb_from_stage "$stage" "$package" "$package_version" "$DEB_ARCH" "$OUT/${package}_${package_version}_${DEB_ARCH}.deb"
+    say "built $OUT/${package}_${package_version}_${DEB_ARCH}.deb"
   else
-    build_rpm_from_stage "$stage" "$package" "$version" "$RPM_ARCH" "$OUT/${package}-${version}-1.${RPM_ARCH}.rpm"
-    say "built $OUT/${package}-${version}-1.${RPM_ARCH}.rpm"
+    build_rpm_from_stage "$stage" "$package" "$version" "$RPM_ARCH" "$OUT/${package}-${package_version}-1.${RPM_ARCH}.rpm"
+    say "built $OUT/${package}-${package_version}-1.${RPM_ARCH}.rpm"
   fi
 }
 
@@ -298,10 +299,10 @@ if [ -n "$DESKTOP_PACKAGE" ]; then
   DSTAGE="$WORK/desktop"
   mkdir -p "$DSTAGE"
   dpkg-deb -x "$DESKTOP_PACKAGE" "$DSTAGE"
-  if [ ! -e "$DSTAGE/usr/bin/marula-desktop" ] && [ ! -e "$DSTAGE/usr/bin/marula" ]; then
-    # Tauri may install the binary under the product name; accept either.
-    found_bin=$(find "$DSTAGE" -type f -path '*/bin/*' | head -n 1 || true)
-    [ -n "$found_bin" ] || die "the desktop .deb carries no binary under usr/bin"
+  if [ -e "$DSTAGE/usr/bin/marula" ]; then
+    die "the desktop .deb claims /usr/bin/marula, which conflicts with the marula package"
   fi
+  [ -e "$DSTAGE/usr/bin/marula-desktop" ] ||
+    die "the desktop .deb carries no /usr/bin/marula-desktop binary"
   build_package "$DSTAGE" marula-desktop "$DESKTOP_VERSION"
 fi

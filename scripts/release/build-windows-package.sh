@@ -88,9 +88,9 @@ Section "Install"
   File "@@RELEASE@@/README.md"
 
   SetOutPath "$INSTDIR\deploy"
-  File /r "@@RELEASE@@/deploy/*.*"
+  File /r "@@RELEASE@@/deploy/*"
   SetOutPath "$INSTDIR\apps\installer\dist"
-  File /r "@@RELEASE@@/apps/installer/dist/*.*"
+  File /r "@@RELEASE@@/apps/installer/dist/*"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -105,7 +105,9 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 
+  ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"
+  IfErrors install_path_read_failed
   ${StrStr} $1 "$0" "$INSTDIR"
   ${If} $1 == ""
     ${If} $0 == ""
@@ -114,6 +116,22 @@ Section "Install"
       WriteRegExpandStr HKCU "Environment" "Path" "$0;$INSTDIR"
     ${EndIf}
   ${EndIf}
+  Goto install_path_done
+  install_path_read_failed:
+    StrCpy $3 0
+  install_path_enum:
+    ClearErrors
+    EnumRegValue $4 HKCU "Environment" $3
+    IfErrors install_path_missing
+    StrCmp $4 "Path" install_path_unreadable
+    IntOp $3 $3 + 1
+    Goto install_path_enum
+  install_path_missing:
+    WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
+    Goto install_path_done
+  install_path_unreadable:
+    DetailPrint "The user PATH is too long to read; left it unchanged. Add $INSTDIR to PATH manually."
+  install_path_done:
 SectionEnd
 
 Section "Uninstall"
@@ -130,10 +148,14 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Marula\Marula Installer.lnk"
   RMDir "$SMPROGRAMS\Marula"
   DeleteRegKey HKCU "${UNINST_KEY}"
+  ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"
+  IfErrors uninstall_path_done
   ${UnStrRep} $0 "$0" "$INSTDIR;" ""
   ${UnStrRep} $0 "$0" "$INSTDIR" ""
   WriteRegExpandStr HKCU "Environment" "Path" "$0"
+  Goto uninstall_path_done
+  uninstall_path_done:
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DetailPrint "Marula package files removed. Deployments, marula.env and data were left in place; marula uninstall --purge removes an instance."

@@ -640,8 +640,10 @@ export function requireWindowsInstaller(profileDir) {
   const path = join(profileDir, "marula-installer.exe");
   return requireFile(
     path,
-    "the Windows installer app binary (build it with " +
-      "`cargo build --release --manifest-path installer/Cargo.toml`)",
+    "the Windows installer app binary (build the wizard with " +
+      "`pnpm --dir apps/installer build`, then `cargo build --release " +
+      "--manifest-path installer/Cargo.toml`; the binary lands in the " +
+      "target release directory assemble reads)",
   );
 }
 

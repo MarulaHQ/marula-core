@@ -67,5 +67,5 @@ if git -C "$WORK/tap" diff --cached --quiet; then
 fi
 git -C "$WORK/tap" commit -m "Update marula to ${VERSION}" >/dev/null
 GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
-  git -C "$WORK/tap" push origin HEAD >/dev/null
+  git -c credential.username=x-access-token -C "$WORK/tap" push origin HEAD >/dev/null
 say "published marula $VERSION to $TAP"
