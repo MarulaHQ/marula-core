@@ -135,20 +135,81 @@ if [ -n "$APP_DIRS" ]; then
   done
 fi
 
-# The app bundle's identifier is the only proof that a `.app` is ours. A path
-# that does not carry it is named and refused, never removed.
-is_marula_app() {
-  local app="$1" plist identifier=""
-  [ -d "$app" ] && [ ! -L "$app" ] || return 1
-  plist="$app/Contents/Info.plist"
-  [ -f "$plist" ] || return 1
+# Read CFBundleIdentifier from an XML Info.plist. Prefer plutil; when it is
+# absent or fails, scan the plist for the key's own <string> value. A missing,
+# malformed or non-string value yields no output, so the caller rejects the
+# bundle instead of trusting another field's string.
+read_bundle_identifier() {
+  local plist="$1" identifier=""
   if command -v plutil >/dev/null 2>&1; then
     identifier=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)
   fi
   if [ -z "$identifier" ]; then
-    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null |
-      tr '\n' ' ' | sed -n 's/.*<string>\([^<]*\)<\/string>.*/\1/p' | head -1 || true)
+    identifier=$(awk '
+      BEGIN { in_comment = 0; want = 0; found = 0; bad = 0 }
+      function scan(s,   tag, endtag, idx, val) {
+        while (match(s, /<[^>]+>/)) {
+          tag = substr(s, RSTART + 1, RLENGTH - 2)
+          s = substr(s, RSTART + RLENGTH)
+          if (tag == "key" || tag == "string") {
+            endtag = "</" tag ">"
+            idx = index(s, endtag)
+            if (idx == 0) { bad = 1; return 0 }
+            val = substr(s, 1, idx - 1)
+            s = substr(s, idx + length(endtag))
+            if (tag == "key") {
+              if (want) { bad = 1; return 0 }
+              want = (val == "CFBundleIdentifier")
+            } else if (want) {
+              value = val
+              found = 1
+              return 1
+            }
+          } else if (want) {
+            bad = 1
+            return 0
+          }
+        }
+        return 0
+      }
+      {
+        line = $0
+        clean = ""
+        while (length(line) > 0) {
+          if (in_comment) {
+            p = index(line, "-->")
+            if (p == 0) { line = "" }
+            else { line = substr(line, p + 3); in_comment = 0 }
+          } else {
+            p = index(line, "<!--")
+            if (p == 0) { clean = clean line; line = "" }
+            else {
+              clean = clean substr(line, 1, p - 1)
+              line = substr(line, p + 4)
+              in_comment = 1
+            }
+          }
+        }
+        if (found || bad) next
+        if (scan(clean)) exit 0
+      }
+      END {
+        if (found && !bad) print value
+        else exit 1
+      }
+    ' "$plist" 2>/dev/null || true)
   fi
+  printf '%s\n' "$identifier"
+}
+
+# The app bundle's identifier is the only proof that a `.app` is ours. A path
+# that does not carry it is named and refused, never removed.
+is_marula_app() {
+  local app="$1" plist identifier
+  [ -d "$app" ] && [ ! -L "$app" ] || return 1
+  plist="$app/Contents/Info.plist"
+  [ -f "$plist" ] || return 1
+  identifier=$(read_bundle_identifier "$plist")
   [ "$identifier" = "$BUNDLE_ID" ]
 }
 
@@ -296,11 +357,13 @@ if [ "$REFUSED" -ne 0 ]; then
   exit 2
 fi
 
+# Resolve a path to its physical location. Return failure when the path cannot
+# be resolved (unreadable directory, missing parent) so containment checks fail
+# closed instead of comparing an unnormalized string.
 canonical_path() {
   local path="$1" dir base
   if [ -d "$path" ]; then
-    (cd "$path" 2>/dev/null && pwd -P) && return 0
-    printf '%s\n' "$path"
+    (cd "$path" 2>/dev/null && pwd -P) || return 1
     return 0
   fi
   dir=$(dirname "$path")
@@ -313,13 +376,15 @@ canonical_path() {
     fi
     return 0
   fi
-  printf '%s\n' "$path"
+  return 1
 }
 
+# Return 0 when $1 contains $2, or when either path cannot be resolved (fail
+# closed: the caller refuses the target).
 path_contains() {
   local container contained
-  container=$(canonical_path "$1")
-  contained=$(canonical_path "$2")
+  container=$(canonical_path "$1") || return 0
+  contained=$(canonical_path "$2") || return 0
   [ "$container" = "$contained" ] && return 0
   container="${container%/}/"
   case "$contained" in

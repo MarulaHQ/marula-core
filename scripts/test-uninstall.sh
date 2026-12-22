@@ -113,6 +113,12 @@ write_app() {
 PLIST
 }
 
+write_app_body() {
+  local app="$1"
+  mkdir -p "$app/Contents"
+  cat >"$app/Contents/Info.plist"
+}
+
 app_support_dir() {
   if [ "$(uname -s)" = "Darwin" ]; then
     printf '%s\n' "$HOME/Library/Application Support/org.marula.installer"
@@ -202,6 +208,37 @@ run bash "$INSTALLER" --purge --go --instance "$NESTED_INSTANCE"
 assert_status 2 "purge with instance inside bundle"
 [ ! -s "$MARULA_TEST_LOG" ] || fail "overlap check called the engine before refusing"
 
+echo "installer: refuses when containment cannot resolve a path"
+new_home
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+ln -s "$BUNDLE" "$CASE_DIR/bundle-link"
+run bash "$INSTALLER" --go --instance "$CASE_DIR/bundle-link/missing/instance"
+assert_status 2 "unresolvable instance path"
+assert_contains "contains the instance" "unresolvable instance path"
+assert_file "$BUNDLE/marula-1.2.3-linux-x64/release.json" "unresolvable instance path removed the bundle"
+
+new_home
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+BLOCKED_INSTANCE="$BUNDLE/marula-1.2.3-linux-x64/blocked-instance"
+mkdir -p "$BLOCKED_INSTANCE"
+chmod 000 "$BLOCKED_INSTANCE"
+run bash "$INSTALLER" --go --instance "$BLOCKED_INSTANCE"
+chmod 700 "$BLOCKED_INSTANCE"
+assert_status 2 "unreadable instance directory"
+assert_contains "contains the instance" "unreadable instance directory"
+assert_file "$BUNDLE/marula-1.2.3-linux-x64/release.json" "unreadable instance directory removed the bundle"
+
+new_home
+write_release "$BUNDLE" "marula-1.2.3-linux-x64"
+BLOCKED_PARENT="$BUNDLE/marula-1.2.3-linux-x64/blocked-parent"
+mkdir -p "$BLOCKED_PARENT"
+chmod 000 "$BLOCKED_PARENT"
+run bash "$INSTALLER" --go --instance "$BLOCKED_PARENT/instance"
+chmod 700 "$BLOCKED_PARENT"
+assert_status 2 "unreadable instance parent"
+assert_contains "contains the instance" "unreadable instance parent"
+assert_file "$BUNDLE/marula-1.2.3-linux-x64/release.json" "unreadable instance parent removed the bundle"
+
 echo "installer: --purge calls the engine before removing the installer"
 new_home
 write_fake_cli "$BIN"
@@ -272,6 +309,49 @@ run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$GOOD_FALLBACK_APP" --go
 assert_status 0 "fallback app identifier"
 assert_absent "$GOOD_FALLBACK_APP" "fallback app identifier kept the app"
 
+SPOOF_APP="$CASE_DIR/Spoof.app"
+write_app_body "$SPOOF_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.example.other</string>
+  <key>CFBundleDisplayName</key><string>org.marula.installer</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$SPOOF_APP" --go
+assert_status 2 "foreign identifier followed by matching string"
+assert_contains "refuse $SPOOF_APP" "foreign identifier followed by matching string"
+assert_file "$SPOOF_APP/Contents/Info.plist" "foreign identifier followed by matching string was removed"
+
+TRAILING_APP="$CASE_DIR/Trailing.app"
+write_app_body "$TRAILING_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>org.marula.installer</string>
+  <key>CFBundleDisplayName</key><string>Something Else</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$TRAILING_APP" --go
+assert_status 0 "valid identifier followed by unrelated string"
+assert_absent "$TRAILING_APP" "valid identifier followed by unrelated string was kept"
+
+MALFORMED_APP="$CASE_DIR/Malformed.app"
+write_app_body "$MALFORMED_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><true/>
+  <key>CFBundleDisplayName</key><string>org.marula.installer</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$INSTALLER" --app "$MALFORMED_APP" --go
+assert_status 2 "non-string identifier"
+assert_file "$MALFORMED_APP/Contents/Info.plist" "non-string identifier was removed"
+
 echo "installer: a foreign default app path is skipped without blocking removal"
 new_home
 write_fake_cli "$BIN"
@@ -327,6 +407,35 @@ write_app "$EXTENDED_DESKTOP_APP" "org.marula.desktop2"
 run env PATH="$FAKE_BIN:$PATH" bash "$DESKTOP" --app "$EXTENDED_DESKTOP_APP" --go
 assert_status 2 "desktop extended app identifier"
 assert_file "$EXTENDED_DESKTOP_APP/Contents/Info.plist" "desktop extended app identifier was removed"
+
+DESKTOP_LAYOUT_APP="$CASE_DIR/Marula.app"
+write_app_body "$DESKTOP_LAYOUT_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>org.marula.desktop</string>
+  <key>CFBundleExecutable</key><string>marula-desktop</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$DESKTOP" --app "$DESKTOP_LAYOUT_APP" --go
+assert_status 0 "desktop same-line identifier followed by executable"
+assert_absent "$DESKTOP_LAYOUT_APP" "desktop same-line identifier was kept"
+
+SPOOF_DESKTOP_APP="$CASE_DIR/Spoof.app"
+write_app_body "$SPOOF_DESKTOP_APP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.example.other</string>
+  <key>CFBundleDisplayName</key><string>org.marula.desktop</string>
+</dict>
+</plist>
+PLIST
+run env PATH="$FAKE_BIN:$PATH" bash "$DESKTOP" --app "$SPOOF_DESKTOP_APP" --go
+assert_status 2 "desktop foreign identifier followed by matching string"
+assert_contains "refuse $SPOOF_DESKTOP_APP" "desktop foreign identifier followed by matching string"
+assert_file "$SPOOF_DESKTOP_APP/Contents/Info.plist" "desktop foreign identifier followed by matching string was removed"
 
 echo "desktop: a foreign default app path is skipped without blocking removal"
 new_home

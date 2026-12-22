@@ -62,21 +62,82 @@ else
   DATA_DIR="$DATA_DIR_OTHER"
 fi
 
-# The bundle's own identifier is the only proof that a `.app` is ours. A path
-# that does not carry it is named and skipped, never removed: an uninstaller
-# that deletes by path alone is one typo away from someone's other app.
-is_marula_bundle() {
-  local app="$1" plist identifier=""
-  [ -d "$app" ] || return 1
-  plist="$app/Contents/Info.plist"
-  [ -f "$plist" ] || return 1
+# Read CFBundleIdentifier from an XML Info.plist. Prefer plutil; when it is
+# absent or fails, scan the plist for the key's own <string> value. A missing,
+# malformed or non-string value yields no output, so the caller rejects the
+# bundle instead of trusting another field's string.
+read_bundle_identifier() {
+  local plist="$1" identifier=""
   if command -v plutil >/dev/null 2>&1; then
     identifier=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)
   fi
   if [ -z "$identifier" ]; then
-    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null |
-      tr '\n' ' ' | sed -n 's/.*<string>\([^<]*\)<\/string>.*/\1/p' | head -1 || true)
+    identifier=$(awk '
+      BEGIN { in_comment = 0; want = 0; found = 0; bad = 0 }
+      function scan(s,   tag, endtag, idx, val) {
+        while (match(s, /<[^>]+>/)) {
+          tag = substr(s, RSTART + 1, RLENGTH - 2)
+          s = substr(s, RSTART + RLENGTH)
+          if (tag == "key" || tag == "string") {
+            endtag = "</" tag ">"
+            idx = index(s, endtag)
+            if (idx == 0) { bad = 1; return 0 }
+            val = substr(s, 1, idx - 1)
+            s = substr(s, idx + length(endtag))
+            if (tag == "key") {
+              if (want) { bad = 1; return 0 }
+              want = (val == "CFBundleIdentifier")
+            } else if (want) {
+              value = val
+              found = 1
+              return 1
+            }
+          } else if (want) {
+            bad = 1
+            return 0
+          }
+        }
+        return 0
+      }
+      {
+        line = $0
+        clean = ""
+        while (length(line) > 0) {
+          if (in_comment) {
+            p = index(line, "-->")
+            if (p == 0) { line = "" }
+            else { line = substr(line, p + 3); in_comment = 0 }
+          } else {
+            p = index(line, "<!--")
+            if (p == 0) { clean = clean line; line = "" }
+            else {
+              clean = clean substr(line, 1, p - 1)
+              line = substr(line, p + 4)
+              in_comment = 1
+            }
+          }
+        }
+        if (found || bad) next
+        if (scan(clean)) exit 0
+      }
+      END {
+        if (found && !bad) print value
+        else exit 1
+      }
+    ' "$plist" 2>/dev/null || true)
   fi
+  printf '%s\n' "$identifier"
+}
+
+# The bundle's own identifier is the only proof that a `.app` is ours. A path
+# that does not carry it is named and skipped, never removed: an uninstaller
+# that deletes by path alone is one typo away from someone's other app.
+is_marula_bundle() {
+  local app="$1" plist identifier
+  [ -d "$app" ] || return 1
+  plist="$app/Contents/Info.plist"
+  [ -f "$plist" ] || return 1
+  identifier=$(read_bundle_identifier "$plist")
   [ "$identifier" = "$BUNDLE_ID" ]
 }
 
