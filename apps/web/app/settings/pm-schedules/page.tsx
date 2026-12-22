@@ -43,6 +43,7 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { ConfirmDestructive, SaveBar, SettingsHeader } from "../../../components/settings/settings-shell";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { ErrorNote } from "../../../components/knowledge/ledger";
+import { getClients, getOrgUsers } from "../../../lib/directory-cache";
 
 type PmSchedule = components["schemas"]["PmSchedule"];
 type PmRun = components["schemas"]["PmRun"];
@@ -206,8 +207,8 @@ export default function PmSchedulesSettingsPage() {
     const [s, b, c, u] = await Promise.all([
       api.api.GET("/api/v1/pm-schedules"),
       api.api.GET("/api/v1/boards"),
-      api.api.GET("/api/v1/clients"),
-      api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } }),
+      getClients(),
+      getOrgUsers({ limit: 200 }),
     ]);
     if (s.error !== undefined || s.data === undefined) {
       setLoadError("Failed to load PM schedules.");

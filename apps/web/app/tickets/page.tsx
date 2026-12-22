@@ -77,6 +77,7 @@ import {
   statusTone,
   type TicketRow,
 } from "../../lib/ticket-ops";
+import { getBoardsNav, getOrgUsers } from "../../lib/directory-cache";
 
 /** The D12 key this surface's display state is saved under. */
 const SURFACE = "tickets.list";
@@ -513,9 +514,7 @@ export default function TicketsListPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await api.api.GET("/api/v1/org/users", {
-          params: { query: { limit: 200 } },
-        });
+        const res = await getOrgUsers({ limit: 200 });
         if (cancelled || res.data === undefined) return;
         directoryLoaded.current = true;
         const map: Record<string, string> = {};
@@ -562,7 +561,7 @@ export default function TicketsListPage() {
     if (auth.status !== "authed" || bootstrap !== null) return;
     let cancelled = false;
     void (async () => {
-      const res = await api.api.GET("/api/v1/boards/nav");
+      const res = await getBoardsNav();
       if (cancelled || res.data === undefined) return;
       const map: Record<string, string> = {};
       for (const board of res.data) map[board.id] = board.name;
@@ -1006,7 +1005,7 @@ export default function TicketsListPage() {
     if (auth.status !== "authed" || selected.size === 0 || bootstrap !== null) return;
     let cancelled = false;
     void (async () => {
-      const res = await api.api.GET("/api/v1/boards/nav");
+      const res = await getBoardsNav();
       if (cancelled || res.data === undefined) return;
       setBoards(res.data.map((b) => ({ id: b.id, name: b.name })));
     })().catch(() => undefined);

@@ -55,6 +55,7 @@ import {
 } from "../../../lib/admin/workflow";
 import { canConfigureBoard } from "../../../lib/admin/board-access";
 import { StatusesSection } from "./statuses-section";
+import { getBoardsNav } from "../../../lib/directory-cache";
 
 type BoardNavEntry = components["schemas"]["BoardNavEntry"];
 type BoardStatus = components["schemas"]["BoardStatus"];
@@ -121,7 +122,7 @@ export default function WorkflowSettingsPage() {
   useEffect(() => {
     if (auth.status !== "authed") return;
     void (async () => {
-      const { data, error } = await api.api.GET("/api/v1/boards/nav");
+      const { data, error } = await getBoardsNav();
       if (error !== undefined || !data) {
         setLoadError("Failed to load boards.");
         return;

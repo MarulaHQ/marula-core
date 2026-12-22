@@ -48,6 +48,7 @@ import {
   useTimeCategories,
 } from "../../lib/use-time-categories";
 import { formatElapsed, sessionElapsedSecs, useTimer, type TimerSession } from "../../lib/use-timer";
+import { getBoardsNav } from "../../lib/directory-cache";
 
 type MyWorkItem = components["schemas"]["MyWorkItem"];
 type GapReport = components["schemas"]["GapReportResponse"];
@@ -171,7 +172,7 @@ export default function TodayPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const nav = await api.api.GET("/api/v1/boards/nav");
+        const nav = await getBoardsNav();
         if (cancelled || nav.error !== undefined) return;
         // A missing body is the failure the old unguarded read threw on; keep
         // that path, so the button still falls back to /tickets below.

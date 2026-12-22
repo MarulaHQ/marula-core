@@ -51,6 +51,7 @@ import { InviteMemberFlow, type InviteMemberBody, type InviteSendResult } from "
 import { reasonCopy } from "../../../lib/error-copy";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { BUILTIN_ROLES } from "../../../lib/settings/roles";
+import { getOrgUsers } from "../../../lib/directory-cache";
 
 type OrgUser = components["schemas"]["OrgUser"];
 type OrgUserListResponse = components["schemas"]["OrgUserListResponse"];
@@ -126,11 +127,9 @@ export default function TeamSettingsPage() {
   const fetchPage = useCallback(
     async (offset: number, replace: boolean) => {
       setLoadError(null);
-      const { data, error, response } = await api.api.GET("/api/v1/org/users", {
-        params: { query: { limit: PAGE_SIZE, offset } },
-      });
+      const { data, error, response } = await getOrgUsers({ limit: PAGE_SIZE, offset });
       if (error !== undefined || data === undefined) {
-        if (response.status === 403) {
+        if (response?.status === 403) {
           setForbidden(true);
           return;
         }

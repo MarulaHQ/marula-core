@@ -44,6 +44,7 @@ import {
 import { CheckoutDialog, type HolderOption } from "../stock/checkout-dialog";
 import { MovementDialog } from "../stock/movement-dialog";
 import { PickDialog } from "../stock/pick-dialog";
+import { getOrgUsers, getStockItems } from "../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -105,10 +106,10 @@ export function DayPackPanel({ date, meUserId, meName }: DayPackPanelProps): Rea
   const ensureReference = useCallback(async (): Promise<ReferenceData> => {
     if (reference !== null) return reference;
     const [itemsRes, locationsRes, kitsRes, usersRes] = await Promise.all([
-      api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+      getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
       api.api.GET("/api/v1/tool-kits", { params: { query: { limit: 200 } } }),
-      api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } }),
+      getOrgUsers({ limit: 200 }),
     ]);
     const holders: HolderOption[] =
       usersRes.data !== undefined

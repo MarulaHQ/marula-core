@@ -11,6 +11,39 @@ import type { MarulaPaths } from "@marula-core/sdk";
 import { api, apiBaseUrl, loadTokens } from "./api";
 import type { ReportKind } from "./dashboards";
 
+export type DashboardSnapshot = {
+  id: string;
+  order: string[];
+  widgets: Record<string, ReportPage>;
+  truncated: boolean;
+};
+
+/**
+ * One request for a whole dashboard (issue 317): the server runs every
+ * widget in one reporting-pool transaction and keys the report pages by
+ * widget id. Null when the snapshot route could not answer, so the dashboard
+ * falls back to its per-widget reads.
+ */
+export async function fetchDashboardSnapshot(
+  id = "me",
+  query: { from?: string; to?: string } = {},
+): Promise<DashboardSnapshot | null> {
+  const { data, error } = await api.api.GET("/api/v1/dashboards/{id}/snapshot", {
+    params: { path: { id }, query },
+  });
+  if (error !== undefined || data === undefined) return null;
+  const widgets: Record<string, ReportPage> = {};
+  for (const [widgetId, page] of Object.entries(data.widgets)) {
+    widgets[widgetId] = pageOf(page);
+  }
+  return {
+    id: data.id,
+    order: data.order,
+    widgets,
+    truncated: data.truncated,
+  };
+}
+
 const REPORTS_PATH = "/api/v1/reports/{kind}" satisfies keyof MarulaPaths;
 
 /** Widget fetch page size; the API clamps to [1, 500]. */

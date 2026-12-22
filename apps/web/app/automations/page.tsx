@@ -118,6 +118,7 @@ import {
   type NodeCatalogueView,
   type TriggerGroup,
 } from "../../lib/workflow/trigger-picker";
+import { getBoardsNav, getOrgUsers } from "../../lib/directory-cache";
 
 type AutomationAction = components["schemas"]["AutomationAction"];
 type BoardNavEntry = components["schemas"]["BoardNavEntry"];
@@ -416,9 +417,7 @@ export default function AutomationsPage() {
   };
 
   const refreshUsers = useCallback(async () => {
-    const { data } = await api.api.GET("/api/v1/org/users", {
-      params: { query: { limit: 200 } },
-    });
+    const { data } = await getOrgUsers({ limit: 200 });
     if (data !== undefined) setUsers(data.users);
   }, []);
 
@@ -437,7 +436,7 @@ export default function AutomationsPage() {
 
   useEffect(() => {
     if (auth.status === "authed") {
-      void api.api.GET("/api/v1/boards/nav").then(({ data }) => {
+      void getBoardsNav().then(({ data }) => {
         if (data !== undefined) setBoards(data);
       });
       void refreshUsers();

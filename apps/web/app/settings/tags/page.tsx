@@ -36,6 +36,7 @@ import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { SettingsHeader } from "../../../components/settings/settings-shell";
 import { ErrorNote } from "../../../components/knowledge/ledger";
+import { getTags } from "../../../lib/directory-cache";
 
 type TagView = components["schemas"]["TagView"];
 type Tag = components["schemas"]["Tag"];
@@ -86,7 +87,7 @@ export default function TagsSettingsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const { data, error } = await api.api.GET("/api/v1/tags");
+    const { data, error } = await getTags();
     if (error !== undefined || data === undefined) {
       setLoadError("Failed to load tags.");
       return;

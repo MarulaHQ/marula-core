@@ -48,6 +48,7 @@ import { money } from "../../../lib/format";
 import { DEAL_STATUS_TONE, perCurrencySum } from "../../../lib/money-summary";
 import { useDataSurfacePrefs } from "../../../lib/data-surface-prefs";
 import { MoneyHeader, MoneyStatPill } from "../../../components/money";
+import { getClients } from "../../../lib/directory-cache";
 
 type PipelineDeal = components["schemas"]["PipelineDeal"];
 type PipelineStage = components["schemas"]["PipelineStage"];
@@ -85,7 +86,7 @@ export default function PipelinePage(): ReactNode {
       const [stageRes, dealRes, clientRes] = await Promise.all([
         api.api.GET("/api/v1/pipeline/stages"),
         api.api.GET("/api/v1/pipeline/deals"),
-        api.api.GET("/api/v1/clients"),
+        getClients(),
       ]);
       if (stageRes.data === undefined || dealRes.data === undefined) {
         const failed = stageRes.data === undefined ? stageRes : dealRes;

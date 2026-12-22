@@ -51,6 +51,7 @@ import { SegmentedChoice, ToggleRow } from "../../../components/settings/setting
 import { CatalogCard, CapsCard } from "../../../components/settings/ai-catalog-caps";
 import { ByokLegacyCard } from "../../../components/settings/byok-legacy-card";
 import { MyUsageCard, OrgUsageCard } from "../../../components/settings/ai-usage-cards";
+import { getOrgUsers } from "../../../lib/directory-cache";
 
 const AI_PROVIDERS = ["openai", "anthropic", "ollama", "custom"] as const;
 const DECISION_PROVIDERS = ["typesafe"] as const;
@@ -75,7 +76,7 @@ export default function AiSettingsPage() {
       api.api.GET("/api/v1/settings/ai/matrix"),
       api.api.GET("/api/v1/settings/ai/decision"),
       api.api.GET("/api/v1/roles"),
-      api.api.GET("/api/v1/org/users"),
+      getOrgUsers(),
     ]);
     if (m.error !== undefined) setLoadError("Failed to load the AI matrix.");
     else setMatrix(m.data ?? null);

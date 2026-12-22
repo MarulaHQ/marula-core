@@ -37,6 +37,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import "../dispatch.css";
 import { useRequireAuth } from "../../../lib/api";
 import { api } from "../../../lib/api";
+import { getOrgUsers } from "../../../lib/directory-cache";
 
 type MeetingType = components["schemas"]["MeetingType"];
 type SchedulingGroup = components["schemas"]["SchedulingGroup"];
@@ -385,7 +386,7 @@ export default function DispatchSchedulingPage() {
     const [mt, sg, ou] = await Promise.all([
       api.api.GET("/api/v1/meeting-types"),
       api.api.GET("/api/v1/scheduling-groups"),
-      api.api.GET("/api/v1/org/users"),
+      getOrgUsers(),
     ]);
     if (mt.error !== undefined || sg.error !== undefined || ou.error !== undefined) {
       setLoadError("Scheduling admin data could not be loaded.");

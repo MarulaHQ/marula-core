@@ -25,6 +25,7 @@ import { api } from "../../../lib/api";
 import { reasonCopy } from "../../../lib/error-copy";
 import { ConsentSummary, ManifestCoverageBadge } from "./consent";
 import { RatingPanel, VerifiedBadge } from "./marketplace-v2";
+import { getOrgUsers } from "../../../lib/directory-cache";
 
 type StagedItemView = components["schemas"]["StagedItemView"];
 type ConsentView = components["schemas"]["ConsentView"];
@@ -242,9 +243,7 @@ export function StagedApprovalsTab({
     if (staged === null || !missing) return;
     let cancelled = false;
     const run = async () => {
-      const { data } = await api.api.GET("/api/v1/org/users", {
-        params: { query: { limit: 100 } },
-      });
+      const { data } = await getOrgUsers({ limit: 100 });
       if (!cancelled && data) {
         const list = (data as { users: { id: string; display_name: string; email: string }[] }).users ?? [];
         setUploaders(Object.fromEntries(list.map((u) => [u.id, `${u.display_name} (${u.email})`])));

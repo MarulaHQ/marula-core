@@ -13,6 +13,7 @@ import { Button } from "@marula-core/ui";
 import { useCallback, useEffect, useState } from "react";
 import { api, useAuth } from "../lib/api";
 import { useDialogA11y } from "../lib/a11y/use-dialog-a11y";
+import { getBoardsNav } from "../lib/directory-cache";
 
 type NavEntry = components["schemas"]["BoardNavEntry"];
 
@@ -44,7 +45,7 @@ export function BoardNav() {
 
   const refresh = useCallback(async () => {
     try {
-      const nav = await api.api.GET("/api/v1/boards/nav");
+      const nav = await getBoardsNav();
       if (nav.error !== undefined || nav.data === undefined) {
         throw new Error("failed to load boards");
       }

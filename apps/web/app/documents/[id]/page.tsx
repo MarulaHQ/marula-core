@@ -57,6 +57,7 @@ import {
 import { FieldsEditor, parseFieldInputs } from "../fields-editor";
 import { EntityPicker } from "../../../components/entities/entity-picker";
 import type { LinkTarget } from "../../../lib/entity-links";
+import { getClients } from "../../../lib/directory-cache";
 
 type Document = components["schemas"]["Document"];
 type DocumentView = components["schemas"]["DocumentView"];
@@ -148,7 +149,7 @@ export default function DocumentDetailPage() {
     const [d, l, c] = await Promise.all([
       api.api.GET("/api/v1/documents/{id}", { params: { path: { id } } }),
       api.api.GET("/api/v1/documents/layouts"),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
     ]);
     if (d.error !== undefined || d.data === undefined) {
       setLoadError("Document not found in your scope.");

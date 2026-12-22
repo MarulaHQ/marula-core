@@ -62,6 +62,7 @@ import { ErrorNote } from "../../components/knowledge/ledger";
 import { money } from "../../lib/format";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
 import { useDataSurfacePrefs } from "../../lib/data-surface-prefs";
+import { getClients } from "../../lib/directory-cache";
 
 type Project = components["schemas"]["Project"];
 type ProjectStatus = components["schemas"]["ProjectStatus"];
@@ -169,7 +170,7 @@ export default function ProjectsPage() {
   const refresh = useCallback(async () => {
     const [p, c] = await Promise.all([
       api.api.GET("/api/v1/projects"),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
     ]);
     if (p.error !== undefined || p.data === undefined) {
       setLoadError("Failed to load projects.");

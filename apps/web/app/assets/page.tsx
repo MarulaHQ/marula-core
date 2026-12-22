@@ -39,6 +39,7 @@ import {
 } from "../../components/assets-stock/ledger-marks";
 import { api, useRequireAuth } from "../../lib/api";
 import type { FilterClause } from "@marula-core/ui";
+import { getClients } from "../../lib/directory-cache";
 
 type Asset = components["schemas"]["DeviceAsset"];
 type Client = components["schemas"]["Client"];
@@ -151,7 +152,7 @@ export default function AssetsPage() {
   useEffect(() => {
     if (auth.status !== "authed") return;
     void refresh(debouncedQ);
-    void api.api.GET("/api/v1/clients").then(({ data }) => setClients(data ?? []));
+    void getClients().then(({ data }) => setClients(data ?? []));
   }, [auth.status, debouncedQ, refresh]);
 
   const clientName = useMemo(() => {

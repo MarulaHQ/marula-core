@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../lib/api";
 import { runEnvelopeMutation } from "../lib/envelope-write";
+import { getTags } from "../lib/directory-cache";
 
 type Tag = components["schemas"]["Tag"];
 
@@ -60,8 +61,7 @@ export function TicketTags({
 
   useEffect(() => {
     let cancelled = false;
-    void api.api
-      .GET("/api/v1/tags")
+    void getTags()
       .then(({ data }) => {
         if (cancelled || data === undefined) return;
         setOrgTags(data.map((tv) => tv.tag));

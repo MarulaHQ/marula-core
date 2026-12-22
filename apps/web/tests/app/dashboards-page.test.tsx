@@ -257,6 +257,49 @@ describe("/dashboards integration", () => {
     cleanup();
   });
 
+  it("renders every widget from one snapshot request", async () => {
+    const mock = setupApi(MANAGER_ME);
+    mock.on("GET", "/api/v1/dashboards/me/snapshot", () => ({
+      json: {
+        id: "me",
+        order: [
+          "time_by_user:self",
+          "ticket_throughput:self",
+          "ticket_aging:self",
+          "first_response:self",
+        ],
+        widgets: {
+          "time_by_user:self": TIME_SELF,
+          "ticket_throughput:self": THROUGHPUT,
+          "ticket_aging:self": AGING,
+          "first_response:self": FIRST_RESPONSE,
+        },
+        truncated: false,
+      },
+    }));
+    render(
+      <AuthProvider>
+        <DashboardsPage />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText("Alice", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText("3h 30m total · 2h 30m billable")).toBeInTheDocument();
+    expect(screen.getByText("4m 20s")).toBeInTheDocument();
+
+    // The snapshot is the one report-data request; no per-widget fan-out.
+    expect(mock.callsTo("GET", "/api/v1/dashboards/me/snapshot")).toHaveLength(1);
+    for (const kind of [
+      "time_by_user",
+      "ticket_throughput",
+      "ticket_aging",
+      "first_response",
+    ]) {
+      expect(mock.callsTo("GET", `/api/v1/reports/${kind}`)).toHaveLength(0);
+    }
+    cleanup();
+  });
+
   it("draws each card at the span and height the payload defaults to", async () => {
     setupApi(MANAGER_ME);
     render(

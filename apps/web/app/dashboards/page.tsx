@@ -73,6 +73,7 @@ import type {
 } from "../../lib/dashboards";
 import { api, useRequireAuth } from "../../lib/api";
 import { friendlyMutationText } from "../../lib/error-copy";
+import { fetchDashboardSnapshot, type ReportPage } from "../../lib/reports";
 import type { ReportDraft } from "../../lib/report-authoring";
 
 /** Why the surface is read-only, in the two cases that can cause it. */
@@ -111,6 +112,11 @@ export default function DashboardsPage() {
   const [definitions, setDefinitions] = useState<DefinitionView[] | null>(null);
   const [definitionsError, setDefinitionsError] = useState<string | null>(null);
   const [authoredId, setAuthoredId] = useState<string | null>(null);
+  // One snapshot request answers every widget (issue 317). Until it
+  // settles the cards wait instead of firing N per-widget report reads; if
+  // it fails they fall back to their existing per-widget path.
+  const [snapshotPages, setSnapshotPages] = useState<Record<string, ReportPage>>({});
+  const [snapshotSettled, setSnapshotSettled] = useState(false);
   const router = useRouter();
 
   const refreshDefinitions = useCallback(async () => {
@@ -173,6 +179,28 @@ export default function DashboardsPage() {
     });
     return { vocab, next, reason: null };
   }, [manager]);
+
+  useEffect(() => {
+    if (auth.status !== "authed") return;
+    let cancelled = false;
+    setSnapshotPages({});
+    setSnapshotSettled(false);
+    void (async () => {
+      let pages: Record<string, ReportPage> = {};
+      try {
+        const snapshot = await fetchDashboardSnapshot("me");
+        if (snapshot !== null) pages = snapshot.widgets;
+      } catch {
+        pages = {};
+      }
+      if (cancelled) return;
+      setSnapshotPages(pages);
+      setSnapshotSettled(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.status]);
 
   useEffect(() => {
     if (auth.status !== "authed") return;
@@ -684,6 +712,8 @@ export default function DashboardsPage() {
                   <ReportDefinitionCard
                     def={saved}
                     size={placement.size}
+                    page={snapshotPages[placement.id]}
+                    deferFetch={!snapshotSettled}
                     spans={vocabulary?.spans ?? []}
                     heights={vocabulary?.heights ?? []}
                     entranceDelay={Math.min(i * 30, 240)}
@@ -708,6 +738,8 @@ export default function DashboardsPage() {
                   def={def}
                   meUserId={auth.me?.user_id ?? ""}
                   size={placement.size}
+                  page={snapshotPages[placement.id]}
+                  deferFetch={!snapshotSettled}
                   spans={vocabulary?.spans ?? []}
                   heights={vocabulary?.heights ?? []}
                   entranceDelay={Math.min(i * 30, 240)}

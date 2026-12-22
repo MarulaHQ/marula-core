@@ -27,6 +27,7 @@ import type { TimerSession } from "../../lib/use-timer";
 import { ModelPicker, useLazySurfacePick } from "../ai/model-picker";
 import { NoteComposer, type NoteComposerHandle } from "./note-composer";
 import { LocalTime } from "../local-time";
+import { getOrgUsers } from "../../lib/directory-cache";
 
 type TicketComment = components["schemas"]["TicketComment"];
 type ChecklistItem = components["schemas"]["ChecklistItem"];
@@ -118,7 +119,7 @@ export function WorkbarNotesPanel({
     const [c, k, u] = await Promise.all([
       api.api.GET("/api/v1/tickets/{id}/comments", { params: { path: { id: ticketId } } }),
       api.api.GET("/api/v1/tickets/{id}/checklist", { params: { path: { id: ticketId } } }),
-      api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } }),
+      getOrgUsers({ limit: 200 }),
     ]);
     setComments(c.data ?? []);
     setChecklist(k.data ?? null);

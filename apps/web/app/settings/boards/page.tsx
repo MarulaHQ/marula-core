@@ -42,6 +42,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, useAuth, useRequireAuth } from "../../../lib/api";
 import { SaveBar, SettingsHeader } from "../../../components/settings/settings-shell";
 import { MANAGE_BOARDS_PERMISSION } from "../../../lib/admin/board-access";
+import { getBoardsNav, getOrgUsers } from "../../../lib/directory-cache";
 
 type Board = components["schemas"]["Board"];
 type BoardGroup = components["schemas"]["BoardGroup"];
@@ -81,8 +82,7 @@ export default function BoardAdminPage() {
   useEffect(() => {
     if (auth.status !== "authed" || !canAdmin) return;
     let cancelled = false;
-    void api.api
-      .GET("/api/v1/org/users", { params: { query: { limit: 200 } } })
+    void getOrgUsers({ limit: 200 })
       .then(({ data }) => {
         if (cancelled || data === undefined) return;
         setDirectory(data.users);
@@ -113,7 +113,7 @@ export default function BoardAdminPage() {
     }
     setBoards(b.data);
     setLoadError(null);
-    const nav = await api.api.GET("/api/v1/boards/nav");
+    const nav = await getBoardsNav();
     if (nav.error === undefined && nav.data !== undefined) {
       const map: Record<string, string | null> = {};
       for (const entry of nav.data as NavEntry[]) map[entry.id] = entry.group_id ?? null;

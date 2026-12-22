@@ -88,6 +88,7 @@ import { DetailTabs, OriginalRequest, DETAIL_TABS, type DetailTabId } from "./de
 import { TicketTags } from "../ticket-tags";
 import { TicketLinksPanel, MergedIntoBanner } from "../ticket-links";
 import { TicketMoney } from "../ticket-money";
+import { getOrgUsers, getTags } from "../../lib/directory-cache";
 
 type BoardStatus = components["schemas"]["BoardStatus"];
 type BoardTransitionsResponse = components["schemas"]["BoardTransitionsResponse"];
@@ -190,7 +191,7 @@ export function TicketWorkspaceClassic(): ReactNode {
     if (auth.status !== "authed") return;
     let cancelled = false;
     void (async () => {
-      const { data } = await api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } });
+      const { data } = await getOrgUsers({ limit: 200 });
       if (cancelled || data === undefined) return;
       const map = new Map<string, string>();
       for (const u of data.users) map.set(u.id, u.display_name);
@@ -1210,8 +1211,7 @@ function MyWorkList({ selectedId, onSelect }: { selectedId: string; onSelect(id:
 
   useEffect(() => {
     let cancelled = false;
-    void api.api
-      .GET("/api/v1/tags")
+    void getTags()
       .then(({ data }) => {
         if (!cancelled && data !== undefined) setOrgTags(data.map((tv) => tv.tag));
       })

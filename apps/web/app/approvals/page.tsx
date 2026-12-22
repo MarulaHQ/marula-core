@@ -94,6 +94,7 @@ import {
   VerdictMark,
 } from "../../components/money";
 import { useBillingSuggestions, useTimeCategories } from "../../lib/use-time-categories";
+import { getOrgUsers } from "../../lib/directory-cache";
 
 type Entry = components["schemas"]["TimeEntry"];
 type ApprovalRecord = components["schemas"]["TimeEntryApprovalRecord"];
@@ -416,9 +417,7 @@ export default function ApprovalsPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const { data } = await api.api.GET("/api/v1/org/users", {
-          params: { query: { limit: 200 } },
-        });
+        const { data } = await getOrgUsers({ limit: 200 });
         if (cancelled || data === undefined) return;
         const next: Record<string, OrgUser> = {};
         for (const user of data.users) next[user.id] = user;

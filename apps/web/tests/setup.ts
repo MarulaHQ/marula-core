@@ -4,6 +4,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, vi } from "vitest";
 import { cleanup, configure } from "@testing-library/react";
+import { clearQueryCache } from "../lib/query-cache";
 import { routedFetch } from "./helpers/fetch-router";
 
 // The async helpers (`findBy*`, `waitFor`) give up after 1s by default. A page
@@ -17,7 +18,12 @@ configure({ asyncUtilTimeout: 5_000 });
 // when an assertion throws mid-test, so one failing test leaked its DOM into
 // the next render (duplicate buttons/labels — the workflow-page flake in
 // full suite runs). Double cleanup is a no-op.
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  // The directory cache is module-level by design (one read per key per
+  // session); each case starts empty instead of inheriting the last fixture.
+  clearQueryCache();
+});
 
 // Install the routed fetch BEFORE any app module imports @marula-core/sdk —
 // openapi-fetch captures the default fetch at client construction.

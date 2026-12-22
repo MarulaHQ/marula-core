@@ -70,6 +70,7 @@ pub mod connector_inbound;
 pub mod costs;
 pub mod credit_notes;
 pub mod custom_fields;
+pub mod dashboards;
 pub mod day_pack;
 pub mod dead_work;
 pub mod decision_config;
@@ -2438,6 +2439,9 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         // the plain-English read-back and the diff, and persists nothing. Rides
         // the shared AI admission path; module owns its own router.
         .merge(report_authoring::routes(gen))
+        // dashboard snapshot (#317): one reporting-pool transaction for every
+        // widget in a dashboard.
+        .merge(dashboards::routes(gen))
         // alert ingestor (the private build tracker Phase 3): source admin + alert ledger;
         // module owns its own router (ingest mounts via public_routes).
         .merge(alerts::admin_routes(gen))

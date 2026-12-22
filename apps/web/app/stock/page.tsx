@@ -60,6 +60,7 @@ import { runEnvelopeMutation } from "../../lib/envelope-write";
 import { rejectionText, resultErrorText } from "../../lib/error-copy";
 import { formatQtyMilli } from "../../lib/stock-format";
 import type { FilterClause } from "@marula-core/ui";
+import { getClients, getStockItems } from "../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -185,7 +186,7 @@ export default function StockPage(): ReactNode {
 
   async function refresh(): Promise<void> {
     const [itemsRes, onHandRes, locationsRes, serialsRes] = await Promise.all([
-      api.api.GET("/api/v1/stock-items", { params: { query: { limit: 500 } } }),
+      getStockItems({ limit: 500 }),
       api.api.GET("/api/v1/stock/on-hand", { params: { query: { limit: 1000 } } }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
       api.api.GET("/api/v1/stock-serials", { params: { query: { tool_only: true, limit: 500 } } }),
@@ -219,7 +220,7 @@ export default function StockPage(): ReactNode {
     void (async () => {
       const [catalogRes, clientsRes, ticketsRes] = await Promise.all([
         api.api.GET("/api/v1/catalog-items"),
-        api.api.GET("/api/v1/clients"),
+        getClients(),
         api.api.GET("/api/v1/tickets", { params: { query: { limit: 200 } } }),
       ]);
       setCatalogItems(catalogRes.data ?? []);

@@ -31,6 +31,7 @@ import {
 import type { components } from "@marula-core/sdk";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../../lib/api";
+import { getOrgUsers } from "../../../lib/directory-cache";
 
 type AllocationList = components["schemas"]["PhaseAllocationListView"];
 type Allocation = components["schemas"]["PhaseAllocationView"];
@@ -71,7 +72,7 @@ export function PhaseAllocationsPanel({
       const [allocations, projs, users] = await Promise.all([
         api.api.GET("/api/v1/dispatch/planning/allocations"),
         api.api.GET("/api/v1/projects", { params: { query: { limit: 200 } } }),
-        api.api.GET("/api/v1/org/users", { params: { query: {} } }),
+        getOrgUsers({}),
       ]);
       if (allocations.data) setList(allocations.data as AllocationList);
       if (Array.isArray(projs.data)) {

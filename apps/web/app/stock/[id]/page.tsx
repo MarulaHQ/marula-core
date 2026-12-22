@@ -72,6 +72,7 @@ import {
   serialStatusTone,
 } from "../../../lib/stock-format";
 import { useTimeFormat } from "../../../lib/use-time-format";
+import { getClients, getOrgUsers } from "../../../lib/directory-cache";
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
@@ -151,7 +152,7 @@ export default function StockItemDetailPage(): ReactNode {
     const [onHandRes, locationsRes, clientsRes, movementsRes, ticketsRes] = await Promise.all([
       api.api.GET("/api/v1/stock/on-hand", { params: { query: { item_id: itemId, limit: 200 } } }),
       api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
-      api.api.GET("/api/v1/clients"),
+      getClients(),
       api.api.GET("/api/v1/stock-items/{id}/movements", {
         params: { path: { id: itemId }, query: { limit: 200 } },
       }),
@@ -173,7 +174,7 @@ export default function StockItemDetailPage(): ReactNode {
       const names = new Map<string, string>();
       const me = await api.api.GET("/api/v1/me");
       if (me.data !== undefined) names.set(me.data.user_id, me.data.display_name);
-      const dir = await api.api.GET("/api/v1/org/users", {});
+      const dir = await getOrgUsers();
       if (dir.data !== undefined) {
         for (const member of dir.data.users) names.set(member.id, member.display_name);
       }

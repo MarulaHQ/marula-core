@@ -78,6 +78,7 @@ import {
   MoneyPillTag,
   MoneyStatPill,
 } from "../../components/money";
+import { getClients } from "../../lib/directory-cache";
 
 type Invoice = components["schemas"]["Invoice"];
 type InvoiceRun = components["schemas"]["InvoiceRun"];
@@ -228,7 +229,7 @@ export default function BillingPage() {
         api.api.GET("/api/v1/invoices"),
         api.api.GET("/api/v1/billing/invoice-runs"),
         api.api.GET("/api/v1/invoice-candidates"),
-        api.api.GET("/api/v1/clients"),
+        getClients(),
       ]);
       if (invoiceRes.response?.status === 403) {
         setForbidden(true);

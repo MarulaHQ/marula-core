@@ -69,6 +69,7 @@ import {
   useInstantCollection,
   useInstantWrite,
 } from "../../../lib/use-instant";
+import { getBoardsNav, getOrgUsers } from "../../../lib/directory-cache";
 
 type BoardMemberView = components["schemas"]["BoardMemberView"];
 type Priority = components["schemas"]["Priority"];
@@ -702,7 +703,7 @@ export default function BoardPage() {
     if (boardId === "" || !authed) return;
     let cancelled = false;
     void (async () => {
-      const res = await api.api.GET("/api/v1/boards/nav");
+      const res = await getBoardsNav();
       if (cancelled || res.data === undefined) return;
       const entry = res.data.find((b) => b.id === boardId);
       if (entry === undefined) return;
@@ -1033,8 +1034,7 @@ function AssigneeFilter({
   useEffect(() => {
     if (auth.status !== "authed") return;
     let cancelled = false;
-    void api.api
-      .GET("/api/v1/org/users", { params: { query: { limit: 200 } } })
+    void getOrgUsers({ limit: 200 })
       .then(({ data }) => {
         if (!cancelled && data !== undefined) setDirectory(data.users);
       })

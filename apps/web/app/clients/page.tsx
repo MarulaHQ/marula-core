@@ -81,6 +81,7 @@ import {
   renewalSignal,
   insideRenewalWindow,
 } from "../../lib/renewal-signals";
+import { getClients } from "../../lib/directory-cache";
 
 type Client = components["schemas"]["Client"];
 type Contract = components["schemas"]["Contract"];
@@ -259,7 +260,7 @@ export default function ClientsPage() {
 
   const refresh = useCallback(async () => {
     const [c, k] = await Promise.all([
-      api.api.GET("/api/v1/clients"),
+      getClients(),
       api.api.GET("/api/v1/contracts"),
     ]);
     if (c.error !== undefined || c.data === undefined) {

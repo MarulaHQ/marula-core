@@ -83,6 +83,7 @@ import { useDataSurfacePrefs } from "../../lib/data-surface-prefs";
 import { SurfaceTabs } from "../../components/insight/surface-tabs";
 import { InsightState } from "../../components/insight/insight-state";
 import "../../components/insight/insight-table.css";
+import { getOrgUsers } from "../../lib/directory-cache";
 
 type DeepLinkSeed =
   | { spec: components["schemas"]["ReportSpec"]; from?: string; to?: string; nonce: number }
@@ -502,8 +503,7 @@ function ReportsInner() {
    */
   const loadOrgUsers = useCallback(() => {
     if (orgUsers !== null) return;
-    void api.api
-      .GET("/api/v1/org/users")
+    void getOrgUsers()
       .then(({ data }) => {
         if (data) {
           setOrgUsers(

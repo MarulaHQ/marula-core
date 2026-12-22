@@ -45,6 +45,7 @@ import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText, resultErrorText } from "../../../lib/error-copy";
 import { LabelPrintButton } from "../../../components/labels/label-print-button";
 import type { FilterClause } from "@marula-core/ui";
+import { getOrgUsers } from "../../../lib/directory-cache";
 
 const LOCATION_VIEWS = [
   { id: "locations", label: "Locations" },
@@ -163,7 +164,7 @@ export default function StockLocationsPage(): ReactNode {
     }
     setLocations(locationsRes.data);
     setOnHand(onHandRes.data ?? []);
-    const usersRes = await api.api.GET("/api/v1/org/users", { params: { query: { limit: 200 } } });
+    const usersRes = await getOrgUsers({ limit: 200 });
     if (usersRes.data !== undefined) {
       setDirectory(usersRes.data.users.map((user) => ({ id: user.id, label: user.display_name })));
       setDirectoryDenied(false);

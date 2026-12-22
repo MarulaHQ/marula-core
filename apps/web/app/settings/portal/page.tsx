@@ -35,6 +35,7 @@ import type { components } from "@marula-core/sdk";
 import { useCallback, useEffect, useState } from "react";
 import { api, useRequireAuth } from "../../../lib/api";
 import { SettingsHeader } from "../../../components/settings/settings-shell";
+import { getBoardsNav, getClients } from "../../../lib/directory-cache";
 
 type Client = components["schemas"]["Client"];
 type BoardNavEntry = components["schemas"]["BoardNavEntry"];
@@ -80,8 +81,8 @@ export default function PortalAdminSettingsPage() {
 
   const refreshClientsAndBoards = useCallback(async () => {
     const [clientsRes, boardsRes] = await Promise.all([
-      api.api.GET("/api/v1/clients"),
-      api.api.GET("/api/v1/boards/nav"),
+      getClients(),
+      getBoardsNav(),
     ]);
 
     if (clientsRes.data) {

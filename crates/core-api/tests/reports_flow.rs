@@ -923,3 +923,294 @@ async fn validation_and_auth_rejections_are_typed() {
         "367-day window exceeds the cap"
     );
 }
+
+// --- dashboard snapshot (#317) --------------------------------------------------
+
+#[tokio::test]
+async fn dashboard_snapshot_serves_every_widget_with_etag_and_304() {
+    let (_state, app) = test_state().await;
+    let s = slug("dash");
+    let (bearer, _org, board_id) = seed_org(&app, s.clone()).await;
+    let me = body_json(
+        send(
+            &app,
+            axum::http::Method::GET,
+            "/api/me",
+            Some(&bearer),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let owner_id: Uuid = me["user_id"].as_str().unwrap().parse().unwrap();
+
+    let t = make_ticket(
+        &app,
+        &bearer,
+        &board_id,
+        "Snapshot work",
+        Some(owner_id),
+        None,
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    post_entry(
+        &app,
+        &bearer,
+        t.parse().unwrap(),
+        epoch(-1, 0),
+        epoch(-1, 1),
+        true,
+    )
+    .await;
+
+    let qs = format!(
+        "from={}&to={}",
+        epoch(-7, 0).date_naive(),
+        epoch(1, 0).date_naive()
+    );
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/dashboards/me/snapshot?{qs}"),
+        Some(&bearer),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "snapshot must succeed");
+    let etag = response
+        .headers()
+        .get("etag")
+        .expect("snapshot carries an ETag")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        etag.starts_with("W/\"dashboard:me:"),
+        "weak dashboard etag: {etag}"
+    );
+    let body = body_json(response).await;
+    assert_eq!(body["id"], "me");
+    assert_eq!(body["truncated"], false);
+    let order: Vec<&str> = body["order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            "time_by_user:self",
+            "ticket_throughput:self",
+            "ticket_aging:self",
+            "first_response:self"
+        ]
+    );
+    for id in &order {
+        let widget = &body["widgets"][id];
+        assert!(widget["columns"].is_array(), "widget {id} columns");
+        assert!(widget["rows"].is_array(), "widget {id} rows");
+        assert!(widget["summary"].is_object(), "widget {id} summary");
+        assert!(widget["view"].as_str().unwrap().starts_with("ops.v1_"));
+    }
+
+    // The snapshot's report page is the same envelope the per-kind route returns.
+    let (status, single) = get_report(
+        &app,
+        &bearer,
+        &format!("time_by_user?{qs}&user_id={owner_id}"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body["widgets"]["time_by_user:self"]["rows"], single["rows"],
+        "snapshot rows match the per-kind page"
+    );
+    assert_eq!(
+        body["widgets"]["time_by_user:self"]["summary"], single["summary"],
+        "snapshot summary matches the per-kind page"
+    );
+
+    // Repeat load with the validator: bodyless 304, same ETag.
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!("/api/dashboards/me/snapshot?{qs}"))
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("if-none-match", &etag)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        response.headers().get("etag").unwrap().to_str().unwrap(),
+        etag
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(bytes.is_empty(), "304 must carry no body");
+
+    // A different validator gets the full representation again.
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!("/api/dashboards/me/snapshot?{qs}"))
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("if-none-match", "W/\"dashboard:me:stale\"")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+    // Preset ids work and include the org-lens widgets for a manager.
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/dashboards/team_load/snapshot?{qs}"),
+        Some(&bearer),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let team = body_json(response).await;
+    assert!(team["widgets"].get("time_by_client:org").is_some());
+
+    // Unknown dashboard id is a typed 404; no bearer is 401.
+    let unknown = send(
+        &app,
+        axum::http::Method::GET,
+        "/api/dashboards/not-a-dashboard/snapshot",
+        Some(&bearer),
+        None,
+    )
+    .await;
+    assert_eq!(unknown.status(), axum::http::StatusCode::NOT_FOUND);
+    let anonymous = send(
+        &app,
+        axum::http::Method::GET,
+        "/api/dashboards/me/snapshot",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(anonymous.status(), axum::http::StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn dashboard_snapshot_runs_saved_definitions_and_filters_non_manager_org_widgets() {
+    let (state, app) = test_state().await;
+    let s = slug("dashdef");
+    let (bearer, org, board_id) = seed_org(&app, s.clone()).await;
+    make_ticket(&app, &bearer, &board_id, "Definition work", None, None).await;
+
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/report-definitions",
+        Some(&bearer),
+        Some(json!({
+            "name": "Snapshot saved report",
+            "spec": {
+                "view": "tickets",
+                "filters": [],
+                "group_by": ["priority"],
+                "measures": [{"agg": "count"}],
+                "viz": "table"
+            },
+            "card": {
+                "size": {"span": "full", "height": "tall"},
+                "window_days": 7,
+                "refresh": {"every_minutes": 15, "reach_days": 0}
+            },
+            "scope": "self",
+            "idempotency_key": format!("snap-def-{s}")
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "definition create must succeed");
+    let created = body_json(response).await;
+    let def_id = created["id"].as_str().unwrap().to_string();
+
+    let arrangement = json!({
+        "version": 2,
+        "widgets": [
+            {"id": format!("definition:{def_id}"), "size": {"span": "full", "height": "tall"}},
+            {"id": "time_by_user:self", "size": {"span": "half", "height": "regular"}}
+        ]
+    });
+    let put = send(
+        &app,
+        axum::http::Method::PUT,
+        "/api/settings/user",
+        Some(&bearer),
+        Some(json!({
+            "key": "dashboards.widgets",
+            "value": arrangement.to_string()
+        })),
+    )
+    .await;
+    assert_eq!(put.status(), 200, "arrangement write must succeed");
+
+    let qs = format!(
+        "from={}&to={}",
+        epoch(-7, 0).date_naive(),
+        epoch(1, 0).date_naive()
+    );
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/dashboards/me/snapshot?{qs}"),
+        Some(&bearer),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let body = body_json(response).await;
+    let snapshot_def = &body["widgets"][format!("definition:{def_id}")];
+    assert!(
+        snapshot_def["rows"].is_array(),
+        "saved definition widget present: {body}"
+    );
+
+    let run = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/report-definitions/{def_id}/run?{qs}"),
+        Some(&bearer),
+        None,
+    )
+    .await;
+    assert_eq!(run.status(), 200);
+    let run_page = body_json(run).await;
+    assert_eq!(
+        snapshot_def["rows"], run_page["rows"],
+        "definition snapshot rows match the run route"
+    );
+    assert_eq!(snapshot_def["summary"], run_page["summary"]);
+
+    // A technician's snapshot keeps self-lens widgets only; org-lens widgets
+    // are dropped even when requested by a preset or stored in an arrangement.
+    let tech = provision_technician(&state, &app, org, &format!("dash-tech@{s}.test")).await;
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/dashboards/me/snapshot?{qs}"),
+        Some(&tech),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200);
+    let tech_body = body_json(response).await;
+    let keys: Vec<&str> = tech_body["widgets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        keys.iter().all(|k| !k.ends_with(":org")),
+        "org widgets filtered: {keys:?}"
+    );
+}

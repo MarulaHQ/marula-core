@@ -521,3 +521,31 @@ with 0 errors: p50 17.3 ms, p95 52.1 ms, p99 66.7 ms, within the 150 ms
 budget (30.4 rps, 1.9 req/user/s). The earlier compression guardrail run
 recorded p95 55.9 ms cold, then 50.7 ms and 50.3 ms warm, with zero errors
 and a 150 ms budget. The §7 reference at the same concurrency is 47.2 ms p95, so the warm figure is 6.6% above a baseline measured on 2026-10-17. That reference was taken months earlier on a different build, and the comparison cannot separate this change from host and build drift: the cause of the 3.1 ms gap is unverified. The session client sends no `Accept-Encoding`, so nothing in this run was encoded, though every request still crosses the added middleware. Follow-up: run the §7 sweep twice on one box with one build, once with the compression layer removed, so the runs differ only by the change.
+
+### The client directory cache and the dashboard snapshot
+
+Measured 2026-12-22. The request counts come from the integration tests
+below, which mock the API and count recorded calls; the byte and latency
+columns are not claimed here because the Playwright stack walk and the 50k
+fixture run need the heavy local stack and were left to the CI gate in this
+pass. Follow-up: record the browser transfer sizes for `/tickets` → a
+ticket → `/tickets` and the snapshot p50/p95 for 1, 4 and 8 widgets with
+`perf-harness` on the 50k fixture before the next release cut.
+
+| Metric | Before | After | Change | Command |
+|---|---|---|---|---|
+| repeat navigation directory reads (`org/users`, `clients`, `boards/nav`, `tags`, `stock-items`) | 1 per surface per navigation | 0 after first load | cached | `pnpm --filter @marula-core/web exec vitest run tests/lib/query-cache.test.ts` |
+| concurrent directory reads of one key | 2 requests | 1 shared request | deduped | same test, first case |
+| dashboard widget requests, 4 default widgets | 4 (`/reports/{kind}`) | 1 (`/dashboards/me/snapshot`) | -75% | `pnpm --filter @marula-core/web exec vitest run tests/app/dashboards-page.test.tsx` |
+| snapshot repeat load | 200 with body | 304, empty body | revalidation | `cargo test -p core-api --test reports_flow dashboard_snapshot` |
+
+The cache lives in `apps/web/lib/query-cache.ts` and `lib/directory-cache.ts`.
+Entries are keyed by path plus normalised query, successful reads only, with a
+30 s TTL backstop matching the server reference cache. `client.*`, `board.*`,
+`user.*` (plus `role.*`/`directory_group.*`), `tag.*`, `ticket.tags_changed`
+and `stock.*` events invalidate the matching family on the instant stream;
+failed reads expose `{ error }` and are not cached. The snapshot route
+(`GET /api/v1/dashboards/{id}/snapshot`) resolves `me` from the user's saved
+arrangement or a preset id, binds org and user on one reporting-pool
+transaction, runs each widget sequentially inside it (capped at 16 widgets
+and 100 rows per widget), and returns a weak ETag over the body.

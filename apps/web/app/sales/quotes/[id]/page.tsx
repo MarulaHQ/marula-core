@@ -49,6 +49,7 @@ import { lineAmountMinor, taxOf } from "../../../../components/money/draft-math"
 import { DecimalInput } from "../../../../components/money/decimal-field";
 import type { QuoteDetailRecord, QuoteLineDraft, QuoteRecord } from "../../../../components/money/quote-types";
 import { isOptionalLine } from "../../../../components/money/quote-types";
+import { getClients } from "../../../../lib/directory-cache";
 
 type Quote = QuoteRecord;
 type QuoteStatus = components["schemas"]["QuoteStatus"];
@@ -147,7 +148,7 @@ export default function QuoteDetailPage(): ReactNode {
     void (async () => {
       const [catalogRes, clientRes] = await Promise.all([
         api.api.GET("/api/v1/catalog-items"),
-        api.api.GET("/api/v1/clients"),
+        getClients(),
       ]);
       setCatalog(catalogRes.data ?? []);
       setClients(clientRes.data ?? []);
