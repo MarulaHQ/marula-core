@@ -13,7 +13,9 @@
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use marula_core_cli::install::grammar::{self, Document, Output};
-use marula_core_cli::{attachments, data, deploy, fixture, install, update, upgrade};
+use marula_core_cli::{
+    attachments, data, deploy, fixture, install, secret_rewrap, update, upgrade,
+};
 
 mod tls_apply;
 use tokio::sync::watch;
@@ -567,6 +569,26 @@ enum DataAction {
         dry_run: bool,
         /// Owner-role connection string (defaults to DATABASE_URL). The RLS app
         /// role cannot erase a tenant.
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Rewrap stored at-rest ciphertexts from previous MARULA_SECRET_KEY
+    /// generations to the active key after a rotation. Reads with the active
+    /// key plus MARULA_SECRET_KEY_PREVIOUS; legacy ciphertexts and vault
+    /// frames migrate to the envelope format.
+    #[command(name = "rewrap-secrets")]
+    RewrapSecrets {
+        /// Report what would change and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The changed-count the dry run reported. Required to write.
+        #[arg(long)]
+        confirm: Option<i64>,
+        /// Rows fetched per query batch.
+        #[arg(long, default_value_t = 200)]
+        batch_size: i64,
+        /// Owner-role connection string (defaults to DATABASE_URL). The RLS app
+        /// role cannot read across organizations.
         #[arg(long)]
         database_url: Option<String>,
     },
@@ -2523,6 +2545,40 @@ async fn data_command(action: DataAction) -> anyhow::Result<()> {
                 dry_run,
             };
             data::purge_org(&url, store.as_ref(), &args).await
+        }
+        DataAction::RewrapSecrets {
+            dry_run,
+            confirm,
+            batch_size,
+            database_url,
+        } => {
+            let url = database_url
+                .or_else(|| std::env::var("DATABASE_URL").ok())
+                .unwrap_or_else(|| DEFAULT_DATABASE_URL.to_string());
+            if batch_size <= 0 {
+                anyhow::bail!("--batch-size must be at least 1 (0 would fetch nothing)");
+            }
+            let active = std::env::var("MARULA_SECRET_KEY").map_err(|_| {
+                anyhow::anyhow!(
+                    "MARULA_SECRET_KEY must be set to the active key being rotated to                      (64 hex chars)"
+                )
+            })?;
+            let previous = std::env::var("MARULA_SECRET_KEY_PREVIOUS").ok();
+            let key = core_api::config::SecretKey::from_hex(&active, previous.as_deref())
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if std::env::var("OBJECT_STORE").is_err() {
+                eprintln!(
+                    "warning: OBJECT_STORE is unset, so the object leg targets the default local                      directory. Point the store variables at what core-api writes, or vault files                      will be reported unreadable."
+                );
+            }
+            let choice = core_store::StoreChoice::from_env();
+            let store = tokio::task::spawn_blocking(move || core_store::build(&choice)).await?;
+            let args = secret_rewrap::RewrapArgs {
+                dry_run,
+                confirm,
+                batch_size,
+            };
+            secret_rewrap::run(&url, store.as_ref(), &key, &args).await
         }
     }
 }

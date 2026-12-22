@@ -2,13 +2,110 @@
 //!
 //! Stage-2 auth hardening additions: the at-rest secret-encryption key,
 //! MFA pending-token TTL, and WebAuthn relying-party identity. The
-//! encryption key is a single app-level key from env — envelope
-//! encryption (per-org data keys under a master key) is a documented
-//! upgrade path, tracked as a known gap.
+//! encryption keyring is the active `MARULA_SECRET_KEY` plus optional
+//! previous keys in `MARULA_SECRET_KEY_PREVIOUS` for rotation reads;
+//! `crypto` wraps a fresh per-object data key under the active key.
 
 /// AES-256 key material for encrypting provider secrets at rest.
-#[derive(Debug, Clone, Copy)]
-pub struct SecretKey(pub [u8; 32]);
+///
+/// The active key seals every new object. Previous keys exist only so a
+/// rotation can keep reading ciphertexts that are still wrapped by the old
+/// master key; the CLI rewrap pass migrates those objects off the previous
+/// key before it is removed from the environment.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretKey {
+    active: [u8; 32],
+    previous: Vec<[u8; 32]>,
+}
+
+impl std::fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretKey")
+            .field("active", &"<redacted>")
+            .field(
+                "previous",
+                &format_args!("<{} redacted>", self.previous.len()),
+            )
+            .finish()
+    }
+}
+
+impl SecretKey {
+    /// A keyring with one active key and no previous keys.
+    #[must_use]
+    pub const fn new(active: [u8; 32]) -> Self {
+        Self {
+            active,
+            previous: Vec::new(),
+        }
+    }
+
+    /// A keyring with an active key and fallback keys for rotation reads.
+    #[must_use]
+    pub fn with_previous(active: [u8; 32], previous: Vec<[u8; 32]>) -> Self {
+        Self { active, previous }
+    }
+
+    /// The key used for every new seal.
+    #[must_use]
+    pub fn active_key(&self) -> &[u8; 32] {
+        &self.active
+    }
+
+    /// The active key followed by every previous key, in read order.
+    pub fn key_candidates(&self) -> impl Iterator<Item = &[u8; 32]> {
+        std::iter::once(&self.active).chain(self.previous.iter())
+    }
+
+    /// The previous keys in configured order.
+    #[must_use]
+    pub fn previous_keys(&self) -> &[[u8; 32]] {
+        &self.previous
+    }
+
+    /// Parses the explicit active key and the optional comma-separated
+    /// previous-key list. Used by the operator rewrap command so it applies
+    /// the same validation as boot.
+    pub fn from_hex(active_hex: &str, previous_hex: Option<&str>) -> Result<Self, String> {
+        let active = decode_secret_key(active_hex, "MARULA_SECRET_KEY")?;
+        let previous = parse_previous_secret_keys(previous_hex)?;
+        Ok(Self::with_previous(active, previous))
+    }
+}
+
+fn decode_secret_key(hex_key: &str, var: &str) -> Result<[u8; 32], String> {
+    if !is_64_hex(hex_key) {
+        return Err(format!("{var} must be exactly 64 hex characters"));
+    }
+    let mut bytes = [0u8; 32];
+    hex::decode_to_slice(hex_key, &mut bytes)
+        .map_err(|_| format!("{var} is not valid hex (64 hex chars expected)"))?;
+    Ok(bytes)
+}
+
+/// `MARULA_SECRET_KEY_PREVIOUS` is a comma-separated list of 64-hex keys
+/// accepted for reads during a rotation. Unset or blank means no previous
+/// key. A present value with any malformed entry refuses boot.
+fn parse_previous_secret_keys(raw: Option<&str>) -> Result<Vec<[u8; 32]>, String> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut keys = Vec::new();
+    for entry in raw.split(',') {
+        let token = entry.trim();
+        if token.is_empty() {
+            return Err(
+                "MARULA_SECRET_KEY_PREVIOUS contains an empty entry (expected comma-separated 64 hex characters)"
+                    .into(),
+            );
+        }
+        keys.push(decode_secret_key(token, "MARULA_SECRET_KEY_PREVIOUS")?);
+    }
+    Ok(keys)
+}
 
 /// Asymmetric access-token signing material (Wave 34 lane 6, threat-model
 /// §A4 upgrade path). When present, every token this process issues is
@@ -990,16 +1087,16 @@ impl Config {
                 )
             }
         };
-        let secret_key = match std::env::var("MARULA_SECRET_KEY") {
+        let active_key = match std::env::var("MARULA_SECRET_KEY") {
             Ok(hex_key) if is_64_hex(&hex_key) => {
                 let mut bytes = [0u8; 32];
                 if hex::decode_to_slice(&hex_key, &mut bytes).is_err() {
                     return Err(
                         "MARULA_SECRET_KEY is not valid hex (64 hex chars expected)"
-                        .into(),
+                            .into(),
                     );
                 }
-                SecretKey(bytes)
+                bytes
             }
             Ok(_) => {
                 return Err(
@@ -1013,7 +1110,7 @@ impl Config {
                 tracing::warn!(
                     "MARULA_DEV_TOOLS=1: at-rest secret encryption derives from JWT_SECRET (dev fallback — never ship)"
                 );
-                derive_dev_key(&jwt_secret)
+                *derive_dev_key(&jwt_secret).active_key()
             }
             _ => {
                 return Err(
@@ -1022,6 +1119,10 @@ impl Config {
                 )
             }
         };
+        let previous_secret_keys = parse_previous_secret_keys(
+            std::env::var("MARULA_SECRET_KEY_PREVIOUS").ok().as_deref(),
+        )?;
+        let secret_key = SecretKey::with_previous(active_key, previous_secret_keys);
         let jwt_signing = jwt_signing_from_env()?;
         // Resolved before the struct so a floor refusal fails boot with the
         // numbers, not on the first search after a green health check.
@@ -1462,7 +1563,7 @@ fn parse_bounded_u64(var: &str, default: u64, min: u64, max: u64) -> Result<u64,
 }
 
 fn derive_dev_key(jwt_secret: &str) -> SecretKey {
-    SecretKey(core_db::demo::derive_dev_seal_key(jwt_secret))
+    SecretKey::new(core_db::demo::derive_dev_seal_key(jwt_secret))
 }
 
 #[cfg(test)]
@@ -1644,6 +1745,7 @@ mod hardening_tests {
             for key in [
                 "JWT_SECRET",
                 "MARULA_SECRET_KEY",
+                "MARULA_SECRET_KEY_PREVIOUS",
                 "MARULA_DEV_TOOLS",
                 "MARULA_JWT_EDDSA_PRIVATE_KEY",
                 "MARULA_JWT_EDDSA_PRIVATE_KEY_FILE",
@@ -1752,6 +1854,65 @@ mod hardening_tests {
             err.contains("MARULA_SECRET_KEY"),
             "operator copy names the variable: {err}"
         );
+    }
+
+    #[test]
+    fn secret_key_ring_parses_and_validates_previous_keys() {
+        let active = "ab".repeat(32);
+        let old = "cd".repeat(32);
+        let ring = SecretKey::from_hex(&active, Some(&format!("{old}, {old}")))
+            .expect("active plus previous keys parse");
+        assert_eq!(*ring.active_key(), [0xab; 32]);
+        assert_eq!(ring.previous_keys(), &[[0xcd; 32], [0xcd; 32]]);
+        assert!(SecretKey::from_hex(&active, None)
+            .expect("no previous keys")
+            .previous_keys()
+            .is_empty());
+        assert!(SecretKey::from_hex(&active, Some("  "))
+            .expect("blank previous list is none")
+            .previous_keys()
+            .is_empty());
+        for bad in [
+            "short",
+            &"z".repeat(64),
+            &format!("{old},"),
+            &format!("{old},,"),
+        ] {
+            let error = SecretKey::from_hex(&active, Some(bad))
+                .expect_err("malformed previous list must refuse");
+            assert!(error.contains("MARULA_SECRET_KEY_PREVIOUS"), "{error}");
+        }
+        let error = SecretKey::from_hex("not-hex", None).expect_err("bad active key");
+        assert!(error.contains("MARULA_SECRET_KEY"), "{error}");
+    }
+
+    #[test]
+    fn production_boot_loads_previous_keys_and_refuses_malformed_ones() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::set_var(
+            "MARULA_SECRET_KEY_PREVIOUS",
+            format!("{}, {}", "b".repeat(64), "c".repeat(64)),
+        );
+        let cfg = Config::from_env().expect("valid previous keys boot");
+        assert_eq!(*cfg.secret_key.active_key(), [0xaa; 32]);
+        assert_eq!(cfg.secret_key.previous_keys(), &[[0xbb; 32], [0xcc; 32]]);
+
+        std::env::set_var("MARULA_SECRET_KEY_PREVIOUS", "not-hex");
+        let err = Config::from_env().expect_err("malformed previous must refuse boot");
+        assert!(err.contains("MARULA_SECRET_KEY_PREVIOUS"), "{err}");
+
+        std::env::set_var("MARULA_SECRET_KEY_PREVIOUS", format!("{},", "b".repeat(64)));
+        let err = Config::from_env().expect_err("trailing comma must refuse boot");
+        assert!(err.contains("MARULA_SECRET_KEY_PREVIOUS"), "{err}");
+
+        std::env::remove_var("MARULA_SECRET_KEY_PREVIOUS");
+        let cfg = Config::from_env().expect("unset previous keeps the old posture");
+        assert!(cfg.secret_key.previous_keys().is_empty());
     }
 
     #[test]

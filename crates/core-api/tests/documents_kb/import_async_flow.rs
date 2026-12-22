@@ -30,7 +30,7 @@ const INTERNAL_TOKEN: &str = "test-internal-token";
 
 async fn test_state() -> AppState {
     state_with(|config| {
-        config.secret_key = core_api::config::SecretKey([13; 32]);
+        config.secret_key = core_api::config::SecretKey::new([13; 32]);
         config.internal_token = Some(INTERNAL_TOKEN.to_string());
     })
     .await

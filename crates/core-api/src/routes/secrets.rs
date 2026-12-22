@@ -135,7 +135,7 @@ const FIELD_KEYS: [&str; 4] = ["secret", "notes", "username", "url"];
 
 /// AAD coordinate binder: ciphertext bits cannot be replayed across
 /// `(org, record, field_key)` positions; the AAD is never stored.
-pub(crate) fn field_aad(org_id: Uuid, record_id: Uuid, field_key: &str) -> Vec<u8> {
+pub fn field_aad(org_id: Uuid, record_id: Uuid, field_key: &str) -> Vec<u8> {
     format!("secret_field:{org_id}:{record_id}:{field_key}").into_bytes()
 }
 
@@ -678,7 +678,7 @@ pub async fn create_record(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let record_id = Uuid::now_v7();
-    let key = state.config.secret_key;
+    let key = state.config.secret_key.clone();
     // Seal BEFORE the claim so a crypto failure never consumes a write.
     let entries: Vec<(String, String)> = req
         .fields
@@ -827,7 +827,7 @@ pub async fn update_record(
     }
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    let key = state.config.secret_key;
+    let key = state.config.secret_key.clone();
     // Seal BEFORE the tx so a crypto failure never consumes a write.
     if let Some(f) = req
         .fields
@@ -1029,7 +1029,7 @@ pub async fn reveal_record(
     require_permission(&authed.principal, secrets(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    let secret_key = state.config.secret_key;
+    let secret_key = state.config.secret_key.clone();
     let reveal = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         let record = core_db::secret_vault::get_record(&mut ctx.tx, org_id, id)
             .await
@@ -1102,11 +1102,11 @@ pub async fn reveal_record(
 
 /// The storage key for one org's sealed document payload,
 /// content-addressed by the sha256 of the CIPHERTEXT (dedup-safe).
-fn sealed_file_key(org_id: Uuid, ciphertext_sha256_hex: &str) -> String {
+pub fn sealed_file_key(org_id: Uuid, ciphertext_sha256_hex: &str) -> String {
     format!("org/{org_id}/secrets/{ciphertext_sha256_hex}")
 }
 
-fn file_aad(org_id: Uuid, record_id: Uuid) -> Vec<u8> {
+pub fn file_aad(org_id: Uuid, record_id: Uuid) -> Vec<u8> {
     format!("secret_file:{org_id}:{record_id}").into_bytes()
 }
 
@@ -1358,7 +1358,7 @@ pub async fn get_record_file(
     let user_id = authed.principal.user.id;
     let store = std::sync::Arc::clone(&state.store);
 
-    let unseal_key = state.config.secret_key;
+    let unseal_key = state.config.secret_key.clone();
     let (body, ct_sha256, content_len) =
         org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
             let record = core_db::secret_vault::get_record(&mut ctx.tx, org_id, id)
@@ -1403,10 +1403,10 @@ pub async fn get_record_file(
             let mut stream = obj.stream;
 
             // Legacy Wave 16 files are single-envelope seal_with_aad
-            // buffers; new PUTs (Wave 19 lane 1) store `[MRDV2]` chunked
-            // frames. Branch on the FIRST stored chunk, letting only
-            // the framed path stream — legacy buffers wholesale
-            // (bounded by the PUT upload cap), framed streams
+            // buffers; PUTs store `[MRDV3]` envelope frames (with legacy
+            // `[MRDV2]` frames still readable). Branch on the FIRST stored
+            // chunk, letting only the framed path stream — legacy buffers
+            // wholesale (bounded by the PUT upload cap), framed streams
             // chunk by chunk (the objective: never a full-file buffer).
             use futures_util::StreamExt as _;
             let first: axum::body::Bytes = stream
@@ -1416,15 +1416,20 @@ pub async fn get_record_file(
                 .map_err(store_error_fn)?
                 .unwrap_or_default();
             let base_aad = file_aad(org_id, id);
-            let (plain_len, body) = if first.len() >= 5 && first[..5] == crypto::STREAM_MAGIC {
-                // Framed `[MRDV2]`: the 25-byte header is the head of
+            let header_len = if first.len() >= crypto::STREAM_MAGIC.len() {
+                crypto::stream_header_len(&first[..crypto::STREAM_MAGIC.len()])
+            } else {
+                None
+            };
+            let (plain_len, body) = if let Some(header_len) = header_len {
+                // Framed `[MRDV2]` or `[MRDV3]`: the header is the head of
                 // `first`. Its plaintext_len is authenticated per-chunk
                 // when decryption arrives; here it only pre-sizes the
                 // Content-Length — a mismatched (forged) header fails
-                // closed at the first chunk anyway (header is AAD of
-                // every chunk), turning into a truncated response.
+                // closed at the first chunk anyway (the common header is
+                // AAD of every chunk), turning into a truncated response.
                 let mut leftover = first.to_vec();
-                while leftover.len() < 25 {
+                while leftover.len() < header_len {
                     match stream.next().await {
                         Some(Ok(chunk)) => leftover.extend_from_slice(&chunk),
                         Some(Err(e)) => return Err(store_error_fn(e)),
@@ -1443,7 +1448,7 @@ pub async fn get_record_file(
                 (
                     plain_len,
                     FileBody::Framed {
-                        decryptor: crypto::OpenStream::new(unseal_key, base_aad),
+                        decryptor: Box::new(crypto::OpenStream::new(unseal_key, base_aad)),
                         tail: leftover,
                         stream,
                     },
@@ -1492,18 +1497,18 @@ pub async fn get_record_file(
 }
 
 /// The GET file body: legacy files decrypt wholesale (Wave 16 posture,
-/// unchanged); framed `[MRDV2]` files stream chunk by chunk.
+/// unchanged); framed `[MRDV2]`/`[MRDV3]` files stream chunk by chunk.
 enum FileBody {
     /// Legacy seal_with_aad envelope — buffered plaintext.
     Legacy(Vec<u8>),
-    /// `[MRDV2]` frame: streaming decryptor over the store's ciphertext
+    /// Framed `[MRDV2]`/`[MRDV3]` file: streaming decryptor over the store's ciphertext
     /// stream. `tail` is the ciphertext left over in the first store
     /// chunk beyond the header. Content-Length came from the
     /// authenticated header; a forged header fails closed on the
     /// first chunk (it is AAD of every chunk) — the connection breaks
     /// rather than serving hardened body lengths.
     Framed {
-        decryptor: crypto::OpenStream,
+        decryptor: Box<crypto::OpenStream>,
         tail: Vec<u8>,
         stream: std::pin::Pin<
             Box<
@@ -1515,7 +1520,7 @@ enum FileBody {
 }
 
 fn frame_stream(
-    decryptor: crypto::OpenStream,
+    decryptor: Box<crypto::OpenStream>,
     tail: Vec<u8>,
     stream: std::pin::Pin<
         Box<
@@ -1532,7 +1537,7 @@ fn frame_stream(
                     + Send,
             >,
         >,
-        decryptor: crypto::OpenStream,
+        decryptor: Box<crypto::OpenStream>,
     }
 
     let state = FrameState {
@@ -1755,7 +1760,7 @@ pub async fn bulk_ingest(
             ));
         }
     }
-    let key = state.config.secret_key;
+    let key = state.config.secret_key.clone();
     let mut results: Vec<BulkRowResult> = Vec::with_capacity(req.records.len());
     for row in req.records.iter() {
         // One durable token per row (Wave 19 lane 1): the token-bucket

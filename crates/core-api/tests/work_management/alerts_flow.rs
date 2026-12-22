@@ -41,7 +41,7 @@ use uuid::Uuid;
 async fn test_state() -> AppState {
     // Deterministic app-level key: source HMAC secrets are sealed with it
     // on create and opened with it on ingest — same AppState, both sides.
-    test_state_with(|config| config.secret_key = core_api::config::SecretKey([37; 32]))
+    test_state_with(|config| config.secret_key = core_api::config::SecretKey::new([37; 32]))
         .await
         .0
 }

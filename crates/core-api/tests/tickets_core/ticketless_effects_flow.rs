@@ -38,7 +38,7 @@ const INTERNAL_TOKEN: &str = "ticketless-effects-internal-token";
 async fn test_state() -> (AppState, PgPool) {
     let (state, _app) = test_state_with(|config| {
         config.internal_token = Some(INTERNAL_TOKEN.to_string());
-        config.secret_key = core_api::config::SecretKey([41; 32]);
+        config.secret_key = core_api::config::SecretKey::new([41; 32]);
     })
     .await;
     let pool = state.pool.clone();

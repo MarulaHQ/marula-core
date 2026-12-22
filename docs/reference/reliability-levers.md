@@ -19,7 +19,7 @@ check. Second, a default in the table is the value the process uses when nothing
 the variable; a profile can preset a different one, and the profiles are listed in
 `docs/deploy-descriptor.md`.
 
-Counts at this commit: 186 levers in 14 groups, and
+Counts at this commit: 187 levers in 14 groups, and
 28 retry budgets (7 subsystems across
 4 presets).
 
@@ -125,12 +125,13 @@ why only four are required.
 | `OUTBOX_RETENTION_DAYS` | integer | `7` | Days a published outbox row is kept before the sweep removes it. |
 | `OUTBOX_SWEEP_SECS` | integer | `21600` | How often the outbox retention window is enforced. |
 
-### secrets (18)
+### secrets (19)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
 | `JWT_SECRET` | secret, required | none | 64 hex chars. Access/refresh token signing. Boot refuses without it outside dev. |
 | `MARULA_SECRET_KEY` | secret, required | none | 64 hex chars. AES-256 at-rest key for sealed integration secrets. |
+| `MARULA_SECRET_KEY_PREVIOUS` | secret | none | Optional comma-separated 64-hex previous at-rest keys accepted for reads during a rotation. |
 | `MARULA_INTERNAL_TOKEN` | secret, required | none | Bearer token for /api/internal/* (worker to API machine surface). |
 | `EMAIL_INTERNAL_TOKEN` | secret, required | none | Shared token for the email claim/report loop. |
 | `EMAIL_INBOUND_HMAC_SECRET` | secret | none | HMAC secret for the inbound email webhook. Unset disables it. |

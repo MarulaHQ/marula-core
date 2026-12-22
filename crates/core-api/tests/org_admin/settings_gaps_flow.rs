@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 async fn test_state() -> AppState {
-    test_state_with(|config| config.secret_key = core_api::config::SecretKey([23; 32])).await
+    test_state_with(|config| config.secret_key = core_api::config::SecretKey::new([23; 32])).await
 }
 
 async fn body_json(response: axum::response::Response) -> Value {

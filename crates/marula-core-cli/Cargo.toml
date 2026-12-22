@@ -20,6 +20,7 @@ core-tls = { path = "../core-tls" }
 worker = { path = "../worker" }
 anyhow = { workspace = true }
 axum = { workspace = true }
+futures-util = { workspace = true }
 plugin-host = { path = "../plugin-host" }
 sha2 = { workspace = true }
 chrono = { workspace = true }

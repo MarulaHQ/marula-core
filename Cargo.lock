@@ -4474,6 +4474,7 @@ dependencies = [
  "core-tls",
  "ed25519-dalek",
  "fips204",
+ "futures-util",
  "hex",
  "plugin-host",
  "rand 0.10.5",

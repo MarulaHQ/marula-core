@@ -55,7 +55,7 @@ async fn test_state() -> AppState {
     let mut config = Config::from_env_allow_dev_fallback().expect("test config");
     let reporting_url = config.database_url.clone();
     config.database_url = admin_url;
-    config.secret_key = core_api::config::SecretKey([29; 32]);
+    config.secret_key = core_api::config::SecretKey::new([29; 32]);
     AppState {
         plugin_pool: Default::default(),
         pool,

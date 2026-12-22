@@ -146,7 +146,7 @@ pub async fn create(
 
     let expires = chrono::Utc::now().timestamp() + DOWNLOAD_TTL_SECS;
     let signature = core_mail::hmac::sign(
-        &state.config.secret_key.0,
+        state.config.secret_key.active_key(),
         &signing_message(org_id, export_id, expires),
     );
     let download_url = format!(
@@ -187,11 +187,12 @@ pub async fn download(
     if query.expires < chrono::Utc::now().timestamp() {
         return Err(ApiError::Unauthorized("export link expired".into()));
     }
-    let ok = core_mail::hmac::verify(
-        &state.config.secret_key.0,
-        &signing_message(org_id, export_id, query.expires),
-        &query.signature,
-    );
+    let message = signing_message(org_id, export_id, query.expires);
+    let ok = state
+        .config
+        .secret_key
+        .key_candidates()
+        .any(|key| core_mail::hmac::verify(key, &message, &query.signature));
     if !ok {
         return Err(ApiError::Unauthorized("invalid export signature".into()));
     }
@@ -387,7 +388,7 @@ pub async fn download_link(
 
     let expires = chrono::Utc::now().timestamp() + DOWNLOAD_TTL_SECS;
     let signature = core_mail::hmac::sign(
-        &state.config.secret_key.0,
+        state.config.secret_key.active_key(),
         &signing_message(org_id, export_id, expires),
     );
     Ok(Json(ExportLinkRefreshed {

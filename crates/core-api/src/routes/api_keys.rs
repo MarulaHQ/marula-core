@@ -35,8 +35,13 @@ use uuid::Uuid;
 /// hex(HMAC-SHA256(server secret_key, raw_key)). Keyed by the at-rest
 /// secret so a leaked DB alone cannot verify stolen keys offline.
 pub fn hash_raw_key(state: &AppState, raw: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(&state.config.secret_key.0)
-        .expect("hmac accepts any key length");
+    hash_raw_key_with(state.config.secret_key.active_key(), raw)
+}
+
+/// HMAC under one explicit candidate key, for rotation reads of API keys
+/// created before the active key changed.
+pub fn hash_raw_key_with(key: &[u8; 32], raw: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("hmac accepts any key length");
     mac.update(raw.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
