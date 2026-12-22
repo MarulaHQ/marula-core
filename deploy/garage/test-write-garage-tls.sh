@@ -117,6 +117,21 @@ third_generation="$(basename "$(readlink "$DST/current")")"
 [ ! -e "$DST/generations/gen-incomplete" ] ||
   fail "an incomplete newer attempt is not retained as the predecessor"
 
+echo "== switch on then off: the Caddyfile symlink is replaced by the plaintext file"
+rm -rf "$SRC" "$DST"
+mkdir -p "$SRC" "$DST"
+printf 'garage-cert\n' > "$SRC/garage.crt"
+printf 'garage-key\n' > "$SRC/garage.key"
+run_script on
+[ -L "$DST/Caddyfile" ] || fail "switch on must publish the Caddyfile through current"
+run_script off
+[ -f "$DST/Caddyfile" ] || fail "switch off must write the plaintext Caddyfile"
+[ ! -L "$DST/Caddyfile" ] || fail "switch off must replace the Caddyfile symlink"
+case "$(cat "$DST/Caddyfile")" in
+  *"http://:3900 {"*) ;;
+  *) fail "switch off after on must render the plaintext listener: $(cat "$DST/Caddyfile")" ;;
+esac
+
 echo "== switch on with a missing leaf: fails legibly and writes nothing"
 for missing in garage.crt garage.key; do
   rm -rf "$SRC" "$DST"

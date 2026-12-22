@@ -2,12 +2,14 @@
 //!
 //! `MARULA_REQUIRE_TRANSPORT_TLS=1` makes a service refuse to start when one of
 //! its Postgres URLs can complete in plaintext, its Valkey URL uses a
-//! plaintext scheme, its S3 endpoint is not HTTPS, or its configured SMTP
-//! transport has `SMTP_TLS_MODE=none`. The URL (and SMTP mode) is the
-//! deployment's claim; this check reads it the way the client will, and names
-//! the variable and the host without the credential, so a refusal is
-//! actionable rather than a handshake error from inside the pool or a silent
-//! plaintext send.
+//! plaintext scheme, its S3 endpoint is not HTTPS when `MARULA_S3_SSL` is on,
+//! or an internal HTTP URL uses `http://` while `MARULA_HTTP_TLS` is on. The
+//! URL is the deployment's claim; this check reads it the way the client will,
+//! and names the variable and the host without the credential, so a refusal
+//! is actionable rather than a handshake error from inside the pool. SMTP
+//! transport TLS is opt-in in this release (`SMTP_TLS_MODE`); only an
+//! unrecognised mode is refused at startup, while plaintext enforcement is
+//! staged for a later release.
 //!
 //! Non-purpose: this is not the enforcement. Postgres refuses a plaintext
 //! client through `hostssl` in `pg_hba.conf`, PgBouncer refuses one through
@@ -28,6 +30,12 @@ pub const REQUIRE_ENV: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
 /// and cache phase, switch absent, plaintext URLs still live) keeps booting
 /// until its own upgrade turns the seam on.
 pub const HTTP_TLS_SWITCH_ENV: &str = "MARULA_HTTP_TLS";
+
+/// The switch that governs S3 transport TLS. Read beside the shared flag so an
+/// install that predates the S3 terminator (flag on from the database and
+/// cache phase, switch absent, plaintext endpoint still live) keeps booting
+/// until its upgrade turns the switch on.
+pub const S3_TLS_SWITCH_ENV: &str = "MARULA_S3_SSL";
 
 /// The encrypted modes libpq and sqlx understand.
 ///
@@ -164,43 +172,73 @@ fn require_one_redis(name: &str, url: &str) -> Result<(), String> {
     }
 }
 
-/// Refuses boot when the flag is set and the S3 endpoint would send objects in
-/// plaintext.
+/// Refuses boot when the flag and `MARULA_S3_SSL` are on and the S3 endpoint
+/// would send objects in plaintext.
 ///
 /// `endpoints` pairs the environment name with its value. An unset endpoint
 /// means the SDK's AWS default, which is HTTPS. A custom `http://` endpoint is
 /// refused; the refusal names the host and never echoes userinfo or a query.
+/// A switch that is absent or off keeps an install that predates the S3
+/// terminator bootable through the additive phase; a typo in the switch is a
+/// refusal, never an implicit off.
 pub fn require_s3_tls<'a, I>(endpoints: I) -> Result<(), String>
 where
     I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
 {
     let flag = std::env::var(REQUIRE_ENV).ok();
-    check_s3(flag.as_deref(), endpoints)
+    let s3_switch = std::env::var(S3_TLS_SWITCH_ENV).ok();
+    check_s3(flag.as_deref(), s3_switch.as_deref(), endpoints)
 }
 
-/// Refuses boot when the flag is set and the SMTP transport resolves to a
-/// plaintext mode.
+/// Refuses an unrecognised `SMTP_TLS_MODE` when the active transport is SMTP.
 ///
-/// Only an active `smtp` transport is a link to check: `none`, `postmark` and
-/// `ses` do not open an SMTP socket. `SMTP_TLS_MODE` must be `starttls` or
-/// `implicit`; `none`, blank and an unrecognised value are refused. The host
-/// is named without credentials.
-pub fn require_smtp_tls(
+/// `none`, `starttls` and `implicit` are the closed vocabulary; an unset or
+/// blank value means `none`. Plaintext SMTP enforcement is staged for a later
+/// release, so the shared transport flag does not refuse `none` here yet; this
+/// check keeps a typo from failing every later send instead of startup.
+pub fn validate_smtp_tls_mode(
     transport: &str,
     tls_mode: Option<&str>,
     host: Option<&str>,
 ) -> Result<(), String> {
-    let flag = std::env::var(REQUIRE_ENV).ok();
-    check_smtp(flag.as_deref(), transport, tls_mode, host)
+    if !transport.trim().eq_ignore_ascii_case("smtp") {
+        return Ok(());
+    }
+    let target = host
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(|host| format!(" ({host})"))
+        .unwrap_or_default();
+    let mode = tls_mode
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_ascii_lowercase);
+    if let Some(other) = mode
+        .as_deref()
+        .filter(|mode| !matches!(*mode, "none" | "starttls" | "implicit"))
+    {
+        return Err(format!(
+            "EMAIL_TRANSPORT=smtp{target} has SMTP_TLS_MODE={other}, which is not a recognised \
+             mode (use none, starttls or implicit); a value the boot check cannot read must not \
+             be treated as encryption"
+        ));
+    }
+    Ok(())
 }
 
-/// The same gate with the flag supplied, so a test never mutates the process
-/// environment and every branch is exercised in isolation.
-pub fn check_s3<'a, I>(flag: Option<&str>, endpoints: I) -> Result<(), String>
+/// The same S3 gate with both switches supplied, for isolated tests.
+pub fn check_s3<'a, I>(
+    flag: Option<&str>,
+    s3_switch: Option<&str>,
+    endpoints: I,
+) -> Result<(), String>
 where
     I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
 {
     if !flag_is_on(flag)? {
+        return Ok(());
+    }
+    if !flag_is_on_named(s3_switch, S3_TLS_SWITCH_ENV)? {
         return Ok(());
     }
     for (name, endpoint) in endpoints {
@@ -242,48 +280,6 @@ fn require_one_s3(name: &str, endpoint: &str) -> Result<(), String> {
         _ => Err(format!(
             "{REQUIRE_ENV} is set, but {name} is not an http(s) URL this service can check; \
              fix the URL or unset {REQUIRE_ENV}"
-        )),
-    }
-}
-
-pub fn check_smtp(
-    flag: Option<&str>,
-    transport: &str,
-    tls_mode: Option<&str>,
-    host: Option<&str>,
-) -> Result<(), String> {
-    if !transport.trim().eq_ignore_ascii_case("smtp") {
-        return Ok(());
-    }
-    let target = host
-        .map(str::trim)
-        .filter(|host| !host.is_empty())
-        .map(|host| format!(" ({host})"))
-        .unwrap_or_default();
-    let mode = tls_mode
-        .map(str::trim)
-        .filter(|mode| !mode.is_empty())
-        .map(str::to_ascii_lowercase);
-    if let Some(other) = mode
-        .as_deref()
-        .filter(|mode| !matches!(*mode, "none" | "starttls" | "implicit"))
-    {
-        return Err(format!(
-            "EMAIL_TRANSPORT=smtp{target} has SMTP_TLS_MODE={other}, which is not a recognised \
-             mode (use none, starttls or implicit); a value the gate cannot read must not be \
-             treated as encryption"
-        ));
-    }
-    if !flag_is_on(flag)? {
-        return Ok(());
-    }
-    match mode.as_deref() {
-        Some("starttls" | "implicit") => Ok(()),
-        _ => Err(format!(
-            "{REQUIRE_ENV} is set, but EMAIL_TRANSPORT=smtp{target} uses SMTP_TLS_MODE=none, \
-             which sends credentials and message bodies in plaintext. Set SMTP_TLS_MODE=starttls \
-             (port 587) or SMTP_TLS_MODE=implicit (port 465) with \
-             SMTP_TLS_CA=/etc/marula/tls/ca.crt, or unset {REQUIRE_ENV}"
         )),
     }
 }
@@ -719,6 +715,7 @@ mod tests {
     fn a_plaintext_s3_endpoint_is_refused_without_its_credentials() {
         let error = check_s3(
             Some("1"),
+            Some("on"),
             [(
                 "S3_ENDPOINT",
                 Some("http://u:sup3rsecret@garage:3900/marula?x=y"),
@@ -734,7 +731,8 @@ mod tests {
     #[test]
     fn an_https_s3_endpoint_is_admitted_and_unset_means_aws() {
         for endpoint in [Some("https://garage:3900"), None, Some("   ")] {
-            check_s3(Some("1"), [("S3_ENDPOINT", endpoint)]).expect("HTTPS or AWS default");
+            check_s3(Some("1"), Some("on"), [("S3_ENDPOINT", endpoint)])
+                .expect("HTTPS or AWS default");
         }
     }
 
@@ -745,7 +743,7 @@ mod tests {
             "https:without-a-host",
             "https://",
         ] {
-            let error = check_s3(Some("1"), [("S3_ENDPOINT", Some(endpoint))])
+            let error = check_s3(Some("1"), Some("on"), [("S3_ENDPOINT", Some(endpoint))])
                 .expect_err("an unreadable endpoint must not pass the gate");
             assert!(error.contains("S3_ENDPOINT"), "{error}");
             assert!(!error.contains("sup3rsecret"), "{error}");
@@ -753,65 +751,67 @@ mod tests {
     }
 
     #[test]
-    fn the_s3_gate_obeys_the_same_off_flag() {
+    fn the_s3_gate_obeys_the_shared_off_flag() {
         for flag in [None, Some(""), Some("0"), Some("off")] {
-            check_s3(flag, [("S3_ENDPOINT", Some("http://garage:3900"))]).expect("the gate is off");
+            check_s3(
+                flag,
+                Some("on"),
+                [("S3_ENDPOINT", Some("http://garage:3900"))],
+            )
+            .expect("the shared gate is off");
         }
+    }
+
+    #[test]
+    fn an_absent_or_off_s3_switch_keeps_the_legacy_install_bootable() {
+        for switch in [None, Some(""), Some("0"), Some("off")] {
+            check_s3(
+                Some("1"),
+                switch,
+                [("S3_ENDPOINT", Some("http://garage:3900"))],
+            )
+            .expect("an install that predates the S3 terminator has not migrated the link yet");
+        }
+        let error = check_s3(
+            Some("1"),
+            Some("maybe"),
+            [("S3_ENDPOINT", Some("http://garage:3900"))],
+        )
+        .expect_err("a typo in the S3 switch must be refused");
+        assert!(error.contains(S3_TLS_SWITCH_ENV), "{error}");
+        assert!(error.contains("recognised boolean"), "{error}");
     }
 
     fn smtp_refused(transport: &str, mode: Option<&str>, host: Option<&str>) -> String {
-        check_smtp(Some("1"), transport, mode, host).expect_err("the SMTP link must be refused")
-    }
-
-    #[test]
-    fn a_plaintext_smtp_transport_is_refused_and_names_host_and_mode() {
-        for mode in [None, Some(""), Some("none"), Some("NONE")] {
-            let error = smtp_refused("smtp", mode, Some("smtp.internal:587"));
-            assert!(error.contains(REQUIRE_ENV), "{error}");
-            assert!(error.contains("EMAIL_TRANSPORT=smtp"), "{error}");
-            assert!(error.contains("smtp.internal:587"), "{error}");
-            assert!(error.contains("SMTP_TLS_MODE"), "{error}");
-            assert!(!error.contains("sup3rsecret"), "{error}");
-        }
-    }
-
-    #[test]
-    fn an_encrypted_smtp_mode_is_admitted() {
-        for mode in ["starttls", "STARTTLS", " implicit "] {
-            check_smtp(Some("1"), "smtp", Some(mode), Some("smtp"))
-                .expect("starttls and implicit encrypt the link");
-        }
+        validate_smtp_tls_mode(transport, mode, host).expect_err("the mode must be refused")
     }
 
     #[test]
     fn an_unknown_smtp_mode_is_refused_rather_than_treated_as_encrypted() {
-        let error = smtp_refused("smtp", Some("startls"), Some("smtp"));
+        let error = smtp_refused("smtp", Some("startls"), Some("smtp.internal:587"));
         assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
+        assert!(error.contains("smtp.internal:587"), "{error}");
         assert!(error.contains("not a recognised mode"), "{error}");
-        // A typo is refused even when the optional flag is off, so the
-        // process fails at boot instead of failing every later send.
-        let error = check_smtp(None, "smtp", Some("startls"), Some("smtp"))
-            .expect_err("an invalid mode must fail closed regardless of the flag");
-        assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
-        assert!(!error.contains(REQUIRE_ENV), "{error}");
+    }
+
+    #[test]
+    fn smtp_plaintext_modes_are_admitted_while_enforcement_is_staged() {
+        for mode in [None, Some(""), Some("none"), Some("NONE")] {
+            validate_smtp_tls_mode("smtp", mode, Some("smtp.internal:587"))
+                .expect("plaintext SMTP is still admitted during the migration release");
+        }
+        for mode in ["starttls", "STARTTLS", " implicit "] {
+            validate_smtp_tls_mode("smtp", Some(mode), Some("smtp"))
+                .expect("starttls and implicit modes are valid");
+        }
     }
 
     #[test]
     fn non_smtp_transports_are_not_smtp_links() {
         for transport in ["none", "postmark", "ses", "POSTMARK", ""] {
-            check_smtp(Some("1"), transport, Some("none"), Some("smtp"))
-                .expect("only an active smtp transport opens an SMTP socket");
+            validate_smtp_tls_mode(transport, Some("none"), Some("smtp"))
+                .expect("only an active smtp transport checks the SMTP mode");
         }
-    }
-
-    #[test]
-    fn the_smtp_gate_obeys_the_same_off_flag_and_bad_flag_value() {
-        for flag in [None, Some(""), Some("0"), Some("off")] {
-            check_smtp(flag, "smtp", Some("none"), Some("smtp")).expect("the gate is off");
-        }
-        let error = check_smtp(Some("ture"), "smtp", Some("none"), Some("smtp"))
-            .expect_err("a typo in the flag must refuse, not disable the gate");
-        assert!(error.contains("recognised boolean"), "{error}");
     }
 
     fn http_refused(flag: &str, switch: &str, url: &str) -> String {

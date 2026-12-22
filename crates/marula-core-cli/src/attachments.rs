@@ -49,7 +49,10 @@ pub struct BackfillArgs {
 /// Runs the verdict backfill (or reports the plan).
 pub async fn backfill_verdicts(database_url: &str, args: &BackfillArgs) -> anyhow::Result<()> {
     let scanner = scanner_from_env();
-    let store = core_store::build(&core_store::StoreChoice::from_env());
+    let choice = core_store::StoreChoice::from_env();
+    let store = tokio::task::spawn_blocking(move || core_store::build(&choice))
+        .await
+        .context("building the object store")?;
     let pool = core_db::connect(database_url)
         .await
         .context("connecting to the database")?;

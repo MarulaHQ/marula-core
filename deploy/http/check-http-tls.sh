@@ -202,7 +202,10 @@ response="$(printf 'GET /v1/traces HTTP/1.1\r\nHost: otel-collector-tls:8443\r\n
     s_client -connect otel-collector-tls:8443 -servername otel-collector-tls \
     -CAfile /tmp/ca.crt -verify_hostname otel-collector-tls -verify_return_error \
     -quiet 2>&1 || true)"
-assert_contains "$response" "HTTP/1.1"
+case "$response" in
+  *"HTTP/1.1 405"*) ;;
+  *) fail "expected the collector receiver's 405 for GET /v1/traces, got:"$'\n'"$response" ;;
+esac
 echo "   the proxy reaches the collector behind it"
 
 rendered="$(config_json | python3 -c 'import json, sys

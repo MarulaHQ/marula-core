@@ -16,12 +16,15 @@
 //! equivalent of core-mail/core-store.
 //!
 //! TLS: an `https://` endpoint uses a blocking reqwest client built with the
-//! public roots plus the internal CA at `MARULA_HTTP_TLS_CA` (default
-//! `/etc/marula/tls/ca.crt`), TLS 1.3 only, and the aws-lc-rs provider. The
-//! client is handed to the exporter through `with_http_client`, so no
-//! `SSL_CERT_FILE` replacement is needed and a missing CA refuses with the
-//! path named. With `MARULA_REQUIRE_TRANSPORT_TLS=1` and the HTTP TLS switch
-//! on, an `http://` endpoint is refused at boot instead of exporting
+//! public roots and, when configured, the internal CA at `MARULA_HTTP_TLS_CA`
+//! (`/etc/marula/tls/ca.crt` when `MARULA_HTTP_TLS=on` through Compose), TLS
+//! 1.3 only, and the aws-lc-rs provider. An unset CA uses the public roots
+//! alone so a public collector needs no internal CA file. The client is handed
+//! to the exporter through `with_http_client`, so no `SSL_CERT_FILE` replacement
+//! is needed and a configured CA path that is missing refuses with the path
+//! named. Each signal keeps its own `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT` over
+//! the global timeout. With `MARULA_REQUIRE_TRANSPORT_TLS=1` and the HTTP TLS
+//! switch on, an `http://` endpoint is refused at boot instead of exporting
 //! telemetry in plaintext.
 //!
 //! Non-purpose: no retry/backoff policy tuning beyond SDK defaults, no
@@ -109,50 +112,114 @@ fn flag_is_on(value: Option<&str>, name: &str) -> Result<bool, String> {
     }
 }
 
-/// Builds the blocking client for an HTTPS OTLP endpoint, or `None` for a
-/// plaintext one (which needs no CA and keeps the exporter's default client).
-///
-/// The CA comes from `MARULA_HTTP_TLS_CA` (default
-/// `/etc/marula/tls/ca.crt`), the same anchor the internal reqwest clients
-/// use. Public roots stay compiled in, so this adds the internal CA beside
-/// them instead of replacing the platform store.
-fn build_otlp_client(base_url: &str) -> Result<Option<reqwest::blocking::Client>, String> {
-    build_otlp_client_with_ca(base_url, &core_tls::trust::http_tls_ca_path())
+/// The per-signal blocking clients for an HTTPS OTLP endpoint. Each client
+/// carries its own signal timeout; all share the same TLS configuration.
+struct OtlpClients {
+    traces: reqwest::blocking::Client,
+    metrics: reqwest::blocking::Client,
+    logs: reqwest::blocking::Client,
 }
 
+fn signal_timeout_from(signal_value: Option<&str>, global_value: Option<&str>) -> Duration {
+    let parse = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_millis)
+    };
+    parse(signal_value)
+        .or_else(|| parse(global_value))
+        .unwrap_or(Duration::from_secs(10))
+}
+
+fn signal_timeout(signal: &str) -> Duration {
+    let key = format!("OTEL_EXPORTER_OTLP_{signal}_TIMEOUT");
+    let signal_value = std::env::var(&key).ok();
+    let global_value = std::env::var("OTEL_EXPORTER_OTLP_TIMEOUT").ok();
+    signal_timeout_from(signal_value.as_deref(), global_value.as_deref())
+}
+
+/// Builds the blocking clients for an HTTPS OTLP endpoint, or `None` for a
+/// plaintext one (which needs no CA and keeps the exporter's default client).
+///
+/// The CA comes from `MARULA_HTTP_TLS_CA` when the deployment configures one;
+/// an unset or blank value uses the public roots alone, so a public collector
+/// does not need an internal CA file. A configured CA is read and parsed on a
+/// plain thread, off the async runtime, and added beside the public roots.
+fn build_otlp_clients(base_url: &str) -> Result<Option<OtlpClients>, String> {
+    build_otlp_clients_with(
+        base_url,
+        core_tls::trust::configured_http_tls_ca_path(),
+        signal_timeout("TRACES"),
+        signal_timeout("METRICS"),
+        signal_timeout("LOGS"),
+    )
+}
+
+fn build_otlp_clients_with(
+    base_url: &str,
+    ca_path: Option<String>,
+    traces_timeout: Duration,
+    metrics_timeout: Duration,
+    logs_timeout: Duration,
+) -> Result<Option<OtlpClients>, String> {
+    if !base_url.trim().to_ascii_lowercase().starts_with("https://") {
+        return Ok(None);
+    }
+    // The blocking client owns its own runtime. Build it on a plain thread,
+    // as the exporter's own blocking-client path does, so a process already
+    // inside a Tokio runtime on the main thread does not trip over that and
+    // the CA file read stays off the async runtime.
+    let builder = std::thread::Builder::new()
+        .name("otlp-tls-client".to_string())
+        .spawn(move || -> Result<OtlpClients, String> {
+            let tls = match ca_path.as_deref() {
+                Some(path) => {
+                    let pem = std::fs::read(path).map_err(|error| {
+                        format!("reading the OTLP TLS CA certificate at {path}: {error}")
+                    })?;
+                    core_tls::trust::client_config_with_ca(&pem).map_err(|error| {
+                        format!("building the OTLP TLS configuration from {path}: {error}")
+                    })?
+                }
+                None => core_tls::trust::client_config_public().map_err(|error| {
+                    format!("building the OTLP TLS configuration from the public roots: {error}")
+                })?,
+            };
+            let make = |timeout: Duration| {
+                reqwest::blocking::Client::builder()
+                    .connect_timeout(Duration::from_secs(10))
+                    .timeout(timeout)
+                    .tls_backend_preconfigured(tls.clone())
+                    .build()
+                    .map_err(|error| format!("building the OTLP HTTPS client: {error}"))
+            };
+            Ok(OtlpClients {
+                traces: make(traces_timeout)?,
+                metrics: make(metrics_timeout)?,
+                logs: make(logs_timeout)?,
+            })
+        })
+        .map_err(|error| format!("spawning the OTLP HTTPS client builder: {error}"))?;
+    let clients = builder
+        .join()
+        .map_err(|_| "the OTLP HTTPS client builder panicked".to_string())??;
+    Ok(Some(clients))
+}
+
+#[cfg(test)]
 fn build_otlp_client_with_ca(
     base_url: &str,
     ca_path: &str,
 ) -> Result<Option<reqwest::blocking::Client>, String> {
-    if !base_url.trim().to_ascii_lowercase().starts_with("https://") {
-        return Ok(None);
-    }
-    let pem = std::fs::read(ca_path)
-        .map_err(|error| format!("reading the OTLP TLS CA certificate at {ca_path}: {error}"))?;
-    let tls = core_tls::trust::client_config_with_ca(&pem)
-        .map_err(|error| format!("building the OTLP TLS configuration from {ca_path}: {error}"))?;
-    let timeout = std::env::var("OTEL_EXPORTER_OTLP_TIMEOUT")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(Duration::from_secs(10));
-    // The blocking client owns its own runtime. Build it on a plain thread,
-    // as the exporter's own blocking-client path does, so a process already
-    // inside a Tokio runtime on the main thread does not trip over that.
-    let client = std::thread::Builder::new()
-        .name("otlp-tls-client".to_string())
-        .spawn(move || {
-            reqwest::blocking::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(timeout)
-                .tls_backend_preconfigured(tls)
-                .build()
-        })
-        .map_err(|error| format!("spawning the OTLP HTTPS client builder: {error}"))?
-        .join()
-        .map_err(|_| "the OTLP HTTPS client builder panicked".to_string())?
-        .map_err(|error| format!("building the OTLP HTTPS client: {error}"))?;
-    Ok(Some(client))
+    build_otlp_clients_with(
+        base_url,
+        Some(ca_path.to_string()),
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+    )
+    .map(|clients| clients.map(|clients| clients.traces))
 }
 
 #[cfg(test)]
@@ -247,7 +314,7 @@ pub fn init(service_name: &'static str) -> TelemetryGuard {
                     std::env::var(REQUIRE_TRANSPORT_TLS_ENV).ok().as_deref(),
                     std::env::var(HTTP_TLS_SWITCH_ENV).ok().as_deref(),
                 )?;
-                let otlp_client = build_otlp_client(&base_url)?;
+                let otlp_client = build_otlp_clients(&base_url)?;
                 // NOTE: when an endpoint is set PROGRAMMATICALLY the OTLP/HTTP
                 // exporter posts to it verbatim — the /v1/<signal> path is only
                 // appended on the env-var fallback paths. We therefore build
@@ -262,7 +329,7 @@ pub fn init(service_name: &'static str) -> TelemetryGuard {
                     .with_endpoint(&traces_url)
                     .with_protocol(Protocol::HttpBinary);
                 let span_exporter = match &otlp_client {
-                    Some(client) => span_builder.with_http_client(client.clone()),
+                    Some(clients) => span_builder.with_http_client(clients.traces.clone()),
                     None => span_builder,
                 }
                 .build()
@@ -274,7 +341,7 @@ pub fn init(service_name: &'static str) -> TelemetryGuard {
                     .with_endpoint(&metrics_url)
                     .with_protocol(Protocol::HttpBinary);
                 let metric_exporter = match &otlp_client {
-                    Some(client) => metric_builder.with_http_client(client.clone()),
+                    Some(clients) => metric_builder.with_http_client(clients.metrics.clone()),
                     None => metric_builder,
                 }
                 .build()
@@ -286,14 +353,19 @@ pub fn init(service_name: &'static str) -> TelemetryGuard {
                     .with_endpoint(&logs_url)
                     .with_protocol(Protocol::HttpBinary);
                 let log_exporter = match &otlp_client {
-                    Some(client) => log_builder.with_http_client(client.clone()),
+                    Some(clients) => log_builder.with_http_client(clients.logs.clone()),
                     None => log_builder,
                 }
                 .build()
                 .map_err(|error| format!("building the OTLP log exporter: {error}"))?;
-                Ok((otlp_client, span_exporter, metric_exporter, log_exporter))
+                Ok((
+                    otlp_client.is_some(),
+                    span_exporter,
+                    metric_exporter,
+                    log_exporter,
+                ))
             })();
-            let (otlp_client, span_exporter, metric_exporter, log_exporter) = match prepared {
+            let (tls_client, span_exporter, metric_exporter, log_exporter) = match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => return none_mode(filter_layer, Some(&error)),
             };
@@ -337,7 +409,7 @@ pub fn init(service_name: &'static str) -> TelemetryGuard {
 
             tracing::info!(
                 endpoint = %base_url,
-                tls = otlp_client.is_some(),
+                tls = tls_client,
                 "OpenTelemetry enabled: exporting traces+metrics+logs via OTLP/HTTP"
             );
             TelemetryGuard {
@@ -519,6 +591,31 @@ mod tests {
                 .expect("plaintext needs no CA")
                 .is_none()
         );
+
+        // No configured internal CA: the public roots alone still build an
+        // HTTPS client, so a public collector does not require the file.
+        assert!(build_otlp_clients_with(
+            "https://collector.example:4318",
+            None,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+        )
+        .expect("public roots build an HTTPS client")
+        .is_some());
+    }
+
+    #[test]
+    fn signal_timeouts_prefer_the_signal_then_global_then_default() {
+        assert_eq!(
+            signal_timeout_from(Some("30000"), Some("5000")),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            signal_timeout_from(None, Some("5000")),
+            Duration::from_millis(5000)
+        );
+        assert_eq!(signal_timeout_from(None, None), Duration::from_secs(10));
     }
 
     #[test]

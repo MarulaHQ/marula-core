@@ -158,15 +158,18 @@ the new leaf. It also includes the install's generated `marula.images.yml` and
 | PgBouncer | `postgres-tls` one-shot | Restart `pgbouncer` | Served certificate fingerprint on `pgbouncer:6432` |
 | Valkey (`redis`) | `valkey-tls` one-shot | Restart `redis` | Served certificate fingerprint on `redis:6380` |
 | Garage (`s3-tls` terminator) | `garage-tls` one-shot | Restart `s3-tls` | Served certificate fingerprint on `garage:3900` |
+| HTTP seams (`http-proxy`) | `http-tls` one-shot | Restart `http-proxy` (once for all four leaves) | Served certificate fingerprints on `core-api-tls:8443`, `worker-tls:8443`, `ollama-tls:8443` and `otel-collector-tls:8443` |
 
 When Valkey TLS is on, the worker is restarted after the copies so its Valkey
-client rebuilds trust from the current CA in the shared volume. When S3 TLS is
-on, core-api and the worker are restarted too, because both hold object-store
-clients built from the CA bytes they read at start.
+client rebuilds trust from the current CA in the shared volume. When S3 or HTTP
+TLS is on, core-api and the worker are restarted too, because both hold
+object-store, HTTP or OTLP clients built from the CA bytes they read at start.
+The shared HTTP proxy restarts once and each of its four served leaves is
+verified separately.
 
-SMTP and HTTP listeners have explicit pending slots in the same contract. They
-are not yet served over transport TLS and the command does not claim to reload
-them. `--dry-run` names every service and action before anything is written:
+SMTP remains an explicit pending slot in the same contract. It is opt-in in
+this release (`SMTP_TLS_MODE`) and the command does not claim to reload it.
+`--dry-run` names every service and action before anything is written:
 
 ```sh
 ./marula tls rotate --dir "$TLS_DIR" --dry-run
@@ -282,11 +285,12 @@ and applies them.
 | `$TLS_DIR/<service>.crt`, `.key` | Service leaf pairs. Keys mode `0600` | Host operator and the one-shot that copies each leaf |
 | `$TLS_DIR/current` | Symlink to the active `generations/<id>` directory | Host and containers through the mounts below |
 | `$TLS_DIR/generations/` | Active and previous complete generations | Host operator |
-| `$TLS_DIR/staging/` | Copies of `ca.crt`, `bundle.crt` and the leaf pairs, never `ca.key` | The `postgres-tls`, `valkey-tls` and `garage-tls` one-shots, read-only at `/src` |
+| `$TLS_DIR/staging/` | Copies of `ca.crt`, `bundle.crt` and the leaf pairs, never `ca.key` | The `postgres-tls`, `valkey-tls`, `garage-tls` and `http-tls` one-shots, read-only at `/src` |
 | `postgres-tls` volume | Postgres leaf, CA, bundle and `pg_hba.conf`, plus the PgBouncer leaf in `poolertls` | Postgres uid 70, applications and backup read the CA and bundle. `poolertls` only PgBouncer uid 65532 |
 | `redistls` volume | Valkey leaf, CA and generated config, swapped by generation; the config is TLS-only (`port 0`) when `MARULA_REDIS_SSL=on` and empty when off, leaving plaintext 6379 | Valkey uid 65532 only |
 | `poolertls` volume | PgBouncer leaf and CA | PgBouncer uid 65532 only |
 | `garagetls` volume | Garage leaf and the generated Caddyfile, swapped by generation | The `s3-tls` terminator uid 65532 only |
+| `httptls` volume | `core-api`, `worker`, `ollama` and `otel-collector` leaves, swapped by generation | The `http-proxy` terminator uid 65532 only |
 
 The copy one-shots mount only `$TLS_DIR/staging`, never `$TLS_DIR` itself, so
 `ca.key` is not reachable from a container that copies leaves. Inside each

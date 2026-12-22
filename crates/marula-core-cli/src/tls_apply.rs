@@ -491,7 +491,7 @@ fn apply_active(
     if switches.redis && active.contains("worker") {
         restart.insert("worker");
     }
-    if switches.s3 {
+    if switches.s3 || switches.http {
         for service in ["core-api", "worker"] {
             if active.contains(service) {
                 restart.insert(service);
@@ -862,6 +862,22 @@ mod tests {
             .calls
             .iter()
             .any(|call| call.contains("s_client -connect otel-collector-tls:8443")));
+        assert!(
+            runner
+                .calls
+                .iter()
+                .any(|call| call.contains("restart core-api")),
+            "HTTP CA rollover refreshes the API's retained clients: {:?}",
+            runner.calls
+        );
+        assert!(
+            runner
+                .calls
+                .iter()
+                .any(|call| call.contains("restart worker")),
+            "HTTP CA rollover refreshes the worker's retained clients: {:?}",
+            runner.calls
+        );
     }
 
     #[test]

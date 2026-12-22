@@ -100,9 +100,10 @@ TLS-only config with `port 0`, so TLS 1.3 on 6380 is the only listener. The
 application clients dial `rediss://redis:6380/0` from `MARULA_REDIS_TLS_URL`
 and verify the leaf against `MARULA_REDIS_TLS_CA`; a plaintext client on 6379
 is refused, and the container healthcheck runs `valkey-cli --tls` against the
-same CA on 6380. The published host port targets 6380 while the switch is on.
-A checkout and the test stack have no CA, so the switch reads off and Valkey
-starts on plaintext 6379.
+same CA on 6380. The installer's published host port targets 6380 while the
+switch is on (`MARULA_REDIS_PUBLISH_PORT=6380`); a direct Compose invocation
+sets that variable itself. A checkout and the test stack have no CA, so the
+switch reads off and Valkey starts on plaintext 6379.
 
 The optional observability GlitchTip service follows both switches: its
 compose defaults append `MARULA_POSTGRES_TLS_PARAMS` to its Postgres URL and
@@ -112,9 +113,10 @@ dial `rediss://redis:6380/1` from `MARULA_GLITCHTIP_REDIS_URL` with
 `GLITCHTIP_VALKEY_SSL_CA_CERTS` override those values whole; set
 `GLITCHTIP_VALKEY_SSL_CA_CERTS` to an empty value when an overridden cache URL
 uses the platform roots or no TLS. A direct Compose invocation sets
-`MARULA_REDIS_TLS_URL=rediss://redis:6380/0` and
-`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` beside
-`MARULA_REDIS_SSL=on`; the installer writes both.
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0`,
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` and
+`MARULA_REDIS_PUBLISH_PORT=6380` beside `MARULA_REDIS_SSL=on`; the installer
+writes all three.
 
 S3 takes the same posture when `MARULA_S3_SSL=on`: the `garage-tls` one-shot
 copies the garage leaf into a volume only the Caddy terminator (`s3-tls`)
@@ -124,8 +126,10 @@ mounts and writes the Caddyfile it serves, and the application clients dial
 sits only on the private `garage-internal` network and does not publish 3900,
 so plaintext `garage:3900` cannot bypass it. The object-store client trusts the leaf through
 `MARULA_S3_TLS_CA`, passed to `object_store` as an additional root rather than
-through `SSL_CERT_FILE`. WAL-G and restic run over HTTPS with the bundle when
-the backup service receives the same switch. A checkout and the test stack
+through `SSL_CERT_FILE`. WAL-G and restic follow the same switch: backupd.sh
+rewrites the shipped `garage:3900` endpoint between HTTP and HTTPS in both
+directions and exports the bundle as their CA, while a custom destination keeps
+its own URL and trust settings. A checkout and the test stack
 have no CA, so the switch reads off, the terminator proxies plaintext HTTP on
 3900, and `http://garage:3900` keeps working.
 
@@ -144,8 +148,10 @@ The internal HTTP seams take the same posture when `MARULA_HTTP_TLS=on`: the
 `core-api-tls`, `worker-tls`, `ollama-tls` and `otel-collector-tls` on 8443
 (the all-in-one worker health seam uses `core-api-tls:8444`). The compose
 defaults dial `https://` aliases and the API/worker HTTP clients add the
-internal CA to their compiled public roots; the OTLP exporter keeps OTLP/HTTP
-with a blocking HTTPS client built the same way. With the switch off, the
+internal CA to their compiled public roots when configured; an unset HTTP CA
+lets a public HTTPS collector use the public roots alone. The OTLP exporter
+keeps OTLP/HTTP with a blocking HTTPS client built the same way and honours
+each signal's timeout. With the switch off, the
 plaintext defaults keep working without a CA and `http-proxy` exits. A missing
 leaf fails in `http-tls` before the proxy starts, and `marula tls rotate
 --apply` restarts `http-proxy` and verifies each seam's served certificate.

@@ -66,14 +66,21 @@ pub enum TrustError {
     HttpCertificate(String),
 }
 
-/// The CA path the process is configured with.
+/// The CA path the process is configured with, only when the environment names
+/// one. An unset or blank value means the internal CA is not configured.
 #[must_use]
-pub fn http_tls_ca_path() -> String {
+pub fn configured_http_tls_ca_path() -> Option<String> {
     std::env::var(HTTP_TLS_CA_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_HTTP_TLS_CA.to_string())
+}
+
+/// The CA path the process is configured with, falling back to the shipped
+/// container path.
+#[must_use]
+pub fn http_tls_ca_path() -> String {
+    configured_http_tls_ca_path().unwrap_or_else(|| DEFAULT_HTTP_TLS_CA.to_string())
 }
 
 /// The certificates in a PEM file, refusing an empty or malformed one.
@@ -108,17 +115,23 @@ fn parse_ca_certificates(
     Ok(certificates)
 }
 
-/// The public roots plus the certificates in `ca_pem`.
-///
-/// Public roots come first, matching the core-tls bundle: the internal anchor
-/// is the deployment-specific addition, not a replacement for the public web.
-pub fn root_store_with_ca(ca_pem: &[u8]) -> Result<RootCertStore, TrustError> {
+/// The public roots alone, without an internal CA.
+pub fn root_store_public() -> Result<RootCertStore, TrustError> {
     let mut roots = RootCertStore::empty();
     for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
         roots
             .add(CertificateDer::from(der.as_ref().to_vec()))
             .map_err(|source| TrustError::Root { source })?;
     }
+    Ok(roots)
+}
+
+/// The public roots plus the certificates in `ca_pem`.
+///
+/// Public roots come first, matching the core-tls bundle: the internal anchor
+/// is the deployment-specific addition, not a replacement for the public web.
+pub fn root_store_with_ca(ca_pem: &[u8]) -> Result<RootCertStore, TrustError> {
+    let mut roots = root_store_public()?;
     for certificate in parse_ca_certificates(ca_pem, "<inline CA>")? {
         roots
             .add(certificate)
@@ -127,11 +140,7 @@ pub fn root_store_with_ca(ca_pem: &[u8]) -> Result<RootCertStore, TrustError> {
     Ok(roots)
 }
 
-/// A TLS 1.3-only rustls client configuration that trusts the public roots and
-/// the internal CA from `ca_pem`, and uses the aws-lc-rs provider so the
-/// hybrid group is offered ahead of X25519.
-pub fn client_config_with_ca(ca_pem: &[u8]) -> Result<ClientConfig, TrustError> {
-    let roots = root_store_with_ca(ca_pem)?;
+fn client_config_with_roots(roots: RootCertStore) -> Result<ClientConfig, TrustError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -139,6 +148,19 @@ pub fn client_config_with_ca(ca_pem: &[u8]) -> Result<ClientConfig, TrustError> 
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(config)
+}
+
+/// A TLS 1.3-only rustls client configuration that trusts the public roots and
+/// the internal CA from `ca_pem`, and uses the aws-lc-rs provider so the
+/// hybrid group is offered ahead of X25519.
+pub fn client_config_with_ca(ca_pem: &[u8]) -> Result<ClientConfig, TrustError> {
+    client_config_with_roots(root_store_with_ca(ca_pem)?)
+}
+
+/// A TLS 1.3-only rustls client configuration that trusts the public roots
+/// only, for an HTTPS collector or seam that does not use an internal CA.
+pub fn client_config_public() -> Result<ClientConfig, TrustError> {
+    client_config_with_roots(root_store_public()?)
 }
 
 /// The internal CA a request to `url` must trust, or `None` when the URL is
@@ -150,18 +172,40 @@ pub fn client_config_with_ca(ca_pem: &[u8]) -> Result<ClientConfig, TrustError> 
 /// are never copied into the error; only the CA path is named.
 #[cfg(feature = "reqwest")]
 pub fn reqwest_internal_ca(url: &str) -> Result<Option<reqwest::Certificate>, TrustError> {
-    let path = http_tls_ca_path();
-    reqwest_internal_ca_at(url, &path)
-}
-
-#[cfg(feature = "reqwest")]
-fn reqwest_internal_ca_at(
-    url: &str,
-    ca_path: &str,
-) -> Result<Option<reqwest::Certificate>, TrustError> {
     if !url.trim().to_ascii_lowercase().starts_with("https://") {
         return Ok(None);
     }
+    cached_reqwest_certificate(&http_tls_ca_path()).map(Some)
+}
+
+// The HTTPS client helpers build a client per request in several routes and
+// worker loops. Retaining the parsed certificate avoids a blocking file read
+// and PEM parse on the async runtime for every client; a CA rollover restarts
+// the consumers (and so clears this cache).
+#[cfg(feature = "reqwest")]
+fn cached_reqwest_certificate(ca_path: &str) -> Result<reqwest::Certificate, TrustError> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, reqwest::Certificate>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(certificate) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(ca_path)
+        .cloned()
+    {
+        return Ok(certificate);
+    }
+    let certificate = load_reqwest_certificate(ca_path)?;
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(ca_path.to_string(), certificate.clone());
+    Ok(certificate)
+}
+
+#[cfg(feature = "reqwest")]
+fn load_reqwest_certificate(ca_path: &str) -> Result<reqwest::Certificate, TrustError> {
     let pem = fs::read(ca_path).map_err(|source| TrustError::CaFile {
         path: ca_path.to_string(),
         source,
@@ -170,8 +214,29 @@ fn reqwest_internal_ca_at(
     // named refusal rather than a silently empty root set.
     parse_ca_certificates(&pem, ca_path)?;
     reqwest::Certificate::from_pem(&pem)
-        .map(Some)
         .map_err(|error| TrustError::HttpCertificate(format!("{ca_path}: {error}")))
+}
+
+/// Warms the parsed internal-CA cache off the request path. Called at process
+/// startup, through a blocking executor, before requests or loops construct
+/// their HTTP clients. Missing files are left to the client path to report.
+#[cfg(feature = "reqwest")]
+pub fn preload_http_ca() {
+    let path = http_tls_ca_path();
+    if Path::new(&path).is_file() {
+        let _ = cached_reqwest_certificate(&path);
+    }
+}
+
+#[cfg(all(test, feature = "reqwest"))]
+fn reqwest_internal_ca_at(
+    url: &str,
+    ca_path: &str,
+) -> Result<Option<reqwest::Certificate>, TrustError> {
+    if !url.trim().to_ascii_lowercase().starts_with("https://") {
+        return Ok(None);
+    }
+    load_reqwest_certificate(ca_path).map(Some)
 }
 
 #[cfg(test)]
@@ -310,6 +375,15 @@ mod tests {
         let ca = crate::cert::init(dir.path(), false).expect("init");
         let pem = std::fs::read(&ca.ca_cert).expect("ca");
         let config = client_config_with_ca(&pem).expect("config");
+        assert!(
+            config.alpn_protocols.is_empty(),
+            "the HTTP client negotiates HTTP/1.1 without an ALPN override"
+        );
+    }
+
+    #[test]
+    fn the_public_client_configuration_needs_no_internal_ca() {
+        let config = client_config_public().expect("public roots build a client config");
         assert!(
             config.alpn_protocols.is_empty(),
             "the HTTP client negotiates HTTP/1.1 without an ALPN override"

@@ -17,9 +17,22 @@
 #     pin on that service carries no `wal-g` binary, so continuous archiving
 #     needs a postgres image with WAL-G on PATH (or a sidecar design). Until
 #     then the nightly `wal-g backup-push` in the backup container is the part
-#     that works; this override is the PITR half.
+#     that works; this override is the PITR half. Build or mirror such an image
+#     and set `MARULA_IMAGE_PGVECTOR` (or the service `image:`) to it.
+#   * The archiver needs its own S3 endpoint, credentials and trust. The
+#     environment below derives the Garage endpoint from the stack's HTTPS URL
+#     and sets WALG_S3_CA_CERT_FILE whenever MARULA_S3_SSL=on; export
+#     WALG_S3_PREFIX, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the shell
+#     (or a compose .env) before `up`, and verify `pg_stat_archiver` advances.
 services:
   postgres:
+    environment:
+      WALG_S3_PREFIX: ${WALG_S3_PREFIX:-s3://marula-backups/pg}
+      WALG_S3_ENDPOINT: ${WALG_S3_ENDPOINT:-${MARULA_S3_TLS_URL:-http://garage:3900}}
+      WALG_S3_CA_CERT_FILE: ${MARULA_S3_SSL:+/etc/marula/tls/bundle.crt}
+      AWS_REGION: ${AWS_REGION:-garage}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
     command:
       - -c
       - shared_preload_libraries=pg_stat_statements,auto_explain

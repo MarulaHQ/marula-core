@@ -89,15 +89,16 @@ mint_ca() {
   stage_tls
 }
 
-# Signs a leaf: `mint <subject> <file base>`. The leaf covers `garage` and
-# `marula-garage`, the names the shipped inventory names.
+# Signs a leaf: `mint <subject> <file base>`. The leaf covers `garage`,
+# `marula-garage` and the host-published `localhost`, the names the shipped
+# inventory names.
 mint() {
   cn="$1"
   name="$2"
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -keyout "$TLS_DIR/$name.key" -out "$TLS_DIR/.$name.csr" \
     -subj "/CN=$cn" >/dev/null
-  printf 'subjectAltName=DNS:garage,DNS:marula-garage\n' > "$TLS_DIR/.$name.ext"
+  printf 'subjectAltName=DNS:garage,DNS:marula-garage,DNS:localhost\n' > "$TLS_DIR/.$name.ext"
   openssl x509 -req -in "$TLS_DIR/.$name.csr" \
     -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" -CAcreateserial \
     -out "$TLS_DIR/$name.crt" -days 2 \
@@ -184,14 +185,19 @@ compose run --rm --no-deps -T postgres-tls >/dev/null 2>&1
 handshake="$(openssl_tls)"
 assert_contains "$handshake" "Protocol version: TLSv1.3"
 assert_contains "$handshake" "Negotiated TLS1.3 group: X25519MLKEM768"
+assert_contains "$handshake" "Verification: OK"
 echo "   X25519MLKEM768 negotiated"
 
 fallback="$(openssl_tls garage -groups X25519)"
 assert_contains "$fallback" "Protocol version: TLSv1.3"
 echo "   X25519 fallback still connects"
 
+localhost_names="$(openssl_tls localhost)"
+assert_contains "$localhost_names" "Verification: OK"
+echo "   localhost also verifies for host-side restore"
+
 wrong="$(openssl_tls wrong-name)"
-assert_not_contains "$wrong" "Verify return code: 0 (ok)"
+assert_not_contains "$wrong" "Verification: OK"
 echo "   a wrong server name is refused"
 
 https_code="$(network_probe --cacert /tmp/ca.crt -sS -o /dev/null -w '%{http_code}' https://garage:3900/)"
@@ -202,7 +208,7 @@ if network_probe --cacert /tmp/ca.crt -sS -o /dev/null https://marula-garage:390
 else
   fail "the leaf also names marula-garage"
 fi
-if network_probe --cacert /tmp/ca.crt -sS -o /dev/null https://garage-backend:3900/ >/dev/null 2>&1; then
+if network_probe -sS -o /dev/null http://garage-backend:3900/ >/dev/null 2>&1; then
   fail "the plaintext Garage backend must not be reachable from the default network"
 fi
 echo "   the backend is not reachable from the default network"

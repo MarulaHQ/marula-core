@@ -2075,11 +2075,8 @@ pub fn plan(
         old_pooled,
         super::compose::http_tls_enabled(before),
     );
-    let new_services = target.long_running_in(
-        to_profile,
-        pooled,
-        super::compose::http_tls_enabled(&effective),
-    );
+    let new_services =
+        target.long_running_in(to_profile, pooled, super::compose::http_tls_enabled(&after));
     let services = services(
         &diff,
         from_profile,
@@ -2234,7 +2231,7 @@ pub fn plan(
     let mut overlays: BTreeMap<String, Option<String>> = BTreeMap::new();
     if shape_changes {
         let restart = if record.files.contains_key("marula.restart.yml") {
-            target.regenerate(&next, "marula.restart.yml", &effective)?
+            target.regenerate(&next, "marula.restart.yml", &after)?
         } else {
             None
         };
@@ -2440,7 +2437,7 @@ pub fn plan(
             planned.push(name.to_string());
         }
     }
-    steps.push(target.up_step_for(&next, &effective, &planned, PinsValidated::PlanChecked)?);
+    steps.push(target.up_step_for(&next, &after, &planned, PinsValidated::PlanChecked)?);
 
     let record_text = next.to_json().map_err(|error| {
         ReconfigureError::Refused(format!("the record could not be written: {error}"))

@@ -112,7 +112,7 @@ EOF
     fi
   done
 else
-  rm -f "$DST/garage.crt" "$DST/garage.key" "$DST/current"
+  rm -f "$DST/garage.crt" "$DST/garage.key" "$DST/Caddyfile" "$DST/current"
   rm -rf "$DST/generations"
   cat > "$DST/Caddyfile" <<'EOF'
 {

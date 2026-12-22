@@ -1424,7 +1424,6 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | "MARULA_POSTGRES_SSL"
                 | REDIS_SSL_NAME
                 | S3_SSL_NAME
-                | S3_TLS_URL_NAME
                 | HTTP_TLS_SWITCH_NAME
                 | "MARULA_HTTP_TLS_CA"
                 | "MARULA_REDIS_TLS_CA"
@@ -1438,6 +1437,9 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
 /// does not guess.
 #[must_use]
 pub fn suggest_lever(desc: &DeployDescriptor, name: &str) -> Option<String> {
+    if name == S3_TLS_URL_NAME {
+        return Some("S3_ENDPOINT".to_string());
+    }
     let mut candidates: Vec<&str> = desc.params.iter().map(|param| param.name).collect();
     candidates.extend(infra_requirements().iter().map(|(name, _, _)| *name));
     candidates.extend(optional_image_vars().iter().map(|(name, _)| *name));
@@ -2724,6 +2726,15 @@ mod tests {
         assert!(
             is_published(&desc, "MARULA_APP_DATABASE_URL"),
             "the application URL is a lever the plan understands"
+        );
+        assert!(
+            !is_published(&desc, S3_TLS_URL_NAME),
+            "the derived S3 TLS URL is not an operator --set lever"
+        );
+        assert_eq!(
+            suggest_lever(&desc, S3_TLS_URL_NAME),
+            Some("S3_ENDPOINT".to_string()),
+            "a rejected S3 TLS URL redirects to the endpoint lever"
         );
     }
 

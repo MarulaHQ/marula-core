@@ -46,9 +46,10 @@ checkout without a CA both links stay plaintext. `GLITCHTIP_DATABASE_URL`,
 `GLITCHTIP_REDIS_URL` and `GLITCHTIP_VALKEY_SSL_CA_CERTS` override the
 defaults. Set `GLITCHTIP_VALKEY_SSL_CA_CERTS` empty when an overridden cache
 URL uses the platform roots or no TLS. A direct Compose invocation sets
-`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` and
-`MARULA_REDIS_TLS_URL=rediss://redis:6380/0` beside `MARULA_REDIS_SSL=on`. The
-installer writes both.
+`MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1`,
+`MARULA_REDIS_TLS_URL=rediss://redis:6380/0` and
+`MARULA_REDIS_PUBLISH_PORT=6380` beside `MARULA_REDIS_SSL=on`. The installer
+writes all three.
 
 ## Uptime Kuma and the status page
 

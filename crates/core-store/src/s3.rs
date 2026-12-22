@@ -296,21 +296,30 @@ mod tests {
         assert!(matches!(err, StoreError::Unavailable(_)));
     }
 
+    async fn build_store(config: S3Config) -> S3Store {
+        tokio::task::spawn_blocking(move || S3Store::new(config))
+            .await
+            .expect("store builder thread")
+    }
+
     /// A missing CA file on an `https://` endpoint is a misconfiguration: the
     /// store degrades to Unavailable instead of trusting the platform store by
     /// accident or panicking at boot.
     #[tokio::test]
     async fn missing_ca_file_on_https_is_unavailable() {
-        let directory = tempfile::tempdir().expect("tempdir");
+        let directory = tokio::task::spawn_blocking(|| tempfile::tempdir().expect("tempdir"))
+            .await
+            .expect("fixture thread");
         let missing = directory.path().join("missing-ca.crt");
-        let st = S3Store::new(S3Config {
+        let st = build_store(S3Config {
             endpoint: Some("https://garage:3900".into()),
             bucket: "b".into(),
             region: "us-east-1".into(),
             access_key_id: "k".into(),
             secret_access_key: "s".into(),
             ca_file: Some(missing.display().to_string()),
-        });
+        })
+        .await;
         let err = st
             .get("org/x/attachments/abc")
             .await
@@ -322,17 +331,25 @@ mod tests {
     /// usable and fails every request with a TLS error.
     #[tokio::test]
     async fn ca_file_without_a_certificate_is_unavailable() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let ca = directory.path().join("ca.crt");
-        std::fs::write(&ca, "not a certificate\n").expect("write");
-        let st = S3Store::new(S3Config {
+        let (directory, ca_path) = tokio::task::spawn_blocking(|| {
+            let directory = tempfile::tempdir().expect("tempdir");
+            let ca = directory.path().join("ca.crt");
+            std::fs::write(&ca, "not a certificate\n").expect("write");
+            let path = ca.display().to_string();
+            (directory, path)
+        })
+        .await
+        .expect("fixture thread");
+        let _keep_dir = directory;
+        let st = build_store(S3Config {
             endpoint: Some("https://garage:3900".into()),
             bucket: "b".into(),
             region: "us-east-1".into(),
             access_key_id: "k".into(),
             secret_access_key: "s".into(),
-            ca_file: Some(ca.display().to_string()),
-        });
+            ca_file: Some(ca_path),
+        })
+        .await;
         let err = st
             .get("org/x/attachments/abc")
             .await
@@ -344,34 +361,42 @@ mod tests {
     /// the test stack have no internal CA and must keep using plaintext.
     #[tokio::test]
     async fn http_endpoint_ignores_a_missing_ca_file() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
-        let port = listener.local_addr().expect("stub addr").port();
-        let stub = std::thread::spawn(move || {
-            use std::io::{BufRead, BufReader, Write};
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut line = String::new();
-            let _ = reader.read_line(&mut line);
-            loop {
-                let mut header = String::new();
-                if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
-                    break;
+        let (port, stub) = tokio::task::spawn_blocking(|| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+            let port = listener.local_addr().expect("stub addr").port();
+            let stub = std::thread::spawn(move || {
+                use std::io::{BufRead, BufReader, Write};
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
                 }
-            }
-            let _ = stream.write_all(
-                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-        });
-        let store = S3Store::new(S3Config {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            });
+            (port, stub)
+        })
+        .await
+        .expect("stub setup thread");
+        let store = build_store(S3Config {
             endpoint: Some(format!("http://127.0.0.1:{port}")),
             bucket: "marula".into(),
             region: "us-east-1".into(),
             access_key_id: "key".into(),
             secret_access_key: "secret".into(),
             ca_file: Some("/nonexistent/ca.crt".into()),
-        });
+        })
+        .await;
         store.delete("org/x/attachments/abc").await.expect("delete");
-        stub.join().expect("stub thread");
+        tokio::task::spawn_blocking(move || stub.join().expect("stub thread"))
+            .await
+            .expect("join thread");
     }
 
     /// One-link proof against a local HTTPS endpoint: the internal CA passed
@@ -379,28 +404,34 @@ mod tests {
     /// endpoint is set, and a store with no CA does not trust the same leaf.
     #[tokio::test]
     async fn https_endpoint_verifies_the_configured_ca() {
-        use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio_rustls::TlsAcceptor;
 
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let directory = tempfile::tempdir().expect("tempdir");
-        let generated =
-            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("cert");
-        let ca_path = directory.path().join("ca.crt");
-        std::fs::write(&ca_path, generated.cert.pem()).expect("write ca");
-        let cert = CertificateDer::from(generated.cert.der().to_vec());
-        let key = PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
-        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key.into())
-        .expect("server config");
+        let (directory, ca_path, server_config) = tokio::task::spawn_blocking(|| {
+            use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let directory = tempfile::tempdir().expect("tempdir");
+            let generated =
+                rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("cert");
+            let ca = directory.path().join("ca.crt");
+            std::fs::write(&ca, generated.cert.pem()).expect("write ca");
+            let cert = CertificateDer::from(generated.cert.der().to_vec());
+            let key = PrivatePkcs8KeyDer::from(generated.signing_key.serialize_der());
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())
+            .expect("server config");
+            (directory, ca.display().to_string(), config)
+        })
+        .await
+        .expect("fixture thread");
+        let _keep_dir = directory;
         let acceptor = TlsAcceptor::from(Arc::new(server_config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -440,14 +471,14 @@ mod tests {
             secret_access_key: "secret".into(),
             ca_file,
         };
-        let trusted = S3Store::new(config(Some(ca_path.display().to_string())));
+        let trusted = build_store(config(Some(ca_path))).await;
         trusted
             .delete("org/x/attachments/abc")
             .await
             .expect("the configured internal CA verifies the endpoint");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        let untrusted = S3Store::new(config(None));
+        let untrusted = build_store(config(None)).await;
         let error = untrusted
             .delete("org/x/attachments/abc")
             .await

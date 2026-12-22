@@ -23,7 +23,7 @@ and the [backup/restore runbook](backup-restore.md).
 | Service | Port | Notes |
 |---|---|---|
 | Postgres (pg18 + pgvector) | 15432 | user/db `marula` |
-| Redis (Valkey) | 16379 | host port targets TLS 6380 when `MARULA_REDIS_SSL=on`, plaintext 6379 on a checkout; `noeviction`, 192 MB cap |
+| Redis (Valkey) | 16379 | host port targets TLS 6380 when the installer sets `MARULA_REDIS_SSL=on` with `MARULA_REDIS_PUBLISH_PORT=6380`, plaintext 6379 on a checkout; direct Compose must set that override itself; `noeviction`, 192 MB cap |
 | core-api | 8080 | the single write surface |
 | worker | 8082 | health port |
 | web console | 3000 | `NEXT_PUBLIC_API_URL` baked at build |

@@ -55,9 +55,6 @@ pub const SMTP_TLS_CA_ENV: &str = "SMTP_TLS_CA";
 /// [`SMTP_TLS_CA_ENV`] is unset or blank.
 pub const DEFAULT_SMTP_TLS_CA: &str = "/etc/marula/tls/ca.crt";
 
-/// Environment variable that arms the process-wide transport TLS posture.
-const REQUIRE_TRANSPORT_TLS_ENV: &str = "MARULA_REQUIRE_TRANSPORT_TLS";
-
 /// How the SMTP client protects the TCP connection.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SmtpTlsMode {
@@ -353,13 +350,6 @@ impl MailTransport for SmtpTransport {
             }
             valid => valid.clone(),
         };
-        if !mode.requires_tls() && transport_tls_required() {
-            return Err(TransportError::Unavailable(format!(
-                "{}: {REQUIRE_TRANSPORT_TLS_ENV} is set, but {SMTP_TLS_MODE_ENV} is none; \
-                 plaintext SMTP is refused",
-                self.endpoint()
-            )));
-        }
 
         match mode {
             SmtpTlsMode::None => {
@@ -413,20 +403,6 @@ impl MailTransport for SmtpTransport {
             }
         }
     }
-}
-
-/// Whether the process posture refuses plaintext SMTP at send time. The boot
-/// check catches the env-configured transport; this closes the same hole for
-/// a per-org SMTP selection resolved later from database settings.
-fn transport_tls_required() -> bool {
-    std::env::var(REQUIRE_TRANSPORT_TLS_ENV)
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
 }
 
 /// Parses a PEM trust bundle into rustls roots. An empty or malformed bundle

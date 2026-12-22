@@ -143,11 +143,13 @@ guessing. A value the new release dropped is kept in `marula.env` and named in
 the update's output, not removed.
 
 The transport check is the other value an update can arm. When the Postgres,
-Valkey and S3 transport switches are on, the new plan writes
+Valkey, S3 and HTTP transport switches are on, the new plan writes
 `MARULA_REQUIRE_TRANSPORT_TLS=1` beside them, and core-api and the worker
 refuse to start when a Postgres URL would connect without TLS, a Valkey URL
-uses a plaintext scheme, an S3 endpoint is not HTTPS, or the configured SMTP
-transport is plaintext. The preset URLs are rewritten in the same apply. A
+uses a plaintext scheme, an S3 endpoint is not HTTPS, or an internal HTTP URL
+is not HTTPS. The preset URLs are rewritten in the same apply. SMTP transport
+TLS is opt-in in this release (`SMTP_TLS_MODE`), so the flag does not reject a
+plaintext SMTP mode yet; plaintext enforcement is staged for a later release. A
 hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
 `MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
 `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
@@ -163,8 +165,9 @@ A hand-set `WORKER_INTERNAL_URL`, `CORE_API_URL`, `INTERNAL_API_URL`,
 to an `https://` alias the leaf names (or leave it unset and take the derived
 value) before the update, and point `MARULA_HTTP_TLS_CA` at the CA if you moved
 it from `/etc/marula/tls/ca.crt`. A leaf that is missing or missing a shipped
-SAN (the new seams add `core-api`, `worker` and `ollama`) is reissued by the
-update and applied through the verified rotation step. A stack whose `.env`
+SAN (the new seams add `core-api`, `worker` and `ollama`, and the garage leaf
+adds `localhost` for host-side restores) is reissued by the update and applied
+through the verified rotation step. A stack whose `.env`
 predates the switch keeps the HTTP seams on plaintext until its update runs,
 and an old `.env` with `MARULA_REQUIRE_TRANSPORT_TLS=1` still boots because the
 HTTP check is gated by the switch.
@@ -189,10 +192,12 @@ change it to `https://garage:3900` (or your own HTTPS endpoint with a
 certificate the internal CA or platform roots verify) before the update, or
 the boot check refuses the plaintext endpoint. The backup service passes the
 same switch to WAL-G and restic, which then verify against
-`/etc/marula/tls/bundle.crt`; update the `wal-g.env` and `restic.env` copies
-you created under `deploy/backup/` to the `https://garage:3900` URLs the
-templates now carry. A stack whose `.env` predates the switches keeps Valkey and S3 plaintext
-until its update runs. The full certificate lifecycle is in
+`/etc/marula/tls/bundle.crt`; backupd.sh rewrites the shipped
+`garage:3900` endpoint between HTTP and HTTPS as the switch changes, so an
+existing `wal-g.env` or `restic.env` copy that still names the shipped endpoint
+follows the listener. A custom destination URL is yours whole and needs its own
+trust settings. A stack whose `.env` predates the switches keeps Valkey and S3
+plaintext until its update runs. The full certificate lifecycle is in
 [docs/site/how-to/tls-lifecycle.md](site/how-to/tls-lifecycle.md).
 
 `--set NAME=value` changes one value during the update and nothing else.

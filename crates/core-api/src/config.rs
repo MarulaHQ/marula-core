@@ -717,14 +717,19 @@ impl Config {
             core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])?;
         }
         if let TransportKind::Smtp { host, tls, .. } = &self.email_transport {
-            core_db::transport_tls::require_smtp_tls(
+            core_db::transport_tls::validate_smtp_tls_mode(
                 "smtp",
                 Some(tls.mode.as_str()),
                 Some(host.as_str()),
             )?;
         }
         let worker_internal = std::env::var("WORKER_INTERNAL_URL").ok();
-        let ollama = std::env::var("OLLAMA_BASE_URL").ok();
+        let ollama = std::env::var("OLLAMA_BASE_URL").ok().or_else(|| {
+            self.embedding
+                .provider
+                .eq_ignore_ascii_case("ollama")
+                .then(|| "http://localhost:11434".to_string())
+        });
         let otlp = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
         core_db::transport_tls::require_http_tls([
             ("WORKER_INTERNAL_URL", worker_internal.as_deref()),
@@ -1595,6 +1600,7 @@ mod hardening_tests {
                 "REDIS_URL",
                 "OBJECT_STORE",
                 "S3_ENDPOINT",
+                "MARULA_S3_SSL",
                 "MARULA_S3_TLS_CA",
                 "MARULA_REQUIRE_TRANSPORT_TLS",
                 "EMAIL_TRANSPORT",
@@ -1742,6 +1748,7 @@ mod hardening_tests {
         );
         std::env::set_var("REDIS_URL", "rediss://:redissecret@redis:6380/0");
         std::env::set_var("OBJECT_STORE", "s3");
+        std::env::set_var("MARULA_S3_SSL", "on");
         std::env::set_var("S3_ENDPOINT", "http://s3secret:secret@garage:3900");
         std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
 
@@ -1751,10 +1758,16 @@ mod hardening_tests {
         assert!(!error.contains("s3secret"), "{error}");
         std::env::set_var("S3_ENDPOINT", "https://garage:3900");
         Config::from_env().expect("an HTTPS S3 endpoint boots");
+
+        // Legacy install: S3 switch absent, so the plaintext endpoint still
+        // boots until the upgrade turns the S3 terminator on.
+        std::env::remove_var("MARULA_S3_SSL");
+        std::env::set_var("S3_ENDPOINT", "http://garage:3900");
+        Config::from_env().expect("legacy S3 install keeps booting");
     }
 
     #[test]
-    fn the_transport_flag_refuses_a_plaintext_smtp_transport_at_boot() {
+    fn the_transport_flag_does_not_yet_refuse_plaintext_smtp() {
         let _guard = CleanEnv::snapshot();
         std::env::remove_var("MARULA_DEV_TOOLS");
         std::env::set_var("JWT_SECRET", "f".repeat(64));
@@ -1770,20 +1783,18 @@ mod hardening_tests {
         );
         std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
         std::env::set_var("EMAIL_TRANSPORT", "smtp");
-        std::env::set_var("SMTP_HOST", "smtp.internal");
-        std::env::set_var("SMTP_PORT", "587");
+        std::env::set_var("SMTP_HOST", "mailpit");
+        std::env::set_var("SMTP_PORT", "1025");
         std::env::set_var("SMTP_PASSWORD", "smtpsecret");
         std::env::remove_var("SMTP_TLS_MODE");
         std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
 
-        let error = Config::from_env().expect_err("plaintext SMTP must refuse boot");
-        assert!(error.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{error}");
-        assert!(error.contains("SMTP_TLS_MODE"), "{error}");
-        assert!(error.contains("smtp.internal"), "{error}");
-        assert!(!error.contains("smtpsecret"), "{error}");
+        Config::from_env().expect("SMTP TLS enforcement is staged for a later release");
 
-        std::env::set_var("SMTP_TLS_MODE", "starttls");
-        Config::from_env().expect("starttls satisfies the transport posture");
+        std::env::set_var("SMTP_TLS_MODE", "startls");
+        let error = Config::from_env().expect_err("an unrecognised SMTP_TLS_MODE must refuse boot");
+        assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
+        assert!(error.contains("not a recognised mode"), "{error}");
     }
 
     #[test]
@@ -1818,9 +1829,16 @@ mod hardening_tests {
         std::env::remove_var("MARULA_HTTP_TLS");
         Config::from_env().expect("legacy install keeps booting");
 
+        // An omitted OLLAMA_BASE_URL resolves to the Ollama consumer's
+        // localhost default, so the HTTP gate must refuse it rather than skip.
         std::env::set_var("MARULA_HTTP_TLS", "on");
         std::env::set_var("WORKER_INTERNAL_URL", "https://worker-tls:8443");
-        Config::from_env().expect("HTTPS worker URL boots");
+        let error = Config::from_env().expect_err("the default Ollama endpoint is plaintext");
+        assert!(error.contains("OLLAMA_BASE_URL"), "{error}");
+        assert!(error.contains("localhost:11434"), "{error}");
+
+        std::env::set_var("OLLAMA_BASE_URL", "https://ollama-tls:8443");
+        Config::from_env().expect("HTTPS worker and Ollama URLs boot");
     }
 
     #[test]

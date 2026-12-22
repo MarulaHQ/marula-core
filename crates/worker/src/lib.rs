@@ -120,6 +120,11 @@ pub async fn run(
     config: config::WorkerConfig,
     shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
+    // Retain the internal CA before loop clients are constructed; the read is
+    // off the runtime worker so request/loop startup never blocks on it.
+    if let Err(error) = tokio::task::spawn_blocking(core_tls::trust::preload_http_ca).await {
+        tracing::warn!(%error, "internal CA preload task failed");
+    }
     // Transport posture before anything connects: the relay's pool and its ONE
     // LISTEN connection are both Postgres clients, and a URL that still says
     // `prefer` (or names no mode at all) falls back to plaintext silently. The
@@ -139,7 +144,7 @@ pub async fn run(
             .map_err(anyhow::Error::msg)?;
     }
     if let core_mail::TransportKind::Smtp { host, tls, .. } = &config.email.transport_kind {
-        core_db::transport_tls::require_smtp_tls(
+        core_db::transport_tls::validate_smtp_tls_mode(
             "smtp",
             Some(tls.mode.as_str()),
             Some(host.as_str()),
@@ -722,7 +727,10 @@ pub async fn run(
             let gc_pool = pool.clone();
             let gc_shutdown = shutdown.clone();
             let gc_config = config.object_gc.clone();
-            let store = core_store::build(&config.object_store);
+            let choice = config.object_store.clone();
+            let store = tokio::task::spawn_blocking(move || core_store::build(&choice))
+                .await
+                .context("worker: building the object store for the integrity pass")?;
             let seen = gc_shutdown.clone();
             tokio::spawn(async move {
                 object_gc_sweep::run_object_gc(gc_pool, store, gc_config, gc_shutdown).await;

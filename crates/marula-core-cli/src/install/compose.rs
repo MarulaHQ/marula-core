@@ -708,7 +708,7 @@ impl ComposeTarget {
             "marula.restart.yml" => {
                 let profile = self.recorded_profile(record)?;
                 let pooled = self.recorded_pooled(profile, env);
-                let mut services = long_running(profile);
+                let mut services = long_running(profile, http_tls_enabled(env));
                 if pooled && !services.contains(&"pgbouncer") {
                     services.push("pgbouncer");
                 }
@@ -838,6 +838,7 @@ const FILE_OWNED: &[&str] = &[
     "MARULA_S3_TLS_CA",
     "MARULA_REQUIRE_TRANSPORT_TLS",
     "MARULA_HTTP_TLS",
+    "MARULA_HTTP_TLS_CA",
     "MARULA_CORE_API_TLS_URL",
     "MARULA_WORKER_INTERNAL_TLS_URL",
     "MARULA_OLLAMA_TLS_URL",
@@ -1605,7 +1606,7 @@ impl DeploymentTarget for ComposeTarget {
         let restart_path = selection.dir.join("marula.restart.yml");
         // The pooler is part of a pooled stack, so the operator's restart policy
         // applies to it too. `pooler-auth` is a one-shot and never gets one.
-        let mut restarted = long_running(profile);
+        let mut restarted = long_running(profile, compose_state.http_tls);
         if pooled && !restarted.contains(&"pgbouncer") {
             restarted.push("pgbouncer");
         }
@@ -1975,7 +1976,7 @@ fn running_services(stdout: &str) -> Vec<String> {
 /// values the compose file requires.
 /// The services that stay up. A one-shot (`migrate`, `app-role-password`) is
 /// excluded on purpose: restarting it repeats work, or fails forever.
-fn long_running(profile: &Profile) -> Vec<&'static str> {
+fn long_running(profile: &Profile, http_tls: bool) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = vec!["core-api"];
     if profile
         .services
@@ -1991,6 +1992,9 @@ fn long_running(profile: &Profile) -> Vec<&'static str> {
         .any(|service| service.role == "pooler")
     {
         names.push("pgbouncer");
+    }
+    if http_tls {
+        names.push("http-proxy");
     }
     names
 }
@@ -2303,16 +2307,21 @@ pub(crate) struct TlsApply {
 
 /// Whether any transport TLS switch in an env map is on.
 pub(crate) fn tls_switches_on(env: &BTreeMap<String, String>) -> bool {
-    ["MARULA_POSTGRES_SSL", "MARULA_REDIS_SSL", "MARULA_S3_SSL"]
-        .iter()
-        .any(|name| {
-            env.get(*name).is_some_and(|value| {
-                !matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "off" | "0" | "false" | "no"
-                )
-            })
+    [
+        "MARULA_POSTGRES_SSL",
+        "MARULA_REDIS_SSL",
+        "MARULA_S3_SSL",
+        "MARULA_HTTP_TLS",
+    ]
+    .iter()
+    .any(|name| {
+        env.get(*name).is_some_and(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "off" | "0" | "false" | "no"
+            )
         })
+    })
 }
 
 /// Resolve the `marula` CLI that accepts `tls` subcommands. The desktop
@@ -4558,6 +4567,11 @@ mod tests {
         assert!(restart.1.contains("core-api:"), "{}", restart.1);
         assert!(restart.1.contains("worker:"), "{}", restart.1);
         assert!(restart.1.contains("web:"), "{}", restart.1);
+        assert!(
+            restart.1.contains("http-proxy:"),
+            "the enabled HTTP proxy keeps the stack's restart policy: {}",
+            restart.1
+        );
         assert!(restart.1.contains("restart: no"), "{}", restart.1);
         assert!(
             !restart.1.contains("migrate:"),

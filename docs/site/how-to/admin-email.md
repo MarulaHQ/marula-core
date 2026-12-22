@@ -172,9 +172,11 @@ or the workspace's SMTP host from Settings) against the PEM bundle at
 mounts). Certificate verification cannot be turned off. A missing or
 unreadable bundle, an unknown CA, a hostname the certificate does not carry,
 an unrecognised `SMTP_TLS_MODE`, or a failed `STARTTLS` negotiation fails the
-send. The message stays queued, the delivery log names the host and reason
-without the password, and repeated failures reach `dead` after the usual
-eight attempts.
+send. A transient refusal or network failure keeps the message queued, the
+delivery log names the host and reason without the password, and the ledger
+retries it up to eight attempts. A relay's 5xx refusal of `STARTTLS` is
+permanent: the ledger marks the message `dead` on the first attempt, so fix the
+relay and resend from the source.
 
 Leave `SMTP_TLS_CA` at its default for the internal leaf. For a public
 submission relay, point `SMTP_TLS_CA` at a mounted PEM file that holds that
@@ -185,10 +187,12 @@ worker and set `SMTP_TLS_CA` to the mounted path. `SMTP_TLS_MODE` and
 configured per workspace in Settings, because the settings page has no TLS
 field of its own.
 
-With `MARULA_REQUIRE_TRANSPORT_TLS=1`, a service refuses to start when the
-active SMTP transport has `SMTP_TLS_MODE` set to `none` or left unset. A send
-through a plaintext SMTP transport is refused even when the transport was
-selected per workspace.
+Plaintext SMTP enforcement is staged for a later release: in this release
+`MARULA_REQUIRE_TRANSPORT_TLS=1` does not reject `SMTP_TLS_MODE=none`, so an
+existing Mailpit-backed install keeps booting. Select `starttls` or `implicit`
+to encrypt the connection; the client itself never falls back to plaintext
+when the selected mode requires TLS, including for a relay chosen per
+workspace.
 
 ## 4. Notification email and the daily digest
 

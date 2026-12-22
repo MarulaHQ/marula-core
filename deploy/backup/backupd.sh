@@ -68,14 +68,37 @@ until_next_run() {
 }
 
 log() { echo "[backup $(date -u +%FT%TZ)] $*"; }
-# S3 transport TLS follows the stack switch. WAL-G and restic take separate CA
-# settings, and both point at the bundle (public roots followed by the internal
-# CA) because naming only the internal CA would replace the system roots for a
-# destination outside Garage. With the switch off neither is exported, so a
-# checkout and the test stack keep using plaintext http://garage:3900.
+# S3 transport TLS follows the stack switch. The shipped Garage endpoint below
+# tracks the listener in both directions: with MARULA_S3_SSL=on the runner
+# rewrites http://garage:3900 to https://garage:3900 (same bucket/path) and
+# exports the internal CA bundle; with the switch off it rewrites the https
+# form back to plaintext. WAL-G and restic take separate CA settings, and both
+# point at the bundle (public roots followed by the internal CA) because naming
+# only the internal CA would replace the system roots for a destination outside
+# Garage. A custom endpoint outside garage:3900 is left exactly as written; set
+# its trust settings yourself.
 if [ "${MARULA_S3_SSL:-off}" = "on" ]; then
   WALG_S3_CA_CERT_FILE=/etc/marula/tls/bundle.crt; export WALG_S3_CA_CERT_FILE
   RESTIC_CACERT=/etc/marula/tls/bundle.crt; export RESTIC_CACERT
+  case "${WALG_S3_ENDPOINT:-}" in
+    http://garage:3900|http://garage:3900/)
+      WALG_S3_ENDPOINT=https://garage:3900; export WALG_S3_ENDPOINT ;;
+  esac
+  case "${RESTIC_REPOSITORY:-}" in
+    s3:http://garage:3900/*)
+      RESTIC_REPOSITORY="s3:https://garage:3900/${RESTIC_REPOSITORY#s3:http://garage:3900/}"
+      export RESTIC_REPOSITORY ;;
+  esac
+else
+  case "${WALG_S3_ENDPOINT:-}" in
+    https://garage:3900|https://garage:3900/)
+      WALG_S3_ENDPOINT=http://garage:3900; export WALG_S3_ENDPOINT ;;
+  esac
+  case "${RESTIC_REPOSITORY:-}" in
+    s3:https://garage:3900/*)
+      RESTIC_REPOSITORY="s3:http://garage:3900/${RESTIC_REPOSITORY#s3:https://garage:3900/}"
+      export RESTIC_REPOSITORY ;;
+  esac
 fi
 
 BACKUP_VERIFY="${BACKUP_VERIFY:-1}"
