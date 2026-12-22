@@ -259,6 +259,7 @@ MCowBQYDK2VwAyEACifTR92KS0nfpnia/3uCznrkBrmzfHxV+nqX3Xhxw0w=
         Config {
             database_url: String::new(),
             listen_database_url: None,
+            reporting_database_url: None,
             redis_url: String::new(),
             bind_addr: String::new(),
             jwt_secret: "test-secret".into(),

@@ -288,10 +288,10 @@ cache off) and the cross-tenant probe that verifies RLS still holds through it.
 Every production ceiling has been an env knob since the pool-knobs work; a present-but-invalid
 value (0, non-numeric, or above 1024) refuses boot rather than silently
 reverting to the default, because a wrong pool size is a capacity incident and
-not a cosmetic one. `MARULA_DB_STATEMENT_CACHE` takes 0 (the default, and what
-a pooler requires) through 4096. Acquire timeouts are 10s (app) / 30s
-(reporting). Saturation at c8 keeps the queue in the axum worker pool, never in
-the pool acquire path.
+not a cosmetic one. `MARULA_DB_STATEMENT_CACHE` takes 0 through 4096: the unpooled default is 64
+and a deployment behind a transaction pooler overrides it to 0. Acquire
+timeouts are 10s (app) / 30s (reporting). Saturation at c8 keeps the queue in
+the axum worker pool, never in the pool acquire path.
 
 **Enforcement:** the nightly `Nightly perf` workflow gates the c8 @50k
 run at 150ms (`--budget-ms 150`) and surfaces the JSON report as a step
@@ -534,18 +534,47 @@ ticket → `/tickets` and the snapshot p50/p95 for 1, 4 and 8 widgets with
 
 | Metric | Before | After | Change | Command |
 |---|---|---|---|---|
-| repeat navigation directory reads (`org/users`, `clients`, `boards/nav`, `tags`, `stock-items`) | 1 per surface per navigation | 0 after first load | cached | `pnpm --filter @marula-core/web exec vitest run tests/lib/query-cache.test.ts` |
+| repeat navigation directory reads (`org/users`, `tags`) | 1 per surface per navigation | 0 after first load | cached | `pnpm --filter @marula-core/web exec vitest run tests/lib/query-cache.test.ts` |
 | concurrent directory reads of one key | 2 requests | 1 shared request | deduped | same test, first case |
 | dashboard widget requests, 4 default widgets | 4 (`/reports/{kind}`) | 1 (`/dashboards/me/snapshot`) | -75% | `pnpm --filter @marula-core/web exec vitest run tests/app/dashboards-page.test.tsx` |
 | snapshot repeat load | 200 with body | 304, empty body | revalidation | `cargo test -p core-api --test reports_flow dashboard_snapshot` |
 
 The cache lives in `apps/web/lib/query-cache.ts` and `lib/directory-cache.ts`.
-Entries are keyed by path plus normalised query, successful reads only, with a
-30 s TTL backstop matching the server reference cache. `client.*`, `board.*`,
-`user.*` (plus `role.*`/`directory_group.*`), `tag.*`, `ticket.tags_changed`
-and `stock.*` events invalidate the matching family on the instant stream;
-failed reads expose `{ error }` and are not cached. The snapshot route
+It covers the caller-independent reads (`org/users`, `tags`); `clients`,
+`boards/nav` and `stock-items` stay uncached because their answers depend on
+the caller's permissions (issue 315). Entries are keyed by path plus normalised
+query, successful reads only, with a 30 s TTL backstop matching the server
+reference cache. `user.*` (plus `role.*`/`directory_group.*`), `tag.*` and
+`ticket.tags_changed` events invalidate the matching family on the instant
+stream; invalidation detaches pending reads and a cache clear advances a
+generation so an older response cannot repopulate the next session. Failed
+reads expose `{ error }` and are not cached. The snapshot route
 (`GET /api/v1/dashboards/{id}/snapshot`) resolves `me` from the user's saved
 arrangement or a preset id, binds org and user on one reporting-pool
 transaction, runs each widget sequentially inside it (capped at 16 widgets
 and 100 rows per widget), and returns a weak ETag over the body.
+
+
+### Statement cache, queue wakeup, and the edge/reporting hop
+
+Measured 2026-12-22. These are configuration and interval changes; the local
+heavy stack and the 50k journey were not run in this pass because the shared
+build target is removed and CI owns the gates. The before/after rows below are
+from the code and existing measurements; the 50k journey delta for the
+statement cache and the six-tab connection count are follow-ups on the
+reference host.
+
+| Metric | Before | After | Change | Command |
+|---|---|---|---|---|
+| idle job-queue passes/min per worker | 120 (`QUEUE_IDLE_MS=500`) | 12 (`QUEUE_IDLE_MS=5000`) | -90% | `QUEUE_IDLE_MS` default; `pg_stat_statements` on a quiet stack over ten minutes |
+| primary report connections per split API instance | 29 (20 app + 8 reporting + 1 LISTEN) | 21 when `MARULA_REPORTING_DATABASE_URL` is set | -8 per instance | `pg_stat_activity` / `docs/capacity-model.md` |
+| prepared-statement parse/plan per statement unpooled | re-parsed every statement | cached (64 per connection) | ~0.15 ms/statement measured in `docs/reference/connection-pooling.md` | `perf-harness journey --users 64 --think-ms 500` |
+| edge→core-api upstream connections, six tabs | up to six HTTP/1.1 connections | fewer than six over h2c | multiplexed | `deploy/edge/README.md` manual netstat check |
+
+The statement-cache trade is the one measured in
+`docs/reference/connection-pooling.md`: 628 tps cached against 572 tps uncached
+at four clients (6.37 ms vs 6.99 ms average), about 0.15 ms per statement. The
+pooled profile keeps 0 and the guardrail is the cross-tenant probe in that
+document. Follow-up: run `perf-harness journey --users 64 --think-ms 500` on the
+single-node shape with the cache off and on, and record the p50/p95 delta here
+(or the noise finding if it is inside noise).

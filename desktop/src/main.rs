@@ -676,7 +676,7 @@ async fn bootstrap_backend() -> anyhow::Result<(Backend, String, String)> {
         config: Arc::clone(&config),
         oidc: core_api::auth::oidc_client::OidcHttpClient::new(),
         mail: Arc::new(core_api::email::MailStack::from_config(&config)),
-        reporting: core_api::state::AppState::reporting_pool(&config.database_url).await,
+        reporting: core_api::state::AppState::reporting_pool(&config.database_url).await?,
         store: core_store::build(&config.object_store),
         routing: core_api::routing::build_registry(&config),
     };

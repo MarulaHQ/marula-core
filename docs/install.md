@@ -568,9 +568,10 @@ compose defaults append it to `DATABASE_URL`, `MARULA_LISTEN_DATABASE_URL`, the
 worker's two URLs, the migrate job and the demo seeder. `verify-full` rather
 than `require`: the certificate has to name `postgres`, so a plaintext listener
 or an impostor with another name is refused instead of encrypted to. A URL you
-set yourself, `MARULA_APP_DATABASE_URL` or `MARULA_WORKER_APP_DATABASE_URL`, is
-yours whole: carry the same parameters in its query string, replacing any
-`sslmode`/`sslrootcert` it already has. With the switch on, a URL without them
+set yourself, `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
+`MARULA_REPORTING_DATABASE_URL`, is yours whole: carry the same parameters in
+its query string, replacing any `sslmode`/`sslrootcert` it already has. With
+the switch on, a URL without them
 still negotiates TLS (libpq and sqlx default to `prefer`) but does not verify
 the server; with `MARULA_REQUIRE_TRANSPORT_TLS=1` the process refuses to start
 until it does. A connection that sets `sslmode=disable` is refused by the

@@ -89,26 +89,34 @@ impl AppState {
 
     /// Rewrites credentials down to the application role when needed.
     fn reporting_target(database_url: &str) -> String {
-        if database_url.contains("marula_app:") {
+        let app_role = database_url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split_once('@'))
+            .map(|(userinfo, _)| userinfo.split(':').next() == Some("marula_app"))
+            .unwrap_or(false);
+        if app_role {
             return database_url.to_string();
         }
         let (scheme_rest, rest) = database_url
             .split_once("://")
             .unwrap_or(("postgres", database_url));
-        match rest.split_once('@') {
+        match rest.rsplit_once('@') {
             Some((_creds, host)) => format!("{scheme_rest}://marula_app:marula_app@{host}"),
             None => format!("{scheme_rest}://marula_app:marula_app@{rest}"),
         }
     }
 
     /// Connects a dedicated reporting pool from a database URL.
-    pub async fn reporting_pool(database_url: &str) -> PgPool {
+    pub async fn reporting_pool(database_url: &str) -> Result<PgPool, sqlx::Error> {
         Self::reporting_pool_with(database_url, DEFAULT_REPORTING_POOL_MAX).await
     }
 
     /// Connects a dedicated reporting pool with an explicit ceiling (Wave
     /// 49 lane R1).
-    pub async fn reporting_pool_with(database_url: &str, max_connections: u32) -> PgPool {
+    pub async fn reporting_pool_with(
+        database_url: &str,
+        max_connections: u32,
+    ) -> Result<PgPool, sqlx::Error> {
         Self::reporting_pool_sized(
             database_url,
             max_connections,
@@ -119,21 +127,25 @@ impl AppState {
 
     /// Connects the reporting pool with an explicit ceiling and statement
     /// cache capacity (Wave 52 lane P9). Boot uses this one: the capacity is
-    /// an operator lever, so it cannot be a constant here.
+    /// an operator lever, so it cannot be a constant here. A malformed URL
+    /// or a refused connection returns the error for the boot layer to map;
+    /// it is never a panic.
     pub async fn reporting_pool_sized(
         database_url: &str,
         max_connections: u32,
         statement_cache_capacity: u32,
-    ) -> PgPool {
+    ) -> Result<PgPool, sqlx::Error> {
         let target = Self::reporting_target(database_url);
-        let options = core_db::connect_options(&target, statement_cache_capacity)
-            .expect("reporting database URL must parse");
+        let options =
+            core_db::connect_options(&target, statement_cache_capacity).map_err(|e| match e {
+                core_db::DbError::Sql(e) => e,
+                other => sqlx::Error::Configuration(other.to_string().into()),
+            })?;
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(max_connections)
             .acquire_timeout(std::time::Duration::from_secs(30))
             .connect_with(options)
             .await
-            .expect("reporting app-role pool must connect")
     }
 }
 
@@ -171,6 +183,23 @@ mod tests {
             config,
             plugin_pool: Default::default(),
         }
+    }
+
+    #[test]
+    fn reporting_target_preserves_an_explicit_app_role_url_and_rewrites_others() {
+        let explicit =
+            "postgres://marula_app:replicasecret@replica:5432/marula?sslmode=verify-full";
+        assert_eq!(AppState::reporting_target(explicit), explicit);
+        let passwordless = "postgres://marula_app@replica:5432/marula";
+        assert_eq!(AppState::reporting_target(passwordless), passwordless);
+        assert_eq!(
+            AppState::reporting_target("postgres://marula:ownersecret@postgres:5432/marula"),
+            "postgres://marula_app:marula_app@postgres:5432/marula"
+        );
+        assert_eq!(
+            AppState::reporting_target("postgres://postgres:postgres@localhost:15432/marula"),
+            "postgres://marula_app:marula_app@localhost:15432/marula"
+        );
     }
 
     #[tokio::test]
