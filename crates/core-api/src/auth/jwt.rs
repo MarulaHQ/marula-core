@@ -276,7 +276,7 @@ MCowBQYDK2VwAyEACifTR92KS0nfpnia/3uCznrkBrmzfHxV+nqX3Xhxw0w=
             plugin_signing_key: None,
             plugin_signing_keys: None,
             dev_tools: false,
-            tls_status_dir: None,
+            tls_status_file: None,
             tls_issuer_mode: crate::config::TlsIssuerMode::External,
             routing: crate::config::RoutingChoice::None,
             webauthn_rp_id: "localhost".into(),

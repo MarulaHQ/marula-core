@@ -641,7 +641,7 @@ export default function CertificatesSettingsPage() {
           <Card className="p-4 grid gap-3" data-testid="certificate-actions">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold" style={{ color: "var(--m-text)" }}>
-                Lifecycle actions
+                Host lifecycle requests
               </h2>
               <a
                 className="text-xs underline underline-offset-2"
@@ -654,6 +654,15 @@ export default function CertificatesSettingsPage() {
                 Open the TLS lifecycle guide ↗
               </a>
             </div>
+            <p
+              className="text-xs"
+              data-testid="certificate-actions-request-note"
+              style={{ color: "var(--m-text-secondary)" }}
+            >
+              Each action records an audited host-action request and returns a guided command.
+              Run that command on the host to change certificates; this API reads only the
+              redacted status snapshot and never reads keys or edits the TLS directory.
+            </p>
 
             {!actionsEnabled ? (
               <p

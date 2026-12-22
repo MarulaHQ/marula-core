@@ -1,7 +1,8 @@
 //! HTTP flow tests for the transport certificate lifecycle surfaces: the
 //! owner/admin settings read, the tenant-scoped control-plane seam, role and
-//! scope gating, cross-tenant refusal, redaction, idempotent action requests
-//! and audit rows.
+//! scope gating, cross-tenant refusal, redaction, idempotent host-action
+//! requests, audit rows, and the guarantee that requests do not mutate the TLS
+//! directory.
 //!
 //! Database selection follows the documented contract: MARULA_TEST_DATABASE_URL
 //! or DATABASE_URL (no schema reset).
@@ -12,11 +13,11 @@ use core_api::state::AppState;
 use serde_json::json;
 use uuid::Uuid;
 
-async fn test_state(dir: &std::path::Path) -> AppState {
-    let dir = dir.to_path_buf();
+async fn test_state(status_file: &std::path::Path) -> AppState {
+    let status_file = status_file.to_path_buf();
     test_state_with(move |config| {
         config.secret_key = core_api::config::SecretKey([47; 32]);
-        config.tls_status_dir = Some(dir);
+        config.tls_status_file = Some(status_file);
         config.tls_issuer_mode = TlsIssuerMode::Local;
     })
     .await
@@ -49,11 +50,27 @@ async fn create_api_key(app: &axum::Router, token: &str, scopes: &[&str]) -> Str
         .to_string()
 }
 
+fn tls_files(dir: &std::path::Path) -> Vec<Vec<u8>> {
+    [
+        "ca.crt",
+        "ca.key",
+        "postgres.crt",
+        "postgres.key",
+        "status/status.json",
+    ]
+    .iter()
+    .map(|name| std::fs::read(dir.join(name)).expect("tls fixture file"))
+    .collect()
+}
+
 #[tokio::test]
 async fn certificate_lifecycle_read_and_action_seam() {
     let tls_dir = tempfile::tempdir().expect("tls tempdir");
     core_tls::cert::init(tls_dir.path(), false).expect("init CA");
-    let state = test_state(tls_dir.path()).await;
+    core_tls::snapshot::write_status_snapshot(tls_dir.path()).expect("write snapshot");
+    let status_file = core_tls::snapshot::snapshot_path(tls_dir.path());
+    let before = tls_files(tls_dir.path());
+    let state = test_state(&status_file).await;
     let app = core_api::routes::build_router(state.clone());
 
     let slug_a = format!("cert-a-{}", Uuid::now_v7().simple());
@@ -189,7 +206,7 @@ async fn certificate_lifecycle_read_and_action_seam() {
         "a read-only key cannot request lifecycle actions"
     );
 
-    // --- manage key: idempotent action, same key + different body refused ---
+    // --- manage key: idempotent host-action request, different body refused -
     let manage_key = create_api_key(&app, &owner_a, &["certificates:manage"]).await;
     let action_url = format!("/api/v1/orgs/{org_a}/certificates/actions");
     let headers = vec![
@@ -206,8 +223,11 @@ async fn certificate_lifecycle_read_and_action_seam() {
     .await;
     assert_eq!(first.status(), 200, "manage key requests a renewal");
     let first_body = body_json(first).await;
-    assert_eq!(first_body["status"], json!("completed"));
+    assert_eq!(first_body["status"], json!("requested"));
     assert_eq!(first_body["action"], json!("renew"));
+    assert!(first_body["command"]
+        .as_str()
+        .is_some_and(|command| command.contains("marula tls renew --dir \"$TLS_DIR\"")));
     assert!(first_body["mutation"].is_object());
     let replay = send(
         &app,
@@ -274,6 +294,13 @@ async fn certificate_lifecycle_read_and_action_seam() {
     .await;
     assert_eq!(cross_owner.status(), 404, "owner_a cannot act on org_b");
 
+    // --- action requests never touch certificate files ----------------------
+    assert_eq!(
+        tls_files(tls_dir.path()),
+        before,
+        "host-action requests must not mutate the TLS directory"
+    );
+
     // --- audit rows exist for the action ------------------------------------
     let audits: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events \
@@ -290,10 +317,11 @@ async fn certificate_lifecycle_read_and_action_seam() {
 async fn external_issuer_refuses_actions_with_a_clear_conflict() {
     let tls_dir = tempfile::tempdir().expect("tls tempdir");
     core_tls::cert::init(tls_dir.path(), false).expect("init CA");
-    let dir = tls_dir.path().to_path_buf();
+    core_tls::snapshot::write_status_snapshot(tls_dir.path()).expect("write snapshot");
+    let status_file = core_tls::snapshot::snapshot_path(tls_dir.path());
     let state = test_state_with(move |config| {
         config.secret_key = core_api::config::SecretKey([48; 32]);
-        config.tls_status_dir = Some(dir);
+        config.tls_status_file = Some(status_file);
         config.tls_issuer_mode = TlsIssuerMode::External;
     })
     .await;

@@ -1,0 +1,545 @@
+//! Redacted transport-TLS status snapshot shared by the host CLI and core-api.
+//!
+//! Purpose: the host operator's TLS directory holds `ca.key` and leaf private
+//! keys, and those files must never be mounted into the API workload. This
+//! module turns `lifecycle::status` into a schema-versioned JSON document that
+//! carries only public lifecycle facts (fingerprints, expiry, verification,
+//! SAN drift, rollover/apply/renewal/schedule state, and redacted problems) and
+//! writes it atomically to `<tls-dir>/status/status.json`. The API reads that
+//! file alone and never opens a key or the raw TLS directory.
+//!
+//! The snapshot keeps key/certificate match booleans because the host computed
+//! them from the key files before redacting; the API carries those booleans
+//! through without touching keys.
+//!
+//! Non-purpose: no certificate parsing (owned by `lifecycle::status`), no
+//! private key material, and no host filesystem paths in the JSON.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::lifecycle::{active_generation_id, services_applied_generation, status, Severity};
+
+/// Schema identifier carried by every status snapshot.
+pub const STATUS_SNAPSHOT_SCHEMA: &str = "marula-tls-status/1";
+/// Directory beneath the host TLS directory that holds the public snapshot.
+pub const STATUS_DIR: &str = "status";
+/// The snapshot file name inside [`STATUS_DIR`].
+pub const STATUS_FILE: &str = "status.json";
+
+/// The snapshot path for a host TLS directory: `<dir>/status/status.json`.
+#[must_use]
+pub fn snapshot_path(dir: &Path) -> PathBuf {
+    dir.join(STATUS_DIR).join(STATUS_FILE)
+}
+
+/// Why a status snapshot could not be written or read.
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    #[error("status snapshot {path} is missing or unreadable: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("status snapshot {path} is not valid JSON: {source}")]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("status snapshot {path} has unsupported schema {found:?} (expected {expected})")]
+    Schema {
+        path: PathBuf,
+        found: String,
+        expected: &'static str,
+    },
+}
+
+impl SnapshotError {
+    /// True when the snapshot file simply does not exist yet (a stack that has
+    /// not written its status snapshot), so a reader can answer a graceful
+    /// "not configured" state instead of an error.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(
+            self,
+            Self::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound
+        )
+    }
+}
+
+/// The active root CA's public status, as written by the host.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaSnapshot {
+    pub present: bool,
+    pub fingerprint_sha256: Option<String>,
+    pub subject: Option<String>,
+    pub not_before: Option<String>,
+    pub not_after: Option<String>,
+    pub days_remaining: Option<i64>,
+    pub expired: bool,
+    pub not_yet_valid: bool,
+    pub key_matches_cert: bool,
+    pub previous_fingerprints: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Whether `bundle.crt` carries the public roots followed by the internal CA.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BundleSnapshot {
+    pub present: bool,
+    pub ok: bool,
+    pub carries_ca: bool,
+    pub carries_previous_ca: bool,
+    pub error: Option<String>,
+}
+
+/// One leaf certificate's public status and host-computed checks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LeafSnapshot {
+    pub service: String,
+    pub present: bool,
+    pub key_present: bool,
+    pub key_matches_cert: bool,
+    pub subject: Option<String>,
+    pub dns_names: Vec<String>,
+    pub expected_dns_names: Vec<String>,
+    pub missing_dns_names: Vec<String>,
+    pub extra_dns_names: Vec<String>,
+    pub drift: bool,
+    pub not_before: Option<String>,
+    pub not_after: Option<String>,
+    pub days_remaining: Option<i64>,
+    pub expired: bool,
+    pub not_yet_valid: bool,
+    pub verifies_against_ca: bool,
+    pub fingerprint_sha256: Option<String>,
+    /// `ok`, `warning`, or `failure`, computed by the host.
+    pub severity: String,
+    pub error: Option<String>,
+}
+
+/// Staged or committed CA rollover metadata.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RolloverSnapshot {
+    pub state: String,
+    pub old_fingerprint: Option<String>,
+    pub new_fingerprint: Option<String>,
+    pub staged_at: Option<String>,
+    pub commit_after: Option<String>,
+    pub committed_at: Option<String>,
+    pub due: bool,
+}
+
+/// The installed renewal schedule.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScheduleSnapshot {
+    pub schedule: String,
+    pub runner: String,
+    pub command: String,
+}
+
+/// The last renewal result.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RenewalSnapshot {
+    pub last_run: String,
+    pub result: String,
+    pub summary: String,
+    pub renewed: bool,
+    pub ca_committed: bool,
+}
+
+/// Whether the running services have loaded the active generation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApplySnapshot {
+    pub active_generation: Option<String>,
+    pub services_applied_generation: Option<String>,
+    pub applied: bool,
+    pub pending_apply: bool,
+}
+
+/// The schema-versioned, redacted transport certificate status snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StatusSnapshot {
+    /// Always [`STATUS_SNAPSHOT_SCHEMA`] for this version.
+    pub schema: String,
+    /// RFC 3339 timestamp when the host wrote this snapshot.
+    pub generated_at: String,
+    /// `healthy`, `warning`, or `failure`.
+    pub state: String,
+    pub ok: bool,
+    pub has_warnings: bool,
+    pub ca: CaSnapshot,
+    pub bundle: BundleSnapshot,
+    pub leaves: Vec<LeafSnapshot>,
+    pub rollover: RolloverSnapshot,
+    pub schedule: Option<ScheduleSnapshot>,
+    pub last_renewal: Option<RenewalSnapshot>,
+    pub last_apply: ApplySnapshot,
+    /// Redacted problem descriptions; host paths are `$TLS_DIR`.
+    pub problems: Vec<String>,
+}
+
+fn severity_word(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Ok => "ok",
+        Severity::Warning => "warning",
+        Severity::Failure => "failure",
+    }
+}
+
+/// Replaces the host TLS directory path with `$TLS_DIR` and strips any PEM
+/// block/private-key marker from operator-facing snapshot text.
+#[must_use]
+pub fn redact_status_text(text: &str, dir: &Path) -> String {
+    let mut out = text.to_string();
+    let raw = dir.display().to_string();
+    if !raw.is_empty() {
+        out = out.replace(&raw, "$TLS_DIR");
+    }
+    if let Ok(canonical) = fs::canonicalize(dir) {
+        let canonical = canonical.display().to_string();
+        if !canonical.is_empty() && canonical != raw {
+            out = out.replace(&canonical, "$TLS_DIR");
+        }
+    }
+    strip_pem_material(&out)
+}
+
+fn strip_pem_material(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_block = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("-----BEGIN ") {
+            in_block = true;
+            out.push_str("[redacted]\n");
+            continue;
+        }
+        if in_block {
+            if trimmed.starts_with("-----END ") {
+                in_block = false;
+            }
+            continue;
+        }
+        if line.contains("PRIVATE KEY") {
+            out.push_str("[redacted]\n");
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Builds the redacted snapshot from the host TLS directory. This reads the
+/// host's key files through `lifecycle::status` and is for host use only.
+#[must_use]
+pub fn build_status_snapshot(dir: &Path) -> StatusSnapshot {
+    let status = status(dir);
+    let active_generation = active_generation_id(dir);
+    let services_applied_generation = services_applied_generation(dir);
+    let pending_apply = matches!(
+        (&active_generation, &services_applied_generation),
+        (Some(active), Some(applied)) if active != applied
+    );
+    let applied = active_generation.is_some() && active_generation == services_applied_generation;
+    let rollover_due = status.rollover.state == "staged" && status.rollover.due;
+    let has_warnings = status.has_warnings || rollover_due;
+    let state = if !status.ok {
+        "failure"
+    } else if has_warnings {
+        "warning"
+    } else {
+        "healthy"
+    };
+    let scrub = |text: &str| redact_status_text(text, dir);
+    let generated_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+
+    StatusSnapshot {
+        schema: STATUS_SNAPSHOT_SCHEMA.to_string(),
+        generated_at,
+        state: state.to_string(),
+        ok: status.ok,
+        has_warnings,
+        ca: CaSnapshot {
+            present: status.ca.present,
+            fingerprint_sha256: status.ca.fingerprint_sha256.clone(),
+            subject: status.ca.subject.clone(),
+            not_before: status.ca.not_before.clone(),
+            not_after: status.ca.not_after.clone(),
+            days_remaining: status.ca.days_remaining,
+            expired: status.ca.expired,
+            not_yet_valid: status.ca.not_yet_valid,
+            key_matches_cert: status.ca.key_matches_cert,
+            previous_fingerprints: status.ca.previous_fingerprints.clone(),
+            error: status.ca.error.as_deref().map(&scrub),
+        },
+        bundle: BundleSnapshot {
+            present: status.bundle.present,
+            ok: status.bundle.ok,
+            carries_ca: status.bundle.carries_ca,
+            carries_previous_ca: status.bundle.carries_previous_ca,
+            error: status.bundle.error.as_deref().map(&scrub),
+        },
+        leaves: status
+            .leaves
+            .iter()
+            .map(|leaf| LeafSnapshot {
+                service: leaf.service.clone(),
+                present: leaf.present,
+                key_present: leaf.key_present,
+                key_matches_cert: leaf.key_matches_cert,
+                subject: leaf.subject.clone(),
+                dns_names: leaf.dns_names.clone(),
+                expected_dns_names: leaf.expected_dns_names.clone(),
+                missing_dns_names: leaf.missing_dns_names.clone(),
+                extra_dns_names: leaf.extra_dns_names.clone(),
+                drift: leaf.drift,
+                not_before: leaf.not_before.clone(),
+                not_after: leaf.not_after.clone(),
+                days_remaining: leaf.days_remaining,
+                expired: leaf.expired,
+                not_yet_valid: leaf.not_yet_valid,
+                verifies_against_ca: leaf.verifies_against_ca,
+                fingerprint_sha256: leaf.fingerprint_sha256.clone(),
+                severity: severity_word(leaf.severity).to_string(),
+                error: leaf.error.as_deref().map(&scrub),
+            })
+            .collect(),
+        rollover: RolloverSnapshot {
+            state: status.rollover.state.clone(),
+            old_fingerprint: status.rollover.old_fingerprint.clone(),
+            new_fingerprint: status.rollover.new_fingerprint.clone(),
+            staged_at: status.rollover.staged_at.clone(),
+            commit_after: status.rollover.commit_after.clone(),
+            committed_at: status.rollover.committed_at.clone(),
+            due: status.rollover.due,
+        },
+        schedule: status.schedule.as_ref().map(|schedule| ScheduleSnapshot {
+            schedule: schedule.schedule.clone(),
+            runner: schedule.runner.clone(),
+            command: scrub(&schedule.command),
+        }),
+        last_renewal: status.last_renewal.as_ref().map(|renewal| RenewalSnapshot {
+            last_run: renewal.last_run.clone(),
+            result: renewal.result.clone(),
+            summary: scrub(&renewal.summary),
+            renewed: renewal.renewed,
+            ca_committed: renewal.ca_committed,
+        }),
+        last_apply: ApplySnapshot {
+            active_generation,
+            services_applied_generation,
+            applied,
+            pending_apply,
+        },
+        problems: status
+            .problems
+            .iter()
+            .map(|problem| scrub(problem))
+            .collect(),
+    }
+}
+
+/// Writes `<dir>/status/status.json` atomically as directory 0755 and file
+/// 0644, returning the snapshot written. Host CLI verbs call this after each
+/// lifecycle change; the API only ever reads the result.
+pub fn write_status_snapshot(dir: &Path) -> Result<StatusSnapshot, SnapshotError> {
+    let snapshot = build_status_snapshot(dir);
+    let status_dir = dir.join(STATUS_DIR);
+    fs::create_dir_all(&status_dir).map_err(|source| SnapshotError::Io {
+        path: status_dir.clone(),
+        source,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&status_dir, fs::Permissions::from_mode(0o755)).map_err(|source| {
+            SnapshotError::Io {
+                path: status_dir.clone(),
+                source,
+            }
+        })?;
+    }
+    let path = status_dir.join(STATUS_FILE);
+    let body = serde_json::to_vec_pretty(&snapshot).map_err(|source| SnapshotError::Json {
+        path: path.clone(),
+        source,
+    })?;
+    let stamp = OffsetDateTime::now_utc().unix_timestamp_nanos();
+    let tmp = status_dir.join(format!(".status-{}-{stamp}.tmp", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o644);
+    }
+    let write_result = (|| -> Result<(), SnapshotError> {
+        let mut file = options.open(&tmp).map_err(|source| SnapshotError::Io {
+            path: tmp.clone(),
+            source,
+        })?;
+        file.write_all(&body).map_err(|source| SnapshotError::Io {
+            path: tmp.clone(),
+            source,
+        })?;
+        file.sync_all().map_err(|source| SnapshotError::Io {
+            path: tmp.clone(),
+            source,
+        })?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).map_err(|source| {
+                SnapshotError::Io {
+                    path: tmp.clone(),
+                    source,
+                }
+            })?;
+        }
+        fs::rename(&tmp, &path).map_err(|source| SnapshotError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_result?;
+    Ok(snapshot)
+}
+
+/// Reads and validates a status snapshot file. This opens only `path`; it
+/// never touches the host TLS directory or any key file.
+pub fn read_status_snapshot(path: &Path) -> Result<StatusSnapshot, SnapshotError> {
+    let text = fs::read_to_string(path).map_err(|source| SnapshotError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let snapshot: StatusSnapshot =
+        serde_json::from_str(&text).map_err(|source| SnapshotError::Json {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if snapshot.schema != STATUS_SNAPSHOT_SCHEMA {
+        return Err(SnapshotError::Schema {
+            path: path.to_path_buf(),
+            found: snapshot.schema,
+            expected: STATUS_SNAPSHOT_SCHEMA,
+        });
+    }
+    Ok(snapshot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cert::init;
+
+    fn fresh_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        init(dir.path(), false).expect("init CA");
+        dir
+    }
+
+    #[test]
+    fn snapshot_round_trips_without_paths_or_key_material() {
+        let dir = fresh_dir();
+        let written = write_status_snapshot(dir.path()).expect("write snapshot");
+        let path = snapshot_path(dir.path());
+        assert!(path.is_file());
+        let read = read_status_snapshot(&path).expect("read snapshot");
+        assert_eq!(read, written);
+        assert_eq!(read.schema, STATUS_SNAPSHOT_SCHEMA);
+        assert_eq!(read.state, "healthy");
+        assert_eq!(read.leaves.len(), crate::cert::SERVICES.len());
+        assert!(read
+            .ca
+            .fingerprint_sha256
+            .as_deref()
+            .is_some_and(|fp| fp.len() == 64));
+
+        let raw = fs::read_to_string(&path).expect("snapshot text");
+        assert!(!raw.contains("PRIVATE KEY"));
+        assert!(!raw.contains("BEGIN CERTIFICATE"));
+        assert!(!raw.contains(&dir.path().display().to_string()));
+        let ca_key = fs::read_to_string(crate::ca_key_path(dir.path())).expect("ca key");
+        assert!(!raw.contains(&ca_key));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir_mode = fs::metadata(path.parent().expect("status dir"))
+                .expect("dir metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            let file_mode = fs::metadata(&path)
+                .expect("file metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o755, "snapshot dir is world-readable");
+            assert_eq!(file_mode, 0o644, "snapshot file is world-readable");
+        }
+    }
+
+    #[test]
+    fn snapshot_redacts_host_paths_and_keeps_failure_problems_safe() {
+        let dir = fresh_dir();
+        fs::remove_file(crate::leaf_cert_path(dir.path(), "redis")).expect("remove leaf");
+        crate::lifecycle::write_schedule(
+            dir.path(),
+            &crate::lifecycle::ScheduleInfo {
+                schedule: "daily".into(),
+                runner: "cron".into(),
+                command: format!(
+                    "marula tls renew --dir {} --within 30",
+                    dir.path().display()
+                ),
+            },
+        )
+        .expect("schedule");
+        let snapshot = write_status_snapshot(dir.path()).expect("write snapshot");
+        assert_eq!(snapshot.state, "failure");
+        assert!(!snapshot.ok);
+        assert!(snapshot
+            .problems
+            .iter()
+            .any(|problem| problem.contains("$TLS_DIR")));
+        let raw = fs::read_to_string(snapshot_path(dir.path())).expect("snapshot text");
+        assert!(!raw.contains(&dir.path().display().to_string()));
+        assert!(snapshot
+            .schedule
+            .as_ref()
+            .expect("schedule")
+            .command
+            .contains("$TLS_DIR"));
+    }
+
+    #[test]
+    fn read_reports_missing_file_and_rejects_unknown_schema() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = snapshot_path(dir.path());
+        let error = read_status_snapshot(&missing).expect_err("missing snapshot");
+        assert!(error.is_not_found());
+        let path = dir.path().join("status.json");
+        fs::write(
+            &path,
+            r#"{"schema":"other/9","generated_at":"x","state":"healthy","ok":true,"has_warnings":false,"ca":{"present":false,"fingerprint_sha256":null,"subject":null,"not_before":null,"not_after":null,"days_remaining":null,"expired":false,"not_yet_valid":false,"key_matches_cert":false,"previous_fingerprints":[],"error":null},"bundle":{"present":false,"ok":false,"carries_ca":false,"carries_previous_ca":false,"error":null},"leaves":[],"rollover":{"state":"none","old_fingerprint":null,"new_fingerprint":null,"staged_at":null,"commit_after":null,"committed_at":null,"due":false},"schedule":null,"last_renewal":null,"last_apply":{"active_generation":null,"services_applied_generation":null,"applied":false,"pending_apply":false},"problems":[]}"#,
+        )
+        .expect("write");
+        let error = read_status_snapshot(&path).expect_err("wrong schema");
+        assert!(matches!(error, SnapshotError::Schema { .. }));
+    }
+}

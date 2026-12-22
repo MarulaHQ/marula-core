@@ -827,6 +827,8 @@ const FILE_OWNED: &[&str] = &[
     // shell copy of the switch could make the one-shot render a plaintext
     // config while the derived client URL still points at the TLS listener.
     "MARULA_TLS_DIR",
+    "MARULA_TLS_STATUS_DIR",
+    "MARULA_TLS_ISSUER",
     "MARULA_POSTGRES_SSL",
     "MARULA_POSTGRES_TLS_PARAMS",
     "MARULA_REDIS_SSL",
@@ -2864,6 +2866,24 @@ pub(crate) fn tls_steps(
                 });
             }
         }
+        // Write the redacted status snapshot after any mint/rotate/sync so the
+        // read-only mount `${MARULA_TLS_DIR}/status:/etc/marula/tls-status:ro`
+        // always carries a fresh snapshot for the admin certificate view.
+        steps.push(Step {
+            kind: StepKind::Run {
+                program: exe.clone(),
+                args: vec![
+                    "tls".to_string(),
+                    "status".to_string(),
+                    "--write-snapshot".to_string(),
+                    "--dir".to_string(),
+                    tls_dir.display().to_string(),
+                ],
+            },
+            reason: "writes the redacted certificate status snapshot the admin certificate view reads; the API container mounts only this snapshot directory and never ca.key or leaf keys"
+                .to_string(),
+            source: "MARULA_TLS_STATUS_DIR".to_string(),
+        });
         let (mut schedule_steps, _info) =
             tls_schedule_steps(compose_state, install_dir, apply, &exe);
         steps.append(&mut schedule_steps);
@@ -5311,6 +5331,64 @@ mod tests {
                 .any(|note| note.contains("the update renews the transport TLS leaves")),
             "the plan reports the reissue: {:?}",
             plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_install_writes_the_status_snapshot_and_mounts_only_the_snapshot_directory() {
+        let dir = temp("tls-snapshot");
+        let plan = target(&dir)
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let status_step = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::Run { program, args }
+                    if program != "docker"
+                        && args.first().map(String::as_str) == Some("tls")
+                        && args.get(1).map(String::as_str) == Some("status") =>
+                {
+                    Some(args.clone())
+                }
+                _ => None,
+            })
+            .expect("the plan writes the redacted TLS status snapshot");
+        assert!(
+            status_step.iter().any(|arg| arg == "--write-snapshot"),
+            "{status_step:?}"
+        );
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("MARULA_TLS_STATUS_DIR=/etc/marula/tls-status\n"),
+            "the API reads the snapshot from the read-only mount: {env}"
+        );
+
+        let compose = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/docker-compose.yml"
+        ))
+        .expect("the base compose file is part of the release");
+        let block = service_block(&compose, "core-api");
+        assert!(
+            block.contains("${MARULA_TLS_DIR:-./tls}/status:/etc/marula/tls-status:ro"),
+            "core-api mounts only the redacted status snapshot directory: {block}"
+        );
+        assert!(
+            !block.contains("${MARULA_TLS_DIR:-./tls}:/etc/marula/tls-status")
+                && !block.contains("${MARULA_TLS_DIR:-./tls}:/tls"),
+            "core-api must not mount the whole TLS directory with ca.key"
+        );
+        assert!(
+            block.contains(
+                "MARULA_TLS_STATUS_DIR: ${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}"
+            ),
+            "compose passes the snapshot mount path to core-api: {block}"
+        );
+        assert!(
+            block.contains("MARULA_TLS_ISSUER:"),
+            "compose lets an external issuer disable action requests: {block}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

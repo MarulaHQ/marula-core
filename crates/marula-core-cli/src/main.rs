@@ -585,6 +585,10 @@ enum TlsAction {
         /// Print one JSON object.
         #[arg(long)]
         json: bool,
+        /// Write the redacted status snapshot `<dir>/status/status.json` the
+        /// API's certificate view reads without touching key material.
+        #[arg(long)]
+        write_snapshot: bool,
     },
     /// Reissue every leaf from the existing CA. The root and its key do not
     /// change. `--apply` copies the leaves through the one-shots, reloads or
@@ -2315,11 +2319,19 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
                 );
             }
             let generation = core_tls::cert::init(&dir, force)?;
+            write_tls_status_snapshot(&dir)?;
             println!("generated an internal CA in {}", generation.dir.display());
             print_generation(&generation);
             Ok(())
         }
-        TlsAction::Status { dir, json } => {
+        TlsAction::Status {
+            dir,
+            json,
+            write_snapshot,
+        } => {
+            if write_snapshot {
+                write_tls_status_snapshot(&dir)?;
+            }
             let status = core_tls::lifecycle::status(&dir);
             if json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
@@ -2346,13 +2358,20 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             if apply || dry_run {
                 let options = tls_apply::ApplyOptions::new(compose_file, env_file, project);
                 let mut runner = tls_apply::SystemRunner;
-                let message =
-                    tls_apply::perform_rotation(&dir, &mut runner, &options, None, dry_run)
-                        .map_err(anyhow::Error::msg)?;
+                let result =
+                    tls_apply::perform_rotation(&dir, &mut runner, &options, None, dry_run);
+                let snapshot_result = if dry_run {
+                    Ok(())
+                } else {
+                    write_tls_status_snapshot(&dir)
+                };
+                let message = result.map_err(anyhow::Error::msg)?;
+                snapshot_result?;
                 println!("{message}");
                 return Ok(());
             }
             let generation = core_tls::cert::rotate(&dir)?;
+            write_tls_status_snapshot(&dir)?;
             println!(
                 "reissued every leaf from the CA in {} (the root did not change)",
                 generation.dir.display()
@@ -2372,13 +2391,20 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             if apply || dry_run {
                 let options = tls_apply::ApplyOptions::new(compose_file, env_file, project);
                 let mut runner = tls_apply::SystemRunner;
-                let message =
-                    tls_apply::perform_renewal(&dir, &mut runner, &options, None, dry_run, within)
-                        .map_err(anyhow::Error::msg)?;
+                let result =
+                    tls_apply::perform_renewal(&dir, &mut runner, &options, None, dry_run, within);
+                let snapshot_result = if dry_run {
+                    Ok(())
+                } else {
+                    write_tls_status_snapshot(&dir)
+                };
+                let message = result.map_err(anyhow::Error::msg)?;
+                snapshot_result?;
                 println!("{message}");
                 return Ok(());
             }
             let outcome = core_tls::lifecycle::renew_now(&dir, within)?;
+            write_tls_status_snapshot(&dir)?;
             println!("{}", outcome.summary);
             Ok(())
         }
@@ -2420,6 +2446,7 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
                     }
                     _ => anyhow::bail!("pass exactly one of --stage or --commit"),
                 }
+                write_tls_status_snapshot(&dir)?;
                 Ok(())
             }
         },
@@ -2447,6 +2474,7 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             let passphrase = read_backup_passphrase(passphrase_file.as_deref())?;
             let (cert, key) = core_tls::lifecycle::read_ca_backup(&text, &passphrase)?;
             let generation = core_tls::lifecycle::restore_ca(&dir, &cert, &key)?;
+            write_tls_status_snapshot(&dir)?;
             println!(
                 "restored the internal CA into {}; issue fresh leaves with `marula tls rotate --dir {}`",
                 generation.dir.display(),
@@ -2461,6 +2489,12 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             ca,
         } => tls_probe(&target, servername, starttls, ca),
     }
+}
+
+fn write_tls_status_snapshot(dir: &std::path::Path) -> anyhow::Result<()> {
+    core_tls::snapshot::write_status_snapshot(dir)
+        .map(|_| ())
+        .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 fn read_backup_passphrase(file: Option<&std::path::Path>) -> anyhow::Result<String> {
@@ -4196,7 +4230,20 @@ mod tests {
         assert!(matches!(
             parse(&["tls", "status", "--json"]),
             Ok(Command::Tls {
-                action: TlsAction::Status { json: true, .. }
+                action: TlsAction::Status {
+                    json: true,
+                    write_snapshot: false,
+                    ..
+                }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "status", "--write-snapshot"]),
+            Ok(Command::Tls {
+                action: TlsAction::Status {
+                    write_snapshot: true,
+                    ..
+                }
             })
         ));
         assert!(matches!(
@@ -4274,6 +4321,70 @@ mod tests {
         // The same refusal applies to --force: the gate precedes everything.
         let err = seed_demo(true).await.expect_err("must refuse");
         assert!(err.to_string().contains("MARULA_DEV_TOOLS"));
+    }
+
+    #[test]
+    fn tls_verbs_write_a_redacted_status_snapshot() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        core_tls::cert::init(&dir, false).expect("init");
+        // init writes the snapshot next to the CA, without secrets or the
+        // host path, and with the safe permissions the read-only mount needs.
+        tls_command(TlsAction::Init {
+            dir: dir.clone(),
+            force: true,
+            replace_root: true,
+        })
+        .expect("init");
+        let snapshot_path = core_tls::snapshot::snapshot_path(&dir);
+        assert!(snapshot_path.is_file(), "init writes the status snapshot");
+        let raw = std::fs::read_to_string(&snapshot_path).expect("snapshot text");
+        assert!(!raw.contains("PRIVATE KEY"));
+        assert!(!raw.contains(&dir.display().to_string()));
+        let snapshot = core_tls::snapshot::read_status_snapshot(&snapshot_path).expect("snapshot");
+        assert_eq!(snapshot.state, "healthy");
+
+        // A no-op renewal still refreshes the snapshot.
+        std::fs::remove_file(&snapshot_path).expect("remove snapshot");
+        tls_command(TlsAction::Renew {
+            dir: dir.clone(),
+            within: 30,
+            apply: false,
+            dry_run: false,
+            compose_file: "deploy/docker-compose.yml".into(),
+            env_file: "marula.env".into(),
+            project: "marula".into(),
+        })
+        .expect("no-op renew");
+        assert!(
+            snapshot_path.is_file(),
+            "a no-op renew still writes the snapshot"
+        );
+
+        // A plain rotate and `status --write-snapshot` refresh it too.
+        std::fs::remove_file(&snapshot_path).expect("remove snapshot");
+        tls_command(TlsAction::Rotate {
+            dir: dir.clone(),
+            apply: false,
+            dry_run: false,
+            compose_file: "deploy/docker-compose.yml".into(),
+            env_file: "marula.env".into(),
+            project: "marula".into(),
+        })
+        .expect("rotate");
+        assert!(snapshot_path.is_file(), "rotate writes the snapshot");
+
+        std::fs::remove_file(&snapshot_path).expect("remove snapshot");
+        tls_command(TlsAction::Status {
+            dir: dir.clone(),
+            json: true,
+            write_snapshot: true,
+        })
+        .expect("status --write-snapshot");
+        assert!(
+            snapshot_path.is_file(),
+            "status --write-snapshot refreshes the snapshot"
+        );
     }
 
     #[test]

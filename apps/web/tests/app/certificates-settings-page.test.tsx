@@ -169,6 +169,9 @@ describe("/settings/certificates integration", () => {
       "href",
       "https://getmarula.com/docs/psa/v0.2/how-to/tls-lifecycle.html",
     );
+    expect(screen.getByTestId("certificate-actions-request-note")).toHaveTextContent(
+      "audited host-action request",
+    );
     // No private key material is ever part of the wire contract or DOM.
     expect(document.body.textContent).not.toContain("PRIVATE KEY");
 
@@ -303,7 +306,8 @@ describe("/settings/certificates integration", () => {
         leaves: [],
         recommended_action: {
           action: "configure_status",
-          summary: "Point MARULA_TLS_STATUS_DIR at this deployment's transport TLS directory.",
+          summary:
+            "Point MARULA_TLS_STATUS_DIR at the host's status directory (for example /etc/marula/tls-status).",
           command: null,
         },
       }),

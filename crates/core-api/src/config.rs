@@ -11,9 +11,9 @@
 pub struct SecretKey(pub [u8; 32]);
 
 /// Who owns this deployment's transport certificate issuer. `Local` means the
-/// deployment holds the core-tls CA in [`Config::tls_status_dir`] and the API
-/// may execute local lifecycle actions; `External` means a management plane or
-/// KMS owns issuance, so the lifecycle seam is read-only and refuses actions.
+/// deployment owns the core-tls CA on the host and the API accepts lifecycle
+/// action requests for host execution; `External` means a management plane or
+/// KMS owns issuance, so the lifecycle seam is read-only and refuses requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsIssuerMode {
     Local,
@@ -29,15 +29,15 @@ impl TlsIssuerMode {
     }
 
     /// Parses `MARULA_TLS_ISSUER`. Unset defaults to `local` when a status
-    /// directory is configured and `external` otherwise.
-    fn parse(raw: Option<&str>, has_status_dir: bool) -> Result<Self, String> {
+    /// snapshot file is configured and `external` otherwise.
+    fn parse(raw: Option<&str>, has_status_file: bool) -> Result<Self, String> {
         match raw.map(str::trim).filter(|s| !s.is_empty()) {
             Some("local") => Ok(Self::Local),
             Some("external" | "kms" | "acm" | "issuer") => Ok(Self::External),
             Some(other) => Err(format!(
                 "MARULA_TLS_ISSUER must be local or external (got {other:?})"
             )),
-            None if has_status_dir => Ok(Self::Local),
+            None if has_status_file => Ok(Self::Local),
             None => Ok(Self::External),
         }
     }
@@ -222,18 +222,18 @@ pub struct Config {
     /// `cargo run`, `cargo test` and the debug profile keep the whole local
     /// test app. See [`Config::local_dev_tools`].
     pub dev_tools: bool,
-    /// Directory holding this deployment's transport certificate lifecycle
-    /// state (`core-tls` layout: `ca.crt`, leaves, `bundle.crt`, rollover and
-    /// renewal metadata). Env `MARULA_TLS_STATUS_DIR`, falling back to
-    /// `MARULA_TLS_DIR`. `None` makes the certificate lifecycle read surface
-    /// report `not_configured` and refuses local action requests. The API
-    /// never returns private key bytes, even when it reads this directory to
-    /// verify the key/certificate match.
-    pub tls_status_dir: Option<std::path::PathBuf>,
+    /// The resolved snapshot file the certificate lifecycle view reads.
+    /// Env `MARULA_TLS_STATUS_FILE` names the file directly, otherwise
+    /// `MARULA_TLS_STATUS_DIR` resolves to `<dir>/status.json`. Neither falls
+    /// back to `MARULA_TLS_DIR`: the API must never open the raw TLS directory
+    /// (which holds `ca.key` and leaf private keys). `None` makes the read
+    /// surface report `not_configured` and refuses action requests.
+    pub tls_status_file: Option<std::path::PathBuf>,
     /// Whether this deployment owns the transport certificate issuer
-    /// (`MARULA_TLS_ISSUER=local|external`). External/KMS issuers keep the
-    /// seam read-only: lifecycle action requests are refused with a clear
-    /// issuer-not-owned refusal so the management plane keeps key custody.
+    /// (`MARULA_TLS_ISSUER=local|external`). Local accepts host-action requests
+    /// (recorded, idempotent and audited; the host runs them). External/KMS
+    /// keeps the seam read-only and refuses requests with a clear
+    /// issuer-not-owned conflict so the management plane keeps key custody.
     pub tls_issuer_mode: TlsIssuerMode,
     /// Routing provider selection (Wave 32 lane 7, ADR 0014): operator
     /// infrastructure config, env-parsed like the email transport because
@@ -680,9 +680,9 @@ impl Config {
             plugin_signing_key: None,
             plugin_signing_keys: None,
             dev_tools: Self::local_dev_tools(release_build),
-            // Desktop/local profile: no deployment TLS directory is mounted;
-            // the certificate challenge is not claimed.
-            tls_status_dir: None,
+            // Desktop/local profile: no deployment certificate status
+            // snapshot is mounted; the certificate challenge is not claimed.
+            tls_status_file: None,
             tls_issuer_mode: TlsIssuerMode::External,
             // Desktop/test profile: NONE mode — never dials a routing
             // service the operator did not configure.
@@ -1114,18 +1114,25 @@ impl Config {
             }
             _ => None,
         };
-        let tls_status_dir = std::env::var("MARULA_TLS_STATUS_DIR")
+        // The API reads only the redacted status snapshot the host writes; it
+        // never opens ca.key or the raw TLS directory. MARULA_TLS_STATUS_FILE
+        // names the file; MARULA_TLS_STATUS_DIR resolves a directory to
+        // status.json. There is deliberately no fallback to MARULA_TLS_DIR.
+        let tls_status_file = match std::env::var("MARULA_TLS_STATUS_FILE")
             .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| {
-                std::env::var("MARULA_TLS_DIR")
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-            })
-            .map(|v| std::path::PathBuf::from(v.trim()));
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(file) => Some(std::path::PathBuf::from(file)),
+            None => std::env::var("MARULA_TLS_STATUS_DIR")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(|dir| std::path::PathBuf::from(dir).join(core_tls::snapshot::STATUS_FILE)),
+        };
         let tls_issuer_mode = TlsIssuerMode::parse(
             std::env::var("MARULA_TLS_ISSUER").ok().as_deref(),
-            tls_status_dir.is_some(),
+            tls_status_file.is_some(),
         )?;
         let cfg = Self {
             database_url: std::env::var("DATABASE_URL").unwrap_or_else(|_| {
@@ -1258,7 +1265,7 @@ impl Config {
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             dev_tools,
-            tls_status_dir,
+            tls_status_file,
             tls_issuer_mode,
             routing: routing_from_env(),
             trusted_proxies: crate::client_ip::TrustedProxies::from_env(),
@@ -1615,7 +1622,7 @@ impl Config {
             plugin_signing_key: None,
             plugin_signing_keys: None,
             dev_tools: false,
-            tls_status_dir: None,
+            tls_status_file: None,
             tls_issuer_mode: TlsIssuerMode::External,
             routing: RoutingChoice::None,
             trusted_proxies: crate::client_ip::TrustedProxies::from_env(),
@@ -1753,6 +1760,7 @@ mod hardening_tests {
                 "SMTP_TLS_CA",
                 "MARULA_HTTP_TLS",
                 "MARULA_TLS_STATUS_DIR",
+                "MARULA_TLS_STATUS_FILE",
                 "MARULA_TLS_DIR",
                 "MARULA_TLS_ISSUER",
                 "WORKER_INTERNAL_URL",
@@ -2466,6 +2474,39 @@ mod hardening_tests {
             std::path::PathBuf::from("./objects"),
         );
         assert_eq!(built.dev_tools, cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn tls_status_file_config_resolves_and_never_falls_back_to_the_raw_tls_dir() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_TLS_STATUS_FILE");
+        std::env::remove_var("MARULA_TLS_STATUS_DIR");
+        std::env::remove_var("MARULA_TLS_ISSUER");
+        std::env::set_var("MARULA_TLS_DIR", "/srv/marula/tls");
+        let cfg = Config::from_env_allow_dev_fallback().expect("config");
+        assert_eq!(
+            cfg.tls_status_file, None,
+            "MARULA_TLS_DIR must never point the API at raw key material"
+        );
+        assert_eq!(cfg.tls_issuer_mode, TlsIssuerMode::External);
+
+        std::env::set_var("MARULA_TLS_STATUS_DIR", "/etc/marula/tls-status");
+        let cfg = Config::from_env_allow_dev_fallback().expect("config");
+        assert_eq!(
+            cfg.tls_status_file.as_deref(),
+            Some(std::path::Path::new("/etc/marula/tls-status/status.json"))
+        );
+        assert_eq!(cfg.tls_issuer_mode, TlsIssuerMode::Local);
+
+        std::env::set_var("MARULA_TLS_STATUS_FILE", "/run/marula/status.json");
+        std::env::set_var("MARULA_TLS_ISSUER", "external");
+        let cfg = Config::from_env_allow_dev_fallback().expect("config");
+        assert_eq!(
+            cfg.tls_status_file.as_deref(),
+            Some(std::path::Path::new("/run/marula/status.json"))
+        );
+        assert_eq!(cfg.tls_issuer_mode, TlsIssuerMode::External);
+        std::env::remove_var("MARULA_TLS_DIR");
     }
 }
 
