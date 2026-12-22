@@ -8,10 +8,9 @@
  *   { "schema": "marula.channel/1", "manifest": "...", "signature": "..." }
  *
  * `manifest` is the exact text of the signed `release.json`, and `signature` is
- * its `.sig`. When the release also published `release.json.mldsa`, that
- * detached ML-DSA-65 signature rides as the optional `mldsa_signature` field.
- * The client verifies the signature over those bytes before it parses the
- * document, so this script copies them without re-serialising the manifest.
+ * its `.sig`. The client verifies the signature over those bytes before it
+ * parses the document, so this script copies both without re-serialising the
+ * manifest.
  *
  * The pointer is last, after the release page carries the artifact, the
  * checksums and the signed manifest. A failed upload leaves the previous
@@ -102,24 +101,13 @@ function main() {
   }
   const signature = readFileSync(signaturePath, "utf8").trim();
   if (!signature) throw new Error(`${signaturePath} is empty`);
-  const mldsaPath = `${manifestPath}.mldsa`;
-  let mldsaSignature;
-  if (existsSync(mldsaPath)) {
-    mldsaSignature = readFileSync(mldsaPath, "utf8").trim();
-    if (!mldsaSignature) throw new Error(`${mldsaPath} is empty`);
-  }
 
   // Build every envelope before uploading any. A missing field is a refusal
   // with nothing published, rather than a half-changed channel.
   const envelopes = platforms(manifest).map((platform) => ({
     platform,
     key: `installer/${args.channel}/${platform}.json`,
-    body: `${JSON.stringify({
-      schema: "marula.channel/1",
-      manifest: text,
-      signature,
-      ...(mldsaSignature === undefined ? {} : { mldsa_signature: mldsaSignature }),
-    })}\n`,
+    body: `${JSON.stringify({ schema: "marula.channel/1", manifest: text, signature })}\n`,
   }));
 
   const dir = mkdtempSync(join(tmpdir(), "marula-channel-"));

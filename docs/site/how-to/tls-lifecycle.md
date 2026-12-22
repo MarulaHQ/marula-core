@@ -167,11 +167,8 @@ object-store, HTTP or OTLP clients built from the CA bytes they read at start.
 The shared HTTP proxy restarts once and each of its four served leaves is
 verified separately.
 
-SMTP is a client link rather than a server in this stack, so its slot in the
-apply contract remains pending and the command does not claim to reload it.
-The client reads `SMTP_TLS_CA` on each send, and with
-`MARULA_REQUIRE_TRANSPORT_TLS=1` `SMTP_TLS_MODE=none` is refused at boot and at
-send time.
+SMTP remains an explicit pending slot in the same contract. It is opt-in in
+this release (`SMTP_TLS_MODE`) and the command does not claim to reload it.
 `--dry-run` names every service and action before anything is written:
 
 ```sh

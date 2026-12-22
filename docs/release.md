@@ -19,7 +19,6 @@ and the tracking issue records how to restore it.
 | `marula-<version>-<os>-<arch>.tar.gz` | One platform's release, archived. This is what the bootstrap downloads and what a person unpacks. |
 | `SHA256SUMS-<os>-<arch>` | One line: the sha256 of that archive. |
 | `SHA256SUMS-<os>-<arch>.sig` | An SSH signature over that one line, made with the release key. |
-| `<file>.mldsa` | Optional detached ML-DSA-65 signature over `SHA256SUMS-<os>-<arch>`, `SHA256SUMS`, or `release.json`, published when the ML-DSA-65 release secret and trust anchor are configured. |
 | `marula-<version>-offline-<os>-<arch>.tar.zst` | The air-gapped bundle for a Linux host, built for the Linux legs only. |
 | `release.json` | The release document: the version, each platform's archive with its download address and checksum, the image digests, the channel, the advisories and the revocation floor. |
 | `release.json.sig` | An SSH signature over the release document, so `marula update --check --manifest release.json` verifies the same bytes the page carries. |
@@ -130,10 +129,11 @@ that slips into a release.
 ## Where the signature comes from
 
 Checksums are signed with the same SSH key that signs release tags. Its public
-half belongs in `release-keys/allowed_signers`; the signing job refuses to
-publish while that file has no key line. `RELEASING.md` carries the command and
-the tag-signing commands. The private half is held as the
-`MARULA_CHECKSUM_SIGNING_KEY` Actions secret and nowhere else.
+half belongs in `release-keys/allowed_signers`, and that file ships empty: the
+maintainer adds the key before the first release, and the signing job refuses to
+publish until then. `RELEASING.md` carries the command and the tag-signing
+commands. The private half is held as the `MARULA_CHECKSUM_SIGNING_KEY` Actions
+secret and nowhere else.
 
 The signature is an SSH signature in the `file` namespace, which is why
 `ssh-keygen -Y verify` and `marula artifact verify` agree about it. The
@@ -141,19 +141,6 @@ workflow signs each list, then verifies its own signature against
 `release-keys/allowed_signers` before the job can pass. A key that does not
 match the allowed signers fails the job rather than producing an unusable
 signature.
-
-A release may also publish a second, post-quantum ML-DSA-65 signature as a
-detached `<file>.mldsa` sidecar beside each signed list and `release.json`. Its
-trust anchor is `release-keys/mldsa65.pub`, and the private seed is the optional
-`MARULA_MLDSA_SIGNING_KEY` Actions secret in the `release` environment. The
-publish job signs and re-verifies the sidecars with the release's own `marula`
-binary when both the secret and an anchor key line exist. When the secret is
-absent it writes a notice and publishes the SSH signatures alone; pull-request
-runs never read the secret. The Ed25519 signature stays accepted, and
-`marula artifact verify --mldsa-key` refuses a missing, malformed, or
-non-verifying sidecar instead of counting it as verified. Key generation,
-custody, and the refusal table are in
-[release signing with ML-DSA-65](site/reference/release-signing.md).
 
 Code signing is a separate matter and uses the platform's own credentials:
 `APPLE_*` for macOS signing and notarisation, `WINDOWS_*` for Authenticode.
@@ -261,10 +248,6 @@ marula artifact verify \
   --signature SHA256SUMS-linux-x64.sig \
   --key release-keys/allowed_signers
 ```
-
-To require and check the optional ML-DSA-65 sidecar in the same pass, add
-`--mldsa-key release-keys/mldsa65.pub`; `marula artifact verify-mldsa` checks
-one detached sidecar on its own.
 
 Check the archive itself against the signed line:
 
@@ -406,7 +389,6 @@ working tree, and a pull request from a fork cannot read them.
 | `WINDOWS_CERTIFICATE_PASSWORD` | The `.pfx` password. |
 | `WINDOWS_TIMESTAMP_URL` | The timestamp endpoint your certificate authority publishes. Empty means no timestamp. |
 | `MARULA_CHECKSUM_SIGNING_KEY` | The private half of the release SSH key. |
-| `MARULA_MLDSA_SIGNING_KEY` | Optional ML-DSA-65 release key seed (or expanded key), for the `<file>.mldsa` sidecars. |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater channel key. Not required today, because this release config does not emit updater artifacts. |
 
 ## Decisions worth knowing

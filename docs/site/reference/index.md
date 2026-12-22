@@ -19,7 +19,6 @@ Reference pages give you exact endpoints, database view columns, environment var
 - [Billing schema reference](billing-schemas.md) — Tables and constraints for work-type categories, billing verification, contract pricing, and project milestone billing.
 - [Routing & travel reference](routing.md) — Environment variables, organization settings keys, warning codes, and endpoints for technician travel estimates and mileage reimbursement.
 - [Upgrade matrix](upgrade-matrix.md) — Automated CI upgrade paths verified across releases under the N-2 support policy.
-- [Release and plugin signing with ML-DSA-65](release-signing.md) — Generate and verify post-quantum sidecars and plugin statement signatures alongside the Ed25519 trust anchor.
 
 ## Self-hosting and operations runbooks
 
@@ -32,6 +31,5 @@ Reference pages give you exact endpoints, database view columns, environment var
 - [Postgres 17 to 18 upgrade](pg18-upgrade.md) — One-time data migration guide for deployments created before the PostgreSQL 18 transition.
 - [Database observability](db-observability.md) — The query mix (`ops.query_tail`), the plan of one statement (`ops.explain_plan`), the signal readiness view (`ops.db_signals`), scheduled maintenance, and which of these a managed Postgres will not let you enable.
 - [Reverse proxy & TLS runbook](reverse-proxy-tls.md) — The public front door: required upstream routes, the streamed SSE live leg, upload size limits, Direct-mode ACME, Cloudflare Edge mode (Origin CA vs DNS-01), origin IP-range lockdown, and the trusted-proxy settings that make the resolved client IP mean something.
-- [Fleet certificate issuance reference](fleet-certificate-issuance.md) — Offline root, per-cluster online intermediate, 24-hour leaves, Kubernetes delivery, staged rollover with dual trust, and issuer restore for fleet internal TLS.
 - Desktop packaging and release workflow: [`docs/desktop-release.md`](../../desktop-release.md).
 - Runbook scaffold index: [`deploy/runbooks/README.md`](../../../deploy/runbooks/README.md).

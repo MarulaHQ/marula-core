@@ -90,7 +90,6 @@ pub fn verify_local(request: &LocalRequest) -> Result<(String, bool), String> {
         let fetched = update::channel::Fetched {
             manifest: text.clone(),
             signature: detached,
-            mldsa_signature: None,
         };
         update::channel::verify(&fetched, anchor.as_deref(), &request.identity)?;
     } else {

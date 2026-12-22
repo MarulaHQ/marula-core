@@ -72,42 +72,6 @@ packages and never a plugin bundle. A bundle is built per plugin directory, with
 `npm test` runs the kit's own node tests, including the ABI validator against
 hand-built good and bad modules.
 
-## Signing a catalog
-
-`bin/sign.mjs` adds the v2 registry statement and its Ed25519 signature to a
-catalog JSON. The statement binds the artifact digest and the canonical manifest
-digest. The host verifies both when an operator has a trusted key configured.
-
-```sh
-node packages/plugin-kit/bin/sign.mjs catalog.json --key publisher.pem --key-id 2026-q4
-```
-
-Add the optional ML-DSA-65 second signature over the same 32-byte message by
-passing `--mldsa-key` with the ML-DSA-65 secret key file:
-
-```sh
-node packages/plugin-kit/bin/sign.mjs catalog.json \
-  --key publisher.pem --key-id 2026-q4 \
-  --mldsa-key ~/.marula-release/mldsa65.secret \
-  --mldsa-helper ./target/release/marula
-```
-
-Node has no native ML-DSA implementation, so the kit invokes the `marula` CLI
-(`artifact sign`). Point `--mldsa-helper` or `MARULA_BIN` at the binary when it
-is not on `PATH`. Pass `--mldsa-key-id <id>` to name the ML-DSA trust entry. The
-host sweeps configured ML-DSA keys when the field is absent. The catalog then
-carries `artifact.signature.mldsa_signature`. The secret is passed only as a
-path to the signer, never logged or copied into an argument.
-
-Ed25519 remains required and a catalog signed without `--mldsa-key` is
-unchanged. On the receiving side, `plugin-host` verifies `mldsa_signature` when
-the trust set includes an `mldsa65:` public key, and refuses a missing,
-malformed, or non-verifying signature in that posture. With only Ed25519 keys
-configured, the extra field is ignored so existing publishers keep working.
-Generate the key with `marula artifact keygen` and keep production key material
-in release secrets only. The format and refusal codes are in
-[the release signing reference](../../docs/site/reference/release-signing.md).
-
 ## Plugin layout
 
 ```

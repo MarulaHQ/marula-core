@@ -10,25 +10,19 @@
 
 import assert from "node:assert/strict";
 import { createPrivateKey, createPublicKey, verify } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
   canonicalJson,
   manifestSha256,
-  normalizeMldsaSignature,
   signCatalog,
-  signMldsaMessage,
   statementBytes,
   statementMessage,
 } from "../bin/sign.mjs";
 
 const fixturePath = new URL("./fixtures/registry-statement-v2.json", import.meta.url);
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
-const mldsaFixturePath = new URL("./fixtures/registry-statement-v2-mldsa.json", import.meta.url);
-const mldsaFixture = JSON.parse(readFileSync(mldsaFixturePath, "utf8"));
 
 /** The seed as a PKCS#8 ed25519 key, without shipping a PEM in the repo. */
 const privateKeyFromSeed = (seedHex) =>
@@ -100,117 +94,6 @@ test("the statement bytes and signature match the vector the Rust host asserts",
   // the one the publisher signed.
   const substituted = manifestSha256({ ...fixture.manifest, description: "text nobody signed" });
   assert.notEqual(substituted, fixture.expected_manifest_sha256);
-});
-
-test("the ML-DSA-65 fixture shares the v2 message and pins the signature", () => {
-  assert.equal(
-    manifestSha256(mldsaFixture.manifest),
-    mldsaFixture.expected_manifest_sha256,
-  );
-  assert.equal(
-    statementBytes(mldsaFixture.artifact_digest, mldsaFixture.expected_manifest_sha256),
-    mldsaFixture.expected_statement,
-  );
-  assert.equal(
-    statementMessage(mldsaFixture.artifact_digest, mldsaFixture.expected_manifest_sha256).toString(
-      "hex",
-    ),
-    mldsaFixture.expected_message_hex,
-  );
-  assert.equal(mldsaFixture.expected_mldsa_signature_hex.length, 6618);
-  // Normalization accepts the optional prefix and refuses a short value.
-  assert.equal(
-    normalizeMldsaSignature(`mldsa65:${mldsaFixture.expected_mldsa_signature_hex}`),
-    mldsaFixture.expected_mldsa_signature_hex,
-  );
-  assert.throws(() => normalizeMldsaSignature("abcd"));
-});
-
-test("a dual-signed catalog embeds the ML-DSA-65 signature beside the Ed25519 one", () => {
-  const key = privateKeyFromSeed(fixture.private_key_seed_hex);
-  const { catalog } = signCatalog(
-    {
-      slug: "ticket-summarizer",
-      tag: "v1.4.0",
-      artifact: { digest: fixture.artifact_digest },
-      manifest: fixture.manifest,
-    },
-    key,
-    "ops-2026",
-    mldsaFixture.expected_mldsa_signature_hex,
-  );
-  assert.deepEqual(catalog.artifact.signature, {
-    key_id: "ops-2026",
-    signature: fixture.expected_signature_hex,
-    mldsa_signature: mldsaFixture.expected_mldsa_signature_hex,
-  });
-  const named = signCatalog(
-    {
-      slug: "ticket-summarizer",
-      tag: "v1.4.0",
-      artifact: { digest: fixture.artifact_digest },
-      manifest: fixture.manifest,
-    },
-    key,
-    "ops-2026",
-    mldsaFixture.expected_mldsa_signature_hex,
-    "ops-2026-mldsa",
-  );
-  assert.equal(named.catalog.artifact.signature.mldsa_key_id, "ops-2026-mldsa");
-  // Without the ML-DSA signature the catalog is byte-for-byte the old shape.
-  const single = signCatalog(
-    {
-      slug: "ticket-summarizer",
-      tag: "v1.4.0",
-      artifact: { digest: fixture.artifact_digest },
-      manifest: fixture.manifest,
-    },
-    key,
-    "ops-2026",
-  );
-  assert.deepEqual(single.catalog.artifact.signature, {
-    key_id: "ops-2026",
-    signature: fixture.expected_signature_hex,
-  });
-});
-
-test("the ML-DSA-65 helper path passes the exact 32-byte statement message", () => {
-  const dir = mkdtempSync(join(tmpdir(), "marula-plugin-kit-mldsa-"));
-  try {
-    const helper = join(dir, "fake-marula");
-    writeFileSync(
-      helper,
-      `#!/usr/bin/env node
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-const input = args[args.indexOf("--input") + 1];
-const out = args[args.indexOf("--out") + 1];
-const got = fs.readFileSync(input).toString("hex");
-if (got !== ${JSON.stringify(mldsaFixture.expected_message_hex)}) {
-  console.error("unexpected message " + got);
-  process.exit(2);
-}
-fs.writeFileSync(out, ${JSON.stringify(mldsaFixture.expected_mldsa_signature_hex)} + "\\n");
-`,
-      { mode: 0o755 },
-    );
-    chmodSync(helper, 0o755);
-    const keyPath = join(dir, "mldsa.secret");
-    writeFileSync(keyPath, "not-read-by-the-fake\n");
-    const message = statementMessage(
-      mldsaFixture.artifact_digest,
-      mldsaFixture.expected_manifest_sha256,
-    );
-    assert.equal(
-      signMldsaMessage(message, keyPath, helper),
-      mldsaFixture.expected_mldsa_signature_hex,
-    );
-    assert.throws(() =>
-      signMldsaMessage(message, keyPath, join(dir, "missing-marula")),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("a catalog with no artifact digest or no manifest is refused", () => {

@@ -10,7 +10,6 @@
 //! and `upgrade` are operator verbs that dial out; the installer modules plan
 //! and execute a deployment. Neither serves the product's API.
 
-pub mod artifact_signing;
 pub mod attachments;
 pub mod data;
 pub mod deploy;

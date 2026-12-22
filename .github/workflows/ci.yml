@@ -1043,8 +1043,6 @@ jobs:
       - uses: actions/checkout@v7
       - name: Package the chart
         run: helm package deploy/helm/marula --destination dist
-      - name: Internal TLS render gates
-        run: bash scripts/check-helm-tls.sh
       - name: Render a hosted tenant
         run: helm template tenant-acme deploy/helm/marula -f deploy/helm/test/hosted-values.yaml > /dev/null
       # Two hosted-path regressions that shipped together in 0.7.3: the tenant

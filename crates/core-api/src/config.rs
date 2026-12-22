@@ -780,7 +780,7 @@ impl Config {
             core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])?;
         }
         if let TransportKind::Smtp { host, tls, .. } = &self.email_transport {
-            core_db::transport_tls::require_smtp_tls(
+            core_db::transport_tls::validate_smtp_tls_mode(
                 "smtp",
                 Some(tls.mode.as_str()),
                 Some(host.as_str()),
@@ -1902,7 +1902,7 @@ mod hardening_tests {
     }
 
     #[test]
-    fn the_transport_flag_refuses_a_plaintext_smtp_transport_at_boot() {
+    fn the_transport_flag_does_not_yet_refuse_plaintext_smtp() {
         let _guard = CleanEnv::snapshot();
         std::env::remove_var("MARULA_DEV_TOOLS");
         std::env::set_var("JWT_SECRET", "f".repeat(64));
@@ -1918,25 +1918,18 @@ mod hardening_tests {
         );
         std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
         std::env::set_var("EMAIL_TRANSPORT", "smtp");
-        std::env::set_var("SMTP_HOST", "smtp.internal");
-        std::env::set_var("SMTP_PORT", "587");
+        std::env::set_var("SMTP_HOST", "mailpit");
+        std::env::set_var("SMTP_PORT", "1025");
         std::env::set_var("SMTP_PASSWORD", "smtpsecret");
         std::env::remove_var("SMTP_TLS_MODE");
         std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
 
-        let error = Config::from_env().expect_err("plaintext SMTP must refuse boot");
-        assert!(error.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{error}");
-        assert!(error.contains("SMTP_TLS_MODE"), "{error}");
-        assert!(error.contains("smtp.internal"), "{error}");
-        assert!(!error.contains("smtpsecret"), "{error}");
+        Config::from_env().expect("SMTP TLS enforcement is staged for a later release");
 
         std::env::set_var("SMTP_TLS_MODE", "startls");
         let error = Config::from_env().expect_err("an unrecognised SMTP_TLS_MODE must refuse boot");
         assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
         assert!(error.contains("not a recognised mode"), "{error}");
-
-        std::env::set_var("SMTP_TLS_MODE", "starttls");
-        Config::from_env().expect("starttls satisfies the transport posture");
     }
 
     #[test]

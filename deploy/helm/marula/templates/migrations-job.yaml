@@ -13,11 +13,6 @@ metadata:
 spec:
   backoffLimit: 3
   template:
-    metadata:
-      {{- if .Values.tls.enabled }}
-      annotations:
-        marula.io/tls-revision: {{ .Values.tls.revision | quote }}
-      {{- end }}
     spec:
       restartPolicy: Never
       {{- with .Values.priorityClassName }}
@@ -74,16 +69,4 @@ spec:
             # does not survive transaction pooling.
             - name: DATABASE_URL
               value: {{ include "marula.directOwnerUrl" . | quote }}
-            {{- if .Values.tls.enabled }}
-            - name: MARULA_REQUIRE_TRANSPORT_TLS
-              value: "1"
-            {{- end }}
-          {{- if .Values.tls.enabled }}
-          volumeMounts:
-            {{- include "marula.tlsCaVolumeMount" . | nindent 12 }}
-          {{- end }}
-      {{- if .Values.tls.enabled }}
-      volumes:
-        {{- include "marula.tlsCaVolume" . | nindent 8 }}
-      {{- end }}
 {{- end }}
