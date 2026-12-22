@@ -402,9 +402,14 @@ instance.
 tests on pull requests: a local Homebrew tap on macOS and Linux, signed apt and
 dnf repositories in the supported containers on amd64/arm64 with an ephemeral
 GPG key, the Windows NSIS installer, and `winget validate`. Release events build
-from the published release assets. Publication is skipped with a warning when
-the channel's credential is absent, and the generated files stay on the run as
-workflow artifacts.
+from the published release assets. The release workflows create drafts only, so
+the `release: published` event is a human publish action rather than a
+re-trigger from `GITHUB_TOKEN`. Publication is skipped with a warning when the
+channel's credential is absent, and the generated files stay on the run as
+workflow artifacts. The repository publisher runs once per release, not once
+per architecture, and both repository publish jobs share a non-cancelling
+concurrency group so a core release and a desktop release cannot overwrite each
+other's indexes.
 
 For release publishing the channels expect:
 

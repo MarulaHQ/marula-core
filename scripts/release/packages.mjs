@@ -92,6 +92,26 @@ function write(path, content) {
   writeFileSync(path, content);
 }
 
+function requireSha256(value, what) {
+  if (!/^[0-9a-f]{64}$/i.test(value ?? "")) fail(`${what} must be a 64-character hex digest`);
+  return value.toLowerCase();
+}
+
+function requireHttpsUrl(value, what) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    fail(`${what} must be an absolute URL`);
+  }
+  const loopbackHttp =
+    url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname);
+  if (url.protocol !== "https:" && !loopbackHttp) {
+    fail(`${what} must be an https address`);
+  }
+  return value;
+}
+
 function releaseUrl(version, asset) {
   return `${RELEASE_ROOT}/v${version}/${asset}`;
 }
@@ -112,7 +132,7 @@ export function homebrewInputs(args) {
   const linuxX64 = requireFile(join(dir, coreAsset(version, "linux", "x64")), "Linux x64 archive");
   const linuxArm64 = requireFile(join(dir, coreAsset(version, "linux", "arm64")), "Linux arm64 archive");
   const releaseRoot = args["release-url"]
-    ? args["release-url"].replace(/\/+$/, "")
+    ? requireHttpsUrl(args["release-url"], "release URL").replace(/\/+$/, "")
     : undefined;
   const urlFor = (name) => (releaseRoot ? `${releaseRoot}/${name}` : releaseUrl(version, name));
   const inputs = {
@@ -130,12 +150,15 @@ export function homebrewInputs(args) {
       "desktop-version",
     );
     const zip = requireFile(requireFlag(args, "desktop-zip"), "desktop macOS zip");
-    inputs.cask = {
-      version: desktopVersion,
-      name: basename(zip),
-      sha256: args["desktop-sha256"] ?? sha256File(zip),
-      url: args["desktop-url"] ?? desktopUrl(desktopVersion, basename(zip)),
-    };
+    const sha256 = requireSha256(
+      args["desktop-sha256"] ?? sha256File(zip),
+      "desktop sha256",
+    );
+    const url = requireHttpsUrl(
+      args["desktop-url"] ?? desktopUrl(desktopVersion, basename(zip)),
+      "desktop URL",
+    );
+    inputs.cask = { version: desktopVersion, name: basename(zip), sha256, url };
   }
   return inputs;
 }
@@ -263,8 +286,11 @@ export function caskInputs(args) {
   return {
     version,
     name: basename(zip),
-    sha256: args["desktop-sha256"] ?? sha256File(zip),
-    url: args["desktop-url"] ?? desktopUrl(version, basename(zip)),
+    sha256: requireSha256(args["desktop-sha256"] ?? sha256File(zip), "desktop sha256"),
+    url: requireHttpsUrl(
+      args["desktop-url"] ?? desktopUrl(version, basename(zip)),
+      "desktop URL",
+    ),
   };
 }
 
@@ -421,17 +447,19 @@ export function wingetInputs(args) {
     const artifact = args["desktop-artifact"]
       ? requireFile(args["desktop-artifact"], "desktop Windows artifact")
       : undefined;
-    const desktopSha = args["desktop-sha256"] ?? (artifact ? sha256File(artifact) : undefined);
-    if (!desktopSha || !/^[0-9a-f]{64}$/i.test(desktopSha)) {
-      fail("the desktop manifest needs --desktop-artifact or --desktop-sha256");
-    }
+    const desktopSha = requireSha256(
+      args["desktop-sha256"] ?? (artifact ? sha256File(artifact) : undefined),
+      "desktop sha256",
+    );
     const name = artifact ? basename(artifact) : args["desktop-url"] ? basename(args["desktop-url"]) : fail("desktop artifact name is unknown");
     const type = args["desktop-type"] ?? (name.endsWith(".msi") ? "msi" : "nullsoft");
     if (!["nullsoft", "msi", "wix"].includes(type)) {
       fail(`--desktop-type must be nullsoft or msi/wix (got ${JSON.stringify(type)})`);
     }
-    const desktopDownload =
-      args["desktop-url"] ?? desktopUrlFor(desktopVersion, name);
+    const desktopDownload = requireHttpsUrl(
+      args["desktop-url"] ?? desktopUrlFor(desktopVersion, name),
+      "desktop URL",
+    );
     input.desktop = {
       version: desktopVersion,
       url: desktopDownload,
@@ -658,6 +686,27 @@ function selfTest() {
       () => wingetInputs({ version: "0.9.0", installer, url: "http://example.com/a.exe" }),
       "https",
       "plain HTTP URL must be refused",
+    );
+    expectFail(
+      () =>
+        caskInputs({
+          "desktop-version": "0.9.0",
+          "desktop-zip": desktopZip,
+          "desktop-sha256": "not-a-digest",
+        }),
+      "64-character hex digest",
+      "bad cask digest must be refused",
+    );
+    expectFail(
+      () =>
+        wingetInputs({
+          "desktop-only": true,
+          "desktop-version": "0.9.0",
+          "desktop-artifact": desktopMsi,
+          "desktop-url": "http://example.com/Marula.msi",
+        }),
+      "https",
+      "non-local HTTP desktop URL must be refused",
     );
 
     const fixtureRoot = writeFixture({

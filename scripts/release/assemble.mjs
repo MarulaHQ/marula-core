@@ -289,12 +289,15 @@ export function assemble(options) {
     for (const kind of presentBundles) {
       cpSync(join(bundleRoot, kind), join(staging, "installers", kind), { recursive: true });
     }
-    // The winget and Linux packages need the installer app as a file they can
-    // place beside the deploy tree, not only as a nested .deb/NSIS wrapper.
-    // The build leg already compiled it; copying it here keeps the package
-    // path from having to unpack a platform installer.
+    // The winget Windows package needs the installer app as a file it can
+    // place beside the deploy tree; the Linux packaging extracts the nested
+    // .deb instead. The build leg already compiled the binary, and Windows
+    // requires it here so a published archive cannot silently omit it.
     const installerBinaryName = os === "windows" ? "marula-installer.exe" : "marula-installer";
-    const installerBinary = join(profileDir, installerBinaryName);
+    const installerBinary =
+      os === "windows"
+        ? requireWindowsInstaller(profileDir)
+        : join(profileDir, "marula-installer");
     if (existsSync(installerBinary)) {
       const portable = join(staging, "installers", "portable");
       mkdirSync(portable, { recursive: true });
@@ -632,6 +635,16 @@ export function readAdvisories(path) {
   });
 }
 
+/** The Windows leg's installer binary is required; other platforms include it when built. */
+export function requireWindowsInstaller(profileDir) {
+  const path = join(profileDir, "marula-installer.exe");
+  return requireFile(
+    path,
+    "the Windows installer app binary (build it with " +
+      "`cargo build --release --manifest-path installer/Cargo.toml`)",
+  );
+}
+
 /** The fewest assertions that prove the layout rules, without cargo. */
 function selfTest() {  const assert = (condition, message) => {
     if (!condition) throw new Error(`self-test: ${message}`);
@@ -688,6 +701,13 @@ function selfTest() {  const assert = (condition, message) => {
     const named = fail(() => assemble(base), binaryPath);
     log(`missing binary refused, naming ${named}`);
     renameSync(`${binaryPath}.away`, binaryPath);
+
+    const installerPath = join(fake, "target", "release", "marula-installer.exe");
+    const namedInstaller = fail(() => requireWindowsInstaller(join(fake, "target", "release")), installerPath);
+    log(`missing Windows installer binary refused, naming ${namedInstaller}`);
+    writeFileSync(installerPath, "MZ\n");
+    assert(requireWindowsInstaller(join(fake, "target", "release")) === installerPath, "present Windows installer binary");
+    rmSync(installerPath);
 
     const distPath = join(fake, "apps", "installer", "dist");
     renameSync(distPath, `${distPath}.away`);

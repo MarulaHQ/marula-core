@@ -54,12 +54,11 @@ function requireValue(args, name) {
   return args[name];
 }
 
-async function fetchOptional(url, allowMissing = false) {
+async function fetchOptional(url) {
   let response;
   try {
     response = await fetch(url, { redirect: "follow" });
   } catch (error) {
-    if (allowMissing) return null;
     fail(`${url} could not be reached: ${error.message}`);
   }
   if (response.status === 404) return null;
@@ -117,14 +116,16 @@ async function fetchRepository(args) {
   const kind = requireValue(args, "kind");
   const base = requireValue(args, "base-url").replace(/\/+$/, "");
   const out = resolve(requireValue(args, "out"));
-  const allowMissing = Boolean(args["allow-empty"]);
+  const allowEmpty = Boolean(args["allow-empty"]);
   mkdirSync(out, { recursive: true });
   let packages = 0;
+  let sawIndex = false;
   if (kind === "apt") {
     for (const arch of ["amd64", "arm64"]) {
       const indexPath = `dists/stable/main/binary-${arch}/Packages`;
-      const text = await fetchOptional(`${base}/${indexPath}`, allowMissing);
+      const text = await fetchOptional(`${base}/${indexPath}`);
       if (!text) continue;
+      sawIndex = true;
       const entries = parseAptPackages(text.toString("utf8"));
       for (const entry of entries) {
         if (entry.filename.includes("..") || entry.filename.startsWith("/")) {
@@ -136,13 +137,19 @@ async function fetchRepository(args) {
     }
   } else if (kind === "rpm") {
     for (const arch of ["x86_64", "aarch64"]) {
-      const repomd = await fetchOptional(`${base}/${arch}/repodata/repomd.xml`, allowMissing);
+      const repomd = await fetchOptional(`${base}/${arch}/repodata/repomd.xml`);
       if (!repomd) continue;
+      sawIndex = true;
       const primaryHref = parseRepomdPrimary(repomd.toString("utf8"));
       if (!primaryHref) fail(`${base}/${arch}/repodata/repomd.xml names no primary metadata`);
       const primaryBytes = await fetchOptional(`${base}/${arch}/${primaryHref}`);
       if (!primaryBytes) fail(`${base}/${arch}/${primaryHref} returned 404`);
-      const xml = gunzipSync(primaryBytes).toString("utf8");
+      let xml;
+      if (primaryHref.endsWith(".gz")) {
+        xml = gunzipSync(primaryBytes).toString("utf8");
+      } else {
+        fail(`unsupported primary metadata compression: ${primaryHref} (expected .gz)`);
+      }
       for (const href of parseRpmPrimary(xml)) {
         if (href.includes("..") || href.startsWith("/")) {
           fail(`unsafe package path in ${arch} primary metadata: ${href}`);
@@ -153,6 +160,9 @@ async function fetchRepository(args) {
     }
   } else {
     fail("--kind must be apt or rpm");
+  }
+  if (!sawIndex && !allowEmpty) {
+    fail(`no published repository index at ${base}; pass --allow-empty only for a first publication`);
   }
   console.log(`fetched ${packages} package(s) from ${base}`);
 }
@@ -186,7 +196,7 @@ function contentType(rel) {
 }
 
 function cacheControl(rel) {
-  if (rel.startsWith("pool/") || /\.(deb|rpm)$/.test(rel) || rel.includes("-keyring.asc") || rel.includes("-keyring.gpg")) {
+  if (rel.startsWith("pool/") || /\.(deb|rpm)$/.test(rel)) {
     return "public, max-age=31536000, immutable";
   }
   return "no-cache";

@@ -12,6 +12,10 @@
 # channel needs the credentials named in docs/release.md; when one is absent the
 # job says so and keeps the generated files as a workflow artifact instead of
 # pretending the channel moved.
+#
+# release-installer and release-desktop create only DRAFT releases with
+# GITHUB_TOKEN; a maintainer publishes the draft, which is a human release
+# event and therefore is not suppressed by the GITHUB_TOKEN recursion rule.
 name: Package managers
 
 on:
@@ -532,10 +536,10 @@ jobs:
           if-no-files-found: error
 
   release-linux-packages:
-    name: Release — Linux packages ${{ matrix.arch }}
+    name: Release — Build Linux packages ${{ matrix.arch }}
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
@@ -550,10 +554,6 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       TAG: ${{ github.event.release.tag_name }}
-      GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
-      GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -607,7 +607,46 @@ jobs:
           name: packages-${{ steps.version.outputs.version }}-${{ matrix.arch }}
           path: dist/packages
           if-no-files-found: error
-      - name: Sign and publish the repositories
+
+  release-linux-publish:
+    name: Release — Publish apt and dnf repositories
+    needs: release-linux-packages
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: package-repo-publish
+      cancel-in-progress: false
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Resolve the version and fetch both architecture artifacts
+        id: version
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-${{ steps.version.outputs.version }}-*
+          path: dist/packages
+          merge-multiple: true
+      - name: Install repository tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+      - name: Sign and publish both architectures together
         if: env.GPG_PRIVATE_KEY != ''
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -634,11 +673,11 @@ jobs:
           else
             echo "::warning::CLOUDFLARE_API_TOKEN is not set, so apt.getmarula.com and rpm.getmarula.com were not updated. The signed repositories are in the workflow artifact."
           fi
-      - name: Keep the signed repositories when publishing was skipped
+      - name: Keep the signed repositories when signing was skipped or publishing stayed local
         if: env.GPG_PRIVATE_KEY != ''
         uses: actions/upload-artifact@v7
         with:
-          name: signed-repositories-${{ steps.version.outputs.version }}-${{ matrix.arch }}
+          name: signed-repositories-${{ steps.version.outputs.version }}
           path: |
             dist/apt
             dist/rpm
@@ -727,6 +766,7 @@ jobs:
           if (-not (Test-Path (Join-Path $dir 'marula-installer.exe'))) { throw 'winget install did not put marula-installer.exe on disk' }
           if (Test-Path (Join-Path $HOME 'marula\marula.env')) { throw 'winget install deployed a stack or wrote marula.env' }
           winget uninstall --id MarulaHQ.Marula --silent --disable-interactivity
+          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $dir 'marula.exe')); $i++) { Start-Sleep -Seconds 1 }
           if (Test-Path (Join-Path $dir 'marula.exe')) { throw 'winget uninstall left marula.exe behind' }
       - name: Submit the manifests to microsoft/winget-pkgs
         if: env.WINGET_SUBMIT_TOKEN != ''
@@ -795,7 +835,7 @@ jobs:
           if-no-files-found: error
 
   release-desktop-linux-packages:
-    name: Desktop release — Linux packages ${{ matrix.arch }}
+    name: Desktop release — Build Linux packages ${{ matrix.arch }}
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -813,10 +853,6 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       TAG: ${{ github.event.release.tag_name }}
-      GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
-      GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -864,7 +900,46 @@ jobs:
           name: desktop-packages-${{ steps.version.outputs.version }}-${{ matrix.arch }}
           path: dist/packages
           if-no-files-found: error
-      - name: Sign and publish the desktop repositories
+
+  release-desktop-linux-publish:
+    name: Desktop release — Publish apt and dnf repositories
+    needs: release-desktop-linux-packages
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: package-repo-publish
+      cancel-in-progress: false
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Resolve the version
+        id: version
+        run: |
+          set -euo pipefail
+          version="${TAG#desktop-v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-packages-${{ steps.version.outputs.version }}-*
+          path: dist/packages
+          merge-multiple: true
+      - name: Install repository tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+      - name: Sign and publish both architectures together
         if: env.GPG_PRIVATE_KEY != ''
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -891,11 +966,11 @@ jobs:
           else
             echo "::warning::CLOUDFLARE_API_TOKEN is not set, so the desktop packages stayed in the workflow artifact."
           fi
-      - name: Keep the signed desktop repositories when publishing was skipped
+      - name: Keep the signed desktop repositories when signing was skipped or publishing stayed local
         if: env.GPG_PRIVATE_KEY != ''
         uses: actions/upload-artifact@v7
         with:
-          name: signed-desktop-repositories-${{ steps.version.outputs.version }}-${{ matrix.arch }}
+          name: signed-desktop-repositories-${{ steps.version.outputs.version }}
           path: |
             dist/apt
             dist/rpm

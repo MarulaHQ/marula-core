@@ -68,7 +68,17 @@ mapfile -t ARCHES < <(find "$OUT/pool/$COMPONENT" -type f -name '*.deb' -exec dp
 [ "${#ARCHES[@]}" -gt 0 ] || die "the pool carries no packages"
 
 GPG_ARGS=(--batch --yes --pinentry-mode loopback)
-[ -n "${GPG_PASSPHRASE:-}" ] && GPG_ARGS+=(--passphrase "$GPG_PASSPHRASE")
+GPG_PASSFILE=""
+cleanup() {
+  [ -z "$GPG_PASSFILE" ] || rm -f "$GPG_PASSFILE"
+}
+trap cleanup EXIT
+if [ -n "${GPG_PASSPHRASE:-}" ]; then
+  GPG_PASSFILE=$(mktemp "${TMPDIR:-/tmp}/marula-gpg-pass.XXXXXX")
+  chmod 600 "$GPG_PASSFILE"
+  printf '%s' "$GPG_PASSPHRASE" >"$GPG_PASSFILE"
+  GPG_ARGS+=(--passphrase-file "$GPG_PASSFILE")
+fi
 
 for arch in "${ARCHES[@]}"; do
   dir="$OUT/dists/$DISTRIBUTION/$COMPONENT/binary-$arch"

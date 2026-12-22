@@ -78,7 +78,7 @@ done
 for arch in "$OUT"/*/; do
   [ -d "$arch" ] || continue
   ls "$arch"/*.rpm >/dev/null 2>&1 || continue
-  createrepo_c --quiet --database "$arch"
+  createrepo_c --quiet --database --general-compress-type gz "$arch"
   gpg "${RPM_SIGN_ARGS[@]}" --local-user "$GPG_KEY" \
     --detach-sign --armor --output "${arch%/}/repodata/repomd.xml.asc" "${arch%/}/repodata/repomd.xml"
   say "signed repodata for $(basename "${arch%/}")"

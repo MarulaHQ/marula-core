@@ -111,10 +111,14 @@ EOF
     check_data "dnf remove"
     ! rpm -q marula >/dev/null 2>&1 || die "dnf remove left marula installed"
     if [ "$WITH_DESKTOP" = 1 ]; then
+      mkdir -p /root/.local/share/Marula
+      printf 'desktop data\n' >/root/.local/share/Marula/keep.txt
       dnf install -y -q --setopt=install_weak_deps=False "marula-desktop-$VERSION-1.$arch" >/dev/null
       [ -e /usr/bin/marula-desktop ] || die "marula-desktop binary is not installed"
       dnf remove -y -q marula-desktop >/dev/null
-      [ -f "$DATA/marula.env" ] || die "dnf remove touched deployment data"
+      check_data "dnf remove desktop"
+      [ "$(cat /root/.local/share/Marula/keep.txt)" = "desktop data" ] ||
+        die "dnf remove desktop touched desktop data"
     fi
     say "rpm lifecycle passed: install $VERSION, upgrade $NEW_VERSION, remove"
     ;;

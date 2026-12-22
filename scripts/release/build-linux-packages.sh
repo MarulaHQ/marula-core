@@ -261,8 +261,10 @@ $description
 %install
 mkdir -p "%{buildroot}"
 cp -a %{marula_stage}/. "%{buildroot}/"
-%files -f %{_topdir}/files/files.list
+%files
+%defattr(-,root,root,-)
 EOF
+  cat "$top/files/files.list" >>"$top/SPECS/$package.spec"
   rpmbuild -bb --quiet \
     --define "_topdir $top" \
     --define "marula_stage $stage" \
