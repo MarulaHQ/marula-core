@@ -29,6 +29,7 @@ Unpacked, a release directory holds:
 ```
 marula                       the CLI (marula.exe on Windows)
 installers/<kind>/           the Tauri bundle: .app and .dmg, .exe setup, .deb
+installers/portable/         the installer app binary beside the deploy tree
 apps/installer/dist/         the wizard front end, where `marula install --ui` looks
 deploy/                      the compose files and the files they mount
 LICENSE, README.md           what a redistribution carries
@@ -374,6 +375,56 @@ It reads the image list from `docker compose config --images` using
 `deploy/dev.env` for interpolation only, so no resolved secret enters the
 bundle. Pass `--skip-build` when the images are already in the local store.
 
+## Package-manager channels
+
+The release pipeline also renders the files the host package managers consume.
+`scripts/release/packages.mjs` writes the Homebrew formula and cask and the
+winget manifests from the published archives and their checksums. The Linux
+package builders live beside it:
+
+| Script | What it builds |
+| --- | --- |
+| `scripts/release/build-linux-packages.sh` | `marula` (CLI, deploy tree and installer app) and, when given a desktop `.deb`, `marula-desktop`, as `.deb` or `.rpm` |
+| `scripts/release/repo-apt.sh` | the signed apt pool and `InRelease`/`Release.gpg` tree |
+| `scripts/release/repo-rpm.sh` | the signed per-architecture dnf repository and `repomd.xml.asc` |
+| `scripts/release/build-windows-package.sh` | the silent NSIS installer behind `winget install MarulaHQ.Marula` |
+| `scripts/release/publish-homebrew.sh` | commits the generated formula/cask to `MarulaHQ/homebrew-tap` |
+| `scripts/release/publish-packages.mjs` | merges the previous repository state and uploads it to R2 through `wrangler` |
+
+Installing any package never pulls images, writes `marula.env`, or starts a
+stack. The `marula` package recommends Docker and the GUI libraries instead of
+requiring them, so a server can install the CLI without a desktop dependency
+tree. `apt remove`, `apt purge` and `dnf remove` leave deployments and
+`marula.env` in place; the installer app and CLI call `marula uninstall` for an
+instance.
+
+`.github/workflows/package-managers.yml` runs the generators and real lifecycle
+tests on pull requests: a local Homebrew tap on macOS and Linux, signed apt and
+dnf repositories in the supported containers on amd64/arm64 with an ephemeral
+GPG key, the Windows NSIS installer, and `winget validate`. Release events build
+from the published release assets. Publication is skipped with a warning when
+the channel's credential is absent, and the generated files stay on the run as
+workflow artifacts.
+
+For release publishing the channels expect:
+
+- `MARULA_PACKAGE_GPG_PRIVATE_KEY`, optionally `MARULA_PACKAGE_GPG_PASSPHRASE`:
+  the GPG key that signs apt and dnf repository metadata and RPMs. Publish its
+  public half at `apt.getmarula.com/marula-archive-keyring.asc` and
+  `rpm.getmarula.com/marula-archive-keyring.asc` (the renderer also writes a
+  `.gpg` keyring for apt).
+- `HOMEBREW_TAP_TOKEN`: a token with contents write on
+  `MarulaHQ/homebrew-tap`.
+- `WINGET_SUBMIT_TOKEN`: a GitHub token with `public_repo` that `wingetcreate
+  submit` uses to open the manifest pull request on `microsoft/winget-pkgs`.
+- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`: the R2 buckets
+  `marula-apt` and `marula-rpm`, exposed at `apt.getmarula.com` and
+  `rpm.getmarula.com`.
+
+The signing key is a different trust root from the SSH release key. The
+release key signs archives and `SHA256SUMS`; the package key signs repository
+metadata and RPMs, and apt/dnf verify that key through the documented keyring.
+
 ## Where the secrets live
 
 Every value below is an Actions secret on the repository. None is in the
@@ -390,6 +441,10 @@ working tree, and a pull request from a fork cannot read them.
 | `WINDOWS_TIMESTAMP_URL` | The timestamp endpoint your certificate authority publishes. Empty means no timestamp. |
 | `MARULA_CHECKSUM_SIGNING_KEY` | The private half of the release SSH key. |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater channel key. Not required today, because this release config does not emit updater artifacts. |
+| `MARULA_PACKAGE_GPG_PRIVATE_KEY`, `MARULA_PACKAGE_GPG_PASSPHRASE` | The GPG key that signs the apt/dnf repositories and RPM packages. |
+| `HOMEBREW_TAP_TOKEN` | Contents-write token for the `MarulaHQ/homebrew-tap` repository. |
+| `WINGET_SUBMIT_TOKEN` | Token used to submit the generated manifests to `microsoft/winget-pkgs`. |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | R2 upload credentials for the installer update channel and the `marula-apt`/`marula-rpm` buckets. |
 
 ## Decisions worth knowing
 

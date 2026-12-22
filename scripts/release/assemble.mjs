@@ -288,6 +288,17 @@ export function assemble(options) {
     for (const kind of presentBundles) {
       cpSync(join(bundleRoot, kind), join(staging, "installers", kind), { recursive: true });
     }
+    // The winget and Linux packages need the installer app as a file they can
+    // place beside the deploy tree, not only as a nested .deb/NSIS wrapper.
+    // The build leg already compiled it; copying it here keeps the package
+    // path from having to unpack a platform installer.
+    const installerBinaryName = os === "windows" ? "marula-installer.exe" : "marula-installer";
+    const installerBinary = join(profileDir, installerBinaryName);
+    if (existsSync(installerBinary)) {
+      const portable = join(staging, "installers", "portable");
+      mkdirSync(portable, { recursive: true });
+      cpSync(installerBinary, join(portable, installerBinaryName));
+    }
     cpSync(uiDist, join(staging, "apps", "installer", "dist"), { recursive: true });
     cpSync(join(root, "deploy"), join(staging, "deploy"), {
       recursive: true,
@@ -647,6 +658,9 @@ function selfTest() {  const assert = (condition, message) => {
   writeFileSync(join(fake, "target", "release", "marula"), "#!/bin/sh\necho fake\n", {
     mode: 0o755,
   });
+  writeFileSync(join(fake, "target", "release", "marula-installer"), "#!/bin/sh\necho fake\n", {
+    mode: 0o755,
+  });
   writeFileSync(join(fake, "target", "release", "bundle", "deb", "marula.deb"), "deb\n");
   writeFileSync(join(fake, "apps", "installer", "dist", "index.html"), "<!doctype html>\n");
   writeFileSync(join(fake, "apps", "installer", "dist", "app.js"), "console.log(1)\n");
@@ -692,6 +706,7 @@ function selfTest() {  const assert = (condition, message) => {
     for (const rel of [
       "marula",
       "installers/deb/marula.deb",
+      "installers/portable/marula-installer",
       "apps/installer/dist/index.html",
       "deploy/docker-compose.yml",
       "deploy/docker-compose.all-in-one.yml",

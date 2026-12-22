@@ -1,0 +1,966 @@
+# Package-manager channels — Homebrew, apt, dnf and winget.
+#
+# Pull requests run the generators and real package-lifecycle tests on the
+# hosts each channel targets: a local Homebrew tap on macOS and Linux, signed
+# apt and dnf repositories in the supported Debian/Ubuntu/RHEL-family/Fedora
+# containers on both architectures, and the Windows NSIS installer plus winget
+# manifest validation on a Windows runner. The checks never touch the published
+# apt/rpm domains or the production signing key; each test builds an ephemeral
+# GPG key and a local file:// repository.
+#
+# Release events reuse the same builders on the published assets. Publishing a
+# channel needs the credentials named in docs/release.md; when one is absent the
+# job says so and keeps the generated files as a workflow artifact instead of
+# pretending the channel moved.
+name: Package managers
+
+on:
+  pull_request:
+    paths:
+      - "scripts/release/packages.mjs"
+      - "scripts/release/publish-packages.mjs"
+      - "scripts/release/publish-homebrew.sh"
+      - "scripts/release/build-linux-packages.sh"
+      - "scripts/release/build-windows-package.sh"
+      - "scripts/release/repo-apt.sh"
+      - "scripts/release/repo-rpm.sh"
+      - "scripts/release/test-linux-packages.sh"
+      - ".github/workflows/package-managers.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to package (without v)"
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: package-managers-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scripts:
+    name: Package scripts — syntax and self-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    if: github.event_name != 'release'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Shell syntax and shellcheck
+        run: |
+          set -euo pipefail
+          bash -n scripts/release/*.sh
+          shellcheck -S warning scripts/release/*.sh
+      - name: Generator and publisher self-tests
+        run: |
+          set -euo pipefail
+          node --check scripts/release/packages.mjs
+          node scripts/release/packages.mjs --self-test
+          node --check scripts/release/publish-packages.mjs
+          node scripts/release/publish-packages.mjs --self-test
+      - name: Upload dry run keeps indexes last
+        run: |
+          set -euo pipefail
+          node scripts/release/packages.mjs fixture --version 0.9.0 --os linux --arch x64 --out dist/fixture >/dev/null
+          mkdir -p dist/tree/pool/main/m/marula dist/tree/dists/stable
+          printf 'pkg\n' > dist/tree/pool/main/m/marula/marula_0.9.0_amd64.deb
+          printf 'index\n' > dist/tree/dists/stable/InRelease
+          plan=$(node scripts/release/publish-packages.mjs upload --bucket marula-test --dir dist/tree --dry-run)
+          printf '%s\n' "$plan"
+          first=$(printf '%s\n' "$plan" | head -n 1)
+          last=$(printf '%s\n' "$plan" | tail -n 1)
+          case "$first" in *"marula_0.9.0_amd64.deb"*) ;; *) echo "::error::package payload must upload before metadata"; exit 1 ;; esac
+          case "$last" in *"InRelease"*) ;; *) echo "::error::InRelease must upload last"; exit 1 ;; esac
+
+  homebrew:
+    name: Homebrew — ${{ matrix.os }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            arch: arm64
+            runner: macos-15
+          - os: linux
+            arch: x64
+            runner: ubuntu-24.04
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    if: github.event_name != 'release'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build release and desktop fixtures
+        run: |
+          set -euo pipefail
+          mkdir -p dist/trees dist/release
+          for spec in macos:arm64 linux:x64 linux:arm64; do
+            os=${spec%%:*}
+            arch=${spec##*:}
+            node scripts/release/packages.mjs fixture --version 0.9.0 --os "$os" --arch "$arch" --out dist/trees >/dev/null
+            tar -czf "dist/release/marula-0.9.0-$os-$arch.tar.gz" -C dist/trees "marula-0.9.0-$os-$arch"
+          done
+          mkdir -p dist/app/Marula.app/Contents
+          printf '<plist><dict><key>CFBundleIdentifier</key><string>org.marula.desktop</string></dict></plist>\n' \
+            > dist/app/Marula.app/Contents/Info.plist
+          (cd dist/app && zip -qr ../release/Marula-macos-arm64.zip Marula.app)
+          python3 -m http.server 18080 --bind 127.0.0.1 --directory dist/release >/dev/null 2>&1 &
+          echo $! > dist/server.pid
+
+      - name: Generate and audit the tap files
+        run: |
+          set -euo pipefail
+          node scripts/release/packages.mjs homebrew \
+            --version 0.9.0 --release-dir dist/release \
+            --release-url http://127.0.0.1:18080 \
+            --desktop-version 0.9.0 --desktop-zip dist/release/Marula-macos-arm64.zip \
+            --desktop-url http://127.0.0.1:18080/Marula-macos-arm64.zip \
+            --out dist/packages/homebrew
+          if ! command -v brew >/dev/null 2>&1; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          mkdir -p dist/tap/Formula dist/tap/Casks
+          cp dist/packages/homebrew/Formula/marula.rb dist/tap/Formula/marula.rb
+          cp dist/packages/homebrew/Casks/marula.rb dist/tap/Casks/marula.rb
+          git -C dist/tap init -q
+          git -C dist/tap add .
+          git -C dist/tap -c user.name=CI -c user.email=ci@example.com commit -qm fixture
+          brew tap marulahq/tap "file://$PWD/dist/tap"
+          brew trust marulahq/tap
+          brew audit --strict --formula marulahq/tap/marula
+          if [ "${{ matrix.os }}" = macos ]; then brew audit --strict --cask marulahq/tap/marula; fi
+          brew install marulahq/tap/marula
+          opt="$(brew --prefix marulahq/tap/marula)"
+          "$opt/bin/marula" --version | grep -F 0.9.0
+          if [ "${{ matrix.os }}" = macos ]; then
+            test -d "$opt/Marula Installer.app"
+          else
+            test -x "$opt/bin/marula-installer"
+          fi
+
+      - name: Upgrade keeps deployment data and uninstall removes only package files
+        run: |
+          set -euo pipefail
+          if ! command -v brew >/dev/null 2>&1; then
+            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          fi
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          mkdir -p "$HOME/marula"
+          printf 'MARULA_PROFILE=split\n' > "$HOME/marula/marula.env"
+          for spec in macos:arm64 linux:x64 linux:arm64; do
+            os=${spec%%:*}
+            arch=${spec##*:}
+            node scripts/release/packages.mjs fixture --version 0.9.1 --os "$os" --arch "$arch" --out dist/trees >/dev/null
+            tar -czf "dist/release/marula-0.9.1-$os-$arch.tar.gz" -C dist/trees "marula-0.9.1-$os-$arch"
+          done
+          node scripts/release/packages.mjs homebrew \
+            --version 0.9.1 --release-dir dist/release \
+            --release-url http://127.0.0.1:18080 \
+            --desktop-version 0.9.1 --desktop-zip dist/release/Marula-macos-arm64.zip \
+            --desktop-url http://127.0.0.1:18080/Marula-macos-arm64.zip \
+            --out dist/packages/homebrew-next
+          tap_repo="$(brew --repository)/Library/Taps/marulahq/homebrew-tap"
+          cp dist/packages/homebrew-next/Formula/marula.rb "$tap_repo/Formula/marula.rb"
+          cp dist/packages/homebrew-next/Casks/marula.rb "$tap_repo/Casks/marula.rb"
+          git -C "$tap_repo" add Formula/marula.rb Casks/marula.rb
+          git -C "$tap_repo" -c user.name=CI -c user.email=ci@example.com commit -qm upgrade
+          brew upgrade marulahq/tap/marula
+          opt="$(brew --prefix marulahq/tap/marula)"
+          "$opt/bin/marula" --version | grep -F 0.9.1
+          test -f "$HOME/marula/marula.env"
+          brew uninstall marulahq/tap/marula
+          brew untap marulahq/tap || true
+          test -f "$HOME/marula/marula.env"
+          if [ -e "$(brew --prefix)/bin/marula" ]; then
+            echo "::error::brew uninstall left the marula binary behind"
+            exit 1
+          fi
+          kill "$(cat dist/server.pid)" || true
+
+  linux-package-build:
+    name: Build Linux packages — ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            deb_arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    if: github.event_name != 'release'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+
+      - name: Build fixture packages and signed repositories
+        env:
+          ARCH: ${{ matrix.arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$PWD/dist/gnupg"
+          mkdir -p "$GNUPGHOME" dist/fixture dist/packages/deb dist/packages/rpm
+          chmod 700 "$GNUPGHOME"
+          gpg --batch --passphrase "" --quick-generate-key "Marula Package Test <packages@getmarula.com>" ed25519 sign 1d
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
+          gpg --armor --export "$KEY" > dist/fixture/public.asc
+          for version in 0.9.0 0.9.1; do
+            node scripts/release/packages.mjs fixture --version "$version" --os linux --arch "$ARCH" --out dist/fixture >/dev/null
+            stage="$PWD/dist/fixture/desktop-$version"
+            mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications"
+            printf '#!/bin/sh\necho "marula-desktop %s"\n' "$version" > "$stage/usr/bin/marula-desktop"
+            chmod 0755 "$stage/usr/bin/marula-desktop"
+            printf '[Desktop Entry]\nName=Marula\nExec=marula-desktop\nType=Application\n' > "$stage/usr/share/applications/marula-desktop.desktop"
+            printf 'Package: marula\nVersion: %s\nArchitecture: %s\nMaintainer: Test <t@example.com>\nDepends: libgtk-3-0\nDescription: desktop fixture\n' \
+              "$version" "$DEB_ARCH" > "$stage/DEBIAN/control"
+            dpkg-deb --root-owner-group --build "$stage" "dist/fixture/desktop-$version.deb" >/dev/null
+            bash scripts/release/build-linux-packages.sh deb --version "$version" --arch "$ARCH" \
+              --release-dir "dist/fixture/marula-$version-linux-$ARCH" --out dist/packages/deb \
+              --desktop-package "dist/fixture/desktop-$version.deb" --desktop-version "$version"
+            bash scripts/release/build-linux-packages.sh rpm --version "$version" --arch "$ARCH" \
+              --release-dir "dist/fixture/marula-$version-linux-$ARCH" --out dist/packages/rpm \
+              --desktop-package "dist/fixture/desktop-$version.deb" --desktop-version "$version"
+          done
+          bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
+            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+          bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
+            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: |
+            dist/apt
+            dist/rpm
+          if-no-files-found: error
+
+  linux-package-test:
+    name: ${{ matrix.kind }} lifecycle — ${{ matrix.distro }} ${{ matrix.arch }}
+    needs: linux-package-build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: deb
+            repo: apt
+            key: marula-archive-keyring.gpg
+            distro: debian:13
+            arch: x64
+            runner: ubuntu-24.04
+          - kind: deb
+            repo: apt
+            key: marula-archive-keyring.gpg
+            distro: ubuntu:24.04
+            arch: x64
+            runner: ubuntu-24.04
+          - kind: deb
+            repo: apt
+            key: marula-archive-keyring.gpg
+            distro: ubuntu:26.04
+            arch: x64
+            runner: ubuntu-24.04
+          - kind: deb
+            repo: apt
+            key: marula-archive-keyring.gpg
+            distro: debian:13
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - kind: deb
+            repo: apt
+            key: marula-archive-keyring.gpg
+            distro: ubuntu:24.04
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - kind: deb
+            repo: apt
+            key: marula-archive-keyring.gpg
+            distro: ubuntu:26.04
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: rockylinux:9
+            arch: x64
+            runner: ubuntu-24.04
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: rockylinux:10
+            arch: x64
+            runner: ubuntu-24.04
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: almalinux:9
+            arch: x64
+            runner: ubuntu-24.04
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: fedora:42
+            arch: x64
+            runner: ubuntu-24.04
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: rockylinux:9
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: almalinux:9
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - kind: rpm
+            repo: rpm
+            key: marula-archive-keyring.asc
+            distro: fedora:42
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: repo
+      - name: Install, upgrade and remove inside ${{ matrix.distro }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/repo:/repo:ro" \
+            -v "$PWD:/src:ro" \
+            "${{ matrix.distro }}" \
+            bash /src/scripts/release/test-linux-packages.sh "${{ matrix.kind }}" \
+              --repo "/repo/${{ matrix.repo }}" \
+              --version 0.9.0 --new-version 0.9.1 \
+              --public-key "/repo/${{ matrix.repo }}/${{ matrix.key }}" \
+              --with-desktop
+
+  windows-package-build:
+    name: Build Windows package and winget manifests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    if: github.event_name != 'release'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install NSIS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nsis
+      - name: Build fixture installers and manifests
+        run: |
+          set -euo pipefail
+          mkdir -p dist/fixture dist/packages
+          for version in 0.9.0 0.9.1; do
+            node scripts/release/packages.mjs fixture --version "$version" --os windows --arch x64 --out dist/fixture >/dev/null
+            bash scripts/release/build-windows-package.sh --version "$version" \
+              --release-dir "dist/fixture/marula-$version-windows-x64" --out dist/packages
+          done
+          printf 'desktop msi fixture\n' > dist/packages/Marula_0.9.0_x64_en-US.msi
+          node scripts/release/packages.mjs winget \
+            --version 0.9.0 --installer dist/packages/marula-0.9.0-windows-x64-setup.exe \
+            --url https://github.com/MarulaHQ/marula-core/releases/download/v0.9.0/marula-0.9.0-windows-x64-setup.exe \
+            --desktop-version 0.9.0 --desktop-artifact dist/packages/Marula_0.9.0_x64_en-US.msi \
+            --out dist/packages
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-package
+          path: dist/packages
+          if-no-files-found: error
+
+  windows-package-test:
+    name: Windows installer and winget manifest
+    needs: windows-package-build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-package
+          path: pkg
+      - name: Validate the winget manifests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          winget --version
+          winget validate --manifest pkg/manifests/m/MarulaHQ/Marula/0.9.0
+          winget validate --manifest pkg/manifests/m/MarulaHQ/MarulaDesktop/0.9.0
+      - name: Install, upgrade and uninstall the Windows package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer0 = (Resolve-Path 'pkg/marula-0.9.0-windows-x64-setup.exe').Path
+          $installer1 = (Resolve-Path 'pkg/marula-0.9.1-windows-x64-setup.exe').Path
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Marula'
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Marula'
+          $data = Join-Path $HOME 'marula'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content -Path (Join-Path $data 'marula.env') -Value 'MARULA_PROFILE=split'
+
+          Start-Process -FilePath $installer0 -ArgumentList '/S' -Wait
+          foreach ($rel in @('marula.exe', 'marula-installer.exe', 'deploy\docker-compose.yml', 'apps\installer\dist\index.html', 'Uninstall.exe')) {
+            if (-not (Test-Path (Join-Path $dir $rel))) { throw "install 0.9.0 is missing $rel" }
+          }
+          $entry = Get-ItemProperty $uninstallKey
+          if ($entry.DisplayVersion -ne '0.9.0') { throw "uninstall entry says $($entry.DisplayVersion), expected 0.9.0" }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (-not ($userPath -split ';' | Where-Object { $_ -eq $dir })) { throw 'install did not add the program directory to user PATH' }
+
+          Start-Process -FilePath $installer1 -ArgumentList '/S' -Wait
+          $entry = Get-ItemProperty $uninstallKey
+          if ($entry.DisplayVersion -ne '0.9.1') { throw "upgrade left version $($entry.DisplayVersion), expected 0.9.1" }
+          if (-not (Test-Path (Join-Path $data 'marula.env'))) { throw 'upgrade removed marula.env' }
+
+          Start-Process -FilePath (Join-Path $dir 'Uninstall.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $dir 'marula.exe')); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path (Join-Path $dir 'marula.exe')) { throw 'uninstall left marula.exe behind' }
+          if (-not (Test-Path (Join-Path $data 'marula.env'))) { throw 'uninstall removed deployment data' }
+          if (Test-Path $uninstallKey) { throw 'uninstall left the uninstall registry entry behind' }
+
+  # ── release jobs ───────────────────────────────────────────────────────────
+  release-homebrew:
+    name: Release — Homebrew tap
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Fetch the published platform archives
+        id: version
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p dist/release dist/desktop
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/release \
+            --pattern "marula-${version}-macos-arm64.tar.gz" \
+            --pattern "marula-${version}-linux-x64.tar.gz" \
+            --pattern "marula-${version}-linux-arm64.tar.gz"
+          if gh release view "desktop-v${version}" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release download "desktop-v${version}" --repo "$GH_REPO" --dir dist/desktop --pattern "*.zip" || true
+          fi
+      - name: Render the formula and cask
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          args=()
+          zip=$(find dist/desktop -maxdepth 1 -name '*.zip' | LC_ALL=C sort | head -n 1 || true)
+          if [ -n "$zip" ]; then
+            args+=(--desktop-version "$VERSION" --desktop-zip "$zip")
+          fi
+          node scripts/release/packages.mjs homebrew \
+            --version "$VERSION" --release-dir dist/release --out dist/packages/homebrew \
+            ${args[@]+"${args[@]}"}
+      - name: Publish the tap files
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAP_TOKEN" ]; then
+            HOMEBREW_TAP_TOKEN="$TAP_TOKEN" bash scripts/release/publish-homebrew.sh \
+              --source dist/packages/homebrew --version "$VERSION"
+          else
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set, so MarulaHQ/homebrew-tap was not updated. The rendered files are in the workflow artifact."
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: homebrew-${{ steps.version.outputs.version }}
+          path: dist/packages/homebrew
+          if-no-files-found: error
+
+  release-linux-packages:
+    name: Release — Linux packages ${{ matrix.arch }}
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            deb_arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+      - name: Fetch the published Linux archive
+        id: version
+        env:
+          ARCH: ${{ matrix.arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p dist/release dist/desktop
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/release \
+            --pattern "marula-${version}-linux-${ARCH}.tar.gz"
+          tar -xzf "dist/release/marula-${version}-linux-${ARCH}.tar.gz" -C dist/release
+          if gh release view "desktop-v${version}" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release download "desktop-v${version}" --repo "$GH_REPO" --dir dist/desktop --pattern "*.deb" || true
+          fi
+          deb=$(find dist/desktop -maxdepth 1 -name "*${DEB_ARCH}*.deb" | LC_ALL=C sort | head -n 1 || true)
+          echo "desktop_deb=$deb" >> "$GITHUB_OUTPUT"
+      - name: Build this architecture's packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          DESKTOP_DEB: ${{ steps.version.outputs.desktop_deb }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/packages/deb dist/packages/rpm
+          desktop_args=()
+          if [ -n "$DESKTOP_DEB" ]; then
+            desktop_args=(--desktop-package "$DESKTOP_DEB" --desktop-version "$VERSION")
+          fi
+          bash scripts/release/build-linux-packages.sh deb --version "$VERSION" --arch "$ARCH" \
+            --release-dir "dist/release/marula-${VERSION}-linux-${ARCH}" --out dist/packages/deb \
+            ${desktop_args[@]+"${desktop_args[@]}"}
+          bash scripts/release/build-linux-packages.sh rpm --version "$VERSION" --arch "$ARCH" \
+            --release-dir "dist/release/marula-${VERSION}-linux-${ARCH}" --out dist/packages/rpm \
+            ${desktop_args[@]+"${desktop_args[@]}"}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ steps.version.outputs.version }}-${{ matrix.arch }}
+          path: dist/packages
+          if-no-files-found: error
+      - name: Sign and publish the repositories
+        if: env.GPG_PRIVATE_KEY != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$PWD/dist/gnupg"
+          mkdir -p "$GNUPGHOME" dist/fixture
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
+          gpg --armor --export "$KEY" > dist/fixture/public.asc
+          node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
+            --out dist/apt --allow-empty
+          node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
+            --out dist/rpm --allow-empty
+          bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
+            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+          bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
+            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            npm install --global wrangler@4 >/dev/null
+            node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
+            node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
+          else
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set, so apt.getmarula.com and rpm.getmarula.com were not updated. The signed repositories are in the workflow artifact."
+          fi
+      - name: Keep the signed repositories when publishing was skipped
+        if: env.GPG_PRIVATE_KEY != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: signed-repositories-${{ steps.version.outputs.version }}-${{ matrix.arch }}
+          path: |
+            dist/apt
+            dist/rpm
+          if-no-files-found: error
+
+  release-winget:
+    name: Release — Windows installer and winget manifests
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install NSIS
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nsis
+      - name: Build the Windows installer and winget manifests
+        id: build
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p dist/release dist/desktop dist/packages
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/release \
+            --pattern "marula-${version}-windows-x64.tar.gz"
+          tar -xzf "dist/release/marula-${version}-windows-x64.tar.gz" -C dist/release
+          bash scripts/release/build-windows-package.sh --version "$version" \
+            --release-dir "dist/release/marula-${version}-windows-x64" --out dist/packages
+          if gh release view "desktop-v${version}" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release download "desktop-v${version}" --repo "$GH_REPO" --dir dist/desktop \
+              --pattern "*.msi" --pattern "*.exe" || true
+          fi
+          desktop_args=()
+          desktop_asset=$(find dist/desktop -maxdepth 1 \( -name '*.msi' -o -name '*.exe' \) | LC_ALL=C sort | head -n 1 || true)
+          if [ -n "$desktop_asset" ]; then
+            desktop_args=(--desktop-version "$version" --desktop-artifact "$desktop_asset")
+          fi
+          node scripts/release/packages.mjs winget \
+            --version "$version" --installer "dist/packages/marula-${version}-windows-x64-setup.exe" \
+            --out dist/packages ${desktop_args[@]+"${desktop_args[@]}"}
+          gh release upload "$TAG" "dist/packages/marula-${version}-windows-x64-setup.exe" \
+            --repo "$GH_REPO" --clobber
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winget-${{ github.event.release.tag_name }}
+          path: |
+            dist/packages/manifests
+            dist/packages/marula-${{ steps.build.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+
+  release-winget-test:
+    name: Release — winget validate, install and submit
+    needs: release-winget
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      WINGET_SUBMIT_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: winget-${{ github.event.release.tag_name }}
+          path: pkg
+      - name: Validate and install the manifest with winget
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ github.event.release.tag_name }}' -replace '^v',''
+          $manifest = "pkg/manifests/m/MarulaHQ/Marula/$version"
+          winget settings --enable LocalManifestFiles
+          winget validate --manifest $manifest
+          winget install --manifest $manifest --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Marula'
+          if (-not (Test-Path (Join-Path $dir 'marula.exe'))) { throw 'winget install did not put marula.exe on disk' }
+          if (-not (Test-Path (Join-Path $dir 'marula-installer.exe'))) { throw 'winget install did not put marula-installer.exe on disk' }
+          if (Test-Path (Join-Path $HOME 'marula\marula.env')) { throw 'winget install deployed a stack or wrote marula.env' }
+          winget uninstall --id MarulaHQ.Marula --silent --disable-interactivity
+          if (Test-Path (Join-Path $dir 'marula.exe')) { throw 'winget uninstall left marula.exe behind' }
+      - name: Submit the manifests to microsoft/winget-pkgs
+        if: env.WINGET_SUBMIT_TOKEN != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ github.event.release.tag_name }}' -replace '^v',''
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          & .\wingetcreate.exe submit --prtitle "Update: MarulaHQ.Marula to $version" --token $env:WINGET_SUBMIT_TOKEN --no-open "pkg/manifests/m/MarulaHQ/Marula/$version"
+          $desktop = "pkg/manifests/m/MarulaHQ/MarulaDesktop/$version"
+          if (Test-Path $desktop) {
+            & .\wingetcreate.exe submit --prtitle "Update: MarulaHQ.MarulaDesktop to $version" --token $env:WINGET_SUBMIT_TOKEN --no-open $desktop
+          }
+      - name: Say why the manifests were not submitted
+        if: env.WINGET_SUBMIT_TOKEN == ''
+        shell: pwsh
+        run: Write-Host '::warning::WINGET_SUBMIT_TOKEN is not set, so the manifests were validated and tested but no PR was opened on microsoft/winget-pkgs.'
+
+  # ── desktop release jobs ───────────────────────────────────────────────────
+  release-desktop-homebrew:
+    name: Desktop release — Homebrew cask
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Fetch the published desktop archive
+        id: version
+        run: |
+          set -euo pipefail
+          version="${TAG#desktop-v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p dist/desktop
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop --pattern "*.zip"
+          zip=$(find dist/desktop -maxdepth 1 -name '*.zip' | LC_ALL=C sort | head -n 1)
+          [ -n "$zip" ] || { echo "::error::the desktop release carries no macOS zip"; exit 1; }
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+      - name: Render and publish the cask
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ZIP: ${{ steps.version.outputs.zip }}
+        run: |
+          set -euo pipefail
+          node scripts/release/packages.mjs cask --desktop-version "$VERSION" \
+            --desktop-zip "$ZIP" --out dist/packages/homebrew
+          if [ -n "$TAP_TOKEN" ]; then
+            HOMEBREW_TAP_TOKEN="$TAP_TOKEN" bash scripts/release/publish-homebrew.sh \
+              --source dist/packages/homebrew --version "$VERSION"
+          else
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set, so the cask was not published to MarulaHQ/homebrew-tap."
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: homebrew-cask-${{ steps.version.outputs.version }}
+          path: dist/packages/homebrew
+          if-no-files-found: error
+
+  release-desktop-linux-packages:
+    name: Desktop release — Linux packages ${{ matrix.arch }}
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            deb_arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+      - name: Fetch the published desktop deb
+        id: version
+        env:
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: |
+          set -euo pipefail
+          version="${TAG#desktop-v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p dist/desktop
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop --pattern "*.deb"
+          chosen=""
+          for deb in dist/desktop/*.deb; do
+            [ -f "$deb" ] || continue
+            arch=$(dpkg-deb -f "$deb" Architecture)
+            if [ "$arch" = "$DEB_ARCH" ]; then chosen=$deb; break; fi
+          done
+          [ -n "$chosen" ] || { echo "::error::the desktop release carries no $DEB_ARCH deb"; exit 1; }
+          echo "deb=$chosen" >> "$GITHUB_OUTPUT"
+      - name: Build marula-desktop packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          DESKTOP_DEB: ${{ steps.version.outputs.deb }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/packages/deb dist/packages/rpm
+          bash scripts/release/build-linux-packages.sh deb --desktop-only --version "$VERSION" \
+            --desktop-version "$VERSION" --arch "$ARCH" --desktop-package "$DESKTOP_DEB" --out dist/packages/deb
+          bash scripts/release/build-linux-packages.sh rpm --desktop-only --version "$VERSION" \
+            --desktop-version "$VERSION" --arch "$ARCH" --desktop-package "$DESKTOP_DEB" --out dist/packages/rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-packages-${{ steps.version.outputs.version }}-${{ matrix.arch }}
+          path: dist/packages
+          if-no-files-found: error
+      - name: Sign and publish the desktop repositories
+        if: env.GPG_PRIVATE_KEY != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$PWD/dist/gnupg"
+          mkdir -p "$GNUPGHOME" dist/fixture
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
+          gpg --armor --export "$KEY" > dist/fixture/public.asc
+          node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
+            --out dist/apt --allow-empty
+          node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
+            --out dist/rpm --allow-empty
+          bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
+            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+          bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
+            --gpg-key "$KEY" --public-key dist/fixture/public.asc
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            npm install --global wrangler@4 >/dev/null
+            node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
+            node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
+          else
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set, so the desktop packages stayed in the workflow artifact."
+          fi
+      - name: Keep the signed desktop repositories when publishing was skipped
+        if: env.GPG_PRIVATE_KEY != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: signed-desktop-repositories-${{ steps.version.outputs.version }}-${{ matrix.arch }}
+          path: |
+            dist/apt
+            dist/rpm
+          if-no-files-found: error
+
+  release-desktop-winget:
+    name: Desktop release — winget manifest
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Build the desktop manifest from the published asset
+        id: build
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${TAG#desktop-v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p dist/desktop dist/packages
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop \
+            --pattern "*.msi" --pattern "*.exe"
+          asset=$(find dist/desktop -maxdepth 1 -name '*.msi' | LC_ALL=C sort | head -n 1 || true)
+          if [ -z "$asset" ]; then
+            asset=$(find dist/desktop -maxdepth 1 -name '*.exe' | LC_ALL=C sort | head -n 1 || true)
+          fi
+          [ -n "$asset" ] || { echo "::error::the desktop release carries no MSI or NSIS installer"; exit 1; }
+          node scripts/release/packages.mjs winget --desktop-only \
+            --desktop-version "$version" --desktop-artifact "$asset" --out dist/packages
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winget-desktop-${{ github.event.release.tag_name }}
+          path: dist/packages/manifests
+          if-no-files-found: error
+
+  release-desktop-winget-test:
+    name: Desktop release — winget validate and submit
+    needs: release-desktop-winget
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      WINGET_SUBMIT_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: winget-desktop-${{ github.event.release.tag_name }}
+          path: pkg
+      - name: Validate the desktop manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ github.event.release.tag_name }}' -replace '^desktop-v',''
+          winget validate --manifest "pkg/manifests/m/MarulaHQ/MarulaDesktop/$version"
+      - name: Submit the desktop manifest
+        if: env.WINGET_SUBMIT_TOKEN != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ github.event.release.tag_name }}' -replace '^desktop-v',''
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          & .\wingetcreate.exe submit --prtitle "Update: MarulaHQ.MarulaDesktop to $version" --token $env:WINGET_SUBMIT_TOKEN --no-open "pkg/manifests/m/MarulaHQ/MarulaDesktop/$version"
+      - name: Say why the desktop manifest was not submitted
+        if: env.WINGET_SUBMIT_TOKEN == ''
+        shell: pwsh
+        run: Write-Host '::warning::WINGET_SUBMIT_TOKEN is not set, so the desktop manifest was validated but no PR was opened.'

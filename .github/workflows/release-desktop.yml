@@ -384,3 +384,44 @@ jobs:
                 ;;
             esac
           } >> "$GITHUB_STEP_SUMMARY"
+
+  attach:
+    name: Attach the desktop assets to the release
+    needs: [build]
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attach the files to the release page
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          view_error=""
+          if ! view_error=$(gh api "repos/${GH_REPO}/releases/tags/${TAG}" --jq '.tag_name' 2>&1 >/dev/null); then
+            case "$view_error" in
+              *"HTTP 404"*)
+                gh release create "$TAG" --verify-tag --draft --title "$TAG" \
+                  --notes "Draft created by the desktop release workflow. Add the changelog section and the signing posture for each platform, then publish."
+                ;;
+              *)
+                printf '::error::could not read the release for %s: %s\n' "$TAG" "$view_error"
+                exit 1
+                ;;
+            esac
+          fi
+          assets=()
+          while IFS= read -r file; do assets+=("$file"); done < <(find dist -maxdepth 2 -type f | LC_ALL=C sort)
+          [ "${#assets[@]}" -gt 0 ] || { echo "::error::no desktop files to attach"; exit 1; }
+          gh release upload "$TAG" "${assets[@]}" --clobber
+          echo "attached ${#assets[@]} desktop file(s) to $TAG"
