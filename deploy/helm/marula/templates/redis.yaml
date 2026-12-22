@@ -1,4 +1,27 @@
 {{- if .Values.redis.deploy -}}
+{{- if .Values.tls.enabled }}
+{{- /* Valkey 8 cannot expand an environment variable in its config, so the
+TLS-only settings ship as a ConfigMap. `port 0` closes plaintext 6379 and
+`tls-port 6380` is the only listener, matching deploy/valkey/write-valkey-tls.sh. */}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "marula.fullname" . }}-redis-tls
+  labels:
+    {{- include "marula.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+data:
+  valkey-tls.conf: |
+    port 0
+    tls-port 6380
+    tls-cert-file /etc/marula/tls/redis.crt
+    tls-key-file /etc/marula/tls/redis.key
+    tls-ca-cert-file /etc/marula/tls/ca.crt
+    tls-auth-clients no
+    tls-protocols "TLSv1.3"
+{{- end }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,28 +42,98 @@ spec:
         app.kubernetes.io/name: {{ include "marula.name" . }}
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: redis
+      {{- if .Values.tls.enabled }}
+      annotations:
+        marula.io/tls-revision: {{ .Values.tls.revision | quote }}
+      {{- end }}
     spec:
       securityContext:
         {{- $ctx := deepCopy .Values.podSecurityContext -}}
         {{- $_ := set $ctx "runAsUser" (.Values.runAsUserByComponent.redis | default 65532) -}}
         {{- $_ := set $ctx "fsGroup" (.Values.runAsUserByComponent.redis | default 65532) -}}
         {{- toYaml $ctx | nindent 8 }}
+      {{- if .Values.tls.enabled }}
+      initContainers:
+        # Copy the Valkey leaf into an emptyDir as uid/gid 65532 with the key
+        # 0600. Only this pod mounts the Valkey key items; the app pods mount
+        # the CA and bundle alone.
+        - name: tls-prepare
+          image: {{ include "marula.pinnedImage" (dict "ctx" . "image" .Values.redis.image "digest" .Values.redis.imageDigest) | quote }}
+          securityContext:
+            {{- include "marula.containerSecurityContext" (dict "readOnly" true) | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              install -m 0644 /tls-src/ca.crt /etc/marula/tls/ca.crt
+              install -m 0644 /tls-src/bundle.crt /etc/marula/tls/bundle.crt
+              install -m 0644 /tls-src/redis.crt /etc/marula/tls/redis.crt
+              install -m 0600 /tls-src/redis.key /etc/marula/tls/redis.key
+          volumeMounts:
+            - name: tls-src
+              mountPath: /tls-src
+              readOnly: true
+            - name: tls
+              mountPath: /etc/marula/tls
+      {{- end }}
       containers:
         - name: redis
           image: {{ include "marula.pinnedImage" (dict "ctx" . "image" .Values.redis.image "digest" .Values.redis.imageDigest) | quote }}
           securityContext:
-            {{- /* Valkey only writes /data; rootfs can be read-only. */ -}}
+            {{- /* Valkey only writes /data and its TLS emptyDir; rootfs can be read-only. */ -}}
             {{- include "marula.containerSecurityContext" (dict "readOnly" true) | nindent 12 }}
           env: []
+          {{- if .Values.tls.enabled }}
+          command: ["valkey-server"]
+          args: ["/etc/marula/valkey-tls.conf"]
+          {{- end }}
           ports:
             - name: redis
-              containerPort: 6379
+              containerPort: {{ if .Values.tls.enabled }}6380{{ else }}6379{{ end }}
           readinessProbe:
             exec:
+              {{- if .Values.tls.enabled }}
+              command: ["valkey-cli", "--tls", "--cacert", "/etc/marula/tls/ca.crt", "-h", {{ printf "%s-redis" (include "marula.fullname" .) | quote }}, "-p", "6380", "ping"]
+              {{- else }}
               command: ["redis-cli", "ping"]
+              {{- end }}
             initialDelaySeconds: 3
             periodSeconds: 3
+          {{- if .Values.tls.enabled }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/marula/tls
+              readOnly: true
+            - name: tls-config
+              mountPath: /etc/marula/valkey-tls.conf
+              subPath: valkey-tls.conf
+              readOnly: true
+          {{- end }}
           resources: {{- toYaml (default .Values.resources .Values.redis.resources) | nindent 12 }}
+      {{- if .Values.tls.enabled }}
+      volumes:
+        - name: tls
+          emptyDir: {}
+        - name: tls-src
+          secret:
+            secretName: {{ .Values.tls.secretName | quote }}
+            defaultMode: 292
+            items:
+              - key: {{ .Values.tls.secretKeys.ca | quote }}
+                path: ca.crt
+              - key: {{ .Values.tls.secretKeys.bundle | quote }}
+                path: bundle.crt
+              - key: {{ .Values.tls.secretKeys.redisCert | quote }}
+                path: redis.crt
+              - key: {{ .Values.tls.secretKeys.redisKey | quote }}
+                path: redis.key
+        - name: tls-config
+          configMap:
+            name: {{ include "marula.fullname" . }}-redis-tls
+            items:
+              - key: valkey-tls.conf
+                path: valkey-tls.conf
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -56,6 +149,6 @@ spec:
     app.kubernetes.io/component: redis
   ports:
     - name: redis
-      port: 6379
+      port: {{ if .Values.tls.enabled }}6380{{ else }}6379{{ end }}
       targetPort: redis
 {{- end }}
