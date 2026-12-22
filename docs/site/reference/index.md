@@ -19,6 +19,7 @@ Reference pages give you exact endpoints, database view columns, environment var
 - [Billing schema reference](billing-schemas.md) — Tables and constraints for work-type categories, billing verification, contract pricing, and project milestone billing.
 - [Routing & travel reference](routing.md) — Environment variables, organization settings keys, warning codes, and endpoints for technician travel estimates and mileage reimbursement.
 - [Upgrade matrix](upgrade-matrix.md) — Automated CI upgrade paths verified across releases under the N-2 support policy.
+- [Release and plugin signing with ML-DSA-65](release-signing.md) — Generate and verify post-quantum sidecars and plugin statement signatures alongside the Ed25519 trust anchor.
 
 ## Self-hosting and operations runbooks
 
