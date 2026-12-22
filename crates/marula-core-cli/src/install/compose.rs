@@ -1494,6 +1494,12 @@ impl DeploymentTarget for ComposeTarget {
                 carried.dropped.join(", ")
             ));
         }
+        if carried.pooler_cache_defaulted {
+            notes.push(
+                "the pooled database URL overrides had no MARULA_DB_STATEMENT_CACHE; wrote 0 to keep the transaction-pooler-safe default (64 is for unpooled installs)"
+                    .to_string(),
+            );
+        }
         if !carried.unknown.is_empty() {
             notes.push(format!(
                 "kept from the previous install; this build's catalogue does not describe these \
@@ -2038,7 +2044,7 @@ pub(crate) fn http_tls_enabled(env: &BTreeMap<String, String>) -> bool {
 /// this: the pooler pair is a Compose profile, so a verb that does not pass
 /// `--profile pooler` addresses a stack with no pooler in it — and a `down`
 /// that skips it leaves the containers and the network they hold behind.
-fn env_dials_bundled_pooler(env: &BTreeMap<String, String>) -> bool {
+pub(crate) fn env_dials_bundled_pooler(env: &BTreeMap<String, String>) -> bool {
     ["MARULA_APP_DATABASE_URL", "MARULA_WORKER_APP_DATABASE_URL"]
         .into_iter()
         .any(|name| env.get(name).is_some_and(|url| is_bundled_pooler(url)))
