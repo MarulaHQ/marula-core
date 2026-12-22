@@ -56,6 +56,8 @@ run_pass() {
     AWS_ACCESS_KEY_ID=check-access \
     AWS_SECRET_ACCESS_KEY=check-secret \
     RESTIC_PASSWORD=check-pass \
+    WALG_LIBSODIUM_KEY=0000000000000000000000000000000000000000000000000000000000000000 \
+    WALG_LIBSODIUM_KEY_TRANSFORM=hex \
     WALG_ENV_DUMP="$WORK/$label.walg.env" \
     RESTIC_ENV_DUMP="$WORK/$label.restic.env" \
     "$@" sh "$BACKUP_SH" > "$WORK/$label.log" 2>&1
@@ -76,8 +78,14 @@ run_archive() {
   rm -f "$WORK/$label.walg.env"
   env PATH="$WORK/bin:$PATH" \
     WALG_ENV_DUMP="$WORK/$label.walg.env" \
+    WALG_LIBSODIUM_KEY=0000000000000000000000000000000000000000000000000000000000000000 \
+    WALG_LIBSODIUM_KEY_TRANSFORM=hex \
     "$@" sh "$ARCHIVE_SH" /pgarch/000000010000000000000001 \
     > "$WORK/$label.walg.log" 2>&1
+}
+
+require_archive() {
+  label="$1"
   [ -f "$WORK/$label.walg.env" ] || fail "$label did not call wal-g"
 }
 
@@ -164,18 +172,21 @@ restic_env custom-ca-off | grep -qx 'RESTIC_CACERT=/etc/private/restic-ca.pem' |
 
 echo "== WAL archiver wrapper normalizes Garage and keeps custom trust"
 run_archive archive-on MARULA_S3_SSL=on WALG_S3_ENDPOINT=http://garage:3900
+require_archive archive-on
 walg_env archive-on | grep -qx 'WALG_S3_ENDPOINT=https://garage:3900' ||
   fail "the archiver left plaintext Garage: $(walg_env archive-on)"
 walg_env archive-on | grep -qx 'WALG_S3_CA_CERT_FILE=/etc/marula/tls/bundle.crt' ||
   fail "the archiver did not default the Garage CA: $(walg_env archive-on)"
 
 run_archive archive-off MARULA_S3_SSL=off WALG_S3_ENDPOINT=https://garage:3900
+require_archive archive-off
 walg_env archive-off | grep -qx 'WALG_S3_ENDPOINT=http://garage:3900' ||
   fail "the archiver left https Garage with the switch off: $(walg_env archive-off)"
 
 run_archive archive-custom MARULA_S3_SSL=on \
   WALG_S3_ENDPOINT=https://r2.example.invalid/bucket \
   WALG_S3_CA_CERT_FILE=/etc/private/walg-ca.pem
+require_archive archive-custom
 walg_env archive-custom | grep -qx 'WALG_S3_ENDPOINT=https://r2.example.invalid/bucket' ||
   fail "the archiver rewrote a custom endpoint: $(walg_env archive-custom)"
 walg_env archive-custom | grep -qx 'WALG_S3_CA_CERT_FILE=/etc/private/walg-ca.pem' ||
@@ -183,8 +194,49 @@ walg_env archive-custom | grep -qx 'WALG_S3_CA_CERT_FILE=/etc/private/walg-ca.pe
 
 run_archive archive-custom-no-ca MARULA_S3_SSL=on \
   WALG_S3_ENDPOINT=https://r2.example.invalid/bucket
+require_archive archive-custom-no-ca
 if walg_env archive-custom-no-ca | grep -q 'WALG_S3_CA_CERT_FILE'; then
   fail "the archiver gave a custom endpoint the Garage bundle: $(walg_env archive-custom-no-ca)"
 fi
+
+echo "== WAL-G refuses plaintext backups and accepts server-side encryption"
+if run_pass unencrypted MARULA_S3_SSL=off \
+  WALG_S3_ENDPOINT=http://garage:3900 \
+  RESTIC_REPOSITORY=s3:http://garage:3900/marula-backups \
+  WALG_LIBSODIUM_KEY= WALG_LIBSODIUM_KEY_TRANSFORM= WALG_LIBSODIUM_KEY_PATH= \
+  WALG_CSE_KMS_ID= WALG_S3_SSE=; then
+  fail "WAL-G shipped without encryption at rest: $(cat "$WORK/unencrypted.log")"
+fi
+grep -q 'no WAL-G encryption at rest configured' "$WORK/unencrypted.log" ||
+  fail "the refusal must name the missing encryption setting: $(cat "$WORK/unencrypted.log")"
+if [ -e "$WORK/unencrypted.walg.env" ]; then
+  fail "wal-g must not run when encryption at rest is missing"
+fi
+
+if ! run_pass sse MARULA_S3_SSL=off \
+  WALG_S3_ENDPOINT=http://garage:3900 \
+  RESTIC_REPOSITORY=s3:http://garage:3900/marula-backups \
+  WALG_LIBSODIUM_KEY= WALG_LIBSODIUM_KEY_TRANSFORM= \
+  WALG_S3_SSE=AES256; then
+  fail "server-side SSE should satisfy encryption: $(cat "$WORK/sse.log")"
+fi
+require_captures sse
+
+if run_archive archive-unencrypted MARULA_S3_SSL=off \
+  WALG_S3_ENDPOINT=http://garage:3900 \
+  WALG_LIBSODIUM_KEY= WALG_LIBSODIUM_KEY_TRANSFORM=; then
+  fail "the archiver shipped plaintext WAL: $(cat "$WORK/archive-unencrypted.walg.log")"
+fi
+grep -q 'no WAL-G encryption at rest configured' "$WORK/archive-unencrypted.walg.log" ||
+  fail "the archiver refusal must name encryption: $(cat "$WORK/archive-unencrypted.walg.log")"
+if [ -e "$WORK/archive-unencrypted.walg.env" ]; then
+  fail "the archiver must not call wal-g without encryption at rest"
+fi
+
+run_archive archive-sse MARULA_S3_SSL=off \
+  WALG_S3_ENDPOINT=http://garage:3900 \
+  WALG_LIBSODIUM_KEY= WALG_LIBSODIUM_KEY_TRANSFORM= \
+  WALG_S3_SSE=AES256
+require_archive archive-sse
 
 echo "backup S3 TLS env: ok"

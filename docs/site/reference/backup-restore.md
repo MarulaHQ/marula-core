@@ -97,7 +97,15 @@ Notes the runbook enforces:
    `/etc/marula/tls/bundle.crt`. The bundle carries the public roots before
    the internal CA, so a public destination still verifies beside Garage. An
    explicit CA path is kept, and with the switch off no automatic bundle is
-   selected. The template also takes the
+   selected. WAL-G backups and WAL must also be encrypted at rest: set
+   `WALG_LIBSODIUM_KEY` (with `WALG_LIBSODIUM_KEY_TRANSFORM=base64` or `hex`)
+   or `WALG_LIBSODIUM_KEY_PATH` for client-side encryption, `WALG_CSE_KMS_ID`
+   for KMS client-side encryption, or `WALG_S3_SSE=AES256`/`aws:kms` (with
+   `WALG_S3_SSE_KMS_ID` for KMS) where the bucket supports server-side
+   encryption. Without one of these, `backupd.sh` and the archiver wrapper
+   refuse to push WAL-G data. Keep the same setting for restores; losing the
+   libsodium key makes those backups unrecoverable. Restic encrypts natively
+   with `RESTIC_PASSWORD`. The template also takes the
    database connection — `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, and a
    `PGPASSWORD` or `PGPASSFILE`. Those are libpq's own names, so pg_dump,
    psql and wal-g all read the same values. On an install with
