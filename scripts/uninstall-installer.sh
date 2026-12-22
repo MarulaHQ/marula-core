@@ -121,10 +121,17 @@ INSTANCE_DIR=$(abs_path "$INSTANCE_DIR")
 
 if [ "$(uname -s)" = "Darwin" ]; then
   APP_SUPPORT="$HOME/Library/Application Support/org.marula.installer"
-  DEFAULT_APPS=("/Applications/Marula Installer.app" "$HOME/Applications/Marula Installer.app")
+  APP_DIRS="${MARULA_INSTALLER_APP_DIRS-/Applications:$HOME/Applications}"
 else
   APP_SUPPORT="${XDG_DATA_HOME:-$HOME/.local/share}/org.marula.installer"
-  DEFAULT_APPS=()
+  APP_DIRS="${MARULA_INSTALLER_APP_DIRS-}"
+fi
+DEFAULT_APPS=()
+if [ -n "$APP_DIRS" ]; then
+  IFS=':' read -r -a app_dirs <<<"$APP_DIRS"
+  for dir in "${app_dirs[@]}"; do
+    [ -n "$dir" ] && DEFAULT_APPS+=("$dir/Marula Installer.app")
+  done
 fi
 
 # The app bundle's identifier is the only proof that a `.app` is ours. A path
@@ -143,9 +150,10 @@ is_marula_app() {
   [ "$identifier" = "$BUNDLE_ID" ]
 }
 
-# The CLI binary carries the product's clap description in its bytes. Reading
-# that marker proves the path is our binary without executing it during an
-# uninstall.
+# The CLI binary carries the product's clap description in its bytes
+# (`about = "Marula PSA operations CLI"` in crates/marula-core-cli/src/main.rs).
+# Reading that marker proves the path is our binary without executing it during
+# an uninstall.
 is_marula_binary() {
   local path="$1"
   [ -f "$path" ] && [ -x "$path" ] || return 1
@@ -185,20 +193,28 @@ is_marula_release_dir() {
   esac
 }
 
-# The bundle root holds only release directories. An unexpected file or
-# directory means the path is not ours to delete, so the whole run refuses.
+# The bundle root holds release directories written by bootstrap-install.sh,
+# each carrying the release.json the assembler writes (schema marula.release/1).
+# A transient `.unpack.*` staging directory from an interrupted unpack is ours
+# too; any other entry means the path is not ours to delete.
 bundle_is_marula() {
-  local root="$1" entry
+  local root="$1" entry name
   local entries=()
+  local found=0
   [ -d "$root" ] && [ ! -L "$root" ] || return 1
   shopt -s nullglob dotglob
   entries=("$root"/*)
   shopt -u nullglob dotglob
   [ "${#entries[@]}" -gt 0 ] || return 1
   for entry in "${entries[@]}"; do
+    name=$(basename "$entry")
+    case "$name" in
+      .unpack.*) continue ;;
+    esac
     is_marula_release_dir "$entry" || return 1
+    found=1
   done
-  return 0
+  [ "$found" -eq 1 ]
 }
 
 find_bundle_cli() {
@@ -227,19 +243,30 @@ find_bundle_cli() {
   return 1
 }
 
-FOUND_APPS=()
-for app in "${DEFAULT_APPS[@]}" "${APPS[@]:-}"; do
-  [ -n "$app" ] || continue
+consider_app() {
+  local app="$1" named="$2"
   app=$(abs_path "$app")
   case " ${FOUND_APPS[*]:-} " in
-    *" $app "*) continue ;;
+    *" $app "*) return 0 ;;
   esac
   if is_marula_app "$app"; then
     FOUND_APPS+=("$app")
   elif [ -e "$app" ] || [ -L "$app" ]; then
-    echo "refuse $app — not a Marula Installer app (identifier is not $BUNDLE_ID)" >&2
-    REFUSED=1
+    if [ "$named" -eq 1 ]; then
+      echo "refuse $app — not a Marula Installer app (identifier is not $BUNDLE_ID)" >&2
+      REFUSED=1
+    else
+      echo "skip $app — not a Marula Installer app (identifier is not $BUNDLE_ID)" >&2
+    fi
   fi
+}
+
+FOUND_APPS=()
+for app in ${DEFAULT_APPS[@]+"${DEFAULT_APPS[@]}"}; do
+  consider_app "$app" 0
+done
+for app in ${APPS[@]+"${APPS[@]}"}; do
+  consider_app "$app" 1
 done
 
 FOUND_BIN=""
@@ -294,7 +321,8 @@ fi
 if [ "${#FOUND_APPS[@]}" -gt 0 ] && { [ -d "$APP_SUPPORT" ] || [ -L "$APP_SUPPORT" ]; }; then
   echo
   if [ -d "$APP_SUPPORT" ] && [ ! -L "$APP_SUPPORT" ]; then
-    SIZE=$(du -sh "$APP_SUPPORT" 2>/dev/null | cut -f1)
+    SIZE=$(du -sh "$APP_SUPPORT" 2>/dev/null | cut -f1 || true)
+    SIZE=${SIZE:-unknown}
     echo "App support ($SIZE): $APP_SUPPORT"
     shopt -s dotglob nullglob
     for entry in "$APP_SUPPORT"/*; do
@@ -362,8 +390,7 @@ if [ "$PURGE" -eq 1 ]; then
   fi
 fi
 
-for app in "${FOUND_APPS[@]:-}"; do
-  [ -n "$app" ] || continue
+for app in ${FOUND_APPS[@]+"${FOUND_APPS[@]}"}; do
   rm -rf "$app"
   echo "removed $app"
 done

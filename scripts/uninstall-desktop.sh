@@ -81,23 +81,41 @@ is_marula_bundle() {
 
 # Default locations: the installed app, and the repo-local build the desktop
 # script leaves in dist/.
-DEFAULT_APPS=("/Applications/Marula.app" "$HOME/Applications/Marula.app")
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-[ -d "$REPO_ROOT/dist/Marula.app" ] && DEFAULT_APPS+=("$REPO_ROOT/dist/Marula.app")
+APP_DIRS="${MARULA_DESKTOP_APP_DIRS-/Applications:$HOME/Applications:$REPO_ROOT/dist}"
+DEFAULT_APPS=()
+IFS=':' read -r -a app_dirs <<<"$APP_DIRS"
+for dir in "${app_dirs[@]}"; do
+  [ -n "$dir" ] && DEFAULT_APPS+=("$dir/Marula.app")
+done
 
-FOUND=()
-for app in "${DEFAULT_APPS[@]}" "${APPS[@]:-}"; do
-  [ -n "$app" ] || continue
+consider_app() {
+  local app="$1" named="$2"
   case "$app" in
     /*) ;;
     *) app="$PWD/$app" ;;
   esac
+  case " ${FOUND[*]:-} " in
+    *" $app "*) return 0 ;;
+  esac
   if is_marula_bundle "$app"; then
     FOUND+=("$app")
   elif [ -e "$app" ] || [ -L "$app" ]; then
-    echo "refuse $app — not a Marula app bundle (identifier is not $BUNDLE_ID)" >&2
-    REFUSED=1
+    if [ "$named" -eq 1 ]; then
+      echo "refuse $app — not a Marula app bundle (identifier is not $BUNDLE_ID)" >&2
+      REFUSED=1
+    else
+      echo "skip $app — not a Marula app bundle (identifier is not $BUNDLE_ID)" >&2
+    fi
   fi
+}
+
+FOUND=()
+for app in ${DEFAULT_APPS[@]+"${DEFAULT_APPS[@]}"}; do
+  consider_app "$app" 0
+done
+for app in ${APPS[@]+"${APPS[@]}"}; do
+  consider_app "$app" 1
 done
 
 if [ "$REFUSED" -ne 0 ]; then
@@ -125,7 +143,8 @@ fi
 if [ "$PURGE" -eq 1 ]; then
   echo
   if [ -d "$DATA_DIR" ]; then
-    SIZE=$(du -sh "$DATA_DIR" 2>/dev/null | cut -f1)
+    SIZE=$(du -sh "$DATA_DIR" 2>/dev/null | cut -f1 || true)
+    SIZE=${SIZE:-unknown}
     echo "App data ($SIZE): $DATA_DIR"
     for entry in connection.json desktop-secret printers.json window-state.json pgdata; do
       [ -e "$DATA_DIR/$entry" ] && echo "  $entry"
@@ -145,8 +164,7 @@ if [ "$APPLY" -eq 0 ]; then
   exit 0
 fi
 
-for app in "${FOUND[@]:-}"; do
-  [ -n "$app" ] || continue
+for app in ${FOUND[@]+"${FOUND[@]}"}; do
   rm -rf "$app"
   echo "removed $app"
 done

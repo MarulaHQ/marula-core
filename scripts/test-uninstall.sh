@@ -60,6 +60,8 @@ new_home() {
   export HOME="$HOME_DIR"
   export XDG_DATA_HOME="$HOME_DIR/.local/share"
   unset MARULA_BUNDLE_DIR MARULA_INSTALL_DIR MARULA_BIN MARULA_TEST_EXIT || true
+  export MARULA_INSTALLER_APP_DIRS="$CASE_DIR/apps/installer"
+  export MARULA_DESKTOP_APP_DIRS="$CASE_DIR/apps/desktop"
   export MARULA_TEST_LOG="$CASE_DIR/engine.log"
   INSTANCE="$HOME_DIR/marula"
   mkdir -p "$INSTANCE"
@@ -237,6 +239,17 @@ run bash "$INSTALLER" --app "$FOREIGN_APP" --go
 assert_status 2 "foreign app"
 assert_file "$FOREIGN_APP/Contents/Info.plist" "foreign app was removed"
 
+echo "installer: a foreign default app path is skipped without blocking removal"
+new_home
+write_fake_cli "$BIN"
+DEFAULT_FOREIGN="$MARULA_INSTALLER_APP_DIRS/Marula Installer.app"
+write_app "$DEFAULT_FOREIGN" "com.example.other"
+run bash "$INSTALLER" --go
+assert_status 0 "foreign default app"
+assert_contains "skip $DEFAULT_FOREIGN" "foreign default app skip"
+assert_file "$DEFAULT_FOREIGN/Contents/Info.plist" "foreign default app was removed"
+assert_absent "$BIN" "foreign default app blocked binary removal"
+
 echo "desktop: dry run names exactly what --purge would delete"
 new_home
 DESKTOP_APP="$CASE_DIR/Marula.app"
@@ -268,8 +281,20 @@ OTHER_APP="$CASE_DIR/Other.app"
 write_app "$OTHER_APP" "com.example.other"
 run bash "$DESKTOP" --app "$OTHER_APP" --go
 assert_status 2 "desktop foreign app"
-assert_contains "not a Marula app bundle" "desktop foreign app refusal"
+assert_contains "refuse $OTHER_APP" "desktop foreign app refusal"
 assert_file "$OTHER_APP/Contents/Info.plist" "desktop foreign app was removed"
+
+echo "desktop: a foreign default app path is skipped without blocking removal"
+new_home
+DESKTOP_DEFAULT_FOREIGN="$MARULA_DESKTOP_APP_DIRS/Marula.app"
+write_app "$DESKTOP_DEFAULT_FOREIGN" "com.example.other"
+DESKTOP_APP="$CASE_DIR/Marula.app"
+write_app "$DESKTOP_APP" "org.marula.desktop"
+run bash "$DESKTOP" --app "$DESKTOP_APP" --go
+assert_status 0 "desktop foreign default app"
+assert_contains "skip $DESKTOP_DEFAULT_FOREIGN" "desktop foreign default app skip"
+assert_file "$DESKTOP_DEFAULT_FOREIGN/Contents/Info.plist" "desktop foreign default app was removed"
+assert_absent "$DESKTOP_APP" "desktop foreign default app blocked removal"
 
 echo "uninstall scripts: nothing to remove and bad arguments"
 new_home

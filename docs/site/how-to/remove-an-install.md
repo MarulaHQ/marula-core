@@ -128,12 +128,15 @@ another install directory, its volumes or a running stack.
   installer files only if that command succeeds. The script refuses a path
   whose binary does not carry Marula's CLI marker or whose bundle does not hold
   `marula.release/1` directories, and it never calls Docker itself.
-- **Desktop client.** `scripts/uninstall-desktop.sh` is the one removal path.
-  Its dry run lists the app bundle and, with `--purge`, the data-directory
-  entries it would delete; `--go` removes the bundle and `--purge --go` also
-  removes the data directory. It checks `org.marula.desktop` before removing a
-  bundle and never touches a server instance. See [install the desktop
-  app](install-the-desktop-app.md#uninstall).
+- **Desktop client.** On macOS and Linux, `scripts/uninstall-desktop.sh`
+  prints its plan and removes nothing until `--go`. Its dry run lists the app
+  bundle and, with `--purge`, the data-directory entries it would delete; `--go`
+  removes the bundle and `--purge --go` also removes the data directory. On
+  Linux a `deb` can also be removed with the package manager and an AppImage
+  deleted directly; on Windows uninstall from Settings, Apps or with `msiexec
+  /x <file>.msi`. [Install the desktop app](install-the-desktop-app.md#uninstall)
+  lists each platform's path. The script checks `org.marula.desktop` before
+  removing a bundle and never touches a server instance.
 
 ## Exit codes
 
