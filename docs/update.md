@@ -147,9 +147,10 @@ switches are on, the new plan writes `MARULA_REQUIRE_TRANSPORT_TLS=1` beside
 them, and core-api and the worker refuse to start when a Postgres URL would
 connect without TLS or a Valkey URL uses a plaintext scheme. The preset URLs
 are rewritten in the same apply. A
-hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL` or
-`MARULA_LISTEN_DATABASE_URL` is yours whole: give it `sslmode=verify-full` and
-`sslrootcert=/etc/marula/tls/ca.crt` in its query string before the update,
+hand-set `MARULA_APP_DATABASE_URL`, `MARULA_WORKER_APP_DATABASE_URL`,
+`MARULA_LISTEN_DATABASE_URL` or `MARULA_REPORTING_DATABASE_URL` is yours whole:
+give it `sslmode=verify-full` and `sslrootcert=/etc/marula/tls/ca.crt` in its
+query string before the update,
 replacing any `sslmode` or `sslrootcert` it already has. A URL that already has
 a query takes `&`, not a second `?`. Without both parameters the API refuses
 boot and names the variable.

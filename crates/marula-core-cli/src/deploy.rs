@@ -857,8 +857,9 @@ fn profiles() -> Vec<Profile> {
     // operator read about transaction pooling before they have a problem.
     // `docs/reference/connection-pooling.md` carries the measurements for the
     // pooled shape, which the `pooler` compose profile still provides. The
-    // statement cache stays off: it is the conservative setting, and the pooled
-    // profile requires it.
+    // unpooled profiles carry the bounded 64-statement cache default; a
+    // deployment behind a transaction pooler sets 0 instead (the Helm chart
+    // does so automatically and the pooler guide names the setting).
     let split = Profile {
         name: "split",
         title: "Split services",
@@ -872,7 +873,7 @@ fn profiles() -> Vec<Profile> {
                 "MARULA_LISTEN_DATABASE_URL",
                 "postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula",
             ),
-            ("MARULA_DB_STATEMENT_CACHE", "0"),
+            ("MARULA_DB_STATEMENT_CACHE", "64"),
             ("MARULA_REPORTING_POOL_MAX", "8"),
         ]),
         floors: ResourceFloors {
@@ -963,7 +964,7 @@ fn profiles() -> Vec<Profile> {
                 "MARULA_LISTEN_DATABASE_URL",
                 "postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula",
             ),
-            ("MARULA_DB_STATEMENT_CACHE", "0"),
+            ("MARULA_DB_STATEMENT_CACHE", "64"),
             ("MARULA_REPORTING_POOL_MAX", "8"),
             // A demo that emails a real client is not a demo.
             ("EMAIL_TRANSPORT", "none"),
@@ -1120,6 +1121,16 @@ fn params() -> Vec<Param> {
         .consequence("The ceiling on the reporting pool, which runs under the app role and RLS. Reports queue at the ceiling instead of competing with the hot path for connections.")
         .rationale("8 is what the hot path saturates at, measured in Wave 52 lane P9 and down from 25. The reports surface is cold, so the extra connections bought nothing."),
         param(
+            "MARULA_REPORTING_DATABASE_URL",
+            "database",
+            Url,
+            None,
+            false,
+            "Postgres URL for the read-only reporting replica. Unset reuses DATABASE_URL (the primary).",
+        )
+        .consequence("Where the reporting pool connects. A replica isolates report load from the primary; replication lag can make aggregates trail the primary, and a report that must be exact stays on the primary.")
+        .rationale("Unset on purpose: a single-node install has no replica, and the primary is the correct default. Set it only to a read-only app-role URL."),
+        param(
             "DELIVERY_POOL_MAX",
             "database",
             Integer,
@@ -1133,12 +1144,12 @@ fn params() -> Vec<Param> {
             "MARULA_DB_STATEMENT_CACHE",
             "database",
             Integer,
-            Some("0"),
+            Some("64"),
             false,
-            "sqlx prepared-statement cache capacity per connection. 0 (the default) disables it.",
+            "sqlx prepared-statement cache capacity per connection. 64 on an unpooled install; 0 behind a transaction pooler.",
         )
-        .consequence("How many prepared statements one connection keeps. Non-zero behind a transaction pooler hands a statement name to a connection that no longer has it, and the failure appears at query time. Raise it no higher than the pooler's max_prepared_statements, and only with the pooler's reset query off.")
-        .rationale("0 because the pooler profile runs DISCARD ALL after every transaction. A cached name cannot survive that, so a cache would pay for re-parsing twice."),
+        .consequence("How many prepared statements one connection keeps. The unpooled default avoids re-parsing every statement; behind a transaction pooler a cached name cannot survive DISCARD ALL, so set it to 0 there.")
+        .rationale("64 is the bounded cache measured for a single-node install with no pooler; the pooled deployment overrides it to 0."),
         param(
             "MARULA_LISTEN_DATABASE_URL",
             "database",
@@ -1501,12 +1512,22 @@ fn params() -> Vec<Param> {
             "QUEUE_IDLE_MS",
             "cadence",
             Integer,
-            Some("500"),
+            Some("5000"),
             false,
-            "General job-queue idle sleep.",
+            "Backstop wait when the general job queue is idle.",
         )
-        .consequence("How long the job queue sleeps when it finds nothing. A lower value starts a job sooner and asks the database more often while the system is idle.")
-        .rationale("500 ms is short enough that the demo feels live and long enough that an idle box is not querying twice a second per loop."),
+        .consequence("The backstop wait when the job queue has nothing to do. New jobs wake the worker through a database notification, so this only bounds a missed notification while the listener reconnects.")
+        .rationale("5000 ms bounds a missed wakeup at one query every five seconds; 500 reproduces the old poll-only worker for the measurement baseline."),
+        param(
+            "MARULA_QUEUE_WAKEUP",
+            "cadence",
+            Boolean,
+            Some("true"),
+            false,
+            "Listen on the jobs notification channel. Off restores pure polling.",
+        )
+        .consequence("Whether the job queue listens for jobs inserts instead of polling. Off restores pure polling at QUEUE_IDLE_MS, so every new job can wait out the backstop.")
+        .rationale("true because the wakeup keeps pickup immediate while the backstop poll stays slow. The backstop covers a lost notification either way."),
         param(
             "EVAL_INTERVAL_SECS",
             "cadence",
@@ -3594,7 +3615,7 @@ mod tests {
             Some(&"postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula"),
             "the LISTEN connection never rides a pooler"
         );
-        assert_eq!(p.sets.get("MARULA_DB_STATEMENT_CACHE"), Some(&"0"));
+        assert_eq!(p.sets.get("MARULA_DB_STATEMENT_CACHE"), Some(&"64"));
     }
 
     /// The bound the lane promised to make mechanical: the statement-cache
@@ -3650,14 +3671,38 @@ mod tests {
             "MARULA_DB_STATEMENT_CACHE default {cache_default} exceeds the pooler's \
              max_prepared_statements {max_prepared}"
         );
-        // With the reset query running after every transaction the server
-        // deallocates the statements anyway, so a non-zero cache would pay for
-        // re-parsing AND gain nothing. Keep the pair honest.
         assert_eq!(
-            (reset_always.as_str(), cache_default),
-            ("1", 0),
-            "the pooler profile resets after every transaction, so the app's cache \
-             must stay disabled: a cached name cannot survive the reset"
+            cache_default, 64,
+            "the unpooled default is the bounded cache"
+        );
+        // Behind a transaction pooler the reset deallocates every prepared
+        // name, so the pooled deployment must override the cache to 0. The
+        // chart sets it directly; the compose guide tells the operator to.
+        let chart =
+            std::fs::read_to_string(repo_root().join("deploy/helm/marula/templates/core-api.yaml"))
+                .expect("core-api chart template");
+        assert!(
+            chart.contains("MARULA_DB_STATEMENT_CACHE") && chart.contains("value: \"0\""),
+            "the core-api chart must set the statement cache to 0 when the pooler is enabled"
+        );
+        let worker_chart =
+            std::fs::read_to_string(repo_root().join("deploy/helm/marula/templates/worker.yaml"))
+                .expect("worker chart template");
+        assert!(
+            worker_chart.contains("MARULA_DB_STATEMENT_CACHE")
+                && worker_chart.contains("value: \"0\""),
+            "the worker chart must set the statement cache to 0 when the pooler is enabled"
+        );
+        let guide = std::fs::read_to_string(repo_root().join("deploy/pooler/README.md"))
+            .expect("pooler guide");
+        assert!(
+            guide.contains("MARULA_DB_STATEMENT_CACHE=0"),
+            "the compose pooler guide must tell the operator to disable the statement cache"
+        );
+        assert_eq!(
+            reset_always, "1",
+            "the reset query is what stops one tenant's session state reaching the next \
+             client — see docs/reference/connection-pooling.md"
         );
     }
 
@@ -3698,7 +3743,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 182);
+        assert_eq!(params.len(), 184);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();

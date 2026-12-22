@@ -11,7 +11,7 @@ profile a small install can adopt.
 |---|---|---|---|
 | outbox relay | notify | 5s safety poll | `RELAY_POLL_MS`, `MARULA_RELAY_WAKEUP` |
 | Redis stream consumers (`crates/worker/src/consumer.rs`) | blocking read | 2s block | fixed |
-| general job queue | poll | 500ms idle | `QUEUE_IDLE_MS` |
+| general job queue | notify | 5s backstop | `QUEUE_IDLE_MS`, `MARULA_QUEUE_WAKEUP` |
 | outbound email send | poll | 2s idle | `EMAIL_POLL_SECS` |
 | SLA sweep | sweep | 60s | `EVAL_INTERVAL_SECS` |
 | pm sweep | sweep | 60s | `EVAL_INTERVAL_SECS` |
@@ -52,6 +52,29 @@ baseline the idle-query measurement compares against.
 The notification carries no work of its own. The outbox row is the queue, the
 relay reads it in its own transaction, and a notification lost during a
 reconnect costs one safety poll. That is why the listener needs no cursor.
+
+## The job queue is woken, not polled
+
+`0266_jobs_notify.sql` fires `pg_notify` on the `jobs` insert on channel
+`marula_jobs`, inside the committing transaction. The worker holds one
+`PgListener` on both `marula_events` and `marula_jobs` (one direct connection
+for both loops); a notification on `marula_jobs` wakes `queue_runner`, which
+runs a pass immediately. The notification carries only the job id and nothing
+reads it: the `jobs` row is the queue.
+
+`QUEUE_IDLE_MS` (default `5000`) is the backstop, not the delivery path: it
+bounds how long a missed notification can delay a job during a listener
+reconnect. Retried jobs whose future `run_after` is not yet due are also
+covered by this backstop. `MARULA_QUEUE_WAKEUP=off` restores pure polling at
+`QUEUE_IDLE_MS`; `QUEUE_IDLE_MS=500` reproduces the old poll-only worker and
+is the baseline the idle-query comparison uses.
+
+At the 5s default an idle worker takes twelve empty queue passes a minute
+instead of the old 120 (a 90% drop); each pass still checks stale leases, queue
+depth and parked runs before claiming. A lost notification costs at most one
+backstop interval. The outbound email loop is deliberately left on its
+`EMAIL_POLL_SECS` cadence: it claims through core-api's internal HTTP endpoint
+over the outbound ledger, not the `jobs` table, so this trigger cannot wake it.
 
 ## Scaling: two roles
 
@@ -154,7 +177,7 @@ OUTBOX_SWEEP_SECS=86400
 What each one trades:
 
 - `EMAIL_POLL_SECS=60`: outbound mail can wait up to a minute after enqueue.
-- `QUEUE_IDLE_MS=60000`: a webhook or effect job can wait up to a minute.
+- `QUEUE_IDLE_MS=60000`: only the backstop changes. A new job still wakes the worker immediately while its listener is up; a lost notification during a reconnect can wait up to a minute.
 - `EVAL_INTERVAL_SECS=300`: SLA evaluation, project billing, secret rotation and
   dedupe detection run every five minutes instead of every minute, so SLA breach
   detection trails by up to five minutes.

@@ -19,7 +19,7 @@ check. Second, a default in the table is the value the process uses when nothing
 the variable; a profile can preset a different one, and the profiles are listed in
 `docs/deploy-descriptor.md`.
 
-Counts at this commit: 182 levers in 14 groups, and
+Counts at this commit: 184 levers in 14 groups, and
 28 retry budgets (7 subsystems across
 4 presets).
 
@@ -97,7 +97,7 @@ why only four are required.
 | `INTERNAL_API_URL` | url | `http://127.0.0.1:8080` | core-api base URL for the machine effect calls. |
 | `WORKER_INTERNAL_URL` | url | none | Worker health URL the self-host pane probes. Unset shows the pane as not configured. |
 
-### database (10)
+### database (11)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
@@ -105,8 +105,9 @@ why only four are required.
 | `MARULA_WORKER_DATABASE_URL` | url | none | Owner-role Postgres URL for the worker loops. Required when MARULA_ALL_IN_ONE=1. |
 | `MARULA_DB_POOL_MAX` | integer | `20` | App-pool ceiling. Sizes both the API app pool and, in all-in-one, the worker pool. |
 | `MARULA_REPORTING_POOL_MAX` | integer | `8` | Reporting-pool ceiling (app role under RLS). |
+| `MARULA_REPORTING_DATABASE_URL` | url | none | Postgres URL for the read-only reporting replica. Unset reuses DATABASE_URL (the primary). |
 | `DELIVERY_POOL_MAX` | integer | `5` | Worker delivery reporting-pool ceiling. |
-| `MARULA_DB_STATEMENT_CACHE` | integer | `0` | sqlx prepared-statement cache capacity per connection. 0 (the default) disables it. |
+| `MARULA_DB_STATEMENT_CACHE` | integer | `64` | sqlx prepared-statement cache capacity per connection. 64 on an unpooled install; 0 behind a transaction pooler. |
 | `MARULA_LISTEN_DATABASE_URL` | url | none | Direct Postgres URL for the process's ONE LISTEN connection. Required when DATABASE_URL names a transaction pooler. |
 | `MARULA_REF_CACHE_TTL_SECS` | integer | `30` | Backstop TTL for the reference cache. An invalidation event normally drops the entry first. |
 | `MARULA_REF_CACHE_MAX_ENTRIES` | integer | `4096` | Entry ceiling per cache namespace, least-recently-used eviction. |
@@ -195,12 +196,13 @@ why only four are required.
 | `MFA_PENDING_TTL_SECS` | integer | `300` | How long an MFA challenge stays valid. |
 | `MARULA_DECISION_BOT_USER_ID` | string | none | Real member id decision runs are attributed to. Unset disables the decision subsystem. |
 
-### cadence (13)
+### cadence (14)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
 | `EMAIL_POLL_SECS` | integer | `2` | Outbound email idle poll interval. |
-| `QUEUE_IDLE_MS` | integer | `500` | General job-queue idle sleep. |
+| `QUEUE_IDLE_MS` | integer | `5000` | Backstop wait when the general job queue is idle. |
+| `MARULA_QUEUE_WAKEUP` | boolean | `true` | Listen on the jobs notification channel. Off restores pure polling. |
 | `EVAL_INTERVAL_SECS` | integer | `60` | Shared interval for the SLA, project billing, rotation, dedupe sweeps. |
 | `TIME_AUDIT_POLL_SECS` | integer | `60` | Missing-time nudge sweep interval. |
 | `DELIVERY_POLL_SECS` | integer | `60` | Scheduled report delivery sweep interval. |

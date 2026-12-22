@@ -79,6 +79,16 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let statement_cache_origin = if std::env::var_os("MARULA_DB_STATEMENT_CACHE").is_some() {
+        "MARULA_DB_STATEMENT_CACHE"
+    } else {
+        "default (unpooled single-node; 64)"
+    };
+    tracing::info!(
+        statement_cache_capacity = config.statement_cache_capacity,
+        origin = statement_cache_origin,
+        "database statement cache configured"
+    );
     let pool = core_db::connect_with(&config.database_url, config.pool_config())
         .await
         .context(
@@ -131,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
         oidc: core_api::auth::oidc_client::OidcHttpClient::new(),
         mail: std::sync::Arc::new(core_api::email::MailStack::from_config(&config)),
         reporting: core_api::state::AppState::reporting_pool_sized(
-            &config.database_url,
+            config.reporting_url(),
             config.reporting_pool_max,
             config.statement_cache_capacity,
         )

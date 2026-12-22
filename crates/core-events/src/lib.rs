@@ -25,6 +25,12 @@ pub mod contract;
 /// payload here would only introduce a second source of truth.
 pub const NOTIFY_CHANNEL: &str = "marula_events";
 
+/// The channel migration `0266_jobs_notify.sql` fires on every `jobs` insert
+/// (efficiency epic #321). The worker's queue runner LISTENs on it so an idle
+/// worker claims the job at once; the payload is only the job id and the
+/// worker never reads it — the `jobs` row is the queue.
+pub const JOBS_NOTIFY_CHANNEL: &str = "marula_jobs";
+
 /// The wire envelope. `payload_schema_ref` pins the payload contract so
 /// consumers can version-gate.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -466,16 +472,31 @@ pub async fn run_relay(
 /// during a reconnect costs at most one safety poll, which is why this task
 /// needs no resumable offset and no cursor.
 pub async fn run_wakeup_listener(database_url: String, wakeup: Arc<Notify>) {
+    run_channel_wakeup_listener(database_url, vec![(NOTIFY_CHANNEL, wakeup)]).await;
+}
+
+/// Long-running LISTEN task for several notification channels on ONE direct
+/// connection. Each channel wakes its own `Notify`; the worker's relay and
+/// queue share this connection so a quiet install holds one LISTEN session,
+/// not one per loop.
+///
+/// A notification lost during a reconnect costs at most the receiving loop's
+/// safety poll; no task needs a cursor because the notification carries no
+/// work.
+pub async fn run_channel_wakeup_listener(
+    database_url: String,
+    channels: Vec<(&'static str, Arc<Notify>)>,
+) {
     let policy = core_domain::retry::policy(core_domain::retry::Subsystem::Relay);
     let mut failed_passes = 0_u32;
     loop {
-        match wakeup_session(&database_url, &wakeup).await {
+        match wakeup_session(&database_url, &channels).await {
             Ok(()) => {
                 // Unreachable: wakeup_session only returns on error.
                 failed_passes = 0;
             }
             Err(e) => {
-                tracing::warn!(error = %e, "relay wakeup listener disconnected; reconnecting");
+                tracing::warn!(error = %e, "wakeup listener disconnected; reconnecting");
                 failed_passes = failed_passes.saturating_add(1);
                 tokio::time::sleep(policy.delay(failed_passes, core_domain::retry::sample())).await;
             }
@@ -483,16 +504,24 @@ pub async fn run_wakeup_listener(database_url: String, wakeup: Arc<Notify>) {
     }
 }
 
-async fn wakeup_session(database_url: &str, wakeup: &Notify) -> Result<(), sqlx::Error> {
+async fn wakeup_session(
+    database_url: &str,
+    channels: &[(&'static str, Arc<Notify>)],
+) -> Result<(), sqlx::Error> {
     let mut listener = sqlx::postgres::PgListener::connect(database_url).await?;
-    listener.listen(NOTIFY_CHANNEL).await?;
-    tracing::info!(
-        channel = NOTIFY_CHANNEL,
-        "outbox relay wakeup listener connected"
-    );
+    for (channel, _) in channels {
+        listener.listen(channel).await?;
+    }
+    let names: Vec<&str> = channels.iter().map(|(channel, _)| *channel).collect();
+    tracing::info!(channels = ?names, "wakeup listener connected");
     loop {
-        listener.recv().await?;
-        wakeup.notify_one();
+        let notification = listener.recv().await?;
+        if let Some((_, wakeup)) = channels
+            .iter()
+            .find(|(channel, _)| *channel == notification.channel())
+        {
+            wakeup.notify_one();
+        }
     }
 }
 

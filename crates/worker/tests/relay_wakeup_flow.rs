@@ -11,7 +11,15 @@
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::{watch, Notify};
 use uuid::Uuid;
+use worker::effects::{EffectOutcome, RecordingEffectApi};
+use worker::queue_runner::{run_queue, QueueCounters, QueuePacing};
+use worker::webhook_out::ReqwestSink;
+
+/// The two queue tests share the `jobs` table with each other; a worker in
+/// one would claim the other's job. Serialize them within this binary.
+static QUEUE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Reset+migrate ONCE per process, the same contract as the other worker
 /// suites: tests share one database, and a pool is created per call because
@@ -142,4 +150,154 @@ async fn a_committed_outbox_insert_wakes_the_relay() {
         elapsed < Duration::from_secs(3),
         "published? yes, but after {elapsed:?}, which is not a wakeup"
     );
+}
+
+/// Seeds an org for a job row (`jobs.org_id` is a foreign key).
+async fn seed_queue_org(pool: &PgPool, suffix: &str) -> Uuid {
+    let org = Uuid::now_v7();
+    let mut tx = pool.begin().await.expect("begin org seed");
+    core_db::set_org(&mut tx, org).await.expect("set_org");
+    core_db::orgs::insert_org(
+        &mut *tx,
+        org,
+        "Queue Wake Test",
+        &format!("queue-wake-{suffix}-{}", org.simple()),
+        "QWK",
+    )
+    .await
+    .expect("insert org");
+    tx.commit().await.expect("commit org seed");
+    org
+}
+
+struct SharedEffects(Arc<RecordingEffectApi>);
+
+impl worker::effects::EffectApi for SharedEffects {
+    fn post(
+        &self,
+        path: &'static str,
+        body: serde_json::Value,
+    ) -> impl std::future::Future<Output = EffectOutcome> + Send {
+        let inner = Arc::clone(&self.0);
+        async move { inner.post(path, body).await }
+    }
+}
+
+async fn enqueue_effect_job(pool: &PgPool, org: Uuid) -> Uuid {
+    let mut tx = pool.begin().await.expect("begin enqueue");
+    core_db::set_org(&mut tx, org).await.expect("set_org");
+    let job = core_db::queue::NewJob {
+        org_id: org,
+        kind: "automation.effects".into(),
+        payload: serde_json::json!({"wakeup_probe": true}),
+        max_attempts: 3,
+    };
+    let id = core_db::queue::enqueue(&mut *tx, &job)
+        .await
+        .expect("enqueue job");
+    tx.commit().await.expect("commit enqueue");
+    id
+}
+
+async fn wait_for_effect_call(
+    effects: &RecordingEffectApi,
+    deadline: Duration,
+) -> Option<Duration> {
+    let started = Instant::now();
+    while started.elapsed() < deadline {
+        if !effects.recorded().is_empty() {
+            return Some(started.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    None
+}
+
+/// A job enqueued while the queue is idle runs well inside the 30-second
+/// backstop interval: only the `marula_jobs` notification can have woken it.
+#[tokio::test]
+async fn a_committed_job_insert_wakes_the_idle_queue() {
+    let _serial = QUEUE_TEST_LOCK.lock().await;
+    let (pool, database_url) = test_pool().await;
+    let org = seed_queue_org(&pool, "wake").await;
+
+    let wakeup = Arc::new(Notify::new());
+    let listener = tokio::spawn(core_events::run_channel_wakeup_listener(
+        database_url,
+        vec![(core_events::JOBS_NOTIFY_CHANNEL, Arc::clone(&wakeup))],
+    ));
+    let effects = Arc::new(RecordingEffectApi::new(EffectOutcome::Applied));
+    let counters = Arc::new(QueueCounters::default());
+    let (shutdown_tx, shutdown) = watch::channel(false);
+    let runner = tokio::spawn(run_queue(
+        pool.clone(),
+        SharedEffects(Arc::clone(&effects)),
+        ReqwestSink::new(),
+        None,
+        10,
+        300,
+        QueuePacing::notified(Duration::from_secs(30), Arc::clone(&wakeup)),
+        Arc::clone(&counters),
+        shutdown,
+    ));
+
+    // Let LISTEN attach and the runner take its first (empty) tick.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let started = Instant::now();
+    let job = enqueue_effect_job(&pool, org).await;
+    let picked = wait_for_effect_call(&effects, Duration::from_secs(4)).await;
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(2), runner).await;
+    listener.abort();
+
+    assert!(
+        picked.is_some(),
+        "the queue did not claim job {job} within 4s; the 30s backstop did not fire, so \
+         the marula_jobs notification did not wake it"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "job {job} was claimed only after {:?}, which is not a wakeup",
+        started.elapsed()
+    );
+    assert_eq!(counters.done.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// With no listener the backstop poll still picks a job up inside
+/// QUEUE_IDLE_MS, so a missed notification costs at most one interval.
+#[tokio::test]
+async fn the_backstop_poll_still_runs_with_the_listener_down() {
+    let _serial = QUEUE_TEST_LOCK.lock().await;
+    let (pool, _database_url) = test_pool().await;
+    let org = seed_queue_org(&pool, "backstop").await;
+
+    let effects = Arc::new(RecordingEffectApi::new(EffectOutcome::Applied));
+    let counters = Arc::new(QueueCounters::default());
+    let (shutdown_tx, shutdown) = watch::channel(false);
+    let runner = tokio::spawn(run_queue(
+        pool.clone(),
+        SharedEffects(Arc::clone(&effects)),
+        ReqwestSink::new(),
+        None,
+        10,
+        300,
+        QueuePacing::polling(Duration::from_millis(300)),
+        Arc::clone(&counters),
+        shutdown,
+    ));
+
+    // Let the first tick go empty and the runner enter its 300ms wait.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let job = enqueue_effect_job(&pool, org).await;
+    let picked = wait_for_effect_call(&effects, Duration::from_secs(2)).await;
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(2), runner).await;
+
+    assert!(
+        picked.is_some(),
+        "job {job} was not picked up by the backstop poll with no listener attached"
+    );
+    assert_eq!(counters.done.load(std::sync::atomic::Ordering::Relaxed), 1);
 }

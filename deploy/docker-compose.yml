@@ -964,6 +964,9 @@ services:
       # The ONE LISTEN connection goes straight to Postgres: a subscription
       # cannot ride a connection the pooler hands to the next client.
       MARULA_LISTEN_DATABASE_URL: ${MARULA_LISTEN_DATABASE_URL:-postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula${MARULA_POSTGRES_TLS_PARAMS:-}}
+      # Read-only reporting replica for the reporting pool. Unset uses the
+      # primary DATABASE_URL; set it to isolate aggregate report load.
+      MARULA_REPORTING_DATABASE_URL: ${MARULA_REPORTING_DATABASE_URL:-}
       # The boot-time posture `marula install` writes with the switch. Unset for
       # a checkout, the test stack and an install that keeps plaintext. With it
       # set, the process refuses to start when one of its URLs would connect
@@ -1032,11 +1035,11 @@ services:
       # what Postgres sees.
       MARULA_DB_POOL_MAX: ${MARULA_DB_POOL_MAX:-20}
       MARULA_REPORTING_POOL_MAX: ${MARULA_REPORTING_POOL_MAX:-8}
-      # Prepared-statement cache capacity. 0 = off, which transaction
-      # pooling requires: a cached name cannot survive the pooler's
-      # DISCARD ALL between transactions. See
-      # docs/reference/connection-pooling.md before raising it.
-      MARULA_DB_STATEMENT_CACHE: ${MARULA_DB_STATEMENT_CACHE:-0}
+      # Prepared-statement cache capacity. 64 is the unpooled default;
+      # behind the `pooler` profile set MARULA_DB_STATEMENT_CACHE=0 (a
+      # cached name cannot survive the pooler's DISCARD ALL between
+      # transactions). See docs/reference/connection-pooling.md.
+      MARULA_DB_STATEMENT_CACHE: ${MARULA_DB_STATEMENT_CACHE:-64}
       # Bounded drain window (lane R5): how long in-flight requests may take
       # after SIGTERM. Keep it under stop_grace_period above.
       MARULA_SHUTDOWN_GRACE_SECS: ${MARULA_SHUTDOWN_GRACE_SECS:-20}
@@ -1132,8 +1135,8 @@ services:
       # Pool ceilings (Wave 49 lane R1); see docs/perf.md §5.
       MARULA_DB_POOL_MAX: ${MARULA_DB_POOL_MAX:-20}
       DELIVERY_POOL_MAX: ${DELIVERY_POOL_MAX:-5}
-      # Same answer as core-api: no cached statement names behind the pooler.
-      MARULA_DB_STATEMENT_CACHE: ${MARULA_DB_STATEMENT_CACHE:-0}
+      # Same answer as core-api: 64 unpooled, 0 behind a transaction pooler.
+      MARULA_DB_STATEMENT_CACHE: ${MARULA_DB_STATEMENT_CACHE:-64}
       # Bounded drain window (lane R5): how long the loops get to finish what
       # they hold after SIGTERM. Keep it under stop_grace_period above.
       MARULA_SHUTDOWN_GRACE_SECS: ${MARULA_SHUTDOWN_GRACE_SECS:-20}

@@ -172,6 +172,10 @@ pub async fn run(
         "worker: connecting to Postgres — check DATABASE_URL and that the \
          database is reachable (dev compose: `docker compose up -d postgres`)",
     )?;
+    tracing::info!(
+        statement_cache_capacity = config.statement_cache_capacity,
+        "database statement cache configured"
+    );
     let publisher = {
         // The stream is bounded by COUNT, and the bound is applied on every
         // XADD (Wave 52 lane P1). Read the reason in
@@ -229,6 +233,8 @@ pub async fn run(
         roles = config.roles.label(),
         relay_wakeup = config.relay_wakeup,
         relay_poll_ms = config.relay_poll_ms,
+        queue_wakeup = config.queue_wakeup,
+        queue_idle_ms = config.queue_idle_ms,
         "worker loop groups"
     );
     // The retention matrix is the answer to "what does this instance keep", so
@@ -266,20 +272,35 @@ pub async fn run(
     }
 
     let relay_alive = Arc::new(AtomicBool::new(true));
+    // One direct LISTEN connection for the realtime loops that use wakeups:
+    // `marula_events` wakes the outbox relay and `marula_jobs` wakes the job
+    // queue. A direct connection on purpose: a LISTEN is session state, and a
+    // transaction pooler hands the server connection to the next client.
+    let relay_wakeup = config
+        .relay_wakeup
+        .then(|| Arc::new(tokio::sync::Notify::new()));
+    let queue_wakeup = config
+        .queue_wakeup
+        .then(|| Arc::new(tokio::sync::Notify::new()));
+    if config.roles.realtime() && (relay_wakeup.is_some() || queue_wakeup.is_some()) {
+        let mut channels: Vec<(&'static str, Arc<tokio::sync::Notify>)> = Vec::new();
+        if let Some(wakeup) = &relay_wakeup {
+            channels.push((core_events::NOTIFY_CHANNEL, Arc::clone(wakeup)));
+        }
+        if let Some(wakeup) = &queue_wakeup {
+            channels.push((core_events::JOBS_NOTIFY_CHANNEL, Arc::clone(wakeup)));
+        }
+        tokio::spawn(core_events::run_channel_wakeup_listener(
+            config.listen_url().to_string(),
+            channels,
+        ));
+    }
     if config.roles.realtime() {
         // Wakeup path (Wave 52 lane P4): migration 0068 fires a notification
         // inside the committing transaction, so the relay runs on the event
         // rather than on a 250 ms poll. `relay_poll_ms` is the backstop for
         // the reconnect window, not the delivery path.
-        let pacing = if config.relay_wakeup {
-            let wakeup = Arc::new(tokio::sync::Notify::new());
-            // Direct connection on purpose (Wave 52 lane P9): a LISTEN is
-            // session state, and a transaction pooler hands the server
-            // connection to the next client after every transaction.
-            tokio::spawn(core_events::run_wakeup_listener(
-                config.listen_url().to_string(),
-                Arc::clone(&wakeup),
-            ));
+        let pacing = if let Some(wakeup) = &relay_wakeup {
             tracing::info!(
                 channel = core_events::NOTIFY_CHANNEL,
                 safety_poll_ms = config.relay_poll_ms,
@@ -287,7 +308,7 @@ pub async fn run(
             );
             core_events::RelayPacing::notified(
                 std::time::Duration::from_millis(config.relay_poll_ms),
-                wakeup,
+                Arc::clone(wakeup),
             )
         } else {
             tracing::info!(
@@ -445,6 +466,23 @@ pub async fn run(
         let idle_ms = config.queue_idle_ms;
         let secret_key = config.webhook_secret_key;
         let seen = shutdown.clone();
+        let queue_pacing = if let Some(wakeup) = &queue_wakeup {
+            tracing::info!(
+                channel = core_events::JOBS_NOTIFY_CHANNEL,
+                safety_poll_ms = idle_ms,
+                "job queue is notification-driven"
+            );
+            queue_runner::QueuePacing::notified(
+                std::time::Duration::from_millis(idle_ms.max(1)),
+                Arc::clone(wakeup),
+            )
+        } else {
+            tracing::info!(
+                poll_ms = idle_ms,
+                "job queue polls only (MARULA_QUEUE_WAKEUP is off)"
+            );
+            queue_runner::QueuePacing::polling(std::time::Duration::from_millis(idle_ms.max(1)))
+        };
         tokio::spawn(async move {
             queue_runner::run_queue(
                 pool,
@@ -453,7 +491,7 @@ pub async fn run(
                 secret_key,
                 batch,
                 stale,
-                idle_ms,
+                queue_pacing,
                 counters,
                 shutdown,
             )

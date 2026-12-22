@@ -87,6 +87,10 @@ spec:
             - name: MARULA_DB_STATEMENT_CACHE
               value: "0"
             {{- end }}
+            {{- if .Values.coreApi.reportingDatabaseUrl }}
+            - name: MARULA_REPORTING_DATABASE_URL
+              value: {{ .Values.coreApi.reportingDatabaseUrl | quote }}
+            {{- end }}
             - name: REDIS_URL
               value: {{ include "marula.redisUrl" . | quote }}
             - name: BIND_ADDR

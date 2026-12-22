@@ -108,10 +108,10 @@ pub struct DeliveryLoopConfig {
     /// Ceiling on the lazy reporting pool this loop opens for delivery
     /// reads (`DELIVERY_POOL_MAX`, default 5; Wave 49 lane R1).
     pub pool_max: u32,
-    /// Statement-cache capacity for that pool (Wave 52 lane P9). It is a
-    /// THIRD pool in the worker process, so it inherits neither the app
-    /// pool's capacity nor its assumptions; the default matches the app
-    /// pool's pooler-safe value.
+    /// Statement-cache capacity for that pool. It is a THIRD pool in the
+    /// worker process, so it inherits neither the app pool's capacity nor
+    /// its assumptions; it reads `MARULA_DB_STATEMENT_CACHE` (64 unpooled,
+    /// 0 behind a transaction pooler).
     pub statement_cache_capacity: u32,
 }
 
@@ -132,12 +132,12 @@ pub struct WorkerConfig {
     /// (`docs/reference/connection-pooling.md`).
     pub listen_database_url: Option<String>,
     /// sqlx's per-connection prepared-statement cache capacity
-    /// (`MARULA_DB_STATEMENT_CACHE`, default 0 = disabled; Wave 52 lane P9).
-    /// The worker's owner-role pool runs through the same pooler as
-    /// core-api's, so it takes the same answer. A value that does not parse
-    /// falls back to 0 rather than refusing boot: 0 is the safe direction
-    /// here, unlike a pool ceiling where a silent default is a capacity
-    /// incident.
+    /// (`MARULA_DB_STATEMENT_CACHE`). The default is the bounded cache for an
+    /// unpooled single-node install; a pooled deployment sets 0 because
+    /// `DISCARD ALL` after every transaction deallocates the names. A value
+    /// that does not parse falls back to the pooler-safe 0 with a warning
+    /// rather than refusing boot, unlike a pool ceiling where a silent
+    /// default is a capacity incident.
     pub statement_cache_capacity: u32,
     /// Redis URL the outbox relay publishes into.
     pub redis_url: String,
@@ -166,10 +166,18 @@ pub struct WorkerConfig {
     /// Lease age after which a crashed claimant's job is re-armed
     /// (`QUEUE_STALE_SECS`, DB-clock comparison).
     pub queue_stale_after_secs: i64,
-    /// Idle sleep between empty queue ticks (`QUEUE_IDLE_MS`, default 500).
-    /// The general job queue holds webhook and effect work, so the default
-    /// stays short; a small install with low job volume can raise it.
+    /// Backstop idle wait between empty queue ticks (`QUEUE_IDLE_MS`,
+    /// default 5000). `jobs` inserts wake the queue through `marula_jobs`
+    /// inside the committing transaction, so this bounds a missed
+    /// notification (a reconnect window, or `MARULA_QUEUE_WAKEUP=off`) rather
+    /// than setting pickup latency. `QUEUE_IDLE_MS=500` reproduces the old
+    /// poll-only worker and is the baseline the idle-query measurement uses.
     pub queue_idle_ms: u64,
+    /// Whether the job queue LISTENs on the jobs channel
+    /// (`MARULA_QUEUE_WAKEUP`, default on). Off restores pure polling at
+    /// `queue_idle_ms`; a clear negative turns it off so a typo cannot
+    /// silently restore the poll.
+    pub queue_wakeup: bool,
     /// At-rest decryption key for webhook subscription secrets
     /// (`MARULA_SECRET_KEY`, 64 hex chars). Unset ⇒ webhook delivery
     /// jobs dead-letter fail-closed.
@@ -356,6 +364,23 @@ impl WorkerRoles {
     }
 }
 
+/// Parses `MARULA_DB_STATEMENT_CACHE` for the worker. Unset takes the
+/// unpooled default (64); an explicit value wins; an unparseable value falls
+/// back to the pooler-safe 0 with a warning instead of risking a cached name
+/// behind a pooler.
+fn parse_worker_statement_cache(raw: Option<String>) -> u32 {
+    match raw {
+        None => core_db::DEFAULT_STATEMENT_CACHE_CAPACITY,
+        Some(value) => value.trim().parse().unwrap_or_else(|_| {
+            tracing::warn!(
+                value = %value,
+                "MARULA_DB_STATEMENT_CACHE is not an integer; disabling the statement cache"
+            );
+            0
+        }),
+    }
+}
+
 impl WorkerConfig {
     /// Reads `DATABASE_URL`, `REDIS_URL`, `BIND_ADDR`, `RELAY_BATCH`,
     /// `CORE_API_URL` and `MARULA_INTERNAL_TOKEN` from the process
@@ -426,9 +451,9 @@ impl WorkerConfig {
             listen_database_url: env("MARULA_LISTEN_DATABASE_URL")
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
-            statement_cache_capacity: env("MARULA_DB_STATEMENT_CACHE")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(core_db::DEFAULT_STATEMENT_CACHE_CAPACITY),
+            statement_cache_capacity: parse_worker_statement_cache(env(
+                "MARULA_DB_STATEMENT_CACHE",
+            )),
             redis_url: env("REDIS_URL").unwrap_or_else(|| "redis://localhost:16379/0".to_string()),
             bind_addr: env("BIND_ADDR").unwrap_or_else(|| "0.0.0.0:8082".to_string()),
             relay_batch: env("RELAY_BATCH")
@@ -477,9 +502,9 @@ impl WorkerConfig {
                 pool_max: env("DELIVERY_POOL_MAX")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(5),
-                statement_cache_capacity: env("MARULA_DB_STATEMENT_CACHE")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(core_db::DEFAULT_STATEMENT_CACHE_CAPACITY),
+                statement_cache_capacity: parse_worker_statement_cache(env(
+                    "MARULA_DB_STATEMENT_CACHE",
+                )),
             },
             webhook_secret_key: AtRestKey::from_env_value(lookup("MARULA_SECRET_KEY").as_deref()),
             internal_api_url: lookup("INTERNAL_API_URL")
@@ -496,7 +521,14 @@ impl WorkerConfig {
                 .unwrap_or(300),
             queue_idle_ms: lookup("QUEUE_IDLE_MS")
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(500),
+                .unwrap_or(5_000),
+            queue_wakeup: match lookup("MARULA_QUEUE_WAKEUP") {
+                Some(v) => !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "0" | "false" | "no"
+                ),
+                None => true,
+            },
             decision_bot_user_id: lookup("MARULA_DECISION_BOT_USER_ID")
                 .and_then(|v| v.parse().ok()),
             retention_sweep_secs: lookup("RETENTION_SWEEP_SECS")
@@ -585,9 +617,11 @@ mod tests {
         assert_eq!(cfg.eval_interval_secs, 60);
         assert_eq!(cfg.queue_batch, 10);
         assert_eq!(cfg.queue_stale_after_secs, 300);
-        // Wave 49 lane R6: the two fast-idle cadences are knobs now; the
-        // defaults keep the historical behaviour.
-        assert_eq!(cfg.queue_idle_ms, 500);
+        // The queue backstop moved from the old 500 ms poll to 5s when the
+        // notification wakeup landed (issue #321); 500 reproduces the old
+        // poll-only baseline.
+        assert_eq!(cfg.queue_idle_ms, 5_000);
+        assert!(cfg.queue_wakeup);
         assert_eq!(cfg.email.poll_secs, 2);
         // Fail-closed none mode: no key ⇒ webhook delivery stays dead.
         assert!(cfg.webhook_secret_key.is_none());
@@ -725,6 +759,14 @@ mod tests {
     }
 
     #[test]
+    fn worker_statement_cache_defaults_to_unpooled_and_keeps_pooler_safety() {
+        assert_eq!(parse_worker_statement_cache(None), 64);
+        assert_eq!(parse_worker_statement_cache(Some("0".into())), 0);
+        assert_eq!(parse_worker_statement_cache(Some(" 128 ".into())), 128);
+        assert_eq!(parse_worker_statement_cache(Some("garbage".into())), 0);
+    }
+
+    #[test]
     fn env_values_override_every_field() {
         let mut vars: HashMap<&str, String> = HashMap::new();
         vars.insert("DATABASE_URL", "postgres://db".into());
@@ -845,6 +887,29 @@ mod tests {
         });
         assert!(!baseline.relay_wakeup);
         assert_eq!(baseline.relay_poll_ms, 250);
+    }
+
+    /// The queue wakeup is on by default and only a clear negative turns it
+    /// off, mirroring the relay's escape hatch.
+    #[test]
+    fn queue_wakeup_defaults_on_and_negative_values_turn_it_off() {
+        let cfg = WorkerConfig::from_lookup(|_| None);
+        assert!(cfg.queue_wakeup);
+        assert_eq!(cfg.queue_idle_ms, 5_000);
+        for off in ["off", "OFF", "0", "false", "no"] {
+            let cfg = WorkerConfig::from_lookup(|k| match k {
+                "MARULA_QUEUE_WAKEUP" => Some(off.into()),
+                _ => None,
+            });
+            assert!(!cfg.queue_wakeup, "`{off}` must mean off");
+        }
+        let baseline = WorkerConfig::from_lookup(|k| match k {
+            "MARULA_QUEUE_WAKEUP" => Some("off".into()),
+            "QUEUE_IDLE_MS" => Some("500".into()),
+            _ => None,
+        });
+        assert!(!baseline.queue_wakeup);
+        assert_eq!(baseline.queue_idle_ms, 500);
     }
 
     #[test]

@@ -50,6 +50,12 @@ pub struct Config {
     /// a direct URL whenever `DATABASE_URL` names a pooler
     /// (`docs/reference/connection-pooling.md`).
     pub listen_database_url: Option<String>,
+    /// Postgres URL for the reporting pool (`MARULA_REPORTING_DATABASE_URL`).
+    /// Unset reuses `database_url` (the primary). When set, reports run
+    /// against this replica on the app role under RLS; the replica is read
+    /// only and replication lag is visible in aggregates
+    /// (`docs/reference/connection-pooling.md`). Issue #322.
+    pub reporting_database_url: Option<String>,
     pub redis_url: String,
     pub bind_addr: String,
     pub jwt_secret: String,
@@ -238,14 +244,12 @@ pub struct Config {
     /// the app role under RLS, a different privilege profile from the app
     /// pool, so it carries its own ceiling.
     pub reporting_pool_max: u32,
-    /// sqlx's per-connection prepared-statement cache capacity (Wave 52 lane
-    /// P9). Env `MARULA_DB_STATEMENT_CACHE`, default
-    /// [`core_db::DEFAULT_STATEMENT_CACHE_CAPACITY`] (0, disabled), which is
-    /// what a transaction pooler requires. Raise it only up to the pooler's
-    /// `max_prepared_statements` and only with the pooler's reset query
-    /// switched off — the trade is written down in
-    /// `docs/reference/connection-pooling.md`. Applies to both the app pool
-    /// and the reporting pool.
+    /// sqlx's per-connection prepared-statement cache capacity. Env
+    /// `MARULA_DB_STATEMENT_CACHE`; default
+    /// [`core_db::DEFAULT_STATEMENT_CACHE_CAPACITY`] (64), the bounded cache
+    /// for an unpooled single-node install. A deployment behind a
+    /// transaction pooler sets 0 explicitly. Applies to the app pool, the
+    /// reporting pool, and the worker's pools.
     pub statement_cache_capacity: u32,
     /// All-in-one hosting (Wave 49 lane R4): env `MARULA_ALL_IN_ONE=1` runs
     /// the worker loops inside THIS process, so a demo/tiny install needs
@@ -580,6 +584,7 @@ impl Config {
             // The local profile has no pooler; the single LISTEN connection
             // dials the same database the pool does.
             listen_database_url: None,
+            reporting_database_url: None,
             // core-api never connects to Redis in-process (its live event
             // stream rides Postgres LISTEN); the field exists for compose
             // wiring, so an unreachable placeholder documents that.
@@ -690,6 +695,16 @@ impl Config {
             .unwrap_or(&self.database_url)
     }
 
+    /// The URL the reporting pool dials: `MARULA_REPORTING_DATABASE_URL`
+    /// when set, otherwise the primary app URL. The replica pool is read-only
+    /// and subject to replication lag; reports run there when configured.
+    #[must_use]
+    pub fn reporting_url(&self) -> &str {
+        self.reporting_database_url
+            .as_deref()
+            .unwrap_or(&self.database_url)
+    }
+
     /// The transport posture: with `MARULA_REQUIRE_TRANSPORT_TLS` set, refuse
     /// to start when a Postgres URL or the Valkey URL this process will dial
     /// can connect in plaintext.
@@ -709,6 +724,10 @@ impl Config {
             (
                 "MARULA_LISTEN_DATABASE_URL",
                 self.listen_database_url.as_deref(),
+            ),
+            (
+                "MARULA_REPORTING_DATABASE_URL",
+                self.reporting_database_url.as_deref(),
             ),
             ("MARULA_WORKER_DATABASE_URL", worker_url),
         ])?;
@@ -979,6 +998,10 @@ impl Config {
                 "postgres://marula_app:marula_app@localhost:15432/marula".into()
             }),
             listen_database_url: std::env::var("MARULA_LISTEN_DATABASE_URL")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+            reporting_database_url: std::env::var("MARULA_REPORTING_DATABASE_URL")
                 .ok()
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
@@ -1377,6 +1400,7 @@ impl Config {
         Self {
             database_url: String::new(),
             listen_database_url: None,
+            reporting_database_url: None,
             redis_url: String::new(),
             bind_addr: String::new(),
             jwt_secret: secret.to_string(),
@@ -1683,6 +1707,34 @@ mod hardening_tests {
         assert!(error.contains("REDIS_URL"), "{error}");
         assert!(error.contains("redis:6379"), "{error}");
         assert!(!error.contains("redissecret"), "{error}");
+    }
+
+    #[test]
+    fn the_transport_flag_refuses_a_plaintext_reporting_replica_url() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::remove_var("MARULA_ALL_IN_ONE");
+        std::env::remove_var("MARULA_WORKER_DATABASE_URL");
+        std::env::remove_var("MARULA_LISTEN_DATABASE_URL");
+        std::env::set_var(
+            "DATABASE_URL",
+            "postgres://marula_app:appsecret@postgres:5432/marula?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt",
+        );
+        std::env::set_var(
+            "MARULA_REPORTING_DATABASE_URL",
+            "postgres://marula_app:replicasecret@replica:5432/marula",
+        );
+        std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
+        std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
+
+        let error = Config::from_env().expect_err("a plaintext replica URL must refuse boot");
+        assert!(error.contains("MARULA_REPORTING_DATABASE_URL"), "{error}");
+        assert!(error.contains("replica:5432"), "{error}");
+        assert!(!error.contains("replicasecret"), "{error}");
     }
 
     #[test]
@@ -2131,14 +2183,16 @@ mod pool_max_tests {
         }
     }
 
-    /// The statement-cache capacity takes zero, which is the pooler-safe
-    /// default (Wave 52 lane P9), and refuses anything absurd or unparseable.
+    /// Unset takes the unpooled single-node default (64); an explicit value
+    /// wins (0 for a pooled deployment); absurd or unparseable values refuse
+    /// boot rather than silently reverting.
     #[test]
-    fn statement_cache_parsing_takes_zero_and_refuses_garbage() {
+    fn statement_cache_parsing_defaults_to_unpooled_and_refuses_garbage() {
         assert_eq!(
             parse_statement_cache_value(None, "MARULA_DB_STATEMENT_CACHE").unwrap(),
             core_db::DEFAULT_STATEMENT_CACHE_CAPACITY
         );
+        assert_eq!(core_db::DEFAULT_STATEMENT_CACHE_CAPACITY, 64);
         assert_eq!(
             parse_statement_cache_value(Some("0".into()), "MARULA_DB_STATEMENT_CACHE").unwrap(),
             0
@@ -2166,6 +2220,20 @@ mod pool_max_tests {
         assert_eq!(c.listen_url(), "postgres://app@postgres:5432/marula");
         c.listen_database_url = Some("postgres://app@direct:5432/marula".into());
         assert_eq!(c.listen_url(), "postgres://app@direct:5432/marula");
+    }
+
+    /// `MARULA_REPORTING_DATABASE_URL` is optional; unset means the primary,
+    /// and a set replica URL is what the reporting pool dials.
+    #[test]
+    fn the_reporting_url_falls_back_to_the_primary() {
+        let mut c = Config::test_with_secret("s");
+        c.database_url = "postgres://app@postgres:5432/marula".into();
+        assert_eq!(c.reporting_url(), "postgres://app@postgres:5432/marula");
+        c.reporting_database_url = Some("postgres://marula_app:pw@replica:5432/marula".into());
+        assert_eq!(
+            c.reporting_url(),
+            "postgres://marula_app:pw@replica:5432/marula"
+        );
     }
 }
 

@@ -333,6 +333,9 @@
         "bindAddr": {
           "type": "string"
         },
+        "reportingDatabaseUrl": {
+          "type": "string"
+        },
         "resources": {
           "type": "object",
           "additionalProperties": false,

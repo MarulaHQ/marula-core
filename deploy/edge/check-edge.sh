@@ -112,6 +112,16 @@ if "path /healthz" not in routes or "rewrite * /api/health" not in routes:
     problems.append("marula-routes.caddy: /healthz is not rewritten onto /api/health")
 if "path /api /api/* /openapi.json /healthz" in routes:
     problems.append("marula-routes.caddy: /healthz is passed through to core-api, which 404s it")
+# h2c upstream on the two core-api proxies only: the Next.js standalone server
+# does not speak cleartext HTTP/2, so the web proxy must stay HTTP/1.1.
+h2c_blocks = re.findall(r"transport http \{\s*versions h2c", routes)
+if len(h2c_blocks) != 2:
+    problems.append(
+        f"marula-routes.caddy: expected h2c transport on the API and health proxies, found {len(h2c_blocks)}"
+    )
+web_proxy = re.search(r"reverse_proxy \{\$WEB_UPSTREAM:web:3000\}([^\n]*)", routes)
+if web_proxy and "h2c" in web_proxy.group(1):
+    problems.append("marula-routes.caddy: web upstream does not support h2c")
 
 # Balanced braces in every file (a Caddyfile missing one fails at parse).
 for name, text in list(modes.items()) + [("marula-routes.caddy", routes)]:

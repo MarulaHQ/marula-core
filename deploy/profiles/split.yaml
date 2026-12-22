@@ -19,6 +19,6 @@ services:
     needs: [postgres, redis]
 sets:
   DATABASE_URL: "postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula"
-  MARULA_DB_STATEMENT_CACHE: "0"
+  MARULA_DB_STATEMENT_CACHE: "64"
   MARULA_LISTEN_DATABASE_URL: "postgres://marula_app:${MARULA_APP_PASSWORD}@postgres:5432/marula"
   MARULA_REPORTING_POOL_MAX: "8"

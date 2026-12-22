@@ -67,6 +67,22 @@ in the table above. `docs/perf.md` §5 has the per-process table, and
 safe plus the measurements behind them. The pool ceilings are deployment
 parameters. The descriptor names them.
 
+## Isolating reporting
+
+The reporting pool is the one cold pool that can be separated from the primary
+without changing the hot path. Set `MARULA_REPORTING_DATABASE_URL` to a
+read-only replica URL and core-api's reporting pool (8 connections per
+instance) stops landing on the primary: a split instance then holds 20 app
+connections plus 1 direct LISTEN on the primary, while the worker keeps its 20
+app and 5 delivery connections. Report load therefore no longer competes with
+ticket reads at the primary, and a replica can be scaled separately. Two costs
+are explicit: the replica must carry the same migrations and `ops.v1_*` views,
+and replication lag means an aggregate can trail the primary by a few seconds —
+acceptable for dashboards and trend reports, not for a figure that must be
+exact at the instant of a just-committed write, which belongs on the primary
+(unset the URL). The reporting pool ceiling (`MARULA_REPORTING_POOL_MAX`) and
+the descriptor's `MARULA_REPORTING_DATABASE_URL` parameter carry the choice.
+
 ## Where the knobs come from
 
 The plan reads deployment parameters, not invented ones. `marula deploy
