@@ -64,8 +64,6 @@ on:
       - "apps/installer/**"
       - "deploy/**"
       - "scripts/release/**"
-      - "scripts/uninstall-*.sh"
-      - "scripts/test-uninstall.sh"
       - ".github/workflows/release-installer.yml"
       - ".github/workflows/release-images.yml"
   workflow_dispatch:

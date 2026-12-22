@@ -169,6 +169,12 @@ run bash "$INSTALLER" --bin "$HOME_DIR/not-marula" --go
 assert_status 2 "foreign binary name"
 assert_file "$HOME_DIR/not-marula" "foreign binary name was removed"
 
+new_home
+write_fake_cli "$HOME_DIR/not-marula"
+run bash "$INSTALLER" "--bin=$HOME_DIR/not-marula" --go
+assert_status 2 "foreign binary name with equals flag"
+assert_file "$HOME_DIR/not-marula" "foreign binary name with equals flag was removed"
+
 echo "installer: offline bundle shape is accepted"
 new_home
 write_release "$BUNDLE/marula-1.2.3-offline-linux-x64" "marula-1.2.3-linux-x64"

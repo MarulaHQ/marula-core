@@ -99,9 +99,11 @@ and names the owner.
 
 ## Remove the installer or the desktop app
 
-Removing the installer is a separate act from removing an instance. None of the
-paths below removes `~/marula`, another install directory, its volumes or a
-running stack.
+Removing the installer is a separate act from removing an instance. The paths
+below remove installer artifacts only; the one exception is `--purge --go` on
+the release-bundle script, which first asks the engine to remove the instance
+and stops if that call fails. Without that flag, none of them touches `~/marula`,
+another install directory, its volumes or a running stack.
 
 - **Linux, installer package.** `sudo apt remove marula-installer` or `sudo dnf
   remove marula-installer` removes the package, its desktop entry and its

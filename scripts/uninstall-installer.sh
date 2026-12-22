@@ -65,20 +65,40 @@ while [ $# -gt 0 ]; do
       APPS+=("$2")
       shift 2
       ;;
+    --app=*)
+      [ -n "${1#--app=}" ] || { echo "error: --app needs a path" >&2; exit 2; }
+      APPS+=("${1#--app=}")
+      shift
+      ;;
     --bin)
       [ $# -ge 2 ] || { echo "error: --bin needs a path" >&2; exit 2; }
       TARGET_BIN="$2"
       shift 2
+      ;;
+    --bin=*)
+      [ -n "${1#--bin=}" ] || { echo "error: --bin needs a path" >&2; exit 2; }
+      TARGET_BIN="${1#--bin=}"
+      shift
       ;;
     --bundle)
       [ $# -ge 2 ] || { echo "error: --bundle needs a path" >&2; exit 2; }
       TARGET_BUNDLE="$2"
       shift 2
       ;;
+    --bundle=*)
+      [ -n "${1#--bundle=}" ] || { echo "error: --bundle needs a path" >&2; exit 2; }
+      TARGET_BUNDLE="${1#--bundle=}"
+      shift
+      ;;
     --instance)
       [ $# -ge 2 ] || { echo "error: --instance needs a path" >&2; exit 2; }
       INSTANCE_DIR="$2"
       shift 2
+      ;;
+    --instance=*)
+      [ -n "${1#--instance=}" ] || { echo "error: --instance needs a path" >&2; exit 2; }
+      INSTANCE_DIR="${1#--instance=}"
+      shift
       ;;
     --purge) PURGE=1; shift ;;
     --go) APPLY=1; shift ;;
