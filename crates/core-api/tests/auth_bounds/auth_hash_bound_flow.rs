@@ -33,10 +33,7 @@ use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-#[path = "../support/caller.rs"]
-mod caller;
-
-use caller::fresh_caller_ip;
+use crate::caller::fresh_caller_ip;
 
 // --- harness ----------------------------------------------------------------
 

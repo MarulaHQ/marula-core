@@ -20,10 +20,17 @@
 //!   one-slot gate before hashing so the slot-count assertion in
 //!   `mfa_hash_bound_flow` holds regardless of test order.
 //!
+//! The `caller` fixture is declared once at the crate root (`../support/caller.rs`)
+//! so every auth flow in this binary mints from the same process-wide address
+//! block, matching the portal group's contract; no two cases share an address.
+//!
 //! The ignored burst/timing measurements remain ignored and serial; when run
 //! alone with `--ignored` they still install the configured shipped gate
 //! through their first hashing request. No test was renamed, so
 //! `cargo test --test auth_bounds [filter]` selects the same functions.
+
+#[path = "../support/caller.rs"]
+mod caller;
 
 mod auth_hash_bound_flow;
 mod auth_timing_flow;

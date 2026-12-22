@@ -52,10 +52,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-#[path = "../support/caller.rs"]
-mod caller;
-
-use caller::fresh_caller_ip;
+use crate::caller::fresh_caller_ip;
 
 const PORTAL_PASSWORD: &str = "portal-passphrase-1";
 const OWNER_PASSWORD: &str = "correct-horse-battery";
