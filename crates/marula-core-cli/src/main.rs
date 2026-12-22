@@ -672,11 +672,30 @@ enum TlsAction {
         #[arg(long)]
         passphrase_file: Option<std::path::PathBuf>,
     },
+    /// Read the append-only certificate lifecycle audit trail
+    /// (`$TLS_DIR/audit.jsonl`). Safe metadata only: timestamps, action,
+    /// generation, root fingerprint, actor, source, outcome and detail.
+    Audit {
+        /// Directory holding `audit.jsonl`.
+        #[arg(long, default_value = core_tls::HOST_TLS_DIR)]
+        dir: std::path::PathBuf,
+        /// Print the records as one JSON array.
+        #[arg(long)]
+        json: bool,
+    },
     /// Negotiate a real TLS handshake and report the version, cipher and
     /// key-exchange group. Exits non-zero when the group is not hybrid.
+    ///
+    /// With `--link NAME` or `--all`, probe the named internal inventory
+    /// link(s) with the process trust bundle: Postgres, PgBouncer, Valkey,
+    /// Garage/S3, the four internal HTTP seams, and SMTP only when
+    /// `SMTP_TLS_MODE` selects `starttls` or `implicit`. Each probe verifies
+    /// the certificate against the bundle and checks the hybrid group; no
+    /// credentials are sent.
     Probe {
-        /// `host:port` to dial.
-        target: String,
+        /// `host:port` to dial (omit when using `--link` or `--all`).
+        #[arg(conflicts_with = "link")]
+        target: Option<String>,
         /// SNI name to verify. Defaults to the host part of the target, which
         /// is what `verify-full` checks on a real internal link.
         #[arg(long)]
@@ -689,6 +708,19 @@ enum TlsAction {
         /// `deploy/tls/bundle.crt`, then the container mount.
         #[arg(long)]
         ca: Option<std::path::PathBuf>,
+        /// Probe one named internal link: postgres, pgbouncer, valkey (redis),
+        /// garage (s3), core-api, worker, ollama, otel-collector or smtp.
+        #[arg(long, value_name = "NAME", conflicts_with = "all")]
+        link: Option<String>,
+        /// Probe every configured internal link.
+        #[arg(long, conflicts_with_all = ["target", "link"])]
+        all: bool,
+        /// Per-link connect and I/O timeout in seconds.
+        #[arg(long, default_value_t = 5)]
+        timeout_secs: u64,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -2301,6 +2333,10 @@ type ImageShape = (
 /// blocking thread so the async workers the rest of the binary carries are not
 /// held while it waits.
 fn tls_command(action: TlsAction) -> anyhow::Result<()> {
+    core_tls::audit::with_source("cli", move || tls_command_inner(action))
+}
+
+fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
     match action {
         TlsAction::Init {
             dir,
@@ -2454,12 +2490,42 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             );
             Ok(())
         }
+        TlsAction::Audit { dir, json } => {
+            let records = core_tls::audit::read(&dir)
+                .with_context(|| format!("reading the TLS audit trail in {}", dir.display()))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&records)?);
+            } else if records.is_empty() {
+                println!(
+                    "no certificate lifecycle audit records in {}",
+                    dir.display()
+                );
+            } else {
+                for record in &records {
+                    println!("{}", core_tls::audit::render(record));
+                }
+            }
+            Ok(())
+        }
         TlsAction::Probe {
             target,
             servername,
             starttls,
             ca,
-        } => tls_probe(&target, servername, starttls, ca),
+            link,
+            all,
+            timeout_secs,
+            json,
+        } => tls_probe(ProbeRequest {
+            target,
+            servername,
+            starttls,
+            ca,
+            link,
+            all,
+            timeout_secs,
+            json,
+        }),
     }
 }
 
@@ -2680,13 +2746,150 @@ fn print_generation(generation: &core_tls::cert::Generation) {
     println!("running services are reloaded with `marula tls rotate --dir <dir> --apply`.");
 }
 
-fn tls_probe(
-    target: &str,
+struct ProbeRequest {
+    target: Option<String>,
     servername: Option<String>,
     starttls: Option<String>,
     ca: Option<std::path::PathBuf>,
-) -> anyhow::Result<()> {
-    let (host, port) = parse_host_port(target)?;
+    link: Option<String>,
+    all: bool,
+    timeout_secs: u64,
+    json: bool,
+}
+
+fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
+    let ProbeRequest {
+        target,
+        servername,
+        starttls,
+        ca,
+        link,
+        all,
+        timeout_secs,
+        json,
+    } = request;
+    let (bundle_path, bundle) = resolve_trust_bundle(ca.as_deref())?;
+    let timeout = std::time::Duration::from_secs(timeout_secs.max(1));
+    if all || link.is_some() {
+        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let links = if all {
+            core_tls::links::configured_links(&env)
+        } else {
+            let name = link
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("--link needs a link name"))?;
+            vec![core_tls::links::resolve_link(name, &env)?]
+        };
+        if links.is_empty() {
+            anyhow::bail!(
+                "no internal links are enabled in this environment (check MARULA_POSTGRES_SSL, MARULA_REDIS_SSL, MARULA_S3_SSL, MARULA_HTTP_TLS and SMTP_TLS_MODE)"
+            );
+        }
+        if !json {
+            println!(
+                "probing {} internal link(s) with trust {}",
+                links.len(),
+                bundle_path.display()
+            );
+        }
+        let mut outcomes = Vec::new();
+        let mut failures = 0usize;
+        for link in &links {
+            let result = core_tls::links::probe_link(link, &bundle, timeout);
+            let ok = matches!(&result, Ok(report) if report.is_hybrid());
+            if !ok {
+                failures += 1;
+            }
+            if !json {
+                let starttls = match link.starttls {
+                    None => "none",
+                    Some(core_tls::probe::StartTls::Postgres) => "postgres",
+                    Some(core_tls::probe::StartTls::Smtp) => "smtp",
+                };
+                match &result {
+                    Ok(report) if report.is_hybrid() => println!(
+                        "ok    {:<16} {} as {:?} ({starttls}) · {} · {} · key exchange {}",
+                        link.name,
+                        link.target(),
+                        link.servername,
+                        report.protocol_version,
+                        report.cipher_suite,
+                        report
+                            .key_exchange_group
+                            .as_deref()
+                            .unwrap_or("none")
+                    ),
+                    Ok(report) => println!(
+                        "FAIL  {:<16} {} as {:?} ({starttls}) · negotiated {} · {} · key exchange {} · required {}",
+                        link.name,
+                        link.target(),
+                        link.servername,
+                        report.protocol_version,
+                        report.cipher_suite,
+                        report
+                            .key_exchange_group
+                            .as_deref()
+                            .unwrap_or("none"),
+                        core_tls::REQUIRED_KX_GROUP_NAME
+                    ),
+                    Err(error) => println!(
+                        "FAIL  {:<16} {} as {:?} ({starttls}) · {error}",
+                        link.name,
+                        link.target(),
+                        link.servername
+                    ),
+                }
+            }
+            outcomes.push((link, result));
+        }
+        if json {
+            let rows: Vec<serde_json::Value> = outcomes
+                .iter()
+                .map(|(link, result)| {
+                    let starttls = link.starttls.map(|mode| match mode {
+                        core_tls::probe::StartTls::Postgres => "postgres",
+                        core_tls::probe::StartTls::Smtp => "smtp",
+                    });
+                    match result {
+                        Ok(report) => serde_json::json!({
+                            "link": link.name,
+                            "target": link.target(),
+                            "servername": link.servername,
+                            "starttls": starttls,
+                            "ok": report.is_hybrid(),
+                            "protocol": report.protocol_version,
+                            "cipher": report.cipher_suite,
+                            "key_exchange_group": report.key_exchange_group,
+                            "hybrid": report.is_hybrid(),
+                            "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
+                        }),
+                        Err(error) => serde_json::json!({
+                            "link": link.name,
+                            "target": link.target(),
+                            "servername": link.servername,
+                            "starttls": starttls,
+                            "ok": false,
+                            "hybrid": false,
+                            "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
+                            "error": error.to_string(),
+                        }),
+                    }
+                })
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        if failures > 0 {
+            anyhow::bail!(
+                "{failures} of {} internal link(s) failed the verified hybrid handshake",
+                links.len()
+            );
+        }
+        return Ok(());
+    }
+
+    let target = target
+        .ok_or_else(|| anyhow::anyhow!("pass a host:port target, --link <name>, or --all"))?;
+    let (host, port) = parse_host_port(&target)?;
     let servername = servername.unwrap_or_else(|| host.clone());
     let preamble = match starttls.as_deref() {
         None => None,
@@ -2696,13 +2899,12 @@ fn tls_probe(
             anyhow::bail!("--starttls takes `postgres` or `smtp`, not {other:?}")
         }
     };
-    let (bundle_path, bundle) = resolve_trust_bundle(ca.as_deref())?;
 
     println!(
         "probing {host}:{port} as {servername:?} (trust: {})",
         bundle_path.display()
     );
-    let report = core_tls::probe::probe(
+    let report = core_tls::probe::probe_with_timeout(
         core_tls::probe::Target {
             host: &host,
             port,
@@ -2710,18 +2912,38 @@ fn tls_probe(
             starttls: preamble,
         },
         &bundle,
+        timeout,
+        timeout,
     )?;
-    println!(
-        "TLS {} · cipher {} · key exchange {}",
-        report.protocol_version,
-        report.cipher_suite,
-        report.key_exchange_group.as_deref().unwrap_or("none")
-    );
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "target": format!("{host}:{port}"),
+                "servername": servername,
+                "ok": report.is_hybrid(),
+                "protocol": report.protocol_version,
+                "cipher": report.cipher_suite,
+                "key_exchange_group": report.key_exchange_group,
+                "hybrid": report.is_hybrid(),
+                "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
+            }))?
+        );
+    } else {
+        println!(
+            "TLS {} · cipher {} · key exchange {}",
+            report.protocol_version,
+            report.cipher_suite,
+            report.key_exchange_group.as_deref().unwrap_or("none")
+        );
+    }
     report.ensure_hybrid()?;
-    println!(
-        "hybrid post-quantum key exchange confirmed ({})",
-        core_tls::REQUIRED_KX_GROUP_NAME
-    );
+    if !json {
+        println!(
+            "hybrid post-quantum key exchange confirmed ({})",
+            core_tls::REQUIRED_KX_GROUP_NAME
+        );
+    }
     Ok(())
 }
 
@@ -4194,6 +4416,26 @@ mod tests {
             })
         ));
         assert!(matches!(
+            parse(&["tls", "probe", "--link", "postgres"]),
+            Ok(Command::Tls {
+                action: TlsAction::Probe { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&["tls", "probe", "--all", "--timeout-secs", "2"]),
+            Ok(Command::Tls {
+                action: TlsAction::Probe { all: true, .. }
+            })
+        ));
+        assert!(parse(&["tls", "probe", "--all", "--link", "postgres"]).is_err());
+        assert!(parse(&["tls", "probe", "postgres:5432", "--link", "postgres"]).is_err());
+        assert!(matches!(
+            parse(&["tls", "audit", "--json"]),
+            Ok(Command::Tls {
+                action: TlsAction::Audit { json: true, .. }
+            })
+        ));
+        assert!(matches!(
             parse(&["tls", "status", "--json"]),
             Ok(Command::Tls {
                 action: TlsAction::Status { json: true, .. }
@@ -4344,6 +4586,40 @@ mod tests {
         assert!(
             error.to_string().contains("could not be decrypted"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn tls_cli_rotate_records_audit_with_the_cli_source() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        tls_command(TlsAction::Init {
+            dir: dir.clone(),
+            force: false,
+            replace_root: false,
+        })
+        .expect("init");
+        tls_command(TlsAction::Rotate {
+            dir: dir.clone(),
+            apply: false,
+            dry_run: false,
+            compose_file: "deploy/docker-compose.yml".into(),
+            env_file: "marula.env".into(),
+            project: "marula".to_owned(),
+        })
+        .expect("rotate");
+        let rows = core_tls::audit::read(&dir).expect("audit");
+        let actions: Vec<&str> = rows.iter().map(|row| row.action.as_str()).collect();
+        assert!(actions.contains(&"issue"), "{actions:?}");
+        assert!(actions.contains(&"rotate"), "{actions:?}");
+        assert!(
+            rows.iter().all(|row| row.source == "cli"),
+            "the CLI wrapper tags every row it records: {rows:?}"
+        );
+        let raw = std::fs::read_to_string(dir.join(core_tls::audit::AUDIT_FILE)).expect("raw");
+        assert!(
+            !raw.contains("PRIVATE KEY"),
+            "audit must not carry key material"
         );
     }
 

@@ -28,6 +28,7 @@ rule_files:
   - /p/rules/marula-core.rules.yaml
   - /p/rules/marula-slo.rules.yaml
   - /p/rules/marula-backup.rules.yaml
+  - /p/rules/marula-tls.rules.yaml
 
 evaluation_interval: 1m
 
@@ -234,3 +235,85 @@ tests:
               description: "Tenant 6d650000-0000-0000-0000-000000000001 is at or past the count where the exact vector scan alone exceeds the 50 ms search leg, so search answers with the scan as its long pole. Read `marula deploy describe --json` for the distribution and set `MARULA_RETRIEVAL_MODE`: `iterative` where pgvector 0.8 is available, `index` where VectorChord is."
               metric: "marula.embedding.count"
               runbook: "deploy/observability/runbooks/retrieval-crossover.md"
+
+  # Internal TLS: an expired certificate pages, the renewal window tickets, and
+  # a healthy 40-day certificate stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'marula_tls_certificate_remaining_seconds{kind="leaf", service="postgres"}'
+        values: '3456000x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MarulaTlsCertificateRenewalWindow
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: MarulaTlsCertificateExpired
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'marula_tls_certificate_remaining_seconds{kind="leaf", service="postgres"}'
+        values: '1209600x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MarulaTlsCertificateRenewalWindow
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              surface: tls
+            exp_annotations:
+              summary: "An internal TLS certificate is inside its renewal window"
+              description: "The shortest-lived internal certificate has fewer than 30 days remaining. Run `marula tls renew --apply` or the scheduled renewal and confirm the new generation with `marula tls status` and the link probes before the certificate expires."
+              metric: "marula.tls.certificate.remaining_seconds"
+              runbook: "deploy/observability/runbooks/tls-certificate-health.md"
+
+  - interval: 1m
+    input_series:
+      - series: 'marula_tls_certificate_remaining_seconds{kind="leaf", service="postgres"}'
+        values: '-60x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MarulaTlsCertificateExpired
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              surface: tls
+            exp_annotations:
+              summary: "An internal TLS certificate has expired"
+              description: "At least one internal root CA or service leaf is past its notAfter time. Connections that verify the certificate fail until it is replaced. Read the affected certificate and run the renewal or rollover procedure in the runbook."
+              metric: "marula.tls.certificate.remaining_seconds"
+              runbook: "deploy/observability/runbooks/tls-certificate-health.md"
+
+  - interval: 1m
+    input_series:
+      - series: 'marula_tls_certificate_verified{kind="leaf", service="postgres"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MarulaTlsCertificateVerificationFailed
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              surface: tls
+            exp_annotations:
+              summary: "An internal TLS certificate does not verify against the CA"
+              description: "At least one service leaf does not verify against the active internal CA, or its certificate is unreadable. This breaks the link even when the certificate has not expired. Inspect the certificate with `marula tls status` and reissue the leaf from the active root."
+              metric: "marula.tls.certificate.verified"
+              runbook: "deploy/observability/runbooks/tls-certificate-health.md"
+
+  - interval: 1m
+    input_series:
+      - series: 'marula_tls_certificate_san_drift{service="postgres"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MarulaTlsCertificateSanDrift
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              surface: tls
+            exp_annotations:
+              summary: "An internal TLS leaf no longer matches the service inventory"
+              description: "A service leaf's SAN list differs from the names the shipped inventory expects. A verify-full client dialing a missing name fails even though the certificate is valid. Run `marula tls renew --apply` to reissue from the active CA and reload the services."
+              metric: "marula.tls.certificate.san_drift"
+              runbook: "deploy/observability/runbooks/tls-certificate-health.md"

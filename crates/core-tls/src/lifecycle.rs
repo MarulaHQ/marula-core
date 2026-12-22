@@ -19,9 +19,9 @@ use crate::cert::{
     current_generation_id, ensure_private_dir, generate_ca_at, is_generation_id, issue_all_into_at,
     leaf_cert_path, leaf_key_path, load_ca, lock_generations, pem_cert_blocks, prune_generations,
     public_root_count, rotate_generation_at_locked, stage_generation, to_generation,
-    write_certificate, write_private, write_staging, Error, Generation, Rotation, BUNDLE_FILE,
-    CA_CERT_FILE, CA_KEY_FILE, DEFAULT_RENEW_WITHIN_DAYS, GENERATIONS_DIR, PREVIOUS_CA_FILE,
-    RENEWAL_FILE, ROLLOVER_FILE, SCHEDULE_FILE, SERVICES,
+    write_certificate, write_private, write_public, write_staging, Error, Generation, Rotation,
+    BUNDLE_FILE, CA_CERT_FILE, CA_KEY_FILE, DEFAULT_RENEW_WITHIN_DAYS, GENERATIONS_DIR,
+    PREVIOUS_CA_FILE, RENEWAL_FILE, ROLLOVER_FILE, SCHEDULE_FILE, SERVICES,
 };
 use rcgen::{Issuer, KeyPair};
 
@@ -910,7 +910,7 @@ fn read_renewal(dir: &Path) -> Option<RenewalRecord> {
     serde_json::from_str(&text).ok()
 }
 
-fn common_name(cert: &x509_parser::certificate::X509Certificate<'_>) -> String {
+pub(crate) fn common_name(cert: &x509_parser::certificate::X509Certificate<'_>) -> String {
     cert.subject()
         .iter_common_name()
         .next()
@@ -919,7 +919,7 @@ fn common_name(cert: &x509_parser::certificate::X509Certificate<'_>) -> String {
         .unwrap_or_else(|| cert.subject().to_string())
 }
 
-fn dns_names(cert: &x509_parser::certificate::X509Certificate<'_>) -> Vec<String> {
+pub(crate) fn dns_names(cert: &x509_parser::certificate::X509Certificate<'_>) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(Some(san)) = cert.subject_alternative_name() {
         for name in &san.value.general_names {
@@ -933,7 +933,7 @@ fn dns_names(cert: &x509_parser::certificate::X509Certificate<'_>) -> Vec<String
     out
 }
 
-fn validity(
+pub(crate) fn validity(
     cert: &x509_parser::certificate::X509Certificate<'_>,
 ) -> (OffsetDateTime, OffsetDateTime) {
     (
@@ -942,7 +942,7 @@ fn validity(
     )
 }
 
-fn format_time(at: OffsetDateTime) -> String {
+pub(crate) fn format_time(at: OffsetDateTime) -> String {
     at.format(&Rfc3339).unwrap_or_else(|_| at.to_string())
 }
 
@@ -950,7 +950,7 @@ fn days_between(now: OffsetDateTime, then: OffsetDateTime) -> i64 {
     (then - now).whole_days()
 }
 
-fn parse_time(text: &str) -> Option<OffsetDateTime> {
+pub(crate) fn parse_time(text: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(text, &Rfc3339).ok()
 }
 
@@ -1126,7 +1126,7 @@ pub fn renew_locked(
         reasons,
         leaves: SERVICES.iter().map(|s| s.name.to_string()).collect(),
         ca_committed,
-        previous_generation,
+        previous_generation: previous_generation.clone(),
     };
     if let Err(error) = write_json_file(&dir.join(RENEWAL_FILE), &record) {
         // The leaves or rollover are already published; keep that outcome so
@@ -1136,6 +1136,18 @@ pub fn renew_locked(
             outcome.summary, RENEWAL_FILE
         );
     }
+    let generation = current_generation_id(dir);
+    let root_fingerprint = generation
+        .as_deref()
+        .and_then(|generation| generation_root_fingerprint(dir, generation));
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("renew", "ok")
+            .generation(generation.as_deref())
+            .previous_generation(previous_generation.as_deref())
+            .root_fingerprint(root_fingerprint.as_deref())
+            .detail(Some(&outcome.summary)),
+    );
     Ok(outcome)
 }
 
@@ -1191,6 +1203,10 @@ pub fn record_renewal_failure(dir: &Path, now: OffsetDateTime, reason: &str) {
     if ensure_private_dir(dir).is_ok() {
         let _ = write_json_file(&dir.join(RENEWAL_FILE), &record);
     }
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("renew", "failed").detail(Some(reason)),
+    );
 }
 
 /// Stage a new root with a dual-trust bundle and leaves issued from it.
@@ -1224,7 +1240,7 @@ pub fn stage_ca_rollover(
     let record = RolloverRecord {
         state: "staged".to_string(),
         old_fingerprint,
-        new_fingerprint,
+        new_fingerprint: new_fingerprint.clone(),
         staged_at: format_time(now),
         commit_after: format_time(commit_after),
         committed_at: None,
@@ -1243,6 +1259,7 @@ pub fn stage_ca_rollover(
         write_json_file(&gen_dir.join(ROLLOVER_FILE), &record)?;
         issue_all_into_at(gen_dir, &issuer, now)?;
         write_staging(gen_dir)?;
+        write_public(gen_dir)?;
         Ok(())
     })?;
     // The old root key is retired from the active generation now; the
@@ -1262,6 +1279,18 @@ pub fn stage_ca_rollover(
         }
     }
     prune_generations(dir, &keep);
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("ca-stage", "ok")
+            .generation(Some(&staged.id))
+            .previous_generation(previous.as_deref())
+            .root_fingerprint(Some(&new_fingerprint))
+            .detail(Some(&format!(
+                "staged a replacement root over {} until {}",
+                record.old_fingerprint,
+                format_time(commit_after)
+            ))),
+    );
     Ok(to_generation(dir, &staged))
 }
 
@@ -1313,6 +1342,7 @@ fn commit_ca_rollover_locked(
     let active_pem = ca.active_cert_pem.clone();
     let key_pem = ca.key_pem.clone();
     let previous = current_generation_id(dir);
+    let old_fingerprint = record.old_fingerprint.clone();
     let committed = RolloverRecord {
         state: "committed".to_string(),
         committed_at: Some(format_time(now)),
@@ -1347,6 +1377,7 @@ fn commit_ca_rollover_locked(
         }
         write_json_file(&gen_dir.join(ROLLOVER_FILE), &committed)?;
         write_staging(gen_dir)?;
+        write_public(gen_dir)?;
         Ok(())
     })?;
     let mut keep: Vec<&str> = vec![&staged.id];
@@ -1361,6 +1392,17 @@ fn commit_ca_rollover_locked(
         }
     }
     prune_generations(dir, &keep);
+    let root_fingerprint = certificate_fingerprint(&active_pem);
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("ca-commit", "ok")
+            .generation(Some(&staged.id))
+            .previous_generation(previous.as_deref())
+            .root_fingerprint(root_fingerprint.as_deref())
+            .detail(Some(&format!(
+                "committed the rollover and retired {old_fingerprint}"
+            ))),
+    );
     Ok(Rotation {
         generation: to_generation(dir, &staged),
         previous,
@@ -1492,13 +1534,22 @@ pub fn restore_ca(dir: &Path, cert_pem: &str, key_pem: &str) -> Result<Generatio
         });
     }
     let bundle = bundle_pem(cert_pem);
+    let root_fingerprint = certificate_fingerprint(cert_pem);
     let staged = stage_generation(dir, |gen_dir| {
         write_private(&gen_dir.join(CA_KEY_FILE), key_pem.as_bytes())?;
         write_certificate(&gen_dir.join(CA_CERT_FILE), cert_pem)?;
         write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle)?;
         write_staging(gen_dir)?;
+        write_public(gen_dir)?;
         Ok(())
     })?;
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("restore", "ok")
+            .generation(Some(&staged.id))
+            .root_fingerprint(root_fingerprint.as_deref())
+            .detail(Some("restored the CA pair from an encrypted backup")),
+    );
     Ok(to_generation(dir, &staged))
 }
 
@@ -1560,11 +1611,19 @@ pub fn backup_ca(dir: &Path, passphrase: &str) -> Result<String, Error> {
         "nonce": hex::encode(nonce),
         "ciphertext": hex::encode(ciphertext),
     });
-    serde_json::to_string_pretty(&envelope).map_err(|error| Error::Malformed {
+    let envelope = serde_json::to_string_pretty(&envelope).map_err(|error| Error::Malformed {
         path: dir.to_path_buf(),
         kind: "CA backup",
         reason: error.to_string(),
-    })
+    })?;
+    let fingerprint = certificate_fingerprint(&ca.active_cert_pem);
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("backup", "ok")
+            .root_fingerprint(fingerprint.as_deref())
+            .detail(Some("wrote an encrypted CA backup")),
+    );
+    Ok(envelope)
 }
 
 /// Decrypt a CA backup envelope into `(ca.crt PEM, ca.key PEM)`.
@@ -2052,6 +2111,29 @@ mod tests {
         assert!(staging.join("postgres.key").is_file());
         assert!(!staging.join("ca.key").exists());
         assert!(!staging.join("ca.previous.crt").exists());
+
+        let public = dir.path().join(crate::cert::PUBLIC_DIR);
+        assert!(public.join("ca.crt").is_file());
+        assert!(public.join("postgres.crt").is_file());
+        assert!(public.join("redis.crt").is_file());
+        assert!(!public.join("postgres.key").exists());
+        assert!(!public.join("ca.key").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir_mode = std::fs::metadata(&public)
+                .expect("public metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            let file_mode = std::fs::metadata(public.join("postgres.crt"))
+                .expect("public leaf metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o755, "the worker can traverse the public copy");
+            assert_eq!(file_mode, 0o644, "the public leaf is readable, not private");
+        }
     }
 
     #[test]
@@ -2497,6 +2579,43 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn issuance_rotation_and_rollover_leave_an_append_only_audit_trail() {
+        let dir = tempdir();
+        let tls = dir.path().join("tls");
+        init(&tls, false).expect("init");
+        rotate(&tls).expect("rotate");
+        let staged = stage_ca_rollover_now(&tls, 7).expect("stage");
+        let committed = commit_ca_rollover_now(&tls, true).expect("commit");
+        let _ = committed;
+        assert!(staged.leaves.iter().all(|leaf| leaf.cert.is_file()));
+
+        let rows = crate::audit::read(&tls).expect("audit trail");
+        let actions: Vec<&str> = rows.iter().map(|row| row.action.as_str()).collect();
+        for expected in ["issue", "rotate", "ca-stage", "ca-commit"] {
+            assert!(
+                actions.contains(&expected),
+                "missing {expected}: {actions:?}"
+            );
+        }
+        assert!(
+            rows.iter().all(|row| row.outcome == "ok"),
+            "every lifecycle row should pass: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.action == "ca-stage"
+                && row
+                    .root_fingerprint_sha256
+                    .as_deref()
+                    .is_some_and(|value| value.len() == 64)),
+            "the rollover row carries the new root fingerprint"
+        );
+        let raw = std::fs::read_to_string(tls.join(crate::audit::AUDIT_FILE)).expect("raw audit");
+        for forbidden in ["PRIVATE KEY", "BEGIN CERTIFICATE", "BEGIN EC PRIVATE KEY"] {
+            assert!(!raw.contains(forbidden), "audit leaked {forbidden}");
+        }
     }
 
     #[test]

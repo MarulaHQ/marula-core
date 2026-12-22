@@ -1273,6 +1273,10 @@ services:
       # below; unset would mean the gauge is simply not emitted, which is why the
       # stock profile now sets it instead of leaving the metric absent.
       MARULA_BACKUP_STAMP_PATH: ${MARULA_BACKUP_STAMP_PATH:-/pgdumps/.last_success_epoch}
+      # Certificate expiry/validity metrics (issue #390): read the public
+      # certificate copy mounted below. It carries ca.crt and each service
+      # leaf certificate at mode 0644, never a CA or leaf private key.
+      MARULA_TLS_PUBLIC_DIR: /etc/marula/tls-public
       # Object-store integrity pass (lane R6): off unless set. `on` deletes
       # orphaned bytes and marks rows whose bytes are gone; `dry_run` only
       # reports. Enable it only where this container sees the same store
@@ -1303,6 +1307,10 @@ services:
       # The backup runner's stamp directory, read-only: the worker reads the
       # file and never writes it.
       - backupdumps:/pgdumps:ro
+      # The public TLS certificate copy (ca.crt and leaf certificates, no
+      # private keys) for the certificate metric sampler. The host TLS
+      # directory and the leaf-key-bearing staging copy are never mounted here.
+      - ${MARULA_TLS_DIR:-./tls}/public:/etc/marula/tls-public:ro
     ports:
       - "8082:8082"
     depends_on:

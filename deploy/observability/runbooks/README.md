@@ -38,6 +38,10 @@ first check in the runbook it pages.
 | `MarulaPage1P95PastTrigger` | ticket | page-1 p95 > 100 ms (two thirds of the 150 ms budget) | [capacity-trigger](capacity-trigger.md) |
 | `MarulaPage1SortPlanLostItsIndex` | ticket | page-1 sort plan lost its index scan (opt-in) | [capacity-trigger](capacity-trigger.md) |
 | `MarulaRetrievalCrossover` | ticket | a tenant holds ≥ 20,000 embeddings | [retrieval-crossover](retrieval-crossover.md) |
+| `MarulaTlsCertificateExpired` | page | CA or leaf remaining seconds ≤ 0 | [tls-certificate-health](tls-certificate-health.md) |
+| `MarulaTlsCertificateRenewalWindow` | ticket | shortest remaining lifetime < 30 d | [tls-certificate-health](tls-certificate-health.md) |
+| `MarulaTlsCertificateVerificationFailed` | page | leaf does not verify against the CA | [tls-certificate-health](tls-certificate-health.md) |
+| `MarulaTlsCertificateSanDrift` | ticket | leaf SANs differ from the inventory | [tls-certificate-health](tls-certificate-health.md) |
 
 `scripts/check-alert-rules.mjs` fails if an alert has no runbook, if a runbook
 names an alert that does not exist, or if a row in this table disagrees with the

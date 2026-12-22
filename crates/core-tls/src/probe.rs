@@ -183,6 +183,22 @@ pub enum Error {
 /// clients use. Without one this returns [`Error::NoProvider`] rather than
 /// letting rustls' builder panic.
 pub fn probe(target: Target<'_>, trust_bundle: &[u8]) -> Result<Report, Error> {
+    probe_with_timeout(target, trust_bundle, CONNECT_TIMEOUT, IO_TIMEOUT)
+}
+
+/// Run the probe with explicit connect and per-operation I/O timeouts.
+///
+/// Used by the synthetic internal-link probes and the rotation drill, where a
+/// dead peer must fail inside a known budget rather than holding a thread for
+/// the default ten seconds per phase. Every socket write and read gets
+/// `io_timeout`; the TCP connect gets `connect_timeout`. The verification
+/// path, preamble and report are identical to [`probe`].
+pub fn probe_with_timeout(
+    target: Target<'_>,
+    trust_bundle: &[u8],
+    connect_timeout: Duration,
+    io_timeout: Duration,
+) -> Result<Report, Error> {
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .ok_or(Error::NoProvider)?;
@@ -200,7 +216,7 @@ pub fn probe(target: Target<'_>, trust_bundle: &[u8]) -> Result<Report, Error> {
     let mut connection = ClientConnection::new(Arc::new(config), server_name)
         .map_err(|source| Error::Handshake { source })?;
 
-    let mut stream = connect(target)?;
+    let mut stream = connect(target, connect_timeout, io_timeout)?;
     match target.starttls {
         Some(StartTls::Postgres) => postgres_preamble(&mut stream)?,
         Some(StartTls::Smtp) => smtp_preamble(&mut stream)?,
@@ -255,7 +271,11 @@ pub fn roots_from_pem(bundle: &[u8]) -> Result<RootCertStore, Error> {
     Ok(roots)
 }
 
-fn connect(target: Target<'_>) -> Result<TcpStream, Error> {
+fn connect(
+    target: Target<'_>,
+    connect_timeout: Duration,
+    io_timeout: Duration,
+) -> Result<TcpStream, Error> {
     let addresses = (target.host, target.port)
         .to_socket_addrs()
         .map_err(|source| Error::Resolve {
@@ -266,16 +286,16 @@ fn connect(target: Target<'_>) -> Result<TcpStream, Error> {
 
     let mut last: Option<io::Error> = None;
     for address in addresses {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+        match TcpStream::connect_timeout(&address, connect_timeout) {
             Ok(stream) => {
                 stream
-                    .set_read_timeout(Some(IO_TIMEOUT))
+                    .set_read_timeout(Some(io_timeout))
                     .map_err(|source| Error::Io {
                         stage: "setting the read timeout",
                         source,
                     })?;
                 stream
-                    .set_write_timeout(Some(IO_TIMEOUT))
+                    .set_write_timeout(Some(io_timeout))
                     .map_err(|source| Error::Io {
                         stage: "setting the write timeout",
                         source,

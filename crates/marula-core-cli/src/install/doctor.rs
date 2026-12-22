@@ -107,7 +107,7 @@ pub fn resolve_tls_dir(
     }
 }
 
-fn tls_detail(status: &core_tls::lifecycle::Status) -> String {
+fn tls_detail(status: &core_tls::lifecycle::Status, dir: &std::path::Path) -> String {
     let mut parts = Vec::new();
     if let Some(fingerprint) = &status.ca.fingerprint_sha256 {
         parts.push(format!(
@@ -144,6 +144,12 @@ fn tls_detail(status: &core_tls::lifecycle::Status) -> String {
             if rollover.due { " and due" } else { "" }
         ));
     }
+    if let Some(last) = core_tls::audit::latest(dir) {
+        parts.push(format!(
+            "last audit {} {} at {}",
+            last.action, last.outcome, last.at
+        ));
+    }
     parts.join("; ")
 }
 
@@ -152,7 +158,8 @@ fn tls_detail(status: &core_tls::lifecycle::Status) -> String {
 pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) -> Option<Check> {
     let dir = resolve_tls_dir(install_dir, env)?;
     let status = core_tls::lifecycle::status(&dir);
-    let detail = tls_detail(&status);
+    let detail = tls_detail(&status, &dir);
+    let last_audit = core_tls::audit::latest(&dir);
     if !status.ok {
         let problems = if status.problems.is_empty() {
             "the certificate directory is not usable".to_string()
@@ -180,6 +187,14 @@ pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) 
     if status.schedule.is_none() {
         warnings.push(format!(
             "renewal schedule not installed; run `marula tls renew --dir {}` from cron, or re-apply the install to write the timer",
+            dir.display()
+        ));
+    }
+    if let Some(record) = last_audit.as_ref().filter(|record| record.outcome != "ok") {
+        warnings.push(format!(
+            "the last TLS lifecycle action ({}) ended {}; inspect `marula tls audit --dir {}`",
+            record.action,
+            record.outcome,
             dir.display()
         ));
     }
@@ -597,6 +612,11 @@ mod tests {
         assert!(
             check.detail.contains("schedule daily 03:17"),
             "{}",
+            check.detail
+        );
+        assert!(
+            check.detail.contains("last audit issue ok"),
+            "the doctor row carries the latest audit event: {}",
             check.detail
         );
 

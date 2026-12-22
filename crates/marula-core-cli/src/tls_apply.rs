@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use core_tls::cert::{
-    leaf_cert_path, lock_dir, rollback_generation_locked, rotate_generation_keeping_locked,
-    Rotation,
+    ca_cert_path, leaf_cert_path, lock_dir, rollback_generation_locked,
+    rotate_generation_keeping_locked, Rotation,
 };
 use core_tls::lifecycle::{
     active_generation_id, certificate_fingerprint, record_renewal_failure_now,
@@ -546,6 +546,26 @@ fn rollback_services(
     }
 }
 
+fn audit_target(dir: &Path) -> (Option<String>, Option<String>) {
+    let generation = active_generation_id(dir);
+    let fingerprint = std::fs::read_to_string(ca_cert_path(dir))
+        .ok()
+        .and_then(|text| certificate_fingerprint(&text));
+    (generation, fingerprint)
+}
+
+fn record_apply(dir: &Path, outcome: &str, previous_generation: Option<&str>, detail: &str) {
+    let (generation, fingerprint) = audit_target(dir);
+    core_tls::audit::record(
+        dir,
+        core_tls::audit::AuditFields::new("apply", outcome)
+            .generation(generation.as_deref())
+            .previous_generation(previous_generation)
+            .root_fingerprint(fingerprint.as_deref())
+            .detail(Some(detail)),
+    );
+}
+
 /// Rotate every leaf and apply the result to the running compose stack.
 pub fn perform_rotation(
     dir: &Path,
@@ -563,18 +583,41 @@ pub fn perform_rotation(
     let _lock = lock_dir(dir).map_err(|error| error.to_string())?;
     let active = match active {
         Some(active) => active,
-        None => query_active_services(runner, &options)?,
+        None => match query_active_services(runner, &options) {
+            Ok(active) => active,
+            Err(error) => {
+                record_apply(
+                    dir,
+                    "failed",
+                    None,
+                    &format!("service discovery failed: {error}"),
+                );
+                return Err(error);
+            }
+        },
     };
     let (active, switches) = filter_enabled_services(&options, active);
     let applied_before = services_applied_generation(dir);
     let retain: Vec<&str> = applied_before.as_deref().into_iter().collect();
-    let rotation: Rotation =
-        rotate_generation_keeping_locked(dir, &retain).map_err(|error| error.to_string())?;
+    let rotation: Rotation = match rotate_generation_keeping_locked(dir, &retain) {
+        Ok(rotation) => rotation,
+        Err(error) => {
+            record_apply(
+                dir,
+                "failed",
+                applied_before.as_deref(),
+                &format!("rotation failed: {error}"),
+            );
+            return Err(error.to_string());
+        }
+    };
     if active.is_empty() {
-        return Ok(format!(
+        let message = format!(
             "rotated every leaf in {}; no running compose services matched, so nothing was reloaded",
             dir.display()
-        ));
+        );
+        record_apply(dir, "ok", rotation.previous.as_deref(), &message);
+        return Ok(message);
     }
     match apply_active(runner, &options, dir, &active, switches) {
         Ok(done) => {
@@ -589,6 +632,7 @@ pub fn perform_rotation(
                     " (services applied, but the applied generation could not be recorded: {error})"
                 ));
             }
+            record_apply(dir, "ok", rotation.previous.as_deref(), &message);
             Ok(message)
         }
         Err(failure) => {
@@ -598,6 +642,20 @@ pub fn perform_rotation(
             if restored {
                 let _ = record_services_applied(dir);
             }
+            let detail = format!("{failure}; rollback: {rollback}");
+            record_apply(dir, "failed", rotation.previous.as_deref(), &detail);
+            let (generation, fingerprint) = audit_target(dir);
+            core_tls::audit::record(
+                dir,
+                core_tls::audit::AuditFields::new(
+                    "rollback",
+                    if restored { "rolled-back" } else { "failed" },
+                )
+                .generation(generation.as_deref())
+                .previous_generation(rollback_target)
+                .root_fingerprint(fingerprint.as_deref())
+                .detail(Some(&rollback)),
+            );
             Err(format!(
                 "rotation of {} failed: {failure}; rollback: {rollback}",
                 dir.display()
@@ -693,6 +751,7 @@ pub fn perform_renewal(
                     " (services applied, but the applied generation could not be recorded: {error})"
                 ));
             }
+            record_apply(dir, "ok", outcome.previous_generation.as_deref(), &message);
             Ok(message)
         }
         Err(failure) => {
@@ -706,6 +765,25 @@ pub fn perform_renewal(
                 dir.display()
             );
             record_renewal_failure_now(dir, &message);
+            let detail = format!("{failure}; rollback: {rollback}");
+            record_apply(
+                dir,
+                "failed",
+                outcome.previous_generation.as_deref(),
+                &detail,
+            );
+            let (generation, fingerprint) = audit_target(dir);
+            core_tls::audit::record(
+                dir,
+                core_tls::audit::AuditFields::new(
+                    "rollback",
+                    if restored { "rolled-back" } else { "failed" },
+                )
+                .generation(generation.as_deref())
+                .previous_generation(rollback_target)
+                .root_fingerprint(fingerprint.as_deref())
+                .detail(Some(&rollback)),
+            );
             if restored {
                 let _ = record_services_applied(dir);
             }

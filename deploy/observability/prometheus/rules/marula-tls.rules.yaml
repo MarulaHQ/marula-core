@@ -1,0 +1,87 @@
+# Internal transport TLS certificate alerts.
+#
+# Purpose: page or ticket when the internal root CA or a service leaf is
+# expired, inside the renewal window, no longer verifies against the active
+# CA, or has drifted from the shipped service inventory. The series come from
+# `worker tls_watch::sample` reading the public TLS staging directory; they are
+# absent on a plaintext install that has no internal CA, so no rule fires
+# there.
+#
+# Thresholds:
+#   - Expired and verification failure are page severity: a link or the CA it
+#     trusts no longer works.
+#   - Renewal window is 30 days, the default `DEFAULT_RENEW_WITHIN_DAYS` in
+#     `crates/core-tls/src/cert.rs` and the cadence `marula tls renew` uses.
+#   - SAN drift is a ticket: existing names still connect, but the next
+#     verify-full client for an added service name will fail until reissued.
+
+groups:
+  - name: marula-tls
+    interval: 30s
+    rules:
+      - alert: MarulaTlsCertificateExpired
+        expr: min(marula_tls_certificate_remaining_seconds) <= 0
+        for: 5m
+        labels:
+          severity: page
+          surface: tls
+        annotations:
+          summary: "An internal TLS certificate has expired"
+          description: >-
+            At least one internal root CA or service leaf is past its notAfter
+            time. Connections that verify the certificate fail until it is
+            replaced. Read the affected certificate and run the renewal or
+            rollover procedure in the runbook.
+          metric: marula.tls.certificate.remaining_seconds
+          runbook: deploy/observability/runbooks/tls-certificate-health.md
+
+      - alert: MarulaTlsCertificateRenewalWindow
+        expr: >-
+          min(marula_tls_certificate_remaining_seconds) > 0
+          and
+          min(marula_tls_certificate_remaining_seconds) < 2592000
+        for: 10m
+        labels:
+          severity: ticket
+          surface: tls
+        annotations:
+          summary: "An internal TLS certificate is inside its renewal window"
+          description: >-
+            The shortest-lived internal certificate has fewer than 30 days
+            remaining. Run `marula tls renew --apply` or the scheduled renewal
+            and confirm the new generation with `marula tls status` and the
+            link probes before the certificate expires.
+          metric: marula.tls.certificate.remaining_seconds
+          runbook: deploy/observability/runbooks/tls-certificate-health.md
+
+      - alert: MarulaTlsCertificateVerificationFailed
+        expr: min(marula_tls_certificate_verified) == 0
+        for: 5m
+        labels:
+          severity: page
+          surface: tls
+        annotations:
+          summary: "An internal TLS certificate does not verify against the CA"
+          description: >-
+            At least one service leaf does not verify against the active
+            internal CA, or its certificate is unreadable. This breaks the link
+            even when the certificate has not expired. Inspect the certificate
+            with `marula tls status` and reissue the leaf from the active root.
+          metric: marula.tls.certificate.verified
+          runbook: deploy/observability/runbooks/tls-certificate-health.md
+
+      - alert: MarulaTlsCertificateSanDrift
+        expr: max(marula_tls_certificate_san_drift) == 1
+        for: 5m
+        labels:
+          severity: ticket
+          surface: tls
+        annotations:
+          summary: "An internal TLS leaf no longer matches the service inventory"
+          description: >-
+            A service leaf's SAN list differs from the names the shipped
+            inventory expects. A verify-full client dialing a missing name fails
+            even though the certificate is valid. Run `marula tls renew --apply`
+            to reissue from the active CA and reload the services.
+          metric: marula.tls.certificate.san_drift
+          runbook: deploy/observability/runbooks/tls-certificate-health.md

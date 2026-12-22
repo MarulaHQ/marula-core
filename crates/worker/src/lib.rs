@@ -59,6 +59,7 @@ pub mod shutdown;
 pub mod sla_sweep;
 pub mod stream_health;
 pub mod time;
+pub mod tls_watch;
 pub mod usage_refresh_sweep;
 pub mod webhook_out;
 pub mod workflow;
@@ -754,6 +755,17 @@ pub async fn run(
             let interval = config.retrieval_watch_secs;
             tokio::spawn(async move {
                 retrieval_watch::run(watch_pool, interval, watch_shutdown).await;
+            });
+        }
+
+        // Certificate expiry/validity gauges (issue #390): read the key-free
+        // public certificate copy when the process is given one. Off for a
+        // checkout and plaintext install, where none is configured.
+        if let Some(public_dir) = tls_watch::public_dir() {
+            let interval = tls_watch::interval();
+            let tls_shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                tls_watch::run(public_dir, interval, tls_shutdown).await;
             });
         }
 

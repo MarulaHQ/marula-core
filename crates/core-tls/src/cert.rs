@@ -68,6 +68,12 @@ pub const SCHEDULE_FILE: &str = "schedule.json";
 /// the public trust bundle and the service leaves, never the CA private key.
 pub const STAGING_DIR: &str = "staging";
 
+/// World-readable copy of the public certificate material only (`ca.crt` and
+/// each service `<name>.crt`, no leaf or CA private key). The worker mounts
+/// this for certificate expiry/validity metrics; `staging` carries leaf keys
+/// and is only for the root copy one-shots.
+pub const PUBLIC_DIR: &str = "public";
+
 /// The default window inside which [`crate::lifecycle::renew`] reissues leaves.
 pub const DEFAULT_RENEW_WITHIN_DAYS: i64 = 30;
 
@@ -376,6 +382,10 @@ pub fn init(dir: &Path, force: bool) -> Result<Generation, Error> {
     let cert_pem = certificate.pem();
     let key_pem = key.serialize_pem();
     let issuer = Issuer::from_params(&params, key);
+    let root_fingerprint = pem_cert_blocks(&cert_pem)
+        .ok()
+        .and_then(|blocks| blocks.into_iter().next())
+        .map(|(_, der)| crate::lifecycle::sha256_hex(&der));
 
     let staged = stage_generation(dir, |gen_dir| {
         write_private(&gen_dir.join(CA_KEY_FILE), key_pem.as_bytes())?;
@@ -383,8 +393,16 @@ pub fn init(dir: &Path, force: bool) -> Result<Generation, Error> {
         write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&cert_pem))?;
         issue_all_into_at(gen_dir, &issuer, time::OffsetDateTime::now_utc())?;
         write_staging(gen_dir)?;
+        write_public(gen_dir)?;
         Ok(())
     })?;
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("issue", "ok")
+            .generation(Some(&staged.id))
+            .root_fingerprint(root_fingerprint.as_deref())
+            .detail(Some("generated the internal CA and service leaves")),
+    );
     Ok(to_generation(dir, &staged))
 }
 
@@ -472,6 +490,7 @@ pub(crate) fn rotate_generation_at_locked(
         }
         issue_all_into_at(gen_dir, &issuer, now)?;
         write_staging(gen_dir)?;
+        write_public(gen_dir)?;
         Ok(())
     })?;
     let mut keep: Vec<&str> = vec![&staged.id];
@@ -484,6 +503,15 @@ pub(crate) fn rotate_generation_at_locked(
         }
     }
     prune_generations(dir, &keep);
+    let root_fingerprint = crate::lifecycle::certificate_fingerprint(&ca.active_cert_pem);
+    crate::audit::record(
+        dir,
+        crate::audit::AuditFields::new("rotate", "ok")
+            .generation(Some(&staged.id))
+            .previous_generation(previous.as_deref())
+            .root_fingerprint(root_fingerprint.as_deref())
+            .detail(Some("reissued every leaf from the active root")),
+    );
     Ok(Rotation {
         generation: to_generation(dir, &staged),
         previous,
@@ -850,6 +878,9 @@ fn ensure_layout(dir: &Path) -> Result<Option<String>, Error> {
     {
         write_staging(&gen_dir)?;
     }
+    if gen_dir.join(CA_CERT_FILE).is_file() {
+        write_public(&gen_dir)?;
+    }
     replace_current_link(dir, &id)?;
     ensure_links(dir, &gen_dir)?;
     Ok(Some(id))
@@ -1129,6 +1160,97 @@ pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Write the public metrics copy: `ca.crt` and each service leaf certificate,
+/// no private keys. The directory itself is `0755` so the non-root worker can
+/// mount and read it; certificates are `0644` like the bundle. The mounted
+/// bind source is the resolved `public` directory, so the host TLS directory
+/// can stay `0700`.
+pub(crate) fn write_public(gen_dir: &Path) -> Result<(), Error> {
+    let public = gen_dir.join(PUBLIC_DIR);
+    let temporary = gen_dir.join(format!(".public-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temporary);
+    fs::create_dir_all(&temporary).map_err(|source| Error::Io {
+        action: "create",
+        path: temporary.clone(),
+        source,
+    })?;
+    set_mode(&temporary, 0o755)?;
+    if gen_dir.join(CA_CERT_FILE).is_file() {
+        copy_entry(
+            &gen_dir.join(CA_CERT_FILE),
+            &temporary.join(CA_CERT_FILE),
+            false,
+        )?;
+    }
+    for service in SERVICES {
+        let cert = leaf_cert_path(gen_dir, service.name);
+        if cert.is_file() {
+            copy_entry(
+                &cert,
+                &temporary.join(format!("{}.crt", service.name)),
+                false,
+            )?;
+        }
+    }
+    if public.exists() || fs::symlink_metadata(&public).is_ok() {
+        let metadata = fs::symlink_metadata(&public).map_err(|source| Error::Io {
+            action: "read the metadata of",
+            path: public.clone(),
+            source,
+        })?;
+        if metadata.is_dir() {
+            fs::remove_dir_all(&public).map_err(|source| Error::Io {
+                action: "replace",
+                path: public.clone(),
+                source,
+            })?;
+        } else {
+            fs::remove_file(&public).map_err(|source| Error::Io {
+                action: "replace",
+                path: public.clone(),
+                source,
+            })?;
+        }
+    }
+    fs::rename(&temporary, &public).map_err(|source| Error::Io {
+        action: "publish the public certificate copy",
+        path: public,
+        source,
+    })?;
+    Ok(())
+}
+
+fn replace_public_link(dir: &Path, name: &str) -> Result<(), Error> {
+    let link = dir.join(name);
+    let temporary = dir.join(format!(".link-{name}-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    symlink_relative(&format!("{CURRENT_LINK}/{name}"), &temporary).map_err(|source| {
+        Error::Io {
+            action: "create the symlink",
+            path: temporary.clone(),
+            source,
+        }
+    })?;
+    if let Ok(metadata) = fs::symlink_metadata(&link) {
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            fs::remove_dir_all(&link).map_err(|source| Error::Io {
+                action: "replace the directory",
+                path: link.clone(),
+                source,
+            })?;
+        }
+    }
+    if let Err(source) = fs::rename(&temporary, &link) {
+        let _ = fs::remove_file(&temporary);
+        return Err(Error::Io {
+            action: "replace the link",
+            path: link,
+            source,
+        });
+    }
+    Ok(())
+}
+
 /// Refresh the public staging directory without rotating any certificate.
 ///
 /// The compose TLS copy one-shots mount only this directory, so an upgrade on
@@ -1141,35 +1263,12 @@ pub fn sync_staging(dir: &Path) -> Result<(), Error> {
     if current_generation_id(dir).is_some() {
         let live = dir.join(CURRENT_LINK);
         write_staging(&live)?;
-        let link = dir.join(STAGING_DIR);
-        let temporary = dir.join(format!(".link-staging-{}.tmp", std::process::id()));
-        let _ = fs::remove_file(&temporary);
-        symlink_relative(&format!("{CURRENT_LINK}/{STAGING_DIR}"), &temporary).map_err(
-            |source| Error::Io {
-                action: "create the symlink",
-                path: temporary.clone(),
-                source,
-            },
-        )?;
-        if let Ok(metadata) = fs::symlink_metadata(&link) {
-            if metadata.is_dir() && !metadata.file_type().is_symlink() {
-                fs::remove_dir_all(&link).map_err(|source| Error::Io {
-                    action: "replace the directory",
-                    path: link.clone(),
-                    source,
-                })?;
-            }
-        }
-        if let Err(source) = fs::rename(&temporary, &link) {
-            let _ = fs::remove_file(&temporary);
-            return Err(Error::Io {
-                action: "replace the link",
-                path: link,
-                source,
-            });
-        }
+        write_public(&live)?;
+        replace_public_link(dir, STAGING_DIR)?;
+        replace_public_link(dir, PUBLIC_DIR)?;
     } else {
         write_staging(dir)?;
+        write_public(dir)?;
     }
     Ok(())
 }
