@@ -64,8 +64,8 @@ pub const RENEWAL_FILE: &str = "renewal.json";
 /// The renewal schedule the installer configured, JSON.
 pub const SCHEDULE_FILE: &str = "schedule.json";
 
-/// The directory the TLS copy one-shots mount. It carries the CA certificate
-/// and the service leaves, never the CA private key.
+/// The directory the TLS copy one-shots mount. It carries the CA certificate,
+/// the public trust bundle and the service leaves, never the CA private key.
 pub const STAGING_DIR: &str = "staging";
 
 /// The default window inside which [`crate::lifecycle::renew`] reissues leaves.
@@ -1046,8 +1046,9 @@ pub(crate) fn load_ca(dir: &Path) -> Result<LoadedCa, Error> {
     })
 }
 
-/// Write the public copy of the leaves plus the CA certificate that the TLS
-/// copy one-shots mount. The CA private key is deliberately absent.
+/// Write the public copy of the leaves, the CA certificate and the public
+/// trust bundle that the TLS copy one-shots mount. The CA private key is
+/// deliberately absent.
 pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
     let staging = gen_dir.join(STAGING_DIR);
     let temporary = gen_dir.join(format!(".staging-{}", std::process::id()));
@@ -1057,6 +1058,13 @@ pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
         copy_entry(
             &gen_dir.join(CA_CERT_FILE),
             &temporary.join(CA_CERT_FILE),
+            false,
+        )?;
+    }
+    if gen_dir.join(BUNDLE_FILE).is_file() {
+        copy_entry(
+            &gen_dir.join(BUNDLE_FILE),
+            &temporary.join(BUNDLE_FILE),
             false,
         )?;
     }

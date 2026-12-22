@@ -1677,7 +1677,11 @@ pub enum LiveProof {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApplyContract {
+    /// The leaf and contract name: `leaf_cert_path(dir, service)`.
     pub service: &'static str,
+    /// The compose service that loads the leaf. It differs from `service`
+    /// when a terminator serves the leaf in front of the backend.
+    pub action_service: &'static str,
     pub copy_oneshot: Option<&'static str>,
     pub action: ApplyAction,
     pub proof: Option<LiveProof>,
@@ -1687,6 +1691,7 @@ pub struct ApplyContract {
 pub const APPLY_CONTRACT: &[ApplyContract] = &[
     ApplyContract {
         service: "postgres",
+        action_service: "postgres",
         copy_oneshot: Some("postgres-tls"),
         action: ApplyAction::Reload,
         proof: Some(LiveProof::CertificateFingerprint {
@@ -1698,6 +1703,7 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
     },
     ApplyContract {
         service: "pgbouncer",
+        action_service: "pgbouncer",
         copy_oneshot: Some("postgres-tls"),
         action: ApplyAction::Restart,
         proof: Some(LiveProof::CertificateFingerprint {
@@ -1709,6 +1715,7 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
     },
     ApplyContract {
         service: "redis",
+        action_service: "redis",
         copy_oneshot: Some("valkey-tls"),
         action: ApplyAction::Restart,
         proof: Some(LiveProof::CertificateFingerprint {
@@ -1719,25 +1726,37 @@ pub const APPLY_CONTRACT: &[ApplyContract] = &[
         }),
     },
     ApplyContract {
+        // The garage leaf is served by the Caddy terminator (`s3-tls`), not by
+        // the Garage backend. The proof dials the shipped S3 hostname,
+        // which resolves to the terminator on the compose network.
         service: "garage",
-        copy_oneshot: None,
-        action: ApplyAction::Pending("S3 terminator not yet served over TLS"),
-        proof: None,
+        action_service: "s3-tls",
+        copy_oneshot: Some("garage-tls"),
+        action: ApplyAction::Restart,
+        proof: Some(LiveProof::CertificateFingerprint {
+            client_service: "postgres",
+            connect: "garage:3900",
+            servername: "garage",
+            starttls: None,
+        }),
     },
     ApplyContract {
         service: "smtp",
+        action_service: "smtp",
         copy_oneshot: None,
         action: ApplyAction::Pending("SMTP STARTTLS not yet wired"),
         proof: None,
     },
     ApplyContract {
         service: "otel-collector",
+        action_service: "otel-collector",
         copy_oneshot: None,
         action: ApplyAction::Pending("otel-collector OTLP listener not yet served over TLS"),
         proof: None,
     },
     ApplyContract {
         service: "http-listeners",
+        action_service: "http-listeners",
         copy_oneshot: None,
         action: ApplyAction::Pending("HTTP listeners not yet served over TLS"),
         proof: None,
@@ -1981,6 +2000,7 @@ mod tests {
         sync_staging(dir.path()).expect("sync staging");
         let staging = dir.path().join("staging");
         assert!(staging.join("ca.crt").is_file());
+        assert!(staging.join("bundle.crt").is_file());
         assert!(staging.join("postgres.crt").is_file());
         assert!(staging.join("postgres.key").is_file());
         assert!(!staging.join("ca.key").exists());
@@ -2155,7 +2175,15 @@ mod tests {
             .iter()
             .find(|entry| entry.service == "garage")
             .expect("garage");
-        assert!(matches!(garage.action, ApplyAction::Pending(_)));
+        assert_eq!(garage.copy_oneshot, Some("garage-tls"));
+        assert_eq!(garage.action, ApplyAction::Restart);
+        assert_eq!(garage.action_service, "s3-tls");
+        assert!(garage.proof.is_some());
+        let smtp = APPLY_CONTRACT
+            .iter()
+            .find(|entry| entry.service == "smtp")
+            .expect("smtp");
+        assert!(matches!(smtp.action, ApplyAction::Pending(_)));
     }
 
     #[test]

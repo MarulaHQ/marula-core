@@ -21,6 +21,11 @@ reqwest = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = "3"
+# The HTTPS S3 test runs a local TLS listener with the same provider the
+# product installs, so the custom-root path is proved without a daemon.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { workspace = true }
+tokio-rustls = "0.26"
 
 [features]
 default = []

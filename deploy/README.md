@@ -7,7 +7,7 @@
 
 | Directory | What it is |
 |---|---|
-| `docker-compose.yml` | The local stack: Postgres, Valkey, migrations, core-api, worker, web, plus the `pooler`, `stage2`, `observability`, `ai` and `backup` profiles. It ships no secret value and requires eight (`JWT_SECRET`, `MARULA_SECRET_KEY`, the two seam tokens, `POSTGRES_PASSWORD`, `MARULA_APP_PASSWORD`, `GARAGE_RPC_SECRET` and `GLITCHTIP_SECRET_KEY`). No TLS and no published-proxy boundary, because it targets development. |
+| `docker-compose.yml` | The local stack: Postgres, Valkey, migrations, core-api, worker, web, plus the `pooler`, `stage2`, `observability`, `ai` and `backup` profiles. It ships no secret value and requires eight (`JWT_SECRET`, `MARULA_SECRET_KEY`, the two seam tokens, `POSTGRES_PASSWORD`, `MARULA_APP_PASSWORD`, `GARAGE_RPC_SECRET` and `GLITCHTIP_SECRET_KEY`). The internal service links serve TLS when the install switches are on; there is no public front door in the base file. |
 | `dev.env` | The dev marker as a file: the repository's published dev values plus `MARULA_DEV_TOOLS=1`, passed with `--env-file`. Never for a host you do not own. The stack warns at boot while it is in use. |
 | `pooler/` | The PgBouncer config for installs that turn the `pooler` profile on: transaction mode, `DISCARD ALL` after every transaction, no prepared-statement cache. `docs/reference/connection-pooling.md` says why each setting is load-bearing. |
 | `Dockerfile.rust` / `Dockerfile.web` | The workspace images. `NEXT_PUBLIC_API_URL` is baked into the web bundle at build time. |
@@ -18,6 +18,7 @@
 | `backup/` | WAL-G point-in-time recovery and restic snapshots, plus the restore rehearsal. |
 | `observability/` | OTel collector, Tempo, Loki, Grafana provisioning, and the alert pack (Prometheus rules, SLOs and incident runbooks) for the `observability` profile. Start from [`observability/README.md`](observability/README.md). |
 | `runbooks/` | Operator runbook scaffolds. |
+| `garage/` | The S3 TLS terminator's Caddyfile renderer (`write-garage-tls.sh`) and its host test. |
 | `garage.toml` | The Garage config the `stage2` profile binds read-only. |
 
 ## Starting the stack
@@ -113,6 +114,19 @@ uses the platform roots or no TLS. A direct Compose invocation sets
 `MARULA_REDIS_TLS_URL=rediss://redis:6380/0` and
 `MARULA_GLITCHTIP_REDIS_URL=rediss://redis:6380/1` beside
 `MARULA_REDIS_SSL=on`; the installer writes both.
+
+S3 takes the same posture when `MARULA_S3_SSL=on`: the `garage-tls` one-shot
+copies the garage leaf into a volume only the Caddy terminator (`s3-tls`)
+mounts and writes the Caddyfile it serves, and the application clients dial
+`https://garage:3900` from `MARULA_S3_TLS_URL`. The terminator is reachable as
+`garage` (and `marula-garage`) on the compose network, while the Garage backend
+sits only on the private `garage-internal` network and does not publish 3900,
+so plaintext `garage:3900` cannot bypass it. The object-store client trusts the leaf through
+`MARULA_S3_TLS_CA`, passed to `object_store` as an additional root rather than
+through `SSL_CERT_FILE`. WAL-G and restic run over HTTPS with the bundle when
+the backup service receives the same switch. A checkout and the test stack
+have no CA, so the switch reads off, the terminator proxies plaintext HTTP on
+3900, and `http://garage:3900` keeps working.
 
 A URL you set yourself, `MARULA_APP_DATABASE_URL` or
 `MARULA_WORKER_APP_DATABASE_URL`, is not rewritten: it needs the same
@@ -264,6 +278,7 @@ credentials, `docker login dhi.io` with a free Docker account is the fallback.
 | `dhi.io/pgbouncer:1.26` | Docker Hardened Images | Only with the `pooler` profile. |
 | `dhi.io/grafana:11`, `dhi.io/tempo:2.7`, `dhi.io/loki:3.6`, `dhi.io/clamav:1.5.4` | Docker Hardened Images | `observability` and antivirus slots. |
 | `dxflrs/garage:v1.1.0` | Upstream | Object store for `stage2`. No hardened equivalent yet. |
+| `caddy:2.11.9-alpine` | Upstream | S3 TLS terminator for `stage2`. |
 | `axllent/mailpit:v1.31.3` | Upstream | Mail sink for `stage2`. |
 | `otel/opentelemetry-collector-contrib:0.118.0`, `prom/prometheus`, `glitchtip/glitchtip:6.2.6`, `louislam/uptime-kuma:2.5.5` | Upstream | `observability` profile. |
 | `ollama/ollama:0.40.7` | Upstream | Local model runtime for the `ai` profile. |
