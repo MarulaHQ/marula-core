@@ -59,10 +59,12 @@ export function getOrgUsers(
   query?: OrgUsersQuery,
   options?: { fresh?: boolean },
 ): Promise<CachedResult<OrgUsersPayload>> {
-  const request = () =>
-    api.api.GET(ORG_USERS_PATH, { params: { query: query ?? {} } });
-  if (options?.fresh === true) return request();
-  return fetchCachedQuery(ORG_USERS_KEY(query), request);
+  return fetchCachedQuery(
+    ORG_USERS_KEY(query),
+    () => api.api.GET(ORG_USERS_PATH, { params: { query: query ?? {} } }),
+    undefined,
+    options,
+  );
 }
 
 /** Caller-permission reads: excluded from the shared cache (issue 315). */

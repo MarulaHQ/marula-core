@@ -20,6 +20,7 @@ import {
   clearQueryCache,
   invalidateCachedQuery,
   peekCachedQuery,
+  subscribeQueryInvalidation,
   useCachedQuery,
 } from "../../lib/query-cache";
 import {
@@ -269,6 +270,34 @@ describe("directory query cache", () => {
     expect((await getOrgUsers()).data?.users[0]?.display_name).toBe("u1");
     const refreshedUsers = await refreshOrgUsers();
     expect(refreshedUsers.data?.users[0]?.display_name).toBe("u2");
+  });
+
+  it("fresh directory reads repopulate the cache so a later event still notifies", async () => {
+    vi.useFakeTimers();
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/org/users", () => ({ json: { users: [USER], total: 1 } }));
+    mock.install();
+    const runtime = instantRuntime();
+    const key = "/api/v1/org/users?limit=50&offset=0";
+
+    await getOrgUsers({ limit: 50, offset: 0 });
+    expect(peekCachedQuery(key)).toBeDefined();
+    await vi.advanceTimersByTimeAsync(DEFAULT_QUERY_TTL_MS);
+    expect(peekCachedQuery(key)).toBeUndefined();
+
+    // A background revalidation after expiry must store the fresh page again;
+    // otherwise later directory events have no entry to invalidate or notify.
+    await getOrgUsers({ limit: 50, offset: 0 }, { fresh: true });
+    expect(peekCachedQuery(key)).toBeDefined();
+
+    const seen: string[] = [];
+    const off = subscribeQueryInvalidation((changedKey, reason) => {
+      seen.push(`${changedKey}:${reason}`);
+    });
+    runtime.stream.deliver(frame("user.created", "user"), null);
+    expect(peekCachedQuery(key)).toBeUndefined();
+    expect(seen).toContain(`${key}:invalidated`);
+    off();
   });
 
   it("binds loading, error and invalidation refetch through the hook", async () => {

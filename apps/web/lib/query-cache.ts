@@ -109,18 +109,31 @@ export function peekCachedQuery<T>(key: string): CachedResult<T> | undefined {
 /**
  * Reads through the cache. A fresh entry returns without a request; two
  * concurrent callers share one in-flight request; a failed read is returned
- * as `{ error }` and is not cached, so a retry issues a new request.
+ * as `{ error }` and is not cached, so a retry issues a new request. Passing
+ * `{ fresh: true }` bypasses the cached entry and any older in-flight read,
+ * then stores the new successful answer with its TTL so later invalidations
+ * still find and notify the entry.
  */
 export async function fetchCachedQuery<T>(
   key: string,
   fetcher: () => Promise<CachedResult<T>>,
   ttlMs: number = DEFAULT_QUERY_TTL_MS,
+  options: { fresh?: boolean } = {},
 ): Promise<CachedResult<T>> {
-  const cached = peekCachedQuery<T>(key);
-  if (cached !== undefined) return cached;
+  const fresh = options.fresh === true;
+  if (!fresh) {
+    const cached = peekCachedQuery<T>(key);
+    if (cached !== undefined) return cached;
 
-  const running = inflight.get(key);
-  if (running !== undefined) return running.promise as Promise<CachedResult<T>>;
+    const running = inflight.get(key);
+    if (running !== undefined) return running.promise as Promise<CachedResult<T>>;
+  } else {
+    const running = inflight.get(key);
+    if (running !== undefined) {
+      running.valid = false;
+      inflight.delete(key);
+    }
+  }
 
   const generation = cacheGeneration;
   let record: Inflight | undefined;
