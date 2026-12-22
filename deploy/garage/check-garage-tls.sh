@@ -124,13 +124,16 @@ served_fingerprint() {
     openssl x509 -noout -fingerprint -sha256 || true
 }
 
-# A client on the compose network, with the internal CA mounted. The Caddy
-# image is already pinned and carries curl; using `docker run` keeps the probe
-# off the terminator's own service alias.
+# A client on the compose network. The Caddy image is already pinned and
+# carries curl; using `docker run` keeps the probe off the terminator's own
+# service alias. Mount the CA only once it exists: Docker creates a missing
+# bind source as a directory, which would then block the certificate step.
 network_probe() {
-  docker run --rm --network "${PROJECT}_default" \
-    -v "$TLS_DIR/ca.crt:/tmp/ca.crt:ro" \
-    --entrypoint curl caddy:2.11.9-alpine "$@"
+  local args=(--rm --network "${PROJECT}_default")
+  if [ -f "$TLS_DIR/ca.crt" ]; then
+    args+=(-v "$TLS_DIR/ca.crt:/tmp/ca.crt:ro")
+  fi
+  docker run "${args[@]}" --entrypoint curl caddy:2.11.9-alpine "$@"
 }
 
 unset MARULA_S3_SSL MARULA_S3_TLS_URL S3_ENDPOINT MARULA_S3_TLS_CA
