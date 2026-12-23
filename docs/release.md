@@ -404,7 +404,9 @@ dnf repositories in the supported containers on amd64/arm64 with an ephemeral
 GPG key, the Windows NSIS installer, and `winget validate`. Release events build
 from the published release assets. Before packaging, the release jobs verify
 each core archive against its release-key-signed `SHA256SUMS-<os>-<arch>` and
-require that list to name that archive. The release workflows create drafts
+require that list to name that archive. Desktop release build legs also write
+and sign `SHA256SUMS-<os>-<arch>`, and desktop package jobs verify the selected
+desktop asset against that signed list. The release workflows create drafts
 only, so the `release: published` event is a human publish action rather than a
 re-trigger from `GITHUB_TOKEN`.
 
@@ -427,22 +429,26 @@ product's packages. A first publication is accepted only when the bucket has no
 signed root or keyring metadata. Existing package filenames stay in place:
 identical or rebuilt same-name packages reuse the published bytes so immutable
 cache entries do not change under clients. The apt repository sets
-`Acquire-By-Hash` and uploads `InRelease` last. Dnf stores the complete new
-signed generation under `repodata/recovery/` before replacing the live
-`repomd.xml` and its signature, and a publisher recovers from that signed
-generation when an interrupted upload leaves the live pair mismatched.
+`Acquire-By-Hash` and uploads `InRelease` last. Dnf stores each complete signed
+generation under an immutable `recovery/<digest>/<arch>/` path and uploads a
+clearsigned `recovery/current.asc` manifest selecting both architectures
+before replacing the live `repomd.xml` and its signature. A publisher reads the
+selected generation through that single signed pointer, so an interrupted live
+root replacement cannot leave one architecture ahead of the other.
 
 Both repository publish jobs enter a durable publication queue held under
-`refs/heads/package-publish-queue/` plus one owner tag in the repository. Each
-package-bearing release adds a waiting entry; only the first waiting entry may
-atomically claim the owner tag, and that claim alone grants a publication turn.
-An older run arriving after the turn is claimed waits for the current owner.
-The job releases both entries when it ends, and waiters remove entries and
-owner tags whose workflow run has completed. This retains every overlapping
-release instead of relying on GitHub Actions concurrency, which keeps only one
-pending job per group. Each publisher waits for up to 40 minutes inside a
-45-minute job, and the queue needs a job token with `contents: write` and
-`actions: read`.
+`refs/heads/package-publish-queue/` in the repository. Each package-bearing
+release adds a waiting entry; only the first waiting entry may acquire the
+publication turn by pushing an owner commit with a Git compare-and-swap lease.
+A lower-numbered run arriving later waits for the current owner, and stale-owner
+takeover updates the owner branch with a lease instead of deleting it, so a
+delayed cleanup cannot remove a newer owner. A rerun supersedes an earlier
+attempt of the same run. The job marks its ownership released and removes its
+waiting entry when it ends; waiters remove waiting entries whose workflow run
+has completed. This retains every overlapping release instead of relying on
+GitHub Actions concurrency, which keeps only one pending job per group. Each
+publisher waits for up to 40 minutes inside a 45-minute job, and the queue
+needs a job token with `contents: write` and `actions: read`.
 
 For release publishing the channels expect:
 

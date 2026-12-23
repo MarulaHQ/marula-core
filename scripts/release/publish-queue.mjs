@@ -4,12 +4,11 @@
  *
  * GitHub Actions keeps one running and one pending job per concurrency group,
  * so a third package-bearing release replaces the pending one. This queue
- * stores one ref per waiting publisher under a branch namespace and one
- * atomically claimed owner tag. The lowest waiting ref may claim ownership;
- * ownership itself is what grants a publication turn, so a later-arriving
- * lower-numbered run waits for the current owner to release. Released or
- * failed runs leave no permanent state: stale waiting refs and owner tags are
- * removed once their workflow run has completed.
+ * stores one ref per waiting publisher under a branch namespace and grants a
+ * publication turn by atomically pushing a small owner commit with a Git
+ * lease. A lower-numbered run that arrives after another publisher owns the
+ * turn waits for that owner instead of preempting it. Ownership changes use
+ * compare-and-swap, so a stale cleanup cannot delete a newer owner.
  *
  *   node scripts/release/publish-queue.mjs acquire --name package-repo-publish
  *   node scripts/release/publish-queue.mjs release --name package-repo-publish
@@ -18,9 +17,16 @@
  * The caller supplies GH_TOKEN, GH_REPO, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and
  * GITHUB_JOB through the Actions environment.
  */
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 const BASE = "package-publish-queue";
 const DEFAULT_POLL_SECONDS = 10;
 const DEFAULT_TIMEOUT_SECONDS = 900;
+
+let gitWork = null;
 
 function fail(message) {
   throw new Error(message);
@@ -30,12 +36,12 @@ function safeJob(job) {
   return job.replace(/[^A-Za-z0-9._-]/g, "-");
 }
 
-function ownerTag(name) {
-  return `package-publish-owner-${name}`;
+function ownerBranch(name) {
+  return `${BASE}/owner/${name}`;
 }
 
 function ownerRef(name) {
-  return `refs/tags/${ownerTag(name)}`;
+  return `refs/heads/${ownerBranch(name)}`;
 }
 
 export function queueRef(name, runId, attempt, job, sha) {
@@ -80,7 +86,8 @@ export function parseOwnerMessage(message) {
       !Number.isInteger(info.runId) ||
       !Number.isInteger(info.attempt) ||
       typeof info.job !== "string" ||
-      typeof info.ref !== "string"
+      typeof info.ref !== "string" ||
+      typeof info.released !== "boolean"
     ) {
       return null;
     }
@@ -183,51 +190,98 @@ async function runIsActive(runId) {
 async function readOwner(name) {
   let ref;
   try {
-    ref = await github(`/git/ref/tags/${ownerTag(name)}`);
+    ref = await github(`/git/ref/heads/${ownerBranch(name)}`);
   } catch (error) {
     if (error.status === 404) return null;
     throw error;
   }
-  const tagSha = ref.object?.sha;
-  if (!tagSha) fail(`owner ref ${ownerRef(name)} carries no object sha`);
-  let tagObject;
+  const sha = ref.object?.sha;
+  if (!sha) fail(`owner branch ${ownerRef(name)} carries no commit sha`);
+  let commit;
   try {
-    tagObject = await github(`/git/tags/${tagSha}`);
+    commit = await github(`/git/commits/${sha}`);
   } catch (error) {
-    if (error.status === 404) return { invalid: true, tagSha };
+    if (error.status === 404) return { invalid: true, sha };
     throw error;
   }
-  const info = parseOwnerMessage(tagObject.message);
-  if (!info || info.name !== name) return { invalid: true, tagSha };
-  return { ...info, tagSha };
+  const info = parseOwnerMessage(commit.message);
+  if (!info || info.name !== name) return { invalid: true, sha };
+  return { ...info, sha };
 }
 
-async function claimOwner(own) {
-  const payload = {
+function ensureGitWork() {
+  if (gitWork) return gitWork;
+  const dir = mkdtempSync(join(tmpdir(), "marula-queue-git-"));
+  chmodSync(dir, 0o700);
+  const askpass = join(dir, "askpass.sh");
+  writeFileSync(askpass, '#!/bin/sh\nprintf \'%s\\n\' "$GH_TOKEN"\n', { mode: 0o700 });
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  gitWork = {
+    cwd: dir,
+    env: {
+      ...process.env,
+      GIT_ASKPASS: askpass,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_AUTHOR_NAME: "Marula Release",
+      GIT_AUTHOR_EMAIL: "releases@getmarula.com",
+      GIT_COMMITTER_NAME: "Marula Release",
+      GIT_COMMITTER_EMAIL: "releases@getmarula.com",
+    },
+  };
+  return gitWork;
+}
+
+function cleanupGitWork() {
+  if (!gitWork) return;
+  rmSync(gitWork.cwd, { recursive: true, force: true });
+  gitWork = null;
+}
+
+function ownerPayload(own, released) {
+  return {
     name: own.name,
     runId: own.runId,
     attempt: own.attempt,
     job: own.job,
     ref: own.ref,
+    released,
   };
-  const tag = await github("/git/tags", {
-    method: "POST",
-    body: {
-      tag: ownerTag(own.name),
-      message: `package-publish-owner\n${JSON.stringify(payload)}`,
-      object: own.sha,
-      type: "commit",
-    },
-  });
+}
+
+function pushOwner(own, payload, expectSha) {
+  const { cwd, env } = ensureGitWork();
+  const tree = execFileSync("git", ["hash-object", "-t", "tree", "/dev/null"], {
+    cwd,
+    env,
+    encoding: "utf8",
+  }).trim();
+  const commit = execFileSync(
+    "git",
+    ["commit-tree", tree, "-m", `package-publish-owner\n${JSON.stringify(payload)}`],
+    { cwd, env, encoding: "utf8" },
+  ).trim();
+  const ref = ownerRef(own.name);
+  const lease = expectSha ? `--force-with-lease=${ref}:${expectSha}` : `--force-with-lease=${ref}:`;
   try {
-    await github("/git/refs", {
-      method: "POST",
-      body: { ref: ownerRef(own.name), sha: tag.sha },
-    });
-    return true;
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "credential.username=x-access-token",
+        "push",
+        lease,
+        `https://github.com/${envValue("GH_REPO")}.git`,
+        `${commit}:${ref}`,
+      ],
+      { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    return { ok: true, sha: commit };
   } catch (error) {
-    if (error.status === 422) return false;
-    throw error;
+    const detail = error.stderr?.toString().trim() || error.message;
+    if (/stale info|failed to push some refs|non-fast-forward|rejected|cannot lock ref/i.test(detail)) {
+      return { ok: false, detail };
+    }
+    fail(`could not update publication owner through git: ${detail}`);
   }
 }
 
@@ -308,25 +362,28 @@ async function acquire(args) {
     }
 
     const owner = await readOwner(own.name);
-    if (owner) {
-      if (!owner.invalid && isOwnOwner(owner, own)) {
+    if (owner && !owner.invalid) {
+      if (isOwnOwner(owner, own) && !owner.released) {
         console.log(`acquired publication turn: ${own.ref}`);
         return;
       }
-      if (!owner.invalid && (await runIsActive(owner.runId))) {
+      if (owner.released) {
+        // Fall through to atomically claim the released owner commit.
+      } else if (owner.runId === own.runId && owner.attempt < own.attempt) {
+        // A rerun supersedes the earlier attempt of its own workflow run.
+      } else if (await runIsActive(owner.runId)) {
         await waitFor(`${ownerRef(own.name)} held by run ${owner.runId}`);
         continue;
       }
-      console.log(`removing stale owner ${ownerRef(own.name)}`);
-      await deleteRef(ownerRef(own.name));
-      continue;
     }
 
-    if (await claimOwner(own)) {
+    const expectSha = owner ? owner.sha : null;
+    const claimed = pushOwner(own, ownerPayload(own, false), expectSha);
+    if (claimed.ok) {
       console.log(`acquired publication turn: ${own.ref}`);
       return;
     }
-    console.log(`${ownerRef(own.name)} was claimed concurrently; rechecking`);
+    console.log(`${ownerRef(own.name)} changed concurrently; rechecking`);
   }
 }
 
@@ -340,9 +397,13 @@ async function release(args) {
   );
   await deleteRef(own.ref);
   const owner = await readOwner(own.name);
-  if (owner && !owner.invalid && isOwnOwner(owner, own)) {
-    await deleteRef(ownerRef(own.name));
-    console.log(`released publication owner ${ownerRef(own.name)}`);
+  if (owner && !owner.invalid && isOwnOwner(owner, own) && !owner.released) {
+    const released = pushOwner(own, ownerPayload(own, true), owner.sha);
+    if (released.ok) {
+      console.log(`released publication owner ${ownerRef(own.name)}`);
+    } else {
+      console.log(`could not mark ${ownerRef(own.name)} released: ${released.detail}`);
+    }
   } else if (owner) {
     console.log(`leaving ${ownerRef(own.name)} in place; it belongs to another run`);
   }
@@ -369,37 +430,41 @@ export function selfTest() {
   ]);
   assert(ordered.map((entry) => entry.ref).join(",") === "a1,a2,b", "queue ordering is not oldest-first");
   const owner = parseOwnerMessage(
-    `package-publish-owner\n${JSON.stringify({ name: "package-repo-publish", runId: 2, attempt: 1, job: "publish", ref: ref.ref })}`,
+    `package-publish-owner\n${JSON.stringify({ name: "package-repo-publish", runId: 2, attempt: 1, job: "publish", ref: ref.ref, released: false })}`,
   );
-  assert(owner && owner.runId === 2 && owner.job === "publish", "owner tag message parsing failed");
+  assert(owner && owner.runId === 2 && owner.job === "publish" && owner.released === false, "owner commit message parsing failed");
   assert(parseOwnerMessage("not json") === null, "invalid owner message accepted");
-  assert(ownerRef("package-repo-publish") === "refs/tags/package-publish-owner-package-repo-publish", "owner tag naming changed");
+  assert(ownerRef("package-repo-publish") === "refs/heads/package-publish-queue/owner/package-repo-publish", "owner branch naming changed");
   console.log("self-test: ok");
 }
 
 async function main() {
-  const argv = process.argv.slice(2);
-  if (argv.length === 1 && argv[0] === "--self-test") {
-    selfTest();
-    return;
+  try {
+    const argv = process.argv.slice(2);
+    if (argv.length === 1 && argv[0] === "--self-test") {
+      selfTest();
+      return;
+    }
+    const args = parseArgs(argv);
+    if (args.help) {
+      console.log(
+        "usage: publish-queue.mjs acquire|release --name QUEUE [--timeout SECONDS] [--poll SECONDS]\n" +
+          "       publish-queue.mjs --self-test",
+      );
+      return;
+    }
+    if (args.command === "acquire") {
+      await acquire(args);
+      return;
+    }
+    if (args.command === "release") {
+      await release(args);
+      return;
+    }
+    fail("command must be acquire or release");
+  } finally {
+    cleanupGitWork();
   }
-  const args = parseArgs(argv);
-  if (args.help) {
-    console.log(
-      "usage: publish-queue.mjs acquire|release --name QUEUE [--timeout SECONDS] [--poll SECONDS]\n" +
-        "       publish-queue.mjs --self-test",
-    );
-    return;
-  }
-  if (args.command === "acquire") {
-    await acquire(args);
-    return;
-  }
-  if (args.command === "release") {
-    await release(args);
-    return;
-  }
-  fail("command must be acquire or release");
 }
 
 if (import.meta.filename === process.argv[1]) {

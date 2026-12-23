@@ -48,6 +48,18 @@ current_version() {
   sed -n 's/^[[:space:]]*version "\([^"]*\)".*$/\1/p' "$1" | head -n 1
 }
 
+decimal_greater() {
+  local a=$1 b=$2
+  local LC_ALL=C
+  while [[ "$a" == 0* && ${#a} -gt 1 ]]; do a=${a#0}; done
+  while [[ "$b" == 0* && ${#b} -gt 1 ]]; do b=${b#0}; done
+  if [ "${#a}" -ne "${#b}" ]; then
+    [ "${#a}" -gt "${#b}" ]
+    return
+  fi
+  [ "$a" != "$b" ] && [[ "$a" > "$b" ]]
+}
+
 # Return success when SemVer $1 has higher precedence than $2. Build metadata
 # is ignored; a stable version outranks its prereleases.
 semver_greater() {
@@ -69,8 +81,8 @@ semver_greater() {
   for pair in "$a_major:$b_major" "$a_minor:$b_minor" "$a_patch:$b_patch"; do
     x=${pair%%:*}
     y=${pair##*:}
-    if ((10#$x > 10#$y)); then return 0; fi
-    if ((10#$x < 10#$y)); then return 1; fi
+    if decimal_greater "$x" "$y"; then return 0; fi
+    if decimal_greater "$y" "$x"; then return 1; fi
   done
   if [ -z "$a_pre" ] && [ -z "$b_pre" ]; then return 1; fi
   if [ -z "$a_pre" ]; then return 0; fi
@@ -89,7 +101,8 @@ semver_greater() {
       continue
     fi
     if [[ "$a_id" =~ ^[0-9]+$ ]] && [[ "$b_id" =~ ^[0-9]+$ ]]; then
-      if ((10#$a_id > 10#$b_id)); then return 0; else return 1; fi
+      decimal_greater "$a_id" "$b_id"
+      return
     fi
     if [[ "$a_id" =~ ^[0-9]+$ ]]; then return 1; fi
     if [[ "$b_id" =~ ^[0-9]+$ ]]; then return 0; fi

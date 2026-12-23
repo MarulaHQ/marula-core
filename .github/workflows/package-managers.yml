@@ -891,9 +891,21 @@ jobs:
           version="${TAG#desktop-v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p dist/desktop
-          gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop --pattern "*.zip"
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop \
+            --pattern "*.zip" \
+            --pattern "SHA256SUMS-macos-arm64" \
+            --pattern "SHA256SUMS-macos-arm64.sig"
+          ssh-keygen -Y verify -f release-keys/allowed_signers \
+            -I releases@getmarula.com -n file \
+            -s "dist/desktop/SHA256SUMS-macos-arm64.sig" \
+            < "dist/desktop/SHA256SUMS-macos-arm64"
           zip=$(find dist/desktop -maxdepth 1 -name '*.zip' | LC_ALL=C sort | head -n 1)
           [ -n "$zip" ] || { echo "::error::the desktop release carries no macOS zip"; exit 1; }
+          name=$(basename "$zip")
+          expected=$(awk -v f="$name" '$2 == f { print $1 }' "dist/desktop/SHA256SUMS-macos-arm64")
+          [ -n "$expected" ] || { echo "::error::SHA256SUMS-macos-arm64 does not list $name"; exit 1; }
+          actual=$(sha256sum "$zip" | awk '{print $1}')
+          [ "$actual" = "$expected" ] || { echo "::error::$name does not match SHA256SUMS-macos-arm64"; exit 1; }
           echo "zip=$zip" >> "$GITHUB_OUTPUT"
       - name: Render and publish the cask
         env:
@@ -949,13 +961,21 @@ jobs:
       - name: Fetch the published desktop deb
         id: version
         env:
+          ARCH: ${{ matrix.arch }}
           DEB_ARCH: ${{ matrix.deb_arch }}
         run: |
           set -euo pipefail
           version="${TAG#desktop-v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p dist/desktop
-          gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop --pattern "*.deb"
+          gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop \
+            --pattern "*.deb" \
+            --pattern "SHA256SUMS-linux-${ARCH}" \
+            --pattern "SHA256SUMS-linux-${ARCH}.sig"
+          ssh-keygen -Y verify -f release-keys/allowed_signers \
+            -I releases@getmarula.com -n file \
+            -s "dist/desktop/SHA256SUMS-linux-${ARCH}.sig" \
+            < "dist/desktop/SHA256SUMS-linux-${ARCH}"
           chosen=""
           for deb in dist/desktop/*.deb; do
             [ -f "$deb" ] || continue
@@ -963,6 +983,11 @@ jobs:
             if [ "$arch" = "$DEB_ARCH" ]; then chosen=$deb; break; fi
           done
           [ -n "$chosen" ] || { echo "::error::the desktop release carries no $DEB_ARCH deb"; exit 1; }
+          name=$(basename "$chosen")
+          expected=$(awk -v f="$name" '$2 == f { print $1 }' "dist/desktop/SHA256SUMS-linux-${ARCH}")
+          [ -n "$expected" ] || { echo "::error::SHA256SUMS-linux-${ARCH} does not list $name"; exit 1; }
+          actual=$(sha256sum "$chosen" | awk '{print $1}')
+          [ "$actual" = "$expected" ] || { echo "::error::$name does not match SHA256SUMS-linux-${ARCH}"; exit 1; }
           echo "deb=$chosen" >> "$GITHUB_OUTPUT"
       - name: Build marula-desktop packages
         env:
@@ -1101,12 +1126,23 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p dist/desktop dist/packages
           gh release download "$TAG" --repo "$GH_REPO" --dir dist/desktop \
-            --pattern "*.msi" --pattern "*.exe"
+            --pattern "*.msi" --pattern "*.exe" \
+            --pattern "SHA256SUMS-windows-x64" \
+            --pattern "SHA256SUMS-windows-x64.sig"
+          ssh-keygen -Y verify -f release-keys/allowed_signers \
+            -I releases@getmarula.com -n file \
+            -s "dist/desktop/SHA256SUMS-windows-x64.sig" \
+            < "dist/desktop/SHA256SUMS-windows-x64"
           asset=$(find dist/desktop -maxdepth 1 -name '*.msi' | LC_ALL=C sort | head -n 1 || true)
           if [ -z "$asset" ]; then
             asset=$(find dist/desktop -maxdepth 1 -name '*.exe' | LC_ALL=C sort | head -n 1 || true)
           fi
           [ -n "$asset" ] || { echo "::error::the desktop release carries no MSI or NSIS installer"; exit 1; }
+          name=$(basename "$asset")
+          expected=$(awk -v f="$name" '$2 == f { print $1 }' "dist/desktop/SHA256SUMS-windows-x64")
+          [ -n "$expected" ] || { echo "::error::SHA256SUMS-windows-x64 does not list $name"; exit 1; }
+          actual=$(sha256sum "$asset" | awk '{print $1}')
+          [ "$actual" = "$expected" ] || { echo "::error::$name does not match SHA256SUMS-windows-x64"; exit 1; }
           node scripts/release/packages.mjs winget --desktop-only \
             --desktop-version "$version" --desktop-artifact "$asset" --out dist/packages
       - uses: actions/upload-artifact@v7

@@ -35,7 +35,7 @@ done
 [ -d "$PACKAGES" ] || die "packages directory is missing: $PACKAGES"
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$GPG_KEY" ] || die "--gpg-key is required; an unsigned dnf repository is not a release artifact"
-for tool in rpm createrepo_c gpg; do
+for tool in rpm createrepo_c gpg sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
 done
 
@@ -44,8 +44,10 @@ OUT=$(cd "$OUT" && pwd)
 GPG_BIN=$(command -v gpg2 || command -v gpg)
 RPM_SIGN_ARGS=(--batch --yes --pinentry-mode loopback)
 GPG_PASSFILE=""
+MANIFEST_FILE=""
 cleanup() {
   [ -z "$GPG_PASSFILE" ] || rm -f "$GPG_PASSFILE"
+  [ -z "$MANIFEST_FILE" ] || rm -f "$MANIFEST_FILE"
 }
 trap cleanup EXIT
 if [ -n "${GPG_PASSPHRASE:-}" ]; then
@@ -81,19 +83,42 @@ for package in "$PACKAGES"/*.rpm; do
 done
 [ "$count" -gt 0 ] || die "no .rpm files in $PACKAGES"
 
+arches=()
 for arch in "$OUT"/*/; do
   [ -d "$arch" ] || continue
   ls "$arch"/*.rpm >/dev/null 2>&1 || continue
   createrepo_c --quiet --database --general-compress-type gz "$arch"
   gpg "${RPM_SIGN_ARGS[@]}" --local-user "$GPG_KEY" \
     --detach-sign --armor --output "${arch%/}/repodata/repomd.xml.asc" "${arch%/}/repodata/repomd.xml"
-  # Upload this complete signed generation to the recovery path before the
-  # live root and signature are replaced one at a time.
-  mkdir -p "${arch%/}/repodata/recovery"
-  cp -f "${arch%/}/repodata/repomd.xml" "${arch%/}/repodata/recovery/repomd.xml"
-  cp -f "${arch%/}/repodata/repomd.xml.asc" "${arch%/}/repodata/recovery/repomd.xml.asc"
+  arches+=("$(basename "${arch%/}")")
   say "signed repodata for $(basename "${arch%/}")"
 done
+
+# Keep every signed generation under an immutable digest path and publish one
+# clearsigned pointer that selects both architectures together. The pointer
+# upload follows the generation files and precedes the live root replacement.
+generation_material=""
+for arch in "${arches[@]}"; do
+  shasum=$(sha256sum "$OUT/$arch/repodata/repomd.xml" | awk '{print $1}')
+  generation_material+="$arch:$shasum"$'\n'
+done
+generation=$(printf '%s' "$generation_material" | sha256sum | awk '{print $1}')
+manifest_entries=""
+for arch in "${arches[@]}"; do
+  shasum=$(sha256sum "$OUT/$arch/repodata/repomd.xml" | awk '{print $1}')
+  rel="recovery/$generation/$arch/repomd.xml"
+  mkdir -p "$OUT/recovery/$generation/$arch"
+  cp -f "$OUT/$arch/repodata/repomd.xml" "$OUT/$rel"
+  cp -f "$OUT/$arch/repodata/repomd.xml.asc" "$OUT/$rel.asc"
+  entry="\"$arch\":{\"repomd\":\"$rel\",\"sha256\":\"$shasum\"}"
+  manifest_entries="${manifest_entries:+$manifest_entries,}$entry"
+done
+mkdir -p "$OUT/recovery"
+MANIFEST_FILE=$(mktemp "${TMPDIR:-/tmp}/marula-rpm-manifest.XXXXXX")
+printf '{"schema":"marula.rpm-recovery/1","generation":"%s","architectures":{%s}}\n' \
+  "$generation" "$manifest_entries" > "$MANIFEST_FILE"
+gpg "${RPM_SIGN_ARGS[@]}" --local-user "$GPG_KEY" \
+  --clearsign --output "$OUT/recovery/current.asc" "$MANIFEST_FILE"
 
 if [ -n "$PUBLIC_KEY" ]; then
   [ -f "$PUBLIC_KEY" ] || die "public key file is missing: $PUBLIC_KEY"

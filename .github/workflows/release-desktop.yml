@@ -327,6 +327,46 @@ jobs:
           done
           test -n "$(ls -A dist)" || { echo "::error::the build produced no bundle"; exit 1; }
 
+      - name: Write and sign the platform checksum list
+        shell: bash
+        env:
+          MARULA_CHECKSUM_SIGNING_KEY: ${{ secrets.MARULA_CHECKSUM_SIGNING_KEY }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          sums="dist/SHA256SUMS-${{ matrix.os }}-${{ matrix.arch }}"
+          (
+            cd dist
+            hash_all() {
+              local file
+              while IFS= read -r file; do
+                if command -v sha256sum >/dev/null 2>&1; then
+                  sha256sum "$file"
+                else
+                  shasum -a 256 "$file"
+                fi
+              done | sed 's|  \./|  |'
+            }
+            find . -maxdepth 1 -type f -not -name 'SHA256SUMS-*' -print |
+              LC_ALL=C sort | hash_all
+          ) > "$sums"
+          test -s "$sums"
+          if [ -n "$MARULA_CHECKSUM_SIGNING_KEY" ]; then
+            umask 077
+            key="$RUNNER_TEMP/release-key"
+            printf '%s\n' "$MARULA_CHECKSUM_SIGNING_KEY" > "$key"
+            trap 'rm -f "$key"' EXIT
+            ssh-keygen -Y sign -f "$key" -n file "$sums"
+            ssh-keygen -Y verify -f release-keys/allowed_signers \
+              -I releases@getmarula.com -n file -s "$sums.sig" < "$sums" >/dev/null
+            echo "signed $sums.sig"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            echo "::error::MARULA_CHECKSUM_SIGNING_KEY is missing for a tagged desktop release"
+            exit 1
+          else
+            echo "::notice::MARULA_CHECKSUM_SIGNING_KEY is not set; checksum list left unsigned for this dispatch"
+          fi
+
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}
@@ -338,6 +378,7 @@ jobs:
             dist/*.exe
             dist/*.msi
             dist/*.sig
+            dist/SHA256SUMS-*
           if-no-files-found: error
 
       # The posture statement, never omitted when artifacts exist: a reader of

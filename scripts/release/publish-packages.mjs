@@ -335,63 +335,87 @@ async function fetchRepository(args) {
     } else if (kind === "rpm") {
       const arches = ["x86_64", "aarch64"];
       const rootKey = await reader.get("marula-archive-keyring.asc");
-      const repomds = await Promise.all(
-        arches.map((arch) => reader.get(`${arch}/repodata/repomd.xml`)),
-      );
-      const present = repomds.filter(Boolean).length;
-      if (present === 0) {
-        if (rootKey) {
-          fail(
-            `existing repository at ${reader.label} has root metadata but no repomd.xml; refusing to replace its indexes`,
-          );
+      const currentSigned = await reader.get("recovery/current.asc");
+      let selected = null;
+      if (currentSigned) {
+        const currentLabel = `${reader.label}/recovery/current.asc`;
+        const manifestText = verifier.verifyClearsigned(currentSigned, currentLabel);
+        let manifest;
+        try {
+          manifest = JSON.parse(manifestText);
+        } catch (error) {
+          fail(`${currentLabel} is not valid JSON: ${error.message}`);
         }
-        if (!allowEmpty) {
-          fail(`no published repository index at ${reader.label}; pass --allow-empty only for a first publication`);
+        if (
+          !manifest ||
+          manifest.schema !== "marula.rpm-recovery/1" ||
+          typeof manifest.architectures !== "object" ||
+          manifest.architectures === null
+        ) {
+          fail(`${currentLabel} carries an unsupported recovery manifest`);
+        }
+        selected = new Map();
+        for (const arch of arches) {
+          const entry = manifest.architectures[arch];
+          if (
+            !entry ||
+            typeof entry.repomd !== "string" ||
+            !entry.repomd.startsWith("recovery/") ||
+            entry.repomd.includes("..") ||
+            entry.repomd.startsWith("/") ||
+            !/^[0-9a-f]{64}$/i.test(entry.sha256 ?? "")
+          ) {
+            fail(`${currentLabel} names no complete ${arch} generation`);
+          }
+          const repomd = await reader.get(entry.repomd);
+          if (!repomd) fail(`${reader.label}/${entry.repomd} is missing from the selected recovery generation`);
+          const actual = sha256Hex(repomd);
+          if (actual !== entry.sha256.toLowerCase()) {
+            fail(`${reader.label}/${entry.repomd} sha256 is ${actual}, recovery manifest names ${entry.sha256}`);
+          }
+          const signature = await reader.get(`${entry.repomd}.asc`);
+          if (!signature) fail(`${reader.label}/${entry.repomd}.asc is missing from the selected recovery generation`);
+          verifier.verifyDetached(repomd, signature, `${reader.label}/${entry.repomd}`);
+          selected.set(arch, { repomd, label: `${reader.label}/${entry.repomd}` });
         }
       } else {
-        for (let index = 0; index < arches.length; index += 1) {
-          const arch = arches[index];
-          const liveRel = `${arch}/repodata/repomd.xml`;
-          const repomd = repomds[index];
-          if (!repomd) fail(`${reader.label}/${liveRel} is missing from an existing repository`);
-          const liveSignature = await reader.get(`${liveRel}.asc`);
-          let chosen = null;
-          let chosenLabel = null;
-          if (liveSignature) {
-            try {
-              verifier.verifyDetached(repomd, liveSignature, `${reader.label}/${liveRel}`);
-              chosen = repomd;
-              chosenLabel = `${reader.label}/${liveRel}`;
-            } catch (error) {
-              console.log(`live rpm root did not verify (${error.message}); trying the recovery root`);
-            }
-          } else {
-            console.log(`live rpm signature ${reader.label}/${liveRel}.asc is missing; trying the recovery root`);
-          }
-          if (!chosen) {
-            const recoveryRel = `${arch}/repodata/recovery/repomd.xml`;
-            const [recovery, recoverySignature] = await Promise.all([
-              reader.get(recoveryRel),
-              reader.get(`${recoveryRel}.asc`),
-            ]);
-            if (!recovery || !recoverySignature) {
-              fail(
-                `${reader.label}/${liveRel} does not verify and no signed recovery root is available at ${reader.label}/${recoveryRel}`,
-              );
-            }
-            verifier.verifyDetached(
-              recovery,
-              recoverySignature,
-              `${reader.label}/${recoveryRel}`,
+        const repomds = await Promise.all(
+          arches.map((arch) => reader.get(`${arch}/repodata/repomd.xml`)),
+        );
+        const present = repomds.filter(Boolean).length;
+        if (present === 0) {
+          if (rootKey) {
+            fail(
+              `existing repository at ${reader.label} has root metadata but no signed recovery manifest or repomd.xml; refusing to replace its indexes`,
             );
-            chosen = recovery;
-            chosenLabel = `${reader.label}/${recoveryRel}`;
           }
-          const primary = parseRepomdPrimaryData(chosen.toString("utf8"));
-          if (!primary || !primary.href) fail(`${chosenLabel} names no primary metadata`);
-          if (!primary.sha256) fail(`${chosenLabel} names no SHA256 for its primary metadata`);
+          if (!allowEmpty) {
+            fail(`no published repository index at ${reader.label}; pass --allow-empty only for a first publication`);
+          }
+        } else {
+          selected = new Map();
+          for (let index = 0; index < arches.length; index += 1) {
+            const arch = arches[index];
+            const liveRel = `${arch}/repodata/repomd.xml`;
+            const repomd = repomds[index];
+            if (!repomd) fail(`${reader.label}/${liveRel} is missing from an existing repository`);
+            const liveSignature = await reader.get(`${liveRel}.asc`);
+            if (!liveSignature) {
+              fail(`${reader.label}/${liveRel}.asc is missing and no signed recovery manifest is available`);
+            }
+            verifier.verifyDetached(repomd, liveSignature, `${reader.label}/${liveRel}`);
+            selected.set(arch, { repomd, label: `${reader.label}/${liveRel}` });
+          }
+        }
+      }
+      if (selected) {
+        for (const arch of arches) {
+          const chosen = selected.get(arch);
+          const primary = parseRepomdPrimaryData(chosen.repomd.toString("utf8"));
+          if (!primary || !primary.href) fail(`${chosen.label} names no primary metadata`);
+          if (!primary.sha256) fail(`${chosen.label} names no SHA256 for its primary metadata`);
           if (primary.href.includes("..") || primary.href.startsWith("/")) {
-            fail(`unsafe primary metadata path in ${chosenLabel}: ${primary.href}`);
+            fail(`unsafe primary metadata path in ${chosen.label}: ${primary.href}`);
           }
           if (!primary.href.endsWith(".gz")) {
             fail(`unsupported primary metadata compression: ${primary.href} (expected .gz)`);
@@ -432,7 +456,8 @@ export function classifyUpload(rel) {
   if (/\.(deb|rpm)$/.test(clean) || clean.startsWith("pool/")) return 0;
   if (/marula-archive-keyring\./.test(clean)) return 1;
   if (clean.includes("/by-hash/")) return 2;
-  if (clean.includes("/repodata/recovery/")) return 3;
+  if (clean.startsWith("recovery/current.")) return 3;
+  if (clean.startsWith("recovery/")) return 2;
   if (base === "Packages" || base === "Packages.gz") return 3;
   if (base === "Release") return 4;
   if (base === "Release.gpg") return 5;
@@ -560,12 +585,11 @@ function selfTest() {
     fail("self-test: repomd.xml must upload before its signature");
   }
   if (
-    classifyUpload("x86_64/repodata/recovery/repomd.xml") >=
-      classifyUpload("x86_64/repodata/repomd.xml") ||
-    classifyUpload("x86_64/repodata/recovery/repomd.xml.asc") >=
-      classifyUpload("x86_64/repodata/repomd.xml")
+    classifyUpload("recovery/aaaaaaaa/x86_64/repomd.xml") >=
+      classifyUpload("recovery/current.asc") ||
+    classifyUpload("recovery/current.asc") >= classifyUpload("x86_64/repodata/repomd.xml")
   ) {
-    fail("self-test: rpm recovery root must upload before the live root");
+    fail("self-test: rpm recovery generation and pointer must upload before the live root");
   }
   if (classifyUpload("dists/stable/main/binary-amd64/Packages") >= classifyUpload("dists/stable/InRelease")) {
     fail("self-test: InRelease must upload after Packages");
