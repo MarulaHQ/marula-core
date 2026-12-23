@@ -40,9 +40,10 @@ worker, web, postgresql and redis, `postgresql.storage.size`, and
 self-host value above, so a plain `helm install` renders what it always did.
 
 `values.schema.json` closes the root and every block whose keys this chart
-reads: the workload and database settings, `secrets`, `email`, `objectStore`,
-`garage`, `mailpit`, `otel`, `migrations`, `service`, `pooler`, the disruption
-and network-policy blocks, and the resources each of them configures. Helm
+reads: the workload and database settings, `secrets`, `tls`, `email`,
+`objectStore`, `garage`, `mailpit`, `otel`, `migrations`, `service`, `pooler`,
+the disruption and network-policy blocks, and the resources each of them
+configures. Helm
 ignores a key it does not know, so without that a misspelled key would deploy
 a default — `email.transprot: none` would render the `smtp` transport. A new
 value belongs in the schema in the same change that adds it to `values.yaml`.
@@ -72,6 +73,40 @@ which is a credential a careless install would keep.
 Non-purpose: not an operator dashboard; no cross-env secret management
 beyond documented values (set `existingSecret` for production secret
 plumbing).
+
+## Internal transport TLS
+
+`tls.enabled` turns the in-chart data plane to verified TLS with the same
+contract the installer and compose stack use: one internal CA, a leaf per
+service, a public-plus-internal trust bundle, and `/etc/marula/tls` inside
+the containers. The Secret named by `tls.secretName` carries `ca.crt`,
+`bundle.crt`, `postgres.crt`/`postgres.key` and `redis.crt`/`redis.key`; never
+put `ca.key` in it. `tls.secretKeys` remaps those names when an existing
+Secret stores them under different keys.
+
+Off by default. With it on, Postgres serves TLS 1.3 with the hybrid
+`X25519MLKEM768` group and a `hostssl`-only policy, Valkey listens only on
+TLS port 6380 with a TLS-ready probe, and core-api, the worker and the
+migration job mount only `ca.crt` and `bundle.crt` (private keys never reach an
+application pod). In-chart URLs become
+`?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt` and
+`rediss://<fullname>-redis:6380/0`, `MARULA_REQUIRE_TRANSPORT_TLS=1` is set,
+and `MARULA_REDIS_TLS_CA` names the mounted CA. External and custom URLs
+(`postgresql.externalUrl`, `postgresql.externalAppUrl`, `pooler.*`,
+`redis.externalUrl`) are kept whole and must carry their own verified TLS
+parameters.
+
+The chart refuses `tls.enabled=true` without a valid `tls.secretName`,
+non-empty `tls.revision`, and non-empty `tls.secretKeys`; when the cluster is
+reachable it also checks the Secret carries the required keys. `tls.revision`
+is written as the `marula.io/tls-revision` pod annotation, so bumping it on
+renewal rolls Postgres, Valkey, core-api, the worker and the hook jobs onto the
+new material. The hosted values fixture carries the `tls` block disabled with
+the default key names; `scripts/check-helm-tls.sh` renders that fixture for the
+TLS-off baseline and overrides `tls.enabled=true` for the TLS-on and refusal
+cases. The operator workflow and verification commands are in
+[`docs/site/how-to/helm-tls.md`](../../docs/site/how-to/helm-tls.md); run
+`scripts/check-helm-tls.sh` for the render gates and TLS checks.
 
 ## Staging profile for alpha testers and the penetration test
 
@@ -197,7 +232,7 @@ shared storage with `objectStore.mode=s3` (Garage or an external S3 endpoint)
 to scale core-api.
 
 **Read this before raising `coreApi.maxReplicas`.** Each core-api replica
-opens 29 client connections at the defaults (20 app + 8 reporting + 1 LISTEN,
+opens its client connections at the defaults (20 app + 8 reporting + 1 LISTEN,
 `docs/perf.md` §5), and the LISTEN connection does not go through a pooler.
 With `pooler.enabled` the database sees the pooler's server side instead, 15
 per (database, user) pair, so replicas no longer multiply what Postgres pays.

@@ -61,6 +61,17 @@ ingress:
   host: "acme.marula.example"
   tlsMode: "direct"
   tlsSecretName: "tenant-acme-tls"
+tls:
+  enabled: false
+  secretName: "tenant-acme-internal-tls"
+  revision: "1"
+  secretKeys:
+    ca: ca.crt
+    bundle: bundle.crt
+    postgresCert: postgres.crt
+    postgresKey: postgres.key
+    redisCert: redis.crt
+    redisKey: redis.key
 postgresql:
   deploy: true
   database: "tenant_acme"

@@ -83,6 +83,11 @@ for f in "$migrations_dir"/*.sql; do
     # gains `ewaste_intake` for a custody intake retiring a client asset. Every
     # existing value stays admitted; no rows touched.
     '0238_ewaste_custody.sql:DROP CONSTRAINT inventory_class_movements_source_kind_check;'
+
+    # 0268: same drop-and-re-add when plugin_signing_keys.public_key widens to
+    # admit mldsa65:<3904 hex> beside the existing 64-hex Ed25519 keys. Every
+    # existing key stays admitted; no rows touched.
+    '0268_plugin_signing_keys_mldsa.sql:DROP CONSTRAINT IF EXISTS plugin_signing_keys_public_key_check;'
   )
   filtered="$hits"
   for entry in "${migration_backfill_allowlist[@]}"; do

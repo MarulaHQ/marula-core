@@ -21,6 +21,7 @@ hex = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
 ed25519-dalek = { workspace = true }
+fips204 = { workspace = true }
 sqlx = { workspace = true }
 wasmtime = { workspace = true }
 # NO `reqwest` here, and that is a security property rather than an oversight:

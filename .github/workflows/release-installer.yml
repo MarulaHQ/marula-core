@@ -40,6 +40,14 @@
 #                                    whose public half is in
 #                                    release-keys/allowed_signers
 #
+#   Optional post-quantum detachments
+#     MARULA_MLDSA_SIGNING_KEY       the ML-DSA-65 release key seed (or expanded
+#                                    key), hex. When set and release-keys/
+#                                    mldsa65.pub carries a key line, every signed
+#                                    list and release.json also gets a `.mldsa`
+#                                    sidecar; when unset the job skips the
+#                                    sidecars with a notice. No PR run reads it.
+#
 #   Tauri's updater channel key, used only when the bundle is configured to
 #   emit updater artifacts. This release config does not enable them (the
 #   installer ships no updater endpoint, and inventing one would be a promise
@@ -954,6 +962,8 @@ jobs:
       - name: Sign the checksum lists with the release key
         env:
           MARULA_CHECKSUM_SIGNING_KEY: ${{ secrets.MARULA_CHECKSUM_SIGNING_KEY }}
+          MARULA_MLDSA_SIGNING_KEY: ${{ secrets.MARULA_MLDSA_SIGNING_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           if [ -z "${MARULA_CHECKSUM_SIGNING_KEY}" ]; then
@@ -987,7 +997,42 @@ jobs:
             echo "signed and re-verified $target.sig"
           done
 
+          # The optional second, post-quantum signature. This never runs on a
+          # pull request (the publish job only runs on a tag or a strict
+          # rehearsal), and a repository without the secret keeps publishing
+          # exactly as before.
+          if [ -n "${MARULA_MLDSA_SIGNING_KEY:-}" ]; then
+            CLI="$GITHUB_WORKSPACE/dist/release/marula-${VERSION}-linux-x64/marula"
+            if [ ! -f "$CLI" ]; then
+              echo "::error::the Linux x64 CLI is missing at $CLI, so the ML-DSA-65 sidecars cannot be produced."
+              exit 1
+            fi
+            chmod +x "$CLI"
+            ANCHOR_MLDSA="$GITHUB_WORKSPACE/release-keys/mldsa65.pub"
+            if ! grep -Eq '^[[:space:]]*([^#[:space:]]+[[:space:]]+)?mldsa65:[0-9a-fA-F]{64,}' "$ANCHOR_MLDSA" 2>/dev/null; then
+              echo "::error::MARULA_MLDSA_SIGNING_KEY is set, but release-keys/mldsa65.pub carries no ML-DSA-65 public key line. Add the public half before publishing sidecars nobody can verify."
+              exit 1
+            fi
+            MLDSA_KEY="$RUNNER_TEMP/mldsa-key"
+            printf '%s\n' "$MARULA_MLDSA_SIGNING_KEY" > "$MLDSA_KEY"
+            trap 'rm -f "$KEY" "$MLDSA_KEY"' EXIT
+            for target in SHA256SUMS-* SHA256SUMS release.json; do
+              case "$target" in
+                *.sig|*.mldsa) continue ;;
+              esac
+              [ -f "$target" ] || { echo "::error::$target is missing, so it cannot be signed"; exit 1; }
+              "$CLI" artifact sign --key "$MLDSA_KEY" --input "$target" --out "$target.mldsa"
+              "$CLI" artifact verify-mldsa \
+                --key "$ANCHOR_MLDSA" --input "$target" --signature "$target.mldsa" >/dev/null
+              echo "signed and re-verified $target.mldsa"
+            done
+          else
+            echo "::notice::MARULA_MLDSA_SIGNING_KEY is not set, so no ML-DSA-65 sidecars are produced; the SSH signatures remain the trust anchor."
+          fi
+
       - name: Verify the signed list the way a user would
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           cd dist/release
@@ -996,6 +1041,19 @@ jobs:
             -I releases@getmarula.com -n file -s SHA256SUMS.sig < SHA256SUMS
           ssh-keygen -Y verify -f "$GITHUB_WORKSPACE/release-keys/allowed_signers" \
             -I releases@getmarula.com -n file -s release.json.sig < release.json
+          if [ -f release.json.mldsa ]; then
+            CLI="$GITHUB_WORKSPACE/dist/release/marula-${VERSION}-linux-x64/marula"
+            chmod +x "$CLI"
+            for target in SHA256SUMS-* SHA256SUMS release.json; do
+              case "$target" in
+                *.sig|*.mldsa) continue ;;
+              esac
+              [ -f "$target.mldsa" ] || { echo "::error::$target.mldsa is missing from the ML-DSA-65 release set"; exit 1; }
+              "$CLI" artifact verify-mldsa \
+                --key "$GITHUB_WORKSPACE/release-keys/mldsa65.pub" \
+                --input "$target" --signature "$target.mldsa"
+            done
+          fi
 
       - name: Summarise what is on this run
         run: |
@@ -1004,7 +1062,7 @@ jobs:
             echo
             echo "| file | bytes |"
             echo "| --- | --- |"
-            find dist/release -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.zst' -o -name '*.sig' -o -name 'SHA256SUMS*' -o -name 'release.json' \) \
+            find dist/release -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.tar.zst' -o -name '*.sig' -o -name '*.mldsa' -o -name 'SHA256SUMS*' -o -name 'release.json' \) \
               -exec ls -l {} \; | awk '{ printf "| %s | %s |\n", $9, $5 }' | sort
             echo
             echo "The attach job puts these files on the release page, creating it"

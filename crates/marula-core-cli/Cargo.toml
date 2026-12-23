@@ -24,6 +24,7 @@ plugin-host = { path = "../plugin-host" }
 sha2 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+fips204 = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }

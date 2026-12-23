@@ -780,7 +780,7 @@ impl Config {
             core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])?;
         }
         if let TransportKind::Smtp { host, tls, .. } = &self.email_transport {
-            core_db::transport_tls::validate_smtp_tls_mode(
+            core_db::transport_tls::require_smtp_tls(
                 "smtp",
                 Some(tls.mode.as_str()),
                 Some(host.as_str()),
@@ -1246,20 +1246,42 @@ pub fn bootstrap_signing_keys(
 ) -> Vec<plugin_host::distribution::TrustedSigningKey> {
     use plugin_host::distribution::TrustedSigningKey;
     let mut keys: Vec<TrustedSigningKey> = Vec::new();
-    let mut push = |key_id: Option<&str>, public_key_hex: &str| {
-        let pk = public_key_hex.trim().to_lowercase();
-        if pk.len() != 64 || !pk.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let mut push = |key_id: Option<&str>, public_key: &str| {
+        let raw = public_key.trim();
+        // Two trust formats share the public_key field: bare 64-hex Ed25519
+        // keys and `mldsa65:<3904 hex>` ML-DSA-65 keys (a bare 3904-hex
+        // value also canonicalises to the prefixed form).
+        let (pk, material) = if raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let pk = raw.to_ascii_lowercase();
+            (pk.clone(), pk)
+        } else if raw.starts_with("mldsa65:") || raw.len() == 3904 {
+            match plugin_host::mldsa::canonical_public_key(raw) {
+                Ok(canonical) => {
+                    let hex_part = canonical
+                        .trim_start_matches(plugin_host::mldsa::ML_DSA_65_PREFIX)
+                        .to_string();
+                    (canonical, hex_part)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[plugins] MARULA signing key dropped: public key is not a valid ML-DSA-65 key ({})",
+                        error.code()
+                    );
+                    return;
+                }
+            }
+        } else {
             eprintln!(
-                "[plugins] MARULA signing key dropped: public key must be 64 hex chars (got {} chars)",
-                pk.len()
+                "[plugins] MARULA signing key dropped: public key must be 64 hex chars (ed25519) or mldsa65:<3904 hex> (got {} chars)",
+                raw.len()
             );
             return;
-        }
+        };
         let key_id = key_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .unwrap_or_else(|| pk.chars().take(16).collect());
+            .unwrap_or_else(|| material.chars().take(16).collect());
         if keys.iter().any(|k| k.key_id == key_id) {
             return;
         }
@@ -1320,6 +1342,24 @@ mod signing_keys_tests {
         let keys = bootstrap_signing_keys(&config);
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].key_id, "ops-good");
+    }
+
+    #[test]
+    fn mldsa_trust_key_is_loaded_alongside_ed25519_keys() {
+        use plugin_host::mldsa::ML_DSA_65_PUBLIC_KEY_BYTES;
+        let ed = "a".repeat(64);
+        // A syntactically valid ML-DSA-65 key: canonical_public_key accepts
+        // any 1952-byte value here; structural key validation happens at
+        // verification time.
+        let mldsa = format!("mldsa65:{}", "b".repeat(ML_DSA_65_PUBLIC_KEY_BYTES * 2));
+        let mut config = Config::test_with_secret("s");
+        config.plugin_signing_keys = Some(format!("ed={ed},pq={mldsa}"));
+        let keys = bootstrap_signing_keys(&config);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].public_key, ed);
+        assert_eq!(keys[1].key_id, "pq");
+        assert_eq!(keys[1].public_key, mldsa);
+        assert!(keys[1].is_mldsa65());
     }
 }
 
@@ -1902,7 +1942,7 @@ mod hardening_tests {
     }
 
     #[test]
-    fn the_transport_flag_does_not_yet_refuse_plaintext_smtp() {
+    fn the_transport_flag_refuses_a_plaintext_smtp_transport_at_boot() {
         let _guard = CleanEnv::snapshot();
         std::env::remove_var("MARULA_DEV_TOOLS");
         std::env::set_var("JWT_SECRET", "f".repeat(64));
@@ -1918,18 +1958,25 @@ mod hardening_tests {
         );
         std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
         std::env::set_var("EMAIL_TRANSPORT", "smtp");
-        std::env::set_var("SMTP_HOST", "mailpit");
-        std::env::set_var("SMTP_PORT", "1025");
+        std::env::set_var("SMTP_HOST", "smtp.internal");
+        std::env::set_var("SMTP_PORT", "587");
         std::env::set_var("SMTP_PASSWORD", "smtpsecret");
         std::env::remove_var("SMTP_TLS_MODE");
         std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
 
-        Config::from_env().expect("SMTP TLS enforcement is staged for a later release");
+        let error = Config::from_env().expect_err("plaintext SMTP must refuse boot");
+        assert!(error.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{error}");
+        assert!(error.contains("SMTP_TLS_MODE"), "{error}");
+        assert!(error.contains("smtp.internal"), "{error}");
+        assert!(!error.contains("smtpsecret"), "{error}");
 
         std::env::set_var("SMTP_TLS_MODE", "startls");
         let error = Config::from_env().expect_err("an unrecognised SMTP_TLS_MODE must refuse boot");
         assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
         assert!(error.contains("not a recognised mode"), "{error}");
+
+        std::env::set_var("SMTP_TLS_MODE", "starttls");
+        Config::from_env().expect("starttls satisfies the transport posture");
     }
 
     #[test]

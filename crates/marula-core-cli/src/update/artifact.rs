@@ -15,7 +15,10 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-use plugin_host::distribution::{verify_signature_over_against_keys, TrustedSigningKey};
+use plugin_host::distribution::{
+    verify_mldsa_signature_over_against_keys, verify_signature_over_against_keys, TrustedSigningKey,
+};
+use plugin_host::mldsa;
 use sha2::{Digest as _, Sha256};
 
 use crate::update::UpdateError;
@@ -172,6 +175,111 @@ pub fn read_public_key(path: &Path) -> Result<TrustedSigningKey, UpdateError> {
         key_id: key[..16].to_string(),
         public_key: key.to_ascii_lowercase(),
     })
+}
+
+/// The detached ML-DSA-65 sidecar a release publishes beside a file:
+/// `SHA256SUMS.mldsa`, `SHA256SUMS-linux-x64.mldsa`, `release.json.mldsa`.
+#[must_use]
+pub fn mldsa_signature_beside(path: &Path) -> Option<PathBuf> {
+    let beside = PathBuf::from(format!("{}.mldsa", path.display()));
+    beside.is_file().then_some(beside)
+}
+
+/// Reads an ML-DSA-65 trust-anchor file.
+///
+/// Accepted shapes, one or more key lines per file so a rotation overlap can
+/// keep the old and new anchors together:
+/// * a `mldsa65:<3904 hex>` line or a bare 3904-hex line;
+/// * an allowed-signers-shaped line `<identity> mldsa65:<3904 hex>`.
+///
+/// Blank lines and `#` comments are ignored. Duplicate key material collapses
+/// to one trust entry; any malformed line refuses with the file path and the
+/// reason, never the supplied key material.
+pub fn read_mldsa_public_keys(path: &Path) -> Result<Vec<TrustedSigningKey>, UpdateError> {
+    let text = std::fs::read_to_string(path).map_err(|error| UpdateError::Io {
+        path: path.to_path_buf(),
+        error: error.to_string(),
+    })?;
+    let mut keys: Vec<TrustedSigningKey> = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let token = match tokens.as_slice() {
+            [one] => *one,
+            [_identity, two] => *two,
+            _ => {
+                return Err(UpdateError::Mldsa(format!(
+                    "{} line {} is not an ML-DSA-65 public key line",
+                    path.display(),
+                    index + 1
+                )))
+            }
+        };
+        let canonical = mldsa::canonical_public_key(token).map_err(|error| {
+            UpdateError::Mldsa(format!(
+                "{} line {} is not an ML-DSA-65 public key ({}): {}",
+                path.display(),
+                index + 1,
+                error.code(),
+                error
+            ))
+        })?;
+        if keys.iter().any(|key| key.public_key == canonical) {
+            continue;
+        }
+        let key_id = canonical
+            .trim_start_matches(mldsa::ML_DSA_65_PREFIX)
+            .chars()
+            .take(16)
+            .collect();
+        keys.push(TrustedSigningKey {
+            key_id,
+            public_key: canonical,
+        });
+    }
+    if keys.is_empty() {
+        return Err(UpdateError::Mldsa(format!(
+            "{} holds no ML-DSA-65 public key line",
+            path.display()
+        )));
+    }
+    Ok(keys)
+}
+
+/// Reads every `--mldsa-key` file into one trust set, preserving the order
+/// given and allowing a file to carry an overlap of old and new anchors.
+pub fn read_mldsa_public_key_files(
+    paths: &[PathBuf],
+) -> Result<Vec<TrustedSigningKey>, UpdateError> {
+    let mut keys = Vec::new();
+    for path in paths {
+        for key in read_mldsa_public_keys(path)? {
+            if !keys
+                .iter()
+                .any(|existing: &TrustedSigningKey| existing.public_key == key.public_key)
+            {
+                keys.push(key);
+            }
+        }
+    }
+    Ok(keys)
+}
+
+/// Verifies a detached ML-DSA-65 signature over `message` against trusted
+/// keys. An empty key set refuses: "trusted by nobody" is not "verified".
+pub fn verify_mldsa_signature(
+    keys: &[TrustedSigningKey],
+    message: &[u8],
+    signature_hex: &str,
+) -> Result<(), UpdateError> {
+    if keys.is_empty() {
+        return Err(UpdateError::NoTrustedKeys);
+    }
+    verify_mldsa_signature_over_against_keys(keys, message, signature_hex.trim())
+        .map_err(|reason| UpdateError::Mldsa(reason.as_str().to_string()))
 }
 
 /// Whether this signature is an OpenSSH signature block rather than raw hex.
@@ -444,5 +552,104 @@ mod tests {
         std::fs::write(&path, "not-a-key").expect("a bad key");
         assert!(read_public_key(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn mldsa_secret(seed_byte: u8) -> crate::artifact_signing::SecretKey {
+        crate::artifact_signing::parse_secret_key(&format!(
+            "mldsa65-seed:{}",
+            hex::encode([seed_byte; 32])
+        ))
+        .expect("a generated test key")
+    }
+
+    #[test]
+    fn an_mldsa_public_key_file_is_read_from_either_shape() {
+        let dir = scratch();
+        let secret = mldsa_secret(7);
+        let path = dir.join("mldsa65.pub");
+        let anchor = secret.public_key_anchor();
+        std::fs::write(
+            &path,
+            format!("# release ML-DSA key\nreleases@getmarula.com {anchor}\n"),
+        )
+        .expect("an anchor");
+        let key = read_mldsa_public_keys(&path).expect("a key");
+        assert_eq!(key.len(), 1);
+        assert!(key[0].is_mldsa65());
+        assert_eq!(key[0].public_key, anchor);
+
+        // A rotation overlap carries the old and new anchors side by side.
+        let second = mldsa_secret(9).public_key_anchor();
+        std::fs::write(
+            &path,
+            format!("releases@getmarula.com {anchor}\nreleases@getmarula.com {second}\n"),
+        )
+        .expect("overlap anchor");
+        let overlap = read_mldsa_public_keys(&path).expect("overlap keys");
+        assert_eq!(overlap.len(), 2);
+        assert_eq!(overlap[0].public_key, anchor);
+        assert_eq!(overlap[1].public_key, second);
+
+        std::fs::write(&path, format!("{anchor}\n")).expect("bare line");
+        assert_eq!(
+            read_mldsa_public_keys(&path).expect("a key")[0].public_key,
+            anchor
+        );
+
+        std::fs::write(&path, "not-a-key\n").expect("bad anchor");
+        let error = read_mldsa_public_keys(&path).expect_err("malformed refuses");
+        assert!(matches!(error, UpdateError::Mldsa(_)), "{error}");
+        assert!(!error.to_string().contains("not-a-key"));
+
+        std::fs::write(&path, "# no key yet\n").expect("empty anchor");
+        assert!(read_mldsa_public_keys(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_detached_mldsa_signature_verifies_and_tampering_refuses() {
+        let dir = scratch();
+        let secret = mldsa_secret(7);
+        let anchor_path = dir.join("mldsa65.pub");
+        std::fs::write(&anchor_path, format!("{}\n", secret.public_key_anchor())).expect("anchor");
+        let keys = read_mldsa_public_keys(&anchor_path).expect("key");
+        let sums = format!("{}  marula\n", "0".repeat(64));
+        let signature =
+            crate::artifact_signing::sign_message(&secret, sums.as_bytes()).expect("sign");
+
+        verify_mldsa_signature(&keys, sums.as_bytes(), &signature)
+            .expect("the ML-DSA signature holds");
+        let tampered = sums.replace("marula", "marula.sh");
+        let refused = verify_mldsa_signature(&keys, tampered.as_bytes(), &signature)
+            .expect_err("a changed file refuses");
+        assert!(matches!(refused, UpdateError::Mldsa(_)), "{refused}");
+        assert!(matches!(
+            verify_mldsa_signature(&keys, sums.as_bytes(), "not-hex"),
+            Err(UpdateError::Mldsa(ref reason))
+                if reason == "distribution_mldsa_signature_invalid"
+        ));
+
+        // A malformed trust key refuses with a typed code, not a pass.
+        let bad = [TrustedSigningKey {
+            key_id: "bad".into(),
+            public_key: "mldsa65:zz".into(),
+        }];
+        assert!(matches!(
+            verify_mldsa_signature(&bad, sums.as_bytes(), &signature),
+            Err(UpdateError::Mldsa(ref reason)) if reason == "distribution_mldsa_key_invalid"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_mldsa_key_is_not_a_pass() {
+        assert!(matches!(
+            verify_mldsa_signature(&[], b"document", &"0".repeat(6618)),
+            Err(UpdateError::NoTrustedKeys)
+        ));
+        assert_eq!(
+            mldsa_signature_beside(Path::new("/nonexistent/SHA256SUMS")),
+            None
+        );
     }
 }
