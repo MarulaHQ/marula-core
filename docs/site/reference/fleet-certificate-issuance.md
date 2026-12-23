@@ -188,24 +188,32 @@ cluster resource namespace (default `cert-manager`) and then apply
 cert-manager's CA issuer reads only unencrypted PEM and has no passphrase
 input, so stage a protected mode-`0600` unencrypted copy of the intermediate
 key from the issuer's encrypted key, load it into the Secret, and delete the
-copy. Keep the source key and its backup encrypted:
+copy when the command exits. Keep the source key and its backup encrypted.
+If the issuer's `intermediate.key` is encrypted, export its passphrase first:
+
+```sh
+export MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE='the intermediate key passphrase'
+```
 
 ```sh
 set -euo pipefail
 umask 077
-install -d -m 0700 /secure/issuer-secret
-if [ -n "${MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE:-}" ]; then
+SECRET_DIR=/secure/issuer-secret
+TMP_KEY="$SECRET_DIR/intermediate.key"
+cleanup() { rm -f "$TMP_KEY"; }
+trap cleanup EXIT
+install -d -m 0700 "$SECRET_DIR"
+if grep -q 'ENCRYPTED' /etc/step-ca/secrets/intermediate.key; then
+  : "${MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE:?export the passphrase for the encrypted intermediate key}"
   openssl pkey -in /etc/step-ca/secrets/intermediate.key \
-    -passin env:MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE \
-    -out /secure/issuer-secret/intermediate.key
+    -passin env:MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE -out "$TMP_KEY"
+  chmod 0600 "$TMP_KEY"
 else
-  install -m 0600 /etc/step-ca/secrets/intermediate.key \
-    /secure/issuer-secret/intermediate.key
+  install -m 0600 /etc/step-ca/secrets/intermediate.key "$TMP_KEY"
 fi
 kubectl -n cert-manager create secret generic marula-fleet-intermediate-ca \
   --from-file=tls.crt=/etc/step-ca/certs/intermediate.crt \
-  --from-file=tls.key=/secure/issuer-secret/intermediate.key
-rm -f /secure/issuer-secret/intermediate.key
+  --from-file=tls.key="$TMP_KEY"
 kubectl apply -f deploy/fleet/k8s/issuer.yaml \
   -f deploy/fleet/k8s/certificates.yaml
 ```
