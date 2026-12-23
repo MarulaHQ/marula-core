@@ -219,6 +219,21 @@ pub enum Permission {
     /// ran these movements before this grant existed. No read-only preset
     /// carries it.
     MoveStock,
+    /// Read the deployment's transport certificate lifecycle status — CA and
+    /// leaf expiry, fingerprints, SAN drift, verification, rollover state and
+    /// last apply state. Never private key material.
+    ///
+    /// Held by machine credentials and custom roles; a human owner/admin reads
+    /// the same status through the Admin matrix. No shipped preset carries it.
+    ViewCertificateLifecycle,
+    /// Request transport certificate lifecycle operations on the caller's own
+    /// deployment: renew, rotate, apply, stage or commit a CA rollover, and
+    /// backup or restore requests. A deployment with an external issuer refuses
+    /// the local action instead of touching key custody it does not own.
+    ///
+    /// Held by machine credentials and custom roles; a human owner/admin holds
+    /// the authority through the Admin matrix. No shipped preset carries it.
+    ManageCertificateLifecycle,
 }
 
 impl Permission {
@@ -282,6 +297,8 @@ impl Permission {
                 // custom role or a service account carries it like any matrix
                 // peer.
                 Permission::MoveStock => "stock:move".into(),
+                Permission::ViewCertificateLifecycle => "certificates:read".into(),
+                Permission::ManageCertificateLifecycle => "certificates:manage".into(),
                 Permission::Matrix { .. } => unreachable!(),
             },
         }

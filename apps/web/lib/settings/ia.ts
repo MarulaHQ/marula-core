@@ -217,6 +217,11 @@ export const SETTINGS_RAIL: Record<string, SettingsPage[]> = {
     { label: "Toolboxes", description: "The day pack", href: "/settings/toolboxes" },
     { label: "Self-host services", description: "The ops stack", href: "/settings/self-host" },
     {
+      label: "Transport TLS",
+      description: "Certificate health and renewal",
+      href: "/settings/certificates",
+    },
+    {
       label: "Dead work",
       description: "Abandoned jobs, email, deliveries and events",
       href: "/settings/dead-work",

@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.8.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**803 paths · 1064 operations · 1701 schemas.**
+**807 paths · 1068 operations · 1714 schemas.**
 
 ## accounting
 
@@ -896,6 +896,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
+| `GET` | `/api/v1/orgs/{org_id}/certificates` <a id="org_certificates_get"></a> | `GET /api/v1/orgs/{org_id}/certificates` — the tenant-scoped control-plane read seam. Owner/admin human or a service account holding `certificates:read`. | `200`, `400`, `401`, `403`, `404`, `422` | — |
+| `POST` | `/api/v1/orgs/{org_id}/certificates/actions` <a id="org_certificate_action_post"></a> | `POST /api/v1/orgs/{org_id}/certificates/actions` — the tenant-scoped control-plane action seam. Owner/admin human or a service account holding `certificates:manage`. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [CertificateActionRequest](#schema-certificateactionrequest) |
 | `DELETE` | `/api/v1/orgs/{org_id}/custom-domain` <a id="org_custom_domain_delete"></a> | `DELETE /api/v1/orgs/{org_id}/custom-domain` — clear the domain. | `204`, `400`, `401`, `403`, `404`, `422` | — |
 | `GET` | `/api/v1/orgs/{org_id}/custom-domain` <a id="org_custom_domain_get"></a> | `GET /api/v1/orgs/{org_id}/custom-domain` — current state + verification status + provider-plugin availability. | `200`, `400`, `401`, `403`, `404`, `422` | — |
 | `POST` | `/api/v1/orgs/{org_id}/custom-domain` <a id="org_custom_domain_set"></a> | `POST /api/v1/orgs/{org_id}/custom-domain` — claim a domain. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [SetCustomDomainRequest](#schema-setcustomdomainrequest) |
@@ -1398,6 +1400,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `GET` | `/api/v1/settings/ai/status` <a id="settings_ai_status"></a> | GET /api/settings/ai/status — overview of AI completion provider & configured keys. | `200`, `401` | — |
 | `POST` | `/api/v1/settings/ai/test` <a id="settings_ai_test"></a> | POST /api/settings/ai/test — test-connection probe (Admin:edit gated). None mode returns the typed unavailable outcome; a configured provider verifies its sealed key still decrypts (tamper/rotation check). No vendor HTTP call happens in v1 — the live probe rides the edge adapters when a lane wires them. | `200`, `400`, `401`, `403`, `415`, `422` | [TestConnectionRequest](#schema-testconnectionrequest) |
 | `GET` | `/api/v1/settings/ai/usage/org` <a id="settings_ai_usage_org_get"></a> | GET /settings/ai/usage/org — org progress roll-up (admin). | `200`, `401`, `403` | — |
+| `GET` | `/api/v1/settings/certificates` <a id="settings_certificates_get"></a> | `GET /api/v1/settings/certificates` — owner/admin certificate health. | `200`, `401`, `403` | — |
+| `POST` | `/api/v1/settings/certificates/actions` <a id="settings_certificate_action_post"></a> | `POST /api/v1/settings/certificates/actions` — owner/admin lifecycle request. | `200`, `400`, `401`, `403`, `409`, `415`, `422` | [CertificateActionRequest](#schema-certificateactionrequest) |
 | `GET` | `/api/v1/settings/org` <a id="settings_org_get"></a> | GET /api/settings/org — effective org settings (defaults overlaid by stored overrides). Visible to every member. | `200`, `401` | — |
 | `PUT` | `/api/v1/settings/org` <a id="settings_org_put"></a> | PUT /api/settings/org — upserts one org-scope override after registry validation (Admin:edit required). Emits `setting.updated` + audit row. | `200`, `400`, `401`, `403`, `415`, `422` | [UpdateSettingRequest](#schema-updatesettingrequest) |
 | `GET` | `/api/v1/settings/registry` <a id="settings_registry"></a> | GET /api/settings/registry — every declared setting with kind, default, scope and validation shape. Any authenticated member may read it. | `200`, `401` | — |
@@ -1941,6 +1945,19 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-cataloguenode"></a>`CatalogueNode` | object | One node as the authoring prompt sees it: NO schemas. Schemas are fetched per node, on demand, through [`NODE_SCHEMA_TOOL`]. `idempotent` and `agent_description` ride here so the model can reason about repeat safety before it ever fetches a schema. |
 | <a id="schema-catalogview"></a>`CatalogView` | object | The field catalog of ONE versioned view: every projected column plus the narrower filterable inventory. Identifiers here are the ONLY ones a builder may reference — the server re-validates every spec against the same Rust catalog at save and run time. |
 | <a id="schema-categorymutationresponse"></a>`CategoryMutationResponse` | composite | Instant-first mutation response (IF2): category fields at the top level plus the additive `mutation` metadata. |
+| <a id="schema-certificateactionkind"></a>`CertificateActionKind` | string | One lifecycle operation a caller can request. |
+| <a id="schema-certificateactionrequest"></a>`CertificateActionRequest` | object | A lifecycle action request. Every action records a host-action request and returns a guided command; the API never touches certificate files. Callers must never send passphrases or key bytes. |
+| <a id="schema-certificateactionresponse"></a>`CertificateActionResponse` | object | The result of a lifecycle action request. |
+| <a id="schema-certificateapplystateview"></a>`CertificateApplyStateView` | object | Whether the running services have loaded the active generation. |
+| <a id="schema-certificateauthorityview"></a>`CertificateAuthorityView` | object | The active root CA's public status. |
+| <a id="schema-certificatebundleview"></a>`CertificateBundleView` | object | Whether `bundle.crt` carries the public roots followed by the internal CA. |
+| <a id="schema-certificateissuerview"></a>`CertificateIssuerView` | object | Whether the deployment owns the issuer or delegates key custody. |
+| <a id="schema-certificateleafview"></a>`CertificateLeafView` | object | One leaf certificate's public status plus the affected link. |
+| <a id="schema-certificatelifecycleview"></a>`CertificateLifecycleView` | object | The redacted certificate lifecycle status for one deployment. |
+| <a id="schema-certificaterecommendedaction"></a>`CertificateRecommendedAction` | object | Plain-language next step derived from the lifecycle snapshot. |
+| <a id="schema-certificaterenewalview"></a>`CertificateRenewalView` | object | The last renewal result. |
+| <a id="schema-certificaterolloverview"></a>`CertificateRolloverView` | object | Staged or committed CA rollover metadata. |
+| <a id="schema-certificatescheduleview"></a>`CertificateScheduleView` | object | The installed renewal schedule, as the installer recorded it. |
 | <a id="schema-changeoperation"></a>`ChangeOperation` | object | One proposed edit to a draft, in plain words plus a machine-applicable path. |
 | <a id="schema-changeorderview"></a>`ChangeOrderView` | object |  |
 | <a id="schema-changestatusrequest"></a>`ChangeStatusRequest` | composite |  |
@@ -3424,4 +3441,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 34 operation groups; schema count 1701 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 35 operation groups; schema count 1714 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

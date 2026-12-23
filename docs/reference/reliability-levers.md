@@ -19,7 +19,7 @@ check. Second, a default in the table is the value the process uses when nothing
 the variable; a profile can preset a different one, and the profiles are listed in
 `docs/deploy-descriptor.md`.
 
-Counts at this commit: 187 levers in 14 groups, and
+Counts at this commit: 190 levers in 14 groups, and
 28 retry budgets (7 subsystems across
 4 presets).
 
@@ -75,7 +75,7 @@ boot without a value and there is no default. **Secret** means a consumer render
 form must mask it; most secrets are conditional on the feature they configure, which is
 why only four are required.
 
-### topology (17)
+### topology (20)
 
 | Lever | Kind | Default | Notes |
 |---|---|---|---|
@@ -96,6 +96,9 @@ why only four are required.
 | `CORE_API_URL` | url | `http://localhost:8080` | core-api base URL for the email and missing-time loops. |
 | `INTERNAL_API_URL` | url | `http://127.0.0.1:8080` | core-api base URL for the machine effect calls. |
 | `WORKER_INTERNAL_URL` | url | none | Worker health URL the self-host pane probes. Unset shows the pane as not configured. |
+| `MARULA_TLS_ISSUER` | string | none | Who owns the transport certificate issuer: local or external (aliases kms, acm, issuer). |
+| `MARULA_TLS_STATUS_DIR` | string | none | Directory mounted read-only with the host-written status.json certificate snapshot. |
+| `MARULA_TLS_STATUS_FILE` | string | none | Direct path to the redacted certificate status.json snapshot. |
 
 ### database (11)
 

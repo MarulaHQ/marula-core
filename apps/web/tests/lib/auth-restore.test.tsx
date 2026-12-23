@@ -9,7 +9,9 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import {
   AuthProvider,
+  clearTokens,
   loadTokens,
+  refreshAccessTokens,
   sessionUserId,
   useAuth,
 } from "../../lib/api";
@@ -207,6 +209,36 @@ describe("AuthProvider restore with an empty reply", () => {
     expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
     expect(loadTokens()).toBeNull();
     expect(sessionUserId()).toBeNull();
+  });
+
+  it("does not restore tokens from a refresh that lands after sign-out", async () => {
+    let release: ((value: { json: unknown }) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const mock = new MockApi();
+    mock.on("POST", "/api/v1/auth/refresh", () => {
+      markStarted?.();
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    mock.install();
+
+    const pending = refreshAccessTokens();
+    await started;
+    clearTokens();
+    release?.({
+      json: {
+        access_token: "late-access",
+        refresh_token: "late-refresh",
+        session_id: "late-session",
+        expires_in: 900,
+      },
+    });
+    await expect(pending).rejects.toThrow("session ended before refresh completed");
+    expect(loadTokens()).toBeNull();
   });
 
   it("clears cached directory entries on sign-out", async () => {

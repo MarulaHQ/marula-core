@@ -182,6 +182,16 @@ pub const SCOPES: &[ApiScope] = &[
         description: "Create, update and delete directory groups, memberships and role mappings.",
         grants: &[Permission::ManageDirectoryGroups],
     },
+    ApiScope {
+        name: "certificates:read",
+        description: "Read the deployment's transport certificate lifecycle state: CA and leaf expiry, fingerprints, SAN drift, verification, rollover and last apply state. Never private key material.",
+        grants: &[Permission::ViewCertificateLifecycle],
+    },
+    ApiScope {
+        name: "certificates:manage",
+        description: "Request transport certificate lifecycle operations on the caller's own deployment: renew, rotate, apply, stage or commit a CA rollover, and backup or restore requests. Refused when the deployment does not own the issuer.",
+        grants: &[Permission::ManageCertificateLifecycle],
+    },
 ];
 
 /// The scope with this wire name, if one exists.
@@ -231,6 +241,16 @@ pub const RULES: &[MachineRule] = &[
         prefix: "/api/v1/orgs/{org_id}/suspension-status",
         methods: &["get"],
         scopes: &["org_suspension:read"],
+    },
+    MachineRule {
+        prefix: "/api/v1/orgs/{org_id}/certificates",
+        methods: &["get"],
+        scopes: &["certificates:read"],
+    },
+    MachineRule {
+        prefix: "/api/v1/orgs/{org_id}/certificates",
+        methods: &["post"],
+        scopes: &["certificates:manage"],
     },
     MachineRule {
         prefix: "/api/v1/orgs/{org_id}/custom-domain",
