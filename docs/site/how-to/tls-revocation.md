@@ -13,8 +13,11 @@ not shipped yet. Every leaf authenticates a server to a client, not a client to
 a server. Revocation therefore means **stop trusting the old material and issue
 replacement material**:
 
-- a leaked or expiring **leaf key** is replaced by reissuing the leaves and
-  reloading the services
+- an expired, unreadable or drifted **leaf** is replaced by reissuing the leaves
+  from the existing root and reloading the services
+- a leaked **leaf key** is replaced by issuing leaves from a new root and
+  retiring the old root's trust, because a reissued leaf from the same root
+  leaves the old leaf valid until it expires
 - a leaked, expiring or suspect **root key** is replaced by a staged root
   rollover with a dual-trust overlap
 - no intermediate CA is issued today. The root signs leaves directly, so
@@ -207,7 +210,8 @@ Now run the live drill against a running stack:
    deploy/tls/check-links.sh --env-file "$INSTALL/marula.env" --json
    ```
 
-2. Rotate and apply, exactly as an emergency leaf replacement would:
+2. Rotate and apply the leaves from the existing root, exercising the same
+   apply path a routine leaf replacement uses:
 
    ```sh
    ./marula tls rotate --dir "$TLS_DIR" --apply \
