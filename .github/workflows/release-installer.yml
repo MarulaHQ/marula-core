@@ -1098,6 +1098,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
       - name: Fetch the release set
         uses: actions/download-artifact@v8
         with:
@@ -1107,28 +1108,8 @@ jobs:
       - name: Attach the files to the release page
         run: |
           set -euo pipefail
-          # A failed lookup is not a missing release: an auth or network error
-          # must fail the step, because `gh release create` would then fail on
-          # an existing release and stop before anything is uploaded.
-          view_error=""
-          if ! view_error=$(gh api "repos/${GH_REPO}/releases/tags/${TAG}" --jq '.tag_name' 2>&1 >/dev/null); then
-            case "$view_error" in
-              *"HTTP 404"*)
-                # The title is the tag. The page is already inside the
-                # repository, so repeating the product name says nothing the
-                # reader cannot see twice above it, and every hand-edited
-                # release so far spelled it differently.
-                gh release create "$TAG" --verify-tag --draft \
-                  --title "$TAG" \
-                  --notes "Draft created by the release workflow. Paste the CHANGELOG section here, state the platform signing posture for each platform, then publish. The files are attached already."
-                echo "::warning::Created $TAG as a draft with the assets attached. Add the CHANGELOG section and publish it."
-                ;;
-              *)
-                printf '::error::could not read the release for %s: %s\n' "$TAG" "$view_error"
-                exit 1
-                ;;
-            esac
-          fi
+          bash scripts/release/ensure-release.sh --repo "$GH_REPO" --tag "$TAG" \
+            --notes "Draft created by the release workflow. Paste the CHANGELOG section here, state the platform signing posture for each platform, then publish. The files are attached already."
           # Files only: `dist/release` also holds one unpacked directory per
           # platform, and those are the archive's content, not an asset.
           assets=()
