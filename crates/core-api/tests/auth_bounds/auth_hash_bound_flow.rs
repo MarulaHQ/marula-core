@@ -33,10 +33,7 @@ use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-#[path = "support/caller.rs"]
-mod caller;
-
-use caller::fresh_caller_ip;
+use crate::caller::fresh_caller_ip;
 
 // --- harness ----------------------------------------------------------------
 
@@ -191,6 +188,7 @@ async fn assert_saturated_503(response: axum::response::Response) {
 #[tokio::test]
 #[serial_test::serial]
 async fn login_answers_503_with_retry_after_when_the_hash_slots_are_taken() {
+    let _ = one_slot_gate();
     let state = test_state().await;
     let app = core_api::router(state);
     let (email, _token) = seed(&app, "login-saturated").await;
@@ -230,6 +228,7 @@ async fn login_answers_503_with_retry_after_when_the_hash_slots_are_taken() {
 #[tokio::test]
 #[serial_test::serial]
 async fn register_answers_503_with_retry_after_when_the_hash_slots_are_taken() {
+    let _ = one_slot_gate();
     let state = test_state().await;
     let pool = state.pool.clone();
     let app = core_api::router(state);
@@ -290,8 +289,8 @@ async fn register_answers_503_with_retry_after_when_the_hash_slots_are_taken() {
 /// timed, plus an unrelated AUTHENTICATED request sampled throughout, which
 /// is the pool-starvation observable the audit asked for.
 ///
-///     MARULA_TEST_DATABASE_URL=... cargo test -p core-api --test auth_hash_bound_flow \
-///       login_burst_against_the_hash_bound -- --ignored --nocapture
+///     MARULA_TEST_DATABASE_URL=... cargo test -p core-api --test auth_bounds \
+///       auth_hash_bound_flow::login_burst_against_the_hash_bound -- --ignored --nocapture
 ///
 /// Two arms, because the bound is installed once per process:
 ///
@@ -303,6 +302,7 @@ async fn register_answers_503_with_retry_after_when_the_hash_slots_are_taken() {
 /// `BURST` (default the bound + its third) sets how many logins fire at once.
 #[ignore = "measurement (Wave 56 lane auth-bounds): needs MARULA_TEST_DATABASE_URL; see internal/design/qa-p56-auth-bounds/GATES.md"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[serial_test::serial]
 async fn login_burst_against_the_hash_bound() {
     let state = test_state().await;
     let bound = state.config.auth_hash_max_concurrency;

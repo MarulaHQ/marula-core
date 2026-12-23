@@ -13,6 +13,9 @@
 //! Non-purpose: HTTP/HMAC shell tests (routes::webhooks), adapter
 //! behavior (core-store), staff-upload validation matrix
 //! (attachments_flow).
+//!
+//! Stays a top-level target (#323): its `tests/support` bootstrap resets the
+//! schema once per process and it is container-marked.
 
 mod support;
 

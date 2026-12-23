@@ -21,6 +21,10 @@
 //!
 //! Every test is `#[ignore]`d: this leg needs a clamd with a signature DB and
 //! a database, which is a nightly cost, not a per-push one.
+//!
+//! Stays a top-level target (#323): its bootstrap resets the `public`/`ops`
+//! schema once per process and it is a container-marked live leg, so it cannot
+//! share a binary with sibling DB tests.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

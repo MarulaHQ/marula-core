@@ -30,6 +30,9 @@
 //!
 //! This binary runs with a 1s presence TTL and an 8-event replay buffer
 //! (both read once per process) so the cutoff is testable.
+//!
+//! Stays a top-level target (#323): it sets process-global presence/replay env
+//! vars and shares the process-global hub/listeners across serialized cases.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

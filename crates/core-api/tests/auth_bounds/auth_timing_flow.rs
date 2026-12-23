@@ -28,10 +28,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-#[path = "support/caller.rs"]
-mod caller;
-
-use caller::fresh_caller_ip;
+use crate::caller::fresh_caller_ip;
 
 // --- harness ----------------------------------------------------------------
 
@@ -200,12 +197,19 @@ async fn timed_login(app: &axum::Router, path: &str, ip: &str, email: &str, pass
 
 // --- assertions that run in the ordinary suite ------------------------------
 
+/// Install the one-slot gate before any ordinary case hashes, matching the
+/// other modules in `auth_bounds` (first caller wins for the process).
+fn one_slot_gate() {
+    let _ = core_api::auth::hash_gate::global(1, std::time::Duration::ZERO);
+}
+
 /// The unresolved staff arm pays one verify. The `+1` is the observable that
 /// makes this a test of the equalisation rather than of the source comment,
 /// and the body comparison proves the typed answer did not move.
 #[tokio::test]
 #[serial_test::serial]
 async fn unregistered_staff_login_spends_a_dummy_verify_and_answers_the_uniform_401() {
+    one_slot_gate();
     let state = test_state().await;
     let app = core_api::router(state);
     let seeded = seed(&app, "staff-absent").await;
@@ -261,6 +265,7 @@ async fn unregistered_staff_login_spends_a_dummy_verify_and_answers_the_uniform_
 #[tokio::test]
 #[serial_test::serial]
 async fn unregistered_portal_login_spends_a_dummy_verify_and_answers_the_uniform_401() {
+    one_slot_gate();
     let state = test_state().await;
     let app = core_api::router(state);
     let seeded = seed(&app, "portal-absent").await;
@@ -452,12 +457,13 @@ async fn measure_arm(arm: Arm<'_>) -> (Vec<f64>, Vec<f64>) {
 
 /// Ignored by default. Prints the paired table for both password login arms.
 ///
-///     MARULA_TEST_DATABASE_URL=... cargo test -p core-api --test auth_timing_flow \
-///       password_login_timing_pairs_both_arms -- --ignored --nocapture
+///     MARULA_TEST_DATABASE_URL=... cargo test -p core-api --test auth_bounds \
+///       auth_timing_flow::password_login_timing_pairs_both_arms -- --ignored --nocapture
 ///
 /// `TIMING_SAMPLES` (default 60) and `TIMING_WARMUP` (default 5) tune it.
 #[ignore = "measurement (Wave 54 lane S2c login timing): needs MARULA_TEST_DATABASE_URL; see internal/design/qa-p54-argon2-timing/GATES.md"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
 async fn password_login_timing_pairs_both_arms() {
     let samples: usize = std::env::var("TIMING_SAMPLES")
         .ok()

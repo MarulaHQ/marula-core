@@ -19,11 +19,9 @@
 //! so a write against a FOREIGN tenant's record proves that record unchanged.
 //! The portal rows use a second client inside the same org: both clients see
 //! the board, and only their own ticket rows are readable.
-#[path = "http_flows/common/mod.rs"]
-mod common;
+use crate::common::{body_bytes, body_json, register_org, send, test_state};
 
 use axum::http::Method;
-use common::{body_bytes, body_json, register_org, send, test_state};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -451,7 +449,7 @@ async fn authorization_matrix() {
     ]);
 
     let matrix: MatrixFile =
-        serde_json::from_str(include_str!("fixtures/authz_matrix.json")).expect("matrix parses");
+        serde_json::from_str(include_str!("../fixtures/authz_matrix.json")).expect("matrix parses");
     let mut failures = Vec::new();
 
     for row in matrix.rows {

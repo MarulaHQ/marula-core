@@ -326,8 +326,9 @@ jobs:
       - run: ./scripts/check-sdk-types.sh
       - run: pnpm turbo run lint typecheck test
 
-  # The sweep, split across runners. `core-api` alone declares 115 integration
-  # targets, the rest of the workspace 84, and every binary statically links the
+  # The sweep, split across runners. `core-api` declares 32 grouped integration
+  # targets after #323 (down from 45 before it, and 115 before the rollout), the
+  # rest of the workspace its own set, and every binary statically links the
   # whole graph (wasmtime, cranelift, OpenSSL, webauthn, sqlx). One job's target
   # dir passed 37 GB — after the reclaim step above had already freed 22 GB —
   # and the linker died mid-write: GitHub logged "Free space left: 0 MB", rustc
@@ -464,12 +465,15 @@ jobs:
           # both were at 100% sccache hits, so it is work rather than a cache
           # miss.
           #
-          # Two splits have been measured: 1:2 (14/28) gave 334s and 247s, and
-          # 1:4 (9/33) gave 312s and 384s. Per-target cost moved from 8.85s to
-          # 11.5s between them without the code changing, which is runner noise
-          # of about 30%, so the algebraic optimum is not worth chasing. 1:2 is
-          # the simpler pattern and measured the better wall of the two.
-          mapfile -t targets < <(node scripts/check-test-targets.mjs --shard "${{ matrix.shard }}" --shards 2 --pattern 1,2,2)
+          # Retuned for the 32-target grouped set after Wave 5 (#323). Shard 1
+          # carries the `--lib` unit-test compile/link overhead (~300s); with
+          # 1:2 the set split 11/21 and measured 574s/373s (max +10s over the
+          # 45-target baseline's 564s). A 1:4 pattern gives shard 1 seven targets
+          # and shard 2 twenty-five, balancing the lib overhead against the
+          # remaining links. Earlier 45-target splits measured 1:2 (14/28) at
+          # 334s/247s and 1:4 (9/33) at 312s/384s; the runner varies ~30%, so
+          # keep this simple and re-measure when target counts move a lot.
+          mapfile -t targets < <(node scripts/check-test-targets.mjs --shard "${{ matrix.shard }}" --shards 2 --pattern 1,2,2,2,2)
           args=()
           for target in "${targets[@]}"; do
             args+=(--test "$target")

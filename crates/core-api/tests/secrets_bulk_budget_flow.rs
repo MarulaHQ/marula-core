@@ -9,6 +9,9 @@
 //!
 //! Isolated in its own test binary, like `secrets_budget_flow`: the budget
 //! limit and the pacer arrive through process-global env vars.
+//!
+//! Stays a top-level target (#323): it mutates the process-global vault
+//! budget/pacer env vars, so it needs its own environment.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

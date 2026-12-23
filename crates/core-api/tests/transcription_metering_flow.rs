@@ -22,6 +22,9 @@
 //!
 //! The provider is a loopback stub reached through `OPENAI_BASE_URL`, so this
 //! suite must be its own test binary: the env var is process-global.
+//!
+//! Stays a top-level target (#323): it writes `OPENAI_BASE_URL` into the
+//! process environment, so it needs its own environment.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};
