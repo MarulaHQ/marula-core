@@ -51,6 +51,7 @@ const WORKFLOW = ".github/workflows/release-desktop.yml";
 
 /** The canonical secret names the desktop release workflow may read. */
 export const EXPECTED_SECRETS = [
+  "MARULA_CHECKSUM_SIGNING_KEY",
   "TAURI_SIGNING_PRIVATE_KEY",
   "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
   "APPLE_CERTIFICATE",
@@ -197,6 +198,7 @@ function selfTest() {
 
   const workflowLines = [
     "env:",
+    "  MARULA_CHECKSUM_SIGNING_KEY: \${{ secrets.MARULA_CHECKSUM_SIGNING_KEY }}",
     "  APPLE_CERTIFICATE: \${{ secrets.APPLE_CERTIFICATE }}",
     "  APPLE_CERTIFICATE_PASSWORD: \${{ secrets.APPLE_CERTIFICATE_PASSWORD }}",
     "  APPLE_SIGNING_IDENTITY: \${{ secrets.APPLE_SIGNING_IDENTITY }}",

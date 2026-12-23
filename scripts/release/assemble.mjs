@@ -9,6 +9,7 @@
  *   dist/release/marula-<version>-<os>-<arch>/
  *     marula                     the CLI (marula.exe on Windows)
  *     installers/<kind>/…        the Tauri bundles the platform produced
+ *     installers/portable/…      the installer app binary, for package builds
  *     apps/installer/dist/       the wizard front-end, at the path
  *                                `marula install --ui` looks in by default
  *     deploy/                    the compose files and everything they mount
@@ -287,6 +288,20 @@ export function assemble(options) {
     cpSync(binary, join(staging, binaryName));
     for (const kind of presentBundles) {
       cpSync(join(bundleRoot, kind), join(staging, "installers", kind), { recursive: true });
+    }
+    // The winget Windows package needs the installer app as a file it can
+    // place beside the deploy tree; the Linux packaging extracts the nested
+    // .deb instead. The build leg already compiled the binary, and Windows
+    // requires it here so a published archive cannot silently omit it.
+    const installerBinaryName = os === "windows" ? "marula-installer.exe" : "marula-installer";
+    const installerBinary =
+      os === "windows"
+        ? requireWindowsInstaller(profileDir)
+        : join(profileDir, "marula-installer");
+    if (existsSync(installerBinary)) {
+      const portable = join(staging, "installers", "portable");
+      mkdirSync(portable, { recursive: true });
+      cpSync(installerBinary, join(portable, installerBinaryName));
     }
     cpSync(uiDist, join(staging, "apps", "installer", "dist"), { recursive: true });
     cpSync(join(root, "deploy"), join(staging, "deploy"), {
@@ -620,6 +635,18 @@ export function readAdvisories(path) {
   });
 }
 
+/** The Windows leg's installer binary is required; other platforms include it when built. */
+export function requireWindowsInstaller(profileDir) {
+  const path = join(profileDir, "marula-installer.exe");
+  return requireFile(
+    path,
+    "the Windows installer app binary (build the wizard with " +
+      "`pnpm --dir apps/installer build`, then `cargo build --release " +
+      "--manifest-path installer/Cargo.toml`; the binary lands in the " +
+      "target release directory assemble reads)",
+  );
+}
+
 /** The fewest assertions that prove the layout rules, without cargo. */
 function selfTest() {  const assert = (condition, message) => {
     if (!condition) throw new Error(`self-test: ${message}`);
@@ -645,6 +672,9 @@ function selfTest() {  const assert = (condition, message) => {
   mkdirSync(join(fake, "apps", "installer", "dist"), { recursive: true });
   mkdirSync(join(fake, "deploy", "pooler"), { recursive: true });
   writeFileSync(join(fake, "target", "release", "marula"), "#!/bin/sh\necho fake\n", {
+    mode: 0o755,
+  });
+  writeFileSync(join(fake, "target", "release", "marula-installer"), "#!/bin/sh\necho fake\n", {
     mode: 0o755,
   });
   writeFileSync(join(fake, "target", "release", "bundle", "deb", "marula.deb"), "deb\n");
@@ -674,6 +704,13 @@ function selfTest() {  const assert = (condition, message) => {
     log(`missing binary refused, naming ${named}`);
     renameSync(`${binaryPath}.away`, binaryPath);
 
+    const installerPath = join(fake, "target", "release", "marula-installer.exe");
+    const namedInstaller = fail(() => requireWindowsInstaller(join(fake, "target", "release")), installerPath);
+    log(`missing Windows installer binary refused, naming ${namedInstaller}`);
+    writeFileSync(installerPath, "MZ\n");
+    assert(requireWindowsInstaller(join(fake, "target", "release")) === installerPath, "present Windows installer binary");
+    rmSync(installerPath);
+
     const distPath = join(fake, "apps", "installer", "dist");
     renameSync(distPath, `${distPath}.away`);
     fail(() => assemble(base), distPath);
@@ -692,6 +729,7 @@ function selfTest() {  const assert = (condition, message) => {
     for (const rel of [
       "marula",
       "installers/deb/marula.deb",
+      "installers/portable/marula-installer",
       "apps/installer/dist/index.html",
       "deploy/docker-compose.yml",
       "deploy/docker-compose.all-in-one.yml",
