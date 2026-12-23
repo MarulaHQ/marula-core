@@ -191,8 +191,28 @@ def key_permissions_ok(path: Path) -> bool:
 
 
 def write_file(path: Path, data: bytes, mode: int) -> None:
-    path.write_bytes(data)
-    os.chmod(path, mode)
+    """Create or replace path atomically with its final mode from creation.
+
+    A new temp file is created in the destination directory with private
+    permissions before any bytes are written, then chmodded to the requested
+    mode and renamed over the destination. This closes the window where a
+    world-readable Secret file could be copied by another local user.
+    """
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def build_material(args: argparse.Namespace, services: list[dict]) -> None:

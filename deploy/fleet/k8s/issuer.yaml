@@ -1,23 +1,30 @@
-# Reference external issuer for the fleet certificate reference.
+# Reference cert-manager ClusterIssuer for the fleet certificate reference.
 #
-# Replace the placeholder email, DNS name and solver with the cluster's values.
-# step-ca exposes one ACME directory per provisioner at
-# https://<ca-host>/acme/<provisioner-name>/directory; the provisioner name
-# here must match "marula-leaf" in deploy/fleet/step-ca/ca.template.json.
-# cert-manager writes each issued leaf to its own Secret; deploy/fleet's
-# renderer assembles those leaves and the offline root into the contract
-# Secret, or an external issuer integration writes the same contract keys.
+# The issuer signs leaves directly with the cluster's online intermediate, so
+# it can issue every SAN in deploy/fleet/san-inventory.json including the
+# `localhost` names that an ACME HTTP-01 challenge cannot validate. Create the
+# issuer-only Secret in cert-manager's cluster resource namespace (default
+# `cert-manager`) from a protected, mode-0600 unencrypted copy of the
+# intermediate key: cert-manager's CA issuer reads only unencrypted PEM and has
+# no passphrase input. The fleet issuance guide shows the decrypt/copy and
+# cleanup commands:
+#
+#   kubectl -n cert-manager create secret generic marula-fleet-intermediate-ca \
+#     --from-file=tls.crt=/etc/step-ca/certs/intermediate.crt \
+#     --from-file=tls.key=/secure/issuer-secret/intermediate.key
+#
+# Keep the source key and its backup encrypted, and delete the temporary
+# unencrypted copy after creating the Secret. The Secret holds the online
+# intermediate key and is never mounted into an
+# application or server pod. Restrict RBAC to the cert-manager controller and
+# enable Secret encryption at rest (or an external Secret store) for that
+# namespace. cert-manager writes each issued leaf to its own Secret; the
+# deploy/fleet renderer assembles those leaves and the offline root into the
+# contract Secret, or an external issuer integration writes the same keys.
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
 metadata:
   name: marula-fleet-step-ca
 spec:
-  acme:
-    email: tls-ops@example.com
-    server: https://step-ca.fleet.internal:9000/acme/marula-leaf/directory
-    privateKeySecretRef:
-      name: marula-fleet-acme-account
-    solvers:
-      - http01:
-          ingress:
-            ingressClassName: nginx
+  ca:
+    secretName: marula-fleet-intermediate-ca

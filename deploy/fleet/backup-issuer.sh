@@ -5,7 +5,10 @@
 #   config/ca.json  certs/root.crt  certs/intermediate.crt
 #   secrets/intermediate.key
 #
-# The passphrase comes from MARULA_FLEET_BACKUP_PASSPHRASE, never from argv.
+# The backup passphrase comes from MARULA_FLEET_BACKUP_PASSPHRASE, never from
+# argv. If intermediate.key is itself encrypted, its passphrase comes from
+# MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE (or leave it unset for an
+# unencrypted key); the encrypted key bytes are preserved in the archive.
 # The output is mode 0600, refuses to overwrite an existing file, and never
 # prints private key material. For a KMS/HSM-held intermediate key use the
 # provider's key backup instead; this script handles a PEM key file on the
@@ -51,7 +54,9 @@ for file in "$CA_JSON" "$ROOT_CERT" "$INTER_CERT" "$INTER_KEY"; do
   [ -f "$file" ] && [ ! -L "$file" ] || die "$ISSUER is missing ${file#"$ISSUER"/}"
 done
 [ -n "${MARULA_FLEET_BACKUP_PASSPHRASE:-}" ] || die "MARULA_FLEET_BACKUP_PASSPHRASE is not set"
-[ ! -e "$OUT" ] || die "$OUT already exists; refusing to overwrite a backup"
+if [ -e "$OUT" ] || [ -L "$OUT" ]; then
+  die "$OUT already exists; refusing to overwrite a backup"
+fi
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/marula-issuer-backup.XXXXXX")"
 TMP_OUT="$OUT.tmp.$$"
@@ -67,8 +72,14 @@ openssl verify -CAfile "$ROOT_CERT" "$INTER_CERT" >/dev/null 2>&1 ||
   die "intermediate.crt does not verify against root.crt"
 openssl x509 -in "$INTER_CERT" -noout -pubkey >"$TMP/cert.pub" 2>/dev/null ||
   die "intermediate.crt is not a readable certificate"
-openssl pkey -in "$INTER_KEY" -pubout </dev/null >"$TMP/key.pub" 2>/dev/null ||
-  die "intermediate.key is not an unencrypted PEM private key"
+if [ -n "${MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE:-}" ]; then
+  openssl pkey -in "$INTER_KEY" -pubout \
+    -passin env:MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE </dev/null >"$TMP/key.pub" 2>/dev/null ||
+    die "intermediate.key could not be decrypted with MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE"
+else
+  openssl pkey -in "$INTER_KEY" -pubout </dev/null >"$TMP/key.pub" 2>/dev/null ||
+    die "intermediate.key is not an unencrypted PEM private key (set MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE if it is encrypted)"
+fi
 cmp -s "$TMP/cert.pub" "$TMP/key.pub" || die "intermediate.key does not match intermediate.crt"
 
 tar -C "$ISSUER" -cf - \
@@ -80,5 +91,11 @@ tar -C "$ISSUER" -cf - \
 mkdir -p "$(dirname "$OUT")"
 cp "$TMP/backup.enc" "$TMP_OUT"
 chmod 600 "$TMP_OUT"
-mv "$TMP_OUT" "$OUT"
+# Publish atomically without replacing an existing archive: two concurrent
+# invocations can both pass the early existence check, but only one hard link
+# can create the final name.
+if ! ln "$TMP_OUT" "$OUT" 2>/dev/null; then
+  die "$OUT already exists; refusing to overwrite a backup"
+fi
+rm -f "$TMP_OUT"
 printf 'backed up issuer %s to %s (mode 0600)\n' "$ISSUER" "$OUT"

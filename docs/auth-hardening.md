@@ -65,7 +65,7 @@ env DATABASE_URL=$DATABASE_URL BIND_ADDR=0.0.0.0:18185 \
   - OIDC provider metadata never exposing ciphertext. Link uniqueness.
   - state codec tamper/expiry/type checks. Conservative decision matrix.
   - full HTTP loop against a real in-process mock IdP:
-    `cargo test -p core-api --test oidc_flow`
+    `cargo test -p core-api --test runtime_flows oidc_flow`
     (explicit link → SSO login → tokens via single-use handoff code. Unlinked subject ⇒ `link_required`. JIT-off refusal vs JIT-on provisioning. Forged state ⇒ redirect w/ error. Nonce mismatch ⇒ 401. Secret never in responses).
 
 ## Manual verification steps
@@ -104,7 +104,7 @@ The automated suite spins its own IdP. To reproduce manually:
 
 1. Run any compliant stub IdP on `127.0.0.1:<port>` exposing discovery,
    `/authorize`, `/token`, JWKS (RS256). A ready-made one runs inside
-   `cargo test -p core-api --test oidc_flow` — set `RUST_LOG=debug` and copy
+   `cargo test -p core-api --test runtime_flows oidc_flow` — set `RUST_LOG=debug` and copy
    the printed endpoints if you want to poke it with curl.
 2. As an admin: `PUT /api/auth/oidc/providers/{name}` with
    `{issuer, discovery_url, client_id, client_secret, jit_provisioning:false}`.

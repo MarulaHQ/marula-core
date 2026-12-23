@@ -10,6 +10,9 @@
 //!
 //! Non-purpose: no wall-clock sleeping (the queue clock is injected), no
 //! real network (recording transport + scripted scanner), no UI.
+//!
+//! Stays a top-level target (#323): its `tests/support` bootstrap drops and
+//! recreates the schema once per process and it is container-marked.
 
 mod support;
 

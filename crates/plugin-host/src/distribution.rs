@@ -163,7 +163,19 @@ fn verify_mldsa_over(
     message: &[u8],
     signature_hex: &str,
 ) -> Result<(), IngestReason> {
-    mldsa::verify_mldsa65(signing_key, message, signature_hex).map_err(|error| match error {
+    // `MldsaError::UnsupportedAlgorithm` does not say which side carried the
+    // foreign prefix. Check the two sides before the shared verifier so a
+    // valid key with `ed25519:...` signature is blamed on the signature, not
+    // the key.
+    let key = signing_key.trim();
+    if key.contains(':') && !key.starts_with(mldsa::ML_DSA_65_PREFIX) {
+        return Err(IngestReason::BadMldsaKey);
+    }
+    let signature = signature_hex.trim();
+    if signature.contains(':') && !signature.starts_with(mldsa::ML_DSA_65_PREFIX) {
+        return Err(IngestReason::BadMldsaSignature);
+    }
+    mldsa::verify_mldsa65(key, message, signature).map_err(|error| match error {
         MldsaError::MalformedKey | MldsaError::UnsupportedAlgorithm => IngestReason::BadMldsaKey,
         MldsaError::MalformedSignature | MldsaError::InvalidSignature => {
             IngestReason::BadMldsaSignature
@@ -2852,6 +2864,23 @@ mod tests {
         assert_eq!(
             ingest_value(&wrong, &both).unwrap_err(),
             IngestReason::UnknownKey
+        );
+    }
+
+    #[test]
+    fn unsupported_prefixes_are_blamed_on_the_side_that_carried_them() {
+        let (_sk, key) = mldsa_test_key(7);
+        assert_eq!(
+            verify_mldsa_over(&key.public_key, b"message", "ed25519:abcd"),
+            Err(IngestReason::BadMldsaSignature)
+        );
+        assert_eq!(
+            verify_mldsa_over("ed25519:abcd", b"message", &"0".repeat(6618)),
+            Err(IngestReason::BadMldsaKey)
+        );
+        assert_eq!(
+            verify_mldsa_over("mldsa65:zz", b"message", &"0".repeat(6618)),
+            Err(IngestReason::BadMldsaKey)
         );
     }
 

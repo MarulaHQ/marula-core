@@ -150,8 +150,13 @@ uses a plaintext scheme, an S3 endpoint is not HTTPS, an internal HTTP URL is
 not HTTPS, or an active SMTP transport has `SMTP_TLS_MODE=none` (or unset). The
 preset URLs are rewritten in the same apply. If the install uses
 `EMAIL_TRANSPORT=smtp`, set `SMTP_TLS_MODE=starttls` or `implicit` (and
-`SMTP_TLS_CA` for its trust bundle) before the update; plaintext SMTP is then
-refused at boot and at send time. A hand-set `MARULA_APP_DATABASE_URL`,
+`SMTP_TLS_CA` for its trust bundle) before the update; startup validation
+refuses the plaintext global transport and send-time validation refuses every
+send that would use plaintext. A workspace can select SMTP even when the global
+`EMAIL_TRANSPORT=none`; that path starts successfully because boot validation
+only sees the global transport, so configure `SMTP_TLS_MODE` and, when the
+relay needs a private trust bundle, `SMTP_TLS_CA` before updating or workspace
+sends will be refused at send time. A hand-set `MARULA_APP_DATABASE_URL`,
 `MARULA_WORKER_APP_DATABASE_URL`, `MARULA_LISTEN_DATABASE_URL` or
 `MARULA_REPORTING_DATABASE_URL` is yours whole: give it `sslmode=verify-full`
 and `sslrootcert=/etc/marula/tls/ca.crt` in its query string before the

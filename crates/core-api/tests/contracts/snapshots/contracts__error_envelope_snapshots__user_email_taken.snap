@@ -1,5 +1,5 @@
 ---
-source: crates/core-api/tests/error_envelope_snapshots.rs
+source: crates/core-api/tests/contracts/error_envelope_snapshots.rs
 expression: body
 ---
 {

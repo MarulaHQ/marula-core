@@ -302,7 +302,7 @@ mod tests {
         let key_path =
             std::env::temp_dir().join(format!("marula-channel-mldsa-{}.pub", uuid::Uuid::now_v7()));
         std::fs::write(&key_path, format!("{}\n", secret.public_key_anchor())).expect("anchor");
-        let keys = [crate::update::read_mldsa_public_key(&key_path).expect("key")];
+        let keys = crate::update::read_mldsa_public_keys(&key_path).expect("key");
         let manifest = r#"{"version":"0.9.0"}"#;
         let signature =
             crate::artifact_signing::sign_message(&secret, manifest.as_bytes()).expect("sign");

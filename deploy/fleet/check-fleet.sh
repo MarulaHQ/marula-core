@@ -113,14 +113,18 @@ assert claims["defaultTLSCertDuration"] == "24h"
 provisioners = {item["name"]: item for item in ca["authority"]["provisioners"]}
 assert provisioners["marula-leaf"]["type"] == "ACME"
 assert provisioners["marula-leaf"]["claims"]["maxTLSCertDuration"] == "24h"
-assert provisioners["fleet-ops"]["type"] == "JWK"
+# The operator JWK provisioner is added by `step ca provisioner add`; the
+# template must not ship a placeholder entry that lacks key material.
+assert "fleet-ops" not in provisioners
+assert "REPLACE_WITH" not in (fleet / "step-ca/ca.template.json").read_text()
 
 certs = (fleet / "k8s/certificates.yaml").read_text()
 issuer = (fleet / "k8s/issuer.yaml").read_text()
 assert certs.count("kind: Certificate") == len(services)
 assert "kind: ClusterIssuer" in issuer
 assert "name: marula-fleet-step-ca" in issuer
-assert "https://step-ca.fleet.internal:9000/acme/marula-leaf/directory" in issuer
+assert "ca:" in issuer and "secretName: marula-fleet-intermediate-ca" in issuer
+assert "http01" not in issuer and "acme:" not in issuer
 assert "BEGIN PRIVATE KEY" not in certs and "BEGIN PRIVATE KEY" not in issuer
 for service in services:
     name = service["name"]
@@ -513,6 +517,46 @@ if "$FLEET/restore-issuer.sh" --input "$WORK/issuer-backup.enc" \
   fail "restore must refuse a non-empty target"
 fi
 summary "encrypted backup restores into a clean directory; wrong passphrase and non-empty target refused"
+
+echo "== 4b. encrypted intermediate key is validated with its passphrase and preserved"
+ISSUER_ENC="$WORK/issuer-live-enc"
+mkdir -p "$ISSUER_ENC/config" "$ISSUER_ENC/certs" "$ISSUER_ENC/secrets"
+chmod 700 "$ISSUER_ENC" "$ISSUER_ENC/secrets"
+cp "$PKI/a/root.crt" "$ISSUER_ENC/certs/root.crt"
+cp "$PKI/a/int.crt" "$ISSUER_ENC/certs/intermediate.crt"
+cp "$FLEET/step-ca/ca.template.json" "$ISSUER_ENC/config/ca.json"
+openssl pkey -in "$PKI/a/int.key" -aes-256-cbc \
+  -passout pass:fleet-intermediate-pass -out "$ISSUER_ENC/secrets/intermediate.key" >/dev/null 2>&1
+chmod 644 "$ISSUER_ENC/certs/root.crt" "$ISSUER_ENC/certs/intermediate.crt" "$ISSUER_ENC/config/ca.json"
+chmod 600 "$ISSUER_ENC/secrets/intermediate.key"
+if "$FLEET/backup-issuer.sh" --issuer-dir "$ISSUER_ENC" \
+  --out "$WORK/enc-backup.enc" >/dev/null 2>&1; then
+  fail "backup must refuse an encrypted intermediate key without its passphrase"
+fi
+if MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE=wrong-pass \
+  "$FLEET/backup-issuer.sh" --issuer-dir "$ISSUER_ENC" \
+  --out "$WORK/enc-backup.enc" >/dev/null 2>&1; then
+  fail "backup must refuse the wrong intermediate key passphrase"
+fi
+MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE=fleet-intermediate-pass \
+  "$FLEET/backup-issuer.sh" --issuer-dir "$ISSUER_ENC" \
+  --out "$WORK/enc-backup.enc" >/dev/null
+if MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE=wrong-pass \
+  "$FLEET/restore-issuer.sh" --input "$WORK/enc-backup.enc" \
+  --issuer-dir "$WORK/issuer-restored-enc-bad" >/dev/null 2>&1; then
+  fail "restore must refuse an encrypted key with the wrong passphrase"
+fi
+[ ! -e "$WORK/issuer-restored-enc-bad" ] ||
+  fail "a refused encrypted-key restore created its target directory"
+MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE=fleet-intermediate-pass \
+  "$FLEET/restore-issuer.sh" --input "$WORK/enc-backup.enc" \
+  --issuer-dir "$WORK/issuer-restored-enc" >/dev/null
+cmp -s "$ISSUER_ENC/secrets/intermediate.key" \
+  "$WORK/issuer-restored-enc/secrets/intermediate.key" ||
+  fail "restore changed the encrypted intermediate key bytes"
+[ "$(file_mode "$WORK/issuer-restored-enc/secrets/intermediate.key")" = "600" ] ||
+  fail "restored encrypted intermediate.key must be mode 0600"
+summary "encrypted intermediate key validates with its passphrase and keeps encrypted bytes"
 
 printf '2000\n' >"$WORK/restored.srl"
 issue_leaves "$FLEET/san-inventory.json" \

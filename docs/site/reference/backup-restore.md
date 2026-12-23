@@ -99,8 +99,9 @@ Notes the runbook enforces:
    explicit CA path is kept, and with the switch off no automatic bundle is
    selected. WAL-G backups and WAL must also be encrypted at rest: set
    `WALG_LIBSODIUM_KEY` (with `WALG_LIBSODIUM_KEY_TRANSFORM=base64` or `hex`)
-   or `WALG_LIBSODIUM_KEY_PATH` for client-side encryption, `WALG_CSE_KMS_ID`
-   for KMS client-side encryption, or `WALG_S3_SSE=AES256`/`aws:kms` (with
+   or `WALG_LIBSODIUM_KEY_PATH` for libsodium encryption, `WALG_PGP_KEY` or
+   `WALG_PGP_KEY_PATH` for OpenPGP encryption, `WALG_CSE_KMS_ID` for KMS
+   client-side encryption, or `WALG_S3_SSE=AES256`/`aws:kms` (with
    `WALG_S3_SSE_KMS_ID` for KMS) where the bucket supports server-side
    encryption. Without one of these, `backupd.sh` and the archiver wrapper
    refuse to push WAL-G data. Keep the same setting for restores; losing the

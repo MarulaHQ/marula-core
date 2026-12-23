@@ -268,7 +268,7 @@ The maintenance verbs now have how-to pages beside the install pages:
 
 - [Repair an install](how-to/repair-an-install.md) — restore generated files, start stopped services, drift and a missing env file.
 - [Change values in an install](how-to/reconfigure-an-install.md) — reviewed diffs, effect classes, shape changes, secrets and ports.
-- [Remove an install](how-to/remove-an-install.md) — keep-data and purge reaches, typed confirmation, backup and receipt.
+- [Remove an install](how-to/remove-an-install.md) — keep-data and purge reaches, typed confirmation, backup and receipt. It also records what removes the installer app, the macOS/Linux release bundle and the desktop client without removing an instance: `scripts/uninstall-installer.sh` (dry run, `--go`, `--purge` delegating to the engine) and `scripts/uninstall-desktop.sh`.
 
 The per-verb CLI references live in the repository docs:
 [`status.md`](https://github.com/MarulaHQ/marula-core/blob/main/docs/status.md),

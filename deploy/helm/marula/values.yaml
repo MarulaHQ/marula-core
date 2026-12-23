@@ -357,6 +357,13 @@ email:
   transport: smtp
   smtpHost: ""
   smtpPort: "1025"
+  # SMTP transport TLS. With tls.enabled=true the chart sets
+  # MARULA_REQUIRE_TRANSPORT_TLS=1 and refuses a plaintext SMTP transport at
+  # boot, so set smtpTlsMode=starttls or implicit for a TLS-capable relay, or
+  # set transport=none when email is not used. smtpTlsCa is the relay trust
+  # bundle; use /etc/marula/tls/bundle.crt for an internal relay.
+  smtpTlsMode: ""
+  smtpTlsCa: ""
 
 mailpit:
   # Dev/demo mail sink: in-chart Mailpit + SMTP port + web UI.

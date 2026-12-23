@@ -4,8 +4,10 @@
 # Refuses a wrong passphrase, a damaged archive, an intermediate key that does
 # not match its certificate, a chain that does not verify under root.crt, an
 # unexpected archive entry, or a non-empty target. Writes only after the whole
-# payload validates, keeps intermediate.key mode 0600, and never prints key
-# material.
+# payload validates, keeps intermediate.key mode 0600, preserves an encrypted
+# intermediate key's bytes, and never prints key material. If intermediate.key
+# is encrypted, set MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE for validation;
+# leave it unset for an unencrypted key.
 set -euo pipefail
 
 die() {
@@ -81,8 +83,14 @@ openssl verify -CAfile "$TMP/extract/certs/root.crt" "$TMP/extract/certs/interme
   die "intermediate.crt does not verify against root.crt"
 openssl x509 -in "$TMP/extract/certs/intermediate.crt" -noout -pubkey >"$TMP/cert.pub" 2>/dev/null ||
   die "intermediate.crt is not a readable certificate"
-openssl pkey -in "$TMP/extract/secrets/intermediate.key" -pubout </dev/null >"$TMP/key.pub" 2>/dev/null ||
-  die "intermediate.key is not an unencrypted PEM private key"
+if [ -n "${MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE:-}" ]; then
+  openssl pkey -in "$TMP/extract/secrets/intermediate.key" -pubout \
+    -passin env:MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE </dev/null >"$TMP/key.pub" 2>/dev/null ||
+    die "intermediate.key could not be decrypted with MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE"
+else
+  openssl pkey -in "$TMP/extract/secrets/intermediate.key" -pubout </dev/null >"$TMP/key.pub" 2>/dev/null ||
+    die "intermediate.key is not an unencrypted PEM private key (set MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE if it is encrypted)"
+fi
 cmp -s "$TMP/cert.pub" "$TMP/key.pub" || die "intermediate.key does not match intermediate.crt"
 
 mkdir -p "$TARGET/config" "$TARGET/certs" "$TARGET/secrets"

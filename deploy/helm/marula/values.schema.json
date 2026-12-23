@@ -813,6 +813,12 @@
             "string",
             "integer"
           ]
+        },
+        "smtpTlsMode": {
+          "type": "string"
+        },
+        "smtpTlsCa": {
+          "type": "string"
         }
       }
     },

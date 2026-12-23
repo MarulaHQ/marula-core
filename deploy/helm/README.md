@@ -101,7 +101,10 @@ non-empty `tls.revision`, and non-empty `tls.secretKeys`; when the cluster is
 reachable it also checks the Secret carries the required keys. `tls.revision`
 is written as the `marula.io/tls-revision` pod annotation, so bumping it on
 renewal rolls Postgres, Valkey, core-api, the worker and the hook jobs onto the
-new material. The operator workflow and verification commands are in
+new material. The hosted values fixture carries the `tls` block disabled with
+the default key names; `scripts/check-helm-tls.sh` renders that fixture for the
+TLS-off baseline and overrides `tls.enabled=true` for the TLS-on and refusal
+cases. The operator workflow and verification commands are in
 [`docs/site/how-to/helm-tls.md`](../../docs/site/how-to/helm-tls.md); run
 `scripts/check-helm-tls.sh` for the render gates and TLS checks.
 

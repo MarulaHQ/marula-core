@@ -11,6 +11,9 @@
 //!
 //! Non-purpose: pure planning laws (core-domain suite), persistence-level RLS
 //! probes (core-db import_queries suite).
+//!
+//! Stays a top-level target (#323): its `static BOOTSTRAP` drops and recreates
+//! the `public`/`ops` schema once per process.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

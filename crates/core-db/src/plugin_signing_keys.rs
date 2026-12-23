@@ -65,27 +65,45 @@ pub async fn trusted_verification_keys(conn: &mut PgConnection) -> DbResult<Vec<
     rows.iter().map(row_to_key).collect::<Result<Vec<_>, _>>()
 }
 
+/// Canonicalises an operator public key and returns `(stored, key_id_material)`.
+/// Bare 64-hex Ed25519 keys stay as they are; `mldsa65:<3904 hex>` (or a bare
+/// 3904-hex ML-DSA-65 key) stores the canonical lowercase prefixed form.
+fn canonical_signing_key(public_key_hex: &str) -> Result<(String, String), String> {
+    let raw = public_key_hex.trim();
+    if raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let pk = raw.to_ascii_lowercase();
+        return Ok((pk.clone(), pk));
+    }
+    if let Some(rest) = raw.strip_prefix("mldsa65:") {
+        let rest = rest.trim();
+        if rest.len() == 3904 && rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let canonical = format!("mldsa65:{}", rest.to_ascii_lowercase());
+            return Ok((canonical, rest.to_ascii_lowercase()));
+        }
+    } else if raw.len() == 3904 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let hex = raw.to_ascii_lowercase();
+        return Ok((format!("mldsa65:{hex}"), hex));
+    }
+    Err("public_key must be a 64-hex ed25519 key or mldsa65:<3904 hex> (ML-DSA-65)".into())
+}
+
 /// Adds a key as ACTIVE. `key_id` defaults to the first 16 hex chars of
-/// the public key when the operator does not name one. The public key
-/// must be exactly 64 hex chars (the DB CHECK is the last gate; this
-/// boundary keeps error text helpful without echoing material back).
+/// the public key material when the operator does not name one. The public
+/// key must be a 64-hex Ed25519 key or `mldsa65:<3904 hex>` (the DB CHECK
+/// is the last gate; this boundary keeps error text helpful without echoing
+/// material back).
 pub async fn add_key(
     conn: &mut PgConnection,
     key_id: Option<&str>,
     public_key_hex: &str,
     label: &str,
 ) -> DbResult<SigningKeyRecord> {
-    let pk = public_key_hex.trim().to_lowercase();
-    if pk.len() != 64 || !pk.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(DbError::Conflict(
-            "public_key must be exactly 64 hex chars (the ed25519 public key)".into(),
-        ));
-    }
+    let (pk, material) = canonical_signing_key(public_key_hex).map_err(DbError::Conflict)?;
     let key_id = key_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .unwrap_or_else(|| pk.chars().take(16).collect());
+        .unwrap_or_else(|| material.chars().take(16).collect());
     let id = Uuid::now_v7();
     let row = sqlx::query(&format!(
         "INSERT INTO plugin_signing_keys (id, key_id, public_key, label)
@@ -151,10 +169,30 @@ pub async fn revoke_key(
 
 #[cfg(test)]
 mod tests {
+    use super::canonical_signing_key;
 
     // Row-shape tests live in the SQLx API suites (workflow tests need a
     // real Postgres); structural constants are covered here so a spelling
     // drift in the retired-trust semantics fails the cheap suite.
+    #[test]
+    fn canonical_signing_key_accepts_ed25519_and_mldsa65() {
+        let ed = "A".repeat(64);
+        let (stored, material) = canonical_signing_key(&ed).expect("ed25519");
+        assert_eq!(stored, "a".repeat(64));
+        assert_eq!(material, "a".repeat(64));
+
+        let hex = "B".repeat(3904);
+        let (stored, material) = canonical_signing_key(&format!("mldsa65:{hex}")).expect("mldsa");
+        assert_eq!(stored, format!("mldsa65:{}", "b".repeat(3904)));
+        assert_eq!(material, "b".repeat(3904));
+
+        let (bare_stored, _) = canonical_signing_key(&hex).expect("bare mldsa");
+        assert_eq!(bare_stored, stored);
+
+        assert!(canonical_signing_key("zzz").is_err());
+        assert!(canonical_signing_key(&format!("mldsa65:{}", "b".repeat(100))).is_err());
+    }
+
     #[test]
     fn derived_key_id_takes_the_first_16_hex() {
         let pk = "a".repeat(64);

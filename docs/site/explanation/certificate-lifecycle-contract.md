@@ -115,9 +115,11 @@ is refused with a pointer to the staged rollover. A renewal run with nothing due
 is an idempotent no-op.
 
 Short-lived fleet leaves bound the time a stolen leaf remains useful. Before
-mutual TLS exists between internal services, revocation relies on replacing the
-intermediate or root through the staged rollover below, and on the leaf TTL
-being short enough to bound exposure.
+mutual TLS exists between internal services, containing a compromised issuer
+relies on retiring the signing root through the staged rollover below (or an
+effective revocation control every workload enforces), and on the leaf TTL
+bounding exposure. Replacing an intermediate under the retained root restores
+issuance but does not make the old intermediate untrusted.
 
 ## Reload and APPLY contract
 
@@ -135,7 +137,7 @@ A rotation builds a complete generation before any running process sees it:
 
 | Leaf | Action | Live proof |
 |---|---|---|
-| `postgres` | Reload with `select pg_reload_conf()` | Served fingerprint on `postgres:5432` with Postgres STARTTLS |
+| `postgres` | On a direct mount, reload with `select pg_reload_conf()`; Helm rolls the pod by `tls.revision` | Served fingerprint on `postgres:5432` with Postgres STARTTLS |
 | `pgbouncer` | Restart `pgbouncer` | Served fingerprint on `pgbouncer:6432` with Postgres STARTTLS |
 | `redis` | Restart `redis` | Served fingerprint on `redis:6380` |
 | `garage` | Restart the `s3-tls` terminator | Served fingerprint on `garage:3900` |

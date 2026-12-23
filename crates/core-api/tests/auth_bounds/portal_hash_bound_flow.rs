@@ -52,10 +52,7 @@ use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-#[path = "support/caller.rs"]
-mod caller;
-
-use caller::fresh_caller_ip;
+use crate::caller::fresh_caller_ip;
 
 const PORTAL_PASSWORD: &str = "portal-passphrase-1";
 const OWNER_PASSWORD: &str = "correct-horse-battery";
@@ -571,8 +568,8 @@ async fn jit_provisioning_is_admitted_and_returns_its_slot() {
 /// What the bound does to the portal door under a burst, through the real
 /// router and a real pool.
 ///
-///     cargo test -p core-api --test portal_hash_bound_flow portal_login_burst \
-///         -- --ignored --nocapture
+///     cargo test -p core-api --test auth_bounds \
+///         portal_hash_bound_flow::portal_login_burst -- --ignored --nocapture
 ///
 /// The gate is one object per process and its size is first-caller-wins, so
 /// the two arms are two runs:

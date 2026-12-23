@@ -187,12 +187,14 @@ walg_credentials_ok() {
 
 # WAL-G encrypts backups and WAL at rest before anything leaves the database:
 # either client-side with WALG_LIBSODIUM_KEY / WALG_LIBSODIUM_KEY_PATH (optionally
-# WALG_LIBSODIUM_KEY_TRANSFORM=base64|hex) or WALG_CSE_KMS_ID, or server-side
+# WALG_LIBSODIUM_KEY_TRANSFORM=base64|hex), WALG_PGP_KEY / WALG_PGP_KEY_PATH
+# (OpenPGP), or WALG_CSE_KMS_ID, or server-side
 # with WALG_S3_SSE=AES256 / aws:kms (WALG_S3_SSE_KMS_ID names the KMS key).
 # Restic encrypts natively with RESTIC_PASSWORD. A missing WAL-G encryption
 # setting fails the WAL-G layer before wal-g can ship plaintext.
 walg_encryption_ok() {
-  if [ -n "${WALG_LIBSODIUM_KEY:-}" ] || [ -n "${WALG_LIBSODIUM_KEY_PATH:-}" ]; then
+  if [ -n "${WALG_LIBSODIUM_KEY:-}" ] || [ -n "${WALG_LIBSODIUM_KEY_PATH:-}" ] \
+    || [ -n "${WALG_PGP_KEY:-}" ] || [ -n "${WALG_PGP_KEY_PATH:-}" ]; then
     return 0
   fi
   if [ -n "${WALG_CSE_KMS_ID:-}" ]; then
@@ -204,7 +206,8 @@ walg_encryption_ok() {
       ;;
   esac
   log "ERROR: no WAL-G encryption at rest configured: set WALG_LIBSODIUM_KEY"
-  log "       (or WALG_LIBSODIUM_KEY_PATH, WALG_CSE_KMS_ID, or WALG_S3_SSE=AES256/aws:kms)."
+  log "       (or WALG_LIBSODIUM_KEY_PATH, WALG_PGP_KEY, WALG_PGP_KEY_PATH,"
+  log "       WALG_CSE_KMS_ID, or WALG_S3_SSE=AES256/aws:kms)."
   log "       WAL-G will not ship unencrypted backups or WAL; supply the setting in wal-g.env."
   return 1
 }
