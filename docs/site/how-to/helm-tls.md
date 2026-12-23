@@ -72,8 +72,19 @@ helm upgrade --install marula deploy/helm/marula \
   -f values.yaml \
   --set tls.enabled=true \
   --set tls.secretName=marula-internal-tls \
-  --set-string tls.revision=2026-12-22
+  --set-string tls.revision=2026-12-22 \
+  --set email.smtpTlsMode=starttls \
+  --set email.smtpTlsCa=/etc/marula/tls/bundle.crt
 ```
+
+`tls.enabled=true` sets `MARULA_REQUIRE_TRANSPORT_TLS=1` on core-api and the
+worker, so the chart also refuses to render `email.transport=smtp` (the
+default) without `email.smtpTlsMode=starttls` or `implicit`. Point
+`email.smtpHost` and `email.smtpPort` at a TLS-capable relay and set
+`email.smtpTlsCa` to its trust bundle (`/etc/marula/tls/bundle.crt` for an
+internal relay). If the deployment does not send mail, set
+`--set email.transport=none` instead. The chart wires `SMTP_TLS_MODE` and
+`SMTP_TLS_CA` into both core-api and the worker.
 
 When `tls.enabled` is true the chart renders the following.
 
@@ -89,12 +100,17 @@ read. The server
 container mounts only that prepared directory, never the Secret itself.
 
 **Valkey.** A ConfigMap writes a TLS-only server config with `port 0`,
-`tls-port 6380`, `tls-protocols "TLSv1.3"`, and the CA, leaf and key paths. An
-init container copies the leaf and key into the pod's emptyDir with the key
-mode `0600` owned by uid 65532. The Deployment moves its container port and
-Service port to 6380, and the readiness probe runs
-`valkey-cli --tls --cacert /etc/marula/tls/ca.crt` against the Service name.
-Plaintext on 6379 is closed.
+`tls-port 6380`, `bind 0.0.0.0`, `protected-mode no`,
+`tls-protocols "TLSv1.3"`, and the CA, leaf and key paths. An init container
+copies the leaf and key into the pod's emptyDir with the key mode `0600`
+owned by uid 65532. The Deployment moves its container port and Service port
+to 6380, and the readiness probe runs
+`valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost` inside the
+pod. Plaintext on 6379 is closed. Because protected mode is off (so the
+in-cluster Service can reach Valkey), the chart renders a NetworkPolicy that
+admits TCP 6380 only from pods in the release namespace; clusters whose CNI
+does not enforce NetworkPolicy must use an authenticated or external Valkey
+instead.
 
 **Applications and migrations.** The core-api and worker Deployments, the
 migrations Job and the Postgres bootstrap Job mount a Secret volume that
@@ -104,9 +120,10 @@ in-chart database and cache URLs switch to
 `?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt` and
 `rediss://marula-redis:6380/0`, and the processes get
 `MARULA_REQUIRE_TRANSPORT_TLS=1`. Core-api and the worker also get
-`MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt`. The bootstrap Job sets
-`PGSSLMODE=verify-full` and `PGSSLROOTCERT=/etc/marula/tls/ca.crt` for its
-`psql` calls.
+`MARULA_REDIS_TLS_CA=/etc/marula/tls/ca.crt`, plus `SMTP_TLS_MODE` and
+`SMTP_TLS_CA` when `email.smtpTlsMode` and `email.smtpTlsCa` are set. The
+bootstrap Job sets `PGSSLMODE=verify-full` and
+`PGSSLROOTCERT=/etc/marula/tls/ca.crt` for its `psql` calls.
 
 **External and custom URLs stay whole.** `postgresql.externalUrl`,
 `postgresql.externalAppUrl`, `pooler.*` and `redis.externalUrl` are not
@@ -155,23 +172,63 @@ init containers.
 3. Run `helm upgrade` with the same release values. The annotation changes on
    the Postgres StatefulSet, the Valkey Deployment, core-api, the worker and
    the migration Job, so each rolls onto the new leaf and CA.
-4. Watch the rollout and verify the served leaf:
+4. Watch the rollout and verify the served leaf against the deployment CA,
+   expected hostname and intended fingerprint:
 
 ```sh
 kubectl -n marula rollout status statefulset/marula-postgres
 kubectl -n marula rollout status deployment/marula-redis
 kubectl -n marula rollout status deployment/marula-core-api
 kubectl -n marula rollout status deployment/marula-worker
-kubectl -n marula exec statefulset/marula-postgres -- \
-  openssl s_client -starttls postgres -connect 127.0.0.1:5432 -brief </dev/null
-kubectl -n marula exec deployment/marula-redis -- \
-  valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h marula-redis -p 6380 ping
+
+CA_FILE="$(mktemp)"
+kubectl -n marula get secret marula-internal-tls \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA_FILE"
+WANT_PG="$(kubectl -n marula get secret marula-internal-tls \
+  -o jsonpath='{.data.postgres\.crt}' | base64 -d \
+  | openssl x509 -noout -fingerprint -sha256)"
+WANT_REDIS="$(kubectl -n marula get secret marula-internal-tls \
+  -o jsonpath='{.data.redis\.crt}' | base64 -d \
+  | openssl x509 -noout -fingerprint -sha256)"
+
+kubectl -n marula port-forward service/marula-postgres 15432:5432 &
+PG_PF=$!
+kubectl -n marula port-forward service/marula-redis 16380:6380 &
+REDIS_PF=$!
+sleep 2
+GOT_PG="$(openssl s_client -starttls postgres -connect 127.0.0.1:15432 \
+  -servername marula-postgres -CAfile "$CA_FILE" -verify_hostname marula-postgres \
+  -verify_return_error </dev/null 2>/dev/null \
+  | openssl x509 -noout -fingerprint -sha256)"
+GOT_REDIS="$(openssl s_client -connect 127.0.0.1:16380 \
+  -servername marula-redis -CAfile "$CA_FILE" -verify_hostname marula-redis \
+  -verify_return_error </dev/null 2>/dev/null \
+  | openssl x509 -noout -fingerprint -sha256)"
+kill "$PG_PF" "$REDIS_PF"
+rm -f "$CA_FILE"
+test "$GOT_PG" = "$WANT_PG" && echo "postgres serves the intended leaf"
+test "$GOT_REDIS" = "$WANT_REDIS" && echo "valkey serves the intended leaf"
 ```
 
-The Postgres handshake reports TLS 1.3 and `X25519MLKEM768`. The Valkey command
-prints `PONG` only when the leaf verifies against the internal CA. After
-changing `tls.revision`, an old pod may still answer for a moment. Wait for the
-rollout status to report the new revision.
+Both `s_client` calls fail unless the served chain verifies against `ca.crt`
+for the expected hostname; the fingerprint comparison then proves the pod is
+serving the intended leaf rather than an old but still valid certificate from
+the previous trust generation. After changing `tls.revision`, an old pod may
+still answer for a moment. Wait for the rollout status to report the new
+revision before comparing fingerprints.
+
+Postgres in this chart copies its leaf into an emptyDir at pod initialization,
+so `select pg_reload_conf()` alone would reload the old file. The
+`marula.io/tls-revision` annotation, not a SQL reload, is the adoption path;
+bump and apply it whenever the Secret material changes.
+
+Enabling TLS on an existing plaintext installation recreates Postgres as a
+pre-upgrade hook before the bootstrap and migration jobs and the application
+pod templates apply. If a later hook fails or the upgrade is interrupted
+after Postgres starts, the old core-api and worker pods can remain in place
+while the new Postgres rejects their plaintext connections. Complete the TLS
+upgrade, or explicitly restore a matching server and client configuration; a
+failed release status does not roll Postgres back to plaintext.
 
 For a root CA rollover, put the dual-trust `ca.crt` and `bundle.crt` in the
 Secret first and bump `tls.revision` so every pod trusts both roots. Then

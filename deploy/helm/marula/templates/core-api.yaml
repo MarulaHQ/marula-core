@@ -162,6 +162,14 @@ spec:
               value: {{ .Values.email.smtpHost | quote }}
             - name: SMTP_PORT
               value: {{ .Values.email.smtpPort | quote }}
+            {{- if .Values.email.smtpTlsMode }}
+            - name: SMTP_TLS_MODE
+              value: {{ .Values.email.smtpTlsMode | quote }}
+            {{- end }}
+            {{- if .Values.email.smtpTlsCa }}
+            - name: SMTP_TLS_CA
+              value: {{ .Values.email.smtpTlsCa | quote }}
+            {{- end }}
             - name: OBJECT_STORE
               value: {{ .Values.objectStore.mode | quote }}
             {{- if eq .Values.objectStore.mode "s3" }}

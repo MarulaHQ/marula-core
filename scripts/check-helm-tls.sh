@@ -47,6 +47,8 @@ TLS_ARGS=(
   --set tls.enabled=true
   --set tls.secretName=tenant-acme-internal-tls
   --set-string tls.revision=2
+  --set email.smtpTlsMode=starttls
+  --set email.smtpTlsCa=/etc/marula/tls/bundle.crt
 )
 
 # Pull one rendered resource out of a helm template output by kind and metadata
@@ -126,7 +128,7 @@ assert_absent_regex "$WORK/pg-hba.yaml" '^[[:space:]]*host[[:space:]]' \
 
 extract_doc "$WORK/on.yaml" Deployment marula-redis "$WORK/redis.yaml"
 assert_contains "$WORK/redis.yaml" "marula.io/tls-revision: \"2\""
-assert_contains "$WORK/redis.yaml" "valkey-cli\", \"--tls\", \"--cacert\", \"/etc/marula/tls/ca.crt\", \"-h\", \"marula-redis\", \"-p\", \"6380\", \"ping\""
+assert_contains "$WORK/redis.yaml" "valkey-cli\", \"--tls\", \"--cacert\", \"/etc/marula/tls/ca.crt\", \"-h\", \"localhost\", \"-p\", \"6380\", \"ping\""
 assert_contains "$WORK/redis.yaml" "command: [\"valkey-server\"]"
 assert_contains "$WORK/redis.yaml" "args: [\"/etc/marula/valkey-tls.conf\"]"
 assert_contains "$WORK/redis.yaml" "containerPort: 6380"
@@ -144,6 +146,10 @@ assert_contains "$WORK/redis-conf.yaml" "tls-key-file /etc/marula/tls/redis.key"
 assert_contains "$WORK/redis-conf.yaml" "tls-ca-cert-file /etc/marula/tls/ca.crt"
 assert_contains "$WORK/redis-conf.yaml" "tls-auth-clients no"
 assert_contains "$WORK/redis-conf.yaml" "tls-protocols \"TLSv1.3\""
+assert_contains "$WORK/redis-conf.yaml" "bind 0.0.0.0"
+assert_contains "$WORK/redis-conf.yaml" "protected-mode no"
+extract_doc "$WORK/on.yaml" NetworkPolicy marula-redis "$WORK/redis-netpol.yaml"
+assert_contains "$WORK/redis-netpol.yaml" "port: 6380"
 
 extract_doc "$WORK/on.yaml" Service marula-redis "$WORK/redis-svc.yaml"
 assert_contains "$WORK/redis-svc.yaml" "port: 6380"
@@ -158,6 +164,10 @@ for component in core-api worker; do
   assert_contains "$WORK/$component.yaml" "value: \"1\""
   assert_contains "$WORK/$component.yaml" "name: MARULA_REDIS_TLS_CA"
   assert_contains "$WORK/$component.yaml" "value: /etc/marula/tls/ca.crt"
+  assert_contains "$WORK/$component.yaml" "name: SMTP_TLS_MODE"
+  assert_contains "$WORK/$component.yaml" "value: \"starttls\""
+  assert_contains "$WORK/$component.yaml" "name: SMTP_TLS_CA"
+  assert_contains "$WORK/$component.yaml" "value: \"/etc/marula/tls/bundle.crt\""
   assert_contains "$WORK/$component.yaml" "value: \"rediss://marula-redis:6380/0\""
   assert_contains "$WORK/$component.yaml" "?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
   assert_not_contains "$WORK/$component.yaml" "path: postgres"
@@ -237,6 +247,10 @@ expect_refusal "TLS with an empty revision" "tls/revision" \
   --set tls.enabled=true --set tls.secretName=ok --set-string tls.revision=
 expect_refusal "a misspelled tls key" "enabeld" \
   --set tls.enabled=true --set tls.secretName=ok --set tls.enabeld=true
-echo "   missing Secret name, bad name, blank/empty key, empty revision and unknown key refuse"
+expect_refusal "TLS with a plaintext SMTP transport" "email.smtpTlsMode" \
+  --set tls.enabled=true --set tls.secretName=ok --set-string tls.revision=2
+expect_refusal "TLS with an unrecognised SMTP TLS mode" "not recognised" \
+  --set tls.enabled=true --set tls.secretName=ok --set-string tls.revision=2 --set email.smtpTlsMode=bogus
+echo "   missing Secret name, bad name, blank/empty key, empty revision, unknown key and plaintext SMTP refuse"
 
 echo "helm TLS check: ok"

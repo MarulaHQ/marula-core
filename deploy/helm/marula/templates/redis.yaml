@@ -14,6 +14,8 @@ metadata:
 data:
   valkey-tls.conf: |
     port 0
+    bind 0.0.0.0
+    protected-mode no
     tls-port 6380
     tls-cert-file /etc/marula/tls/redis.crt
     tls-key-file /etc/marula/tls/redis.key
@@ -93,7 +95,7 @@ spec:
           readinessProbe:
             exec:
               {{- if .Values.tls.enabled }}
-              command: ["valkey-cli", "--tls", "--cacert", "/etc/marula/tls/ca.crt", "-h", {{ printf "%s-redis" (include "marula.fullname" .) | quote }}, "-p", "6380", "ping"]
+              command: ["valkey-cli", "--tls", "--cacert", "/etc/marula/tls/ca.crt", "-h", "localhost", "-p", "6380", "ping"]
               {{- else }}
               command: ["redis-cli", "ping"]
               {{- end }}
@@ -151,4 +153,30 @@ spec:
     - name: redis
       port: {{ if .Values.tls.enabled }}6380{{ else }}6379{{ end }}
       targetPort: redis
+{{- if .Values.tls.enabled }}
+---
+# With protected-mode disabled so the Service can reach Valkey, restrict the
+# TLS listener to pods in this release namespace. Clusters whose CNI does not
+# enforce NetworkPolicy should use an authenticated/external Redis instead.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "marula.fullname" . }}-redis
+  labels:
+    {{- include "marula.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "marula.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: redis
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 6380
+{{- end }}
 {{- end }}

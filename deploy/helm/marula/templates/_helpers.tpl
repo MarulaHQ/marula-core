@@ -158,6 +158,13 @@ value to fix. */ -}}
 {{- fail (printf "tls.secretKeys.%s is required when tls.enabled=true: name the key in Secret %s that carries this file" $field $name) -}}
 {{- end -}}
 {{- end -}}
+{{- $smtpTlsMode := trim (toString (default "" .Values.email.smtpTlsMode)) -}}
+{{- if and $smtpTlsMode (not (has $smtpTlsMode (list "none" "starttls" "implicit"))) -}}
+{{- fail (printf "email.smtpTlsMode %q is not recognised (use none, starttls or implicit)" $smtpTlsMode) -}}
+{{- end -}}
+{{- if and (eq (trim (toString (default "smtp" .Values.email.transport))) "smtp") (not (has $smtpTlsMode (list "starttls" "implicit"))) -}}
+{{- fail "tls.enabled=true sets MARULA_REQUIRE_TRANSPORT_TLS=1, so email.transport=smtp needs email.smtpTlsMode=starttls or implicit (and email.smtpTlsCa when the relay uses a private CA); set email.transport=none if email is not used" -}}
+{{- end -}}
 {{- $secret := lookup "v1" "Secret" .Release.Namespace $name -}}
 {{- if $secret -}}
 {{- $data := default dict $secret.data -}}
