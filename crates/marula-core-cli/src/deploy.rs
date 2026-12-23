@@ -780,6 +780,7 @@ fn choices(name: &str) -> &'static [&'static str] {
         "OBJECT_STORE" => &["local", "s3"],
         "EMAIL_TRANSPORT" => &["none", "smtp", "postmark", "ses"],
         "SMTP_TLS_MODE" => &["none", "starttls", "implicit"],
+        "MARULA_TLS_ISSUER" => &["local", "external", "kms", "acm", "issuer"],
         _ => &[],
     }
 }
@@ -1832,6 +1833,36 @@ fn params() -> Vec<Param> {
         )
         .consequence("The worker health URL the self-host pane probes. Unset shows the pane as not configured rather than failing a process it never ran.")
         .rationale("Unset by default so a deployment without a worker pane does not show a red light for a process it never ran."),
+        param(
+            "MARULA_TLS_ISSUER",
+            "topology",
+            String,
+            None,
+            false,
+            "Who owns the transport certificate issuer: local or external (aliases kms, acm, issuer).",
+        )
+        .consequence("Selects whether the API accepts lifecycle requests for host execution or stays read-only for an external or KMS issuer. An invalid value refuses boot.")
+        .rationale("Unset defaults to local when a status snapshot is configured and external otherwise, so the control-plane seam is read-only until a host is wired."),
+        param(
+            "MARULA_TLS_STATUS_DIR",
+            "topology",
+            String,
+            None,
+            false,
+            "Directory mounted read-only with the host-written status.json certificate snapshot.",
+        )
+        .consequence("Points the API at the redacted certificate status snapshot under status.json and enables the health view. It never reads the raw TLS directory or private keys.")
+        .rationale("Unset leaves certificate health not_configured unless MARULA_TLS_STATUS_FILE names the snapshot directly."),
+        param(
+            "MARULA_TLS_STATUS_FILE",
+            "topology",
+            String,
+            None,
+            false,
+            "Direct path to the redacted certificate status.json snapshot.",
+        )
+        .consequence("Names the exact snapshot file the API reads for certificate health and overrides MARULA_TLS_STATUS_DIR. An unreadable file reports a failure view.")
+        .rationale("Unset falls back to the directory form when MARULA_TLS_STATUS_DIR is set; neither setting falls back to the raw TLS directory."),
 
         // --- database and cache ---
         param(
@@ -3766,7 +3797,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 186);
+        assert_eq!(params.len(), 189);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();
