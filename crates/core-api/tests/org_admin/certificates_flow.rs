@@ -253,8 +253,10 @@ async fn certificate_lifecycle_read_and_action_seam() {
         409,
         "same key + different body is refused"
     );
+    let mismatch_body = body_json(mismatch).await;
+    assert_eq!(mismatch_body["error"]["code"], 409);
     assert_eq!(
-        body_json(mismatch).await["error"]["code"],
+        mismatch_body["error"]["reason"],
         json!("idempotency_key_reused")
     );
 
