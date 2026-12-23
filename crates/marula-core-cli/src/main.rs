@@ -820,6 +820,11 @@ enum TlsAction {
         /// Probe every configured internal link.
         #[arg(long, conflicts_with_all = ["target", "link"])]
         all: bool,
+        /// Read link switches (`MARULA_POSTGRES_SSL`, `MARULA_REDIS_SSL`,
+        /// `MARULA_S3_SSL`, `MARULA_HTTP_TLS`, `SMTP_*`, database URLs) from
+        /// the install's Compose env file instead of the process environment.
+        #[arg(long)]
+        env_file: Option<std::path::PathBuf>,
         /// Per-link connect and I/O timeout in seconds.
         #[arg(long, default_value_t = 5)]
         timeout_secs: u64,
@@ -2753,6 +2758,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
             let generation = core_tls::cert::init(&dir, force)?;
             println!("generated an internal CA in {}", generation.dir.display());
             print_generation(&generation);
+            print_audit_warning(generation.audit_warning.clone());
             write_tls_status_snapshot(&dir).map_err(|error| {
                 snapshot_failure_after(&dir, "transport TLS initialization completed", error)
             })?;
@@ -2827,6 +2833,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                             generation.dir.display()
                         );
                         print_generation(&generation);
+                        print_audit_warning(generation.audit_warning.clone());
                         snapshot_result.map_err(|error| {
                             snapshot_failure_after(
                                 &dir,
@@ -2889,6 +2896,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                 match outcome {
                     Ok(outcome) => {
                         println!("{}", outcome.summary);
+                        print_audit_warning(outcome.audit_warning.clone());
                         snapshot_result.map_err(|error| {
                             snapshot_failure_after(&dir, "transport TLS renewal completed", error)
                         })?;
@@ -2931,6 +2939,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                             dir.display()
                         );
                         print_generation(&generation);
+                        print_audit_warning(generation.audit_warning.clone());
                     }
                     (false, true) => {
                         let generation = core_tls::lifecycle::commit_ca_rollover_now(&dir, force)?;
@@ -2940,6 +2949,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                             dir.display()
                         );
                         print_generation(&generation);
+                        print_audit_warning(generation.audit_warning.clone());
                     }
                     _ => anyhow::bail!("pass exactly one of --stage or --commit"),
                 }
@@ -2955,12 +2965,12 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
             passphrase_file,
         } => {
             let passphrase = read_backup_passphrase(passphrase_file.as_deref())?;
-            let envelope = core_tls::lifecycle::backup_ca(&dir, &passphrase)?;
-            write_private_file(&out, &envelope)?;
+            let audit_warning = core_tls::lifecycle::write_ca_backup(&dir, &out, &passphrase)?;
             println!(
                 "wrote an encrypted CA backup to {} (0600); keep it offline and copy neither key into a service volume",
                 out.display()
             );
+            print_audit_warning(audit_warning);
             Ok(())
         }
         TlsAction::Restore {
@@ -2978,14 +2988,22 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                 generation.dir.display(),
                 dir.display()
             );
+            print_audit_warning(generation.audit_warning.clone());
             write_tls_status_snapshot(&dir).map_err(|error| {
                 snapshot_failure_after(&dir, "transport TLS CA restore completed", error)
             })?;
             Ok(())
         }
         TlsAction::Audit { dir, json } => {
-            let records = core_tls::audit::read(&dir)
+            let trail = core_tls::audit::read(&dir)
                 .with_context(|| format!("reading the TLS audit trail in {}", dir.display()))?;
+            for damaged in &trail.damaged {
+                eprintln!(
+                    "warning: audit trail line {} is damaged and was skipped: {}",
+                    damaged.line, damaged.reason
+                );
+            }
+            let records = trail.records;
             if json {
                 println!("{}", serde_json::to_string_pretty(&records)?);
             } else if records.is_empty() {
@@ -3007,6 +3025,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
             ca,
             link,
             all,
+            env_file,
             timeout_secs,
             json,
         } => tls_probe(ProbeRequest {
@@ -3016,9 +3035,16 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
             ca,
             link,
             all,
+            env_file,
             timeout_secs,
             json,
         }),
+    }
+}
+
+fn print_audit_warning(warning: Option<String>) {
+    if let Some(warning) = warning {
+        eprintln!("warning: {warning}");
     }
 }
 
@@ -3065,35 +3091,6 @@ fn read_backup_passphrase(file: Option<&std::path::Path>) -> anyhow::Result<Stri
     anyhow::bail!(
         "passphrase required: set MARULA_TLS_BACKUP_PASSPHRASE or pass --passphrase-file <file>"
     );
-}
-
-fn write_private_file(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("writing {}", path.display()))?;
-    use std::io::Write as _;
-    file.write_all(text.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("setting permissions on {}", path.display()))?;
-    }
-    Ok(())
 }
 
 fn print_tls_status(status: &core_tls::lifecycle::Status) {
@@ -3267,8 +3264,42 @@ struct ProbeRequest {
     ca: Option<std::path::PathBuf>,
     link: Option<String>,
     all: bool,
+    env_file: Option<std::path::PathBuf>,
     timeout_secs: u64,
     json: bool,
+}
+
+fn read_env_file_into(
+    path: &std::path::Path,
+    env: &mut std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading env file {}", path.display()))?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().trim_start_matches("export ").trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .or_else(|| {
+                value
+                    .strip_prefix('\'')
+                    .and_then(|rest| rest.strip_suffix('\''))
+            })
+            .unwrap_or(value);
+        env.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(())
 }
 
 fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
@@ -3279,27 +3310,45 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
         ca,
         link,
         all,
+        env_file,
         timeout_secs,
         json,
     } = request;
     let (bundle_path, bundle) = resolve_trust_bundle(ca.as_deref())?;
     let timeout = std::time::Duration::from_secs(timeout_secs.max(1));
     if all || link.is_some() {
-        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-        let links = if all {
-            core_tls::links::configured_links(&env)
+        let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        if let Some(path) = env_file.as_deref() {
+            read_env_file_into(path, &mut env)?;
+        }
+        let mut inventory = if all {
+            core_tls::links::link_inventory(&env)?
         } else {
             let name = link
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("--link needs a link name"))?;
-            vec![core_tls::links::resolve_link(name, &env)?]
+            let spec = core_tls::links::resolve_link(name, &env)?;
+            core_tls::links::LinkInventory {
+                enabled: vec![spec],
+                skipped: Vec::new(),
+            }
         };
+        let links = std::mem::take(&mut inventory.enabled);
         if links.is_empty() {
+            let skipped: Vec<String> = inventory
+                .skipped
+                .iter()
+                .map(|skip| format!("{}: {}", skip.name, skip.reason))
+                .collect();
             anyhow::bail!(
-                "no internal links are enabled in this environment (check MARULA_POSTGRES_SSL, MARULA_REDIS_SSL, MARULA_S3_SSL, MARULA_HTTP_TLS and SMTP_TLS_MODE)"
+                "no internal links are enabled in this environment ({})",
+                skipped.join("; ")
             );
         }
         if !json {
+            for skip in &inventory.skipped {
+                println!("skip  {:<16} {}", skip.name, skip.reason);
+            }
             println!(
                 "probing {} internal link(s) with trust {}",
                 links.len(),
@@ -3322,19 +3371,7 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
                 };
                 match &result {
                     Ok(report) if report.is_hybrid() => println!(
-                        "ok    {:<16} {} as {:?} ({starttls}) · {} · {} · key exchange {}",
-                        link.name,
-                        link.target(),
-                        link.servername,
-                        report.protocol_version,
-                        report.cipher_suite,
-                        report
-                            .key_exchange_group
-                            .as_deref()
-                            .unwrap_or("none")
-                    ),
-                    Ok(report) => println!(
-                        "FAIL  {:<16} {} as {:?} ({starttls}) · negotiated {} · {} · key exchange {} · required {}",
+                        "ok    {:<16} {} as {:?} ({starttls}) · {} · {} · key exchange {} · leaf {}",
                         link.name,
                         link.target(),
                         link.servername,
@@ -3344,7 +3381,21 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
                             .key_exchange_group
                             .as_deref()
                             .unwrap_or("none"),
-                        core_tls::REQUIRED_KX_GROUP_NAME
+                        report.leaf_fingerprint_sha256.as_deref().unwrap_or("unknown")
+                    ),
+                    Ok(report) => println!(
+                        "FAIL  {:<16} {} as {:?} ({starttls}) · negotiated {} · {} · key exchange {} · required {} · leaf {}",
+                        link.name,
+                        link.target(),
+                        link.servername,
+                        report.protocol_version,
+                        report.cipher_suite,
+                        report
+                            .key_exchange_group
+                            .as_deref()
+                            .unwrap_or("none"),
+                        core_tls::REQUIRED_KX_GROUP_NAME,
+                        report.leaf_fingerprint_sha256.as_deref().unwrap_or("unknown")
                     ),
                     Err(error) => println!(
                         "FAIL  {:<16} {} as {:?} ({starttls}) · {error}",
@@ -3357,39 +3408,50 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
             outcomes.push((link, result));
         }
         if json {
-            let rows: Vec<serde_json::Value> = outcomes
+            let mut rows: Vec<serde_json::Value> = inventory
+                .skipped
                 .iter()
-                .map(|(link, result)| {
-                    let starttls = link.starttls.map(|mode| match mode {
-                        core_tls::probe::StartTls::Postgres => "postgres",
-                        core_tls::probe::StartTls::Smtp => "smtp",
-                    });
-                    match result {
-                        Ok(report) => serde_json::json!({
-                            "link": link.name,
-                            "target": link.target(),
-                            "servername": link.servername,
-                            "starttls": starttls,
-                            "ok": report.is_hybrid(),
-                            "protocol": report.protocol_version,
-                            "cipher": report.cipher_suite,
-                            "key_exchange_group": report.key_exchange_group,
-                            "hybrid": report.is_hybrid(),
-                            "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
-                        }),
-                        Err(error) => serde_json::json!({
-                            "link": link.name,
-                            "target": link.target(),
-                            "servername": link.servername,
-                            "starttls": starttls,
-                            "ok": false,
-                            "hybrid": false,
-                            "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
-                            "error": error.to_string(),
-                        }),
-                    }
+                .map(|skip| {
+                    serde_json::json!({
+                        "link": skip.name,
+                        "probed": false,
+                        "skipped": skip.reason,
+                    })
                 })
                 .collect();
+            rows.extend(outcomes.iter().map(|(link, result)| {
+                let starttls = link.starttls.map(|mode| match mode {
+                    core_tls::probe::StartTls::Postgres => "postgres",
+                    core_tls::probe::StartTls::Smtp => "smtp",
+                });
+                match result {
+                    Ok(report) => serde_json::json!({
+                        "link": link.name,
+                        "target": link.target(),
+                        "servername": link.servername,
+                        "starttls": starttls,
+                        "probed": true,
+                        "ok": report.is_hybrid(),
+                        "protocol": report.protocol_version,
+                        "cipher": report.cipher_suite,
+                        "key_exchange_group": report.key_exchange_group,
+                        "hybrid": report.is_hybrid(),
+                        "leaf_sha256": report.leaf_fingerprint_sha256,
+                        "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
+                    }),
+                    Err(error) => serde_json::json!({
+                        "link": link.name,
+                        "target": link.target(),
+                        "servername": link.servername,
+                        "starttls": starttls,
+                        "probed": true,
+                        "ok": false,
+                        "hybrid": false,
+                        "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
+                        "error": error.to_string(),
+                    }),
+                }
+            }));
             println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         if failures > 0 {
@@ -3414,11 +3476,13 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
         }
     };
 
-    println!(
-        "probing {host}:{port} as {servername:?} (trust: {})",
-        bundle_path.display()
-    );
-    let report = core_tls::probe::probe_with_timeout(
+    if !json {
+        println!(
+            "probing {host}:{port} as {servername:?} (trust: {})",
+            bundle_path.display()
+        );
+    }
+    let report = core_tls::probe::probe_with_deadline(
         core_tls::probe::Target {
             host: &host,
             port,
@@ -3426,7 +3490,6 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
             starttls: preamble,
         },
         &bundle,
-        timeout,
         timeout,
     )?;
     if json {
@@ -3440,15 +3503,20 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
                 "cipher": report.cipher_suite,
                 "key_exchange_group": report.key_exchange_group,
                 "hybrid": report.is_hybrid(),
+                "leaf_sha256": report.leaf_fingerprint_sha256,
                 "required_group": core_tls::REQUIRED_KX_GROUP_NAME,
             }))?
         );
     } else {
         println!(
-            "TLS {} · cipher {} · key exchange {}",
+            "TLS {} · cipher {} · key exchange {} · leaf {}",
             report.protocol_version,
             report.cipher_suite,
-            report.key_exchange_group.as_deref().unwrap_or("none")
+            report.key_exchange_group.as_deref().unwrap_or("none"),
+            report
+                .leaf_fingerprint_sha256
+                .as_deref()
+                .unwrap_or("unknown")
         );
     }
     report.ensure_hybrid()?;
@@ -5231,6 +5299,33 @@ mod tests {
     }
 
     #[test]
+    fn tls_probe_reads_its_link_inventory_from_an_env_file() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("marula.env");
+        std::fs::write(
+            &path,
+            "# comment\nMARULA_POSTGRES_SSL=on\nMARULA_REDIS_SSL=off\nSMTP_TLS_MODE=none\nMARULA_APP_DATABASE_URL='postgres://app:secret@pgbouncer:6432/marula'\n",
+        )
+        .expect("env file");
+        let mut env = std::collections::BTreeMap::new();
+        read_env_file_into(&path, &mut env).expect("env parses");
+        let inventory = core_tls::links::link_inventory(&env).expect("inventory");
+        let names: Vec<&str> = inventory.enabled.iter().map(|link| link.name).collect();
+        assert_eq!(names, vec!["postgres", "pgbouncer"]);
+        assert!(inventory.skipped.iter().any(|skip| skip.name == "smtp"));
+        assert!(matches!(
+            parse(&["tls", "probe", "--all", "--env-file", "marula.env"]),
+            Ok(Command::Tls {
+                action: TlsAction::Probe {
+                    env_file: Some(_),
+                    ..
+                },
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn tls_cli_rotate_records_audit_with_the_cli_source() {
         let temp = tempfile::tempdir().expect("tempdir");
         let dir = temp.path().join("tls");
@@ -5249,7 +5344,7 @@ mod tests {
             project: "marula".to_owned(),
         })
         .expect("rotate");
-        let rows = core_tls::audit::read(&dir).expect("audit");
+        let rows = core_tls::audit::read(&dir).expect("audit").records;
         let actions: Vec<&str> = rows.iter().map(|row| row.action.as_str()).collect();
         assert!(actions.contains(&"issue"), "{actions:?}");
         assert!(actions.contains(&"rotate"), "{actions:?}");

@@ -18,9 +18,9 @@
 //! environment cannot write an unbounded value into every row.
 
 use std::cell::RefCell;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
@@ -117,20 +117,39 @@ impl<'a> AuditFields<'a> {
     }
 }
 
+/// One malformed line the reader isolated so the rest of the trail stays
+/// readable and the operator can inspect the damaged bytes directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DamagedRecord {
+    /// 1-based physical line number in `audit.jsonl`.
+    pub line: usize,
+    /// Why the line did not parse as an [`AuditRecord`].
+    pub reason: String,
+}
+
+/// Every readable record plus any damaged lines found while reading the trail.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditTrail {
+    /// Valid records in append order.
+    pub records: Vec<AuditRecord>,
+    /// Lines that could not be parsed, preserved for operator inspection.
+    pub damaged: Vec<DamagedRecord>,
+}
+
 /// Why the audit trail could not be read or appended.
 #[derive(Debug, thiserror::Error)]
 pub enum AuditError {
     /// A filesystem operation failed.
     #[error("audit trail {path}: {source}")]
     Io {
-        path: std::path::PathBuf,
+        path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    /// A line in the append-only file is not a valid record.
+    /// A line could not be serialized into a record.
     #[error("audit trail {path}: line {line} is not a valid record: {reason}")]
     Format {
-        path: std::path::PathBuf,
+        path: PathBuf,
         line: usize,
         reason: String,
     },
@@ -228,7 +247,7 @@ pub fn append_at(
     })?;
     line.push('\n');
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    options.read(true).create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -238,49 +257,113 @@ pub fn append_at(
         path: path.clone(),
         source,
     })?;
-    file.write_all(line.as_bytes())
+    // One writer at a time, including the recovery check below, so a failed
+    // partial append cannot absorb the next record.
+    file.lock().map_err(|source| AuditError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let len = file
+        .metadata()
+        .map_err(|source| AuditError::Io {
+            path: path.clone(),
+            source,
+        })?
+        .len();
+    let needs_separator = if len == 0 {
+        false
+    } else {
+        let mut last = [0u8; 1];
+        file.seek(SeekFrom::Start(len - 1))
+            .and_then(|_| file.read_exact(&mut last))
+            .map_err(|source| AuditError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        last[0] != b'\n'
+    };
+    let mut payload = Vec::with_capacity(line.len() + 1);
+    if needs_separator {
+        // Terminate the damaged partial line first: the bytes stay on disk for
+        // inspection while the new record begins on its own parseable line.
+        payload.push(b'\n');
+    }
+    payload.extend_from_slice(line.as_bytes());
+    file.write_all(&payload)
         .and_then(|()| file.flush())
+        .and_then(|()| file.sync_data())
         .map_err(|source| AuditError::Io { path, source })
 }
 
 /// Append one row at the current clock. Lifecycle operations call this
-/// best-effort: a completed certificate swap stays completed even if the
-/// audit write fails, because returning an error after publishing new leaves
-/// would misdescribe the host.
-pub fn record(dir: &Path, fields: AuditFields<'_>) {
-    let _ = append_at(dir, OffsetDateTime::now_utc(), fields);
+/// best-effort: a completed certificate swap stays completed even if the audit
+/// write fails, but the caller must surface the returned error to the operator
+/// so they know the audit evidence was not saved.
+pub fn record(dir: &Path, fields: AuditFields<'_>) -> Result<(), AuditError> {
+    append_at(dir, OffsetDateTime::now_utc(), fields)
 }
 
-/// Read every record in append order. A missing file is an empty trail.
-pub fn read(dir: &Path) -> Result<Vec<AuditRecord>, AuditError> {
+/// Turn a failed audit append into an operator-facing warning, or `None` when
+/// the receipt was saved. Callers attach this to the operation's output so a
+/// completed certificate change never hides that its audit evidence is missing.
+#[must_use]
+pub fn warning(result: Result<(), AuditError>) -> Option<String> {
+    result
+        .err()
+        .map(|error| format!("audit trail not updated: {error}"))
+}
+
+/// Read every readable record in append order and isolate malformed lines
+/// instead of discarding the whole trail. A missing file is an empty trail.
+pub fn read(dir: &Path) -> Result<AuditTrail, AuditError> {
     let path = dir.join(AUDIT_FILE);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AuditTrail::default())
+        }
         Err(source) => return Err(AuditError::Io { path, source }),
     };
-    let mut records = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
+    file.lock_shared().map_err(|source| AuditError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|source| AuditError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    let mut trail = AuditTrail::default();
+    for (index, raw) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        let start = raw
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .unwrap_or(raw.len());
+        let end = raw
+            .iter()
+            .rposition(|byte| !byte.is_ascii_whitespace())
+            .map_or(start, |last| last + 1);
+        if start >= end {
             continue;
         }
-        let record =
-            serde_json::from_str::<AuditRecord>(line).map_err(|error| AuditError::Format {
-                path: path.clone(),
+        match serde_json::from_slice::<AuditRecord>(&raw[start..end]) {
+            Ok(record) => trail.records.push(record),
+            Err(error) => trail.damaged.push(DamagedRecord {
                 line: index + 1,
                 reason: error.to_string(),
-            })?;
-        records.push(record);
+            }),
+        }
     }
-    Ok(records)
+    Ok(trail)
 }
 
-/// The newest record, when one has been written and the trail is readable.
+/// The newest readable record, when one has been written.
 #[must_use]
 pub fn latest(dir: &Path) -> Option<AuditRecord> {
     read(dir)
         .ok()
-        .and_then(|records| records.into_iter().next_back())
+        .and_then(|trail| trail.records.into_iter().next_back())
 }
 
 /// One human-readable line for `marula tls audit`.
@@ -309,6 +392,7 @@ pub fn render(record: &AuditRecord) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn at(rfc3339: &str) -> OffsetDateTime {
         OffsetDateTime::parse(rfc3339, &Rfc3339).expect("timestamp")
@@ -340,7 +424,7 @@ mod tests {
         )
         .expect("second row");
 
-        let rows = read(&dir).expect("read");
+        let rows = read(&dir).expect("read").records;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].action, "issue");
         assert_eq!(rows[1].action, "rotate");
@@ -373,25 +457,100 @@ mod tests {
         let raw = fs::read_to_string(dir.join(AUDIT_FILE)).expect("raw");
         assert_eq!(raw.lines().count(), 1, "one physical line per record");
         assert!(!raw.contains('\t'));
-        let row = &read(&dir).expect("read")[0];
+        let trail = read(&dir).expect("read");
+        let row = &trail.records[0];
         let detail = row.detail.as_deref().expect("detail");
         assert!(detail.len() <= MAX_DETAIL);
         assert!(detail.starts_with("line one line two"));
     }
 
     #[test]
-    fn a_missing_trail_reads_empty_and_a_corrupt_line_is_named() {
+    fn a_missing_trail_reads_empty_and_a_corrupt_line_is_isolated() {
         let temp = tempfile::tempdir().expect("tempdir");
         let dir = temp.path().join("tls");
-        assert!(read(&dir).expect("missing is empty").is_empty());
+        assert!(read(&dir).expect("missing is empty").records.is_empty());
         assert_eq!(latest(&dir), None);
 
         fs::create_dir_all(&dir).expect("dir");
         fs::write(dir.join(AUDIT_FILE), "{not json}\n").expect("corrupt");
-        match read(&dir) {
-            Err(AuditError::Format { line, .. }) => assert_eq!(line, 1),
-            other => panic!("expected a format error, got {other:?}"),
-        }
+        let trail = read(&dir).expect("reader still returns the rest");
+        assert!(trail.records.is_empty());
+        assert_eq!(trail.damaged.len(), 1);
+        assert_eq!(trail.damaged[0].line, 1);
+    }
+
+    #[test]
+    fn complete_records_survive_a_damaged_line_between_them() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        append_at(
+            &dir,
+            at("2026-12-22T10:00:00Z"),
+            AuditFields::new("issue", "ok"),
+        )
+        .expect("first row");
+        let mut raw = fs::read_to_string(dir.join(AUDIT_FILE)).expect("raw");
+        raw.push_str("{\"partial\":true}\n");
+        fs::write(dir.join(AUDIT_FILE), raw).expect("corrupt middle");
+        append_at(
+            &dir,
+            at("2026-12-22T10:01:00Z"),
+            AuditFields::new("rotate", "ok"),
+        )
+        .expect("third row");
+
+        let trail = read(&dir).expect("read");
+        let actions: Vec<&str> = trail
+            .records
+            .iter()
+            .map(|row| row.action.as_str())
+            .collect();
+        assert_eq!(actions, vec!["issue", "rotate"]);
+        assert_eq!(trail.damaged.len(), 1);
+        assert_eq!(trail.damaged[0].line, 2);
+    }
+
+    #[test]
+    fn an_interrupted_append_is_separated_before_the_next_record() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(
+            dir.join(AUDIT_FILE),
+            "{\"at\":\"2026-12-22T10:00:00Z\",\"act",
+        )
+        .expect("partial trailing record without newline");
+        append_at(
+            &dir,
+            at("2026-12-22T10:01:00Z"),
+            AuditFields::new("rotate", "ok"),
+        )
+        .expect("next row");
+        let raw = fs::read_to_string(dir.join(AUDIT_FILE)).expect("raw");
+        assert!(
+            raw.contains("\"act\n{"),
+            "the damaged bytes stay intact but are terminated before the new row: {raw}"
+        );
+        let trail = read(&dir).expect("read");
+        assert_eq!(trail.records.len(), 1);
+        assert_eq!(trail.records[0].action, "rotate");
+        assert_eq!(trail.damaged.len(), 1);
+        assert_eq!(trail.damaged[0].line, 1);
+
+        append_at(
+            &dir,
+            at("2026-12-22T10:02:00Z"),
+            AuditFields::new("apply", "ok"),
+        )
+        .expect("another row");
+        let trail = read(&dir).expect("read again");
+        let actions: Vec<&str> = trail
+            .records
+            .iter()
+            .map(|row| row.action.as_str())
+            .collect();
+        assert_eq!(actions, vec!["rotate", "apply"]);
+        assert_eq!(trail.damaged.len(), 1);
     }
 
     #[test]

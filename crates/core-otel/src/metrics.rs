@@ -65,9 +65,9 @@
 //! bounded by orgs × 5 and orgs × 2.
 
 use opentelemetry::global;
-use opentelemetry::metrics::{Counter, Gauge, Histogram, UpDownCounter};
+use opentelemetry::metrics::{Counter, Gauge, Histogram, ObservableGauge, UpDownCounter};
 use opentelemetry::KeyValue;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 struct Instruments {
     http_requests: Counter<u64>,
@@ -105,16 +105,31 @@ struct Instruments {
     embedding_reindex_runs_pending: Gauge<u64>,
     embedding_reindex_embedded: Counter<u64>,
     embedding_count: Gauge<u64>,
-    tls_expiry_timestamp_seconds: Gauge<u64>,
-    tls_remaining_seconds: Gauge<f64>,
-    tls_valid: Gauge<u64>,
-    tls_verified: Gauge<u64>,
-    tls_san_drift: Gauge<u64>,
-    tls_san_drift_names: Gauge<u64>,
-    tls_status_failures: Gauge<u64>,
+    // Async gauges stay registered with the provider while their handles live
+    // here; collection calls the callbacks below rather than recording values.
+    #[allow(dead_code)]
+    tls_expiry_timestamp_seconds: ObservableGauge<u64>,
+    #[allow(dead_code)]
+    tls_remaining_seconds: ObservableGauge<f64>,
+    #[allow(dead_code)]
+    tls_valid: ObservableGauge<u64>,
+    #[allow(dead_code)]
+    tls_verified: ObservableGauge<u64>,
+    #[allow(dead_code)]
+    tls_san_drift: ObservableGauge<u64>,
+    #[allow(dead_code)]
+    tls_san_drift_names: ObservableGauge<u64>,
+    #[allow(dead_code)]
+    tls_status_failures: ObservableGauge<u64>,
 }
 
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();
+
+/// Latest certificate snapshot, read by the TLS collection callbacks. A
+/// missing or unreadable snapshot is `None` and emits no TLS series; an
+/// individual missing certificate omits its expiry observations instead of
+/// retaining the previous cumulative value.
+static TLS_SNAPSHOT: RwLock<Option<core_tls::metrics::CertificateSnapshot>> = RwLock::new(None);
 
 fn instruments() -> &'static Instruments {
     INSTRUMENTS.get_or_init(|| {
@@ -291,42 +306,128 @@ fn instruments() -> &'static Instruments {
                 .with_description("1 when a group's position is under the stream floor")
                 .build(),
             tls_expiry_timestamp_seconds: meter
-                .u64_gauge("marula.tls.certificate.expiry_timestamp_seconds")
+                .u64_observable_gauge("marula.tls.certificate.expiry_timestamp_seconds")
                 .with_unit("s")
                 .with_description("Unix expiry timestamp of the internal CA or a service leaf")
+                .with_callback(|observer| {
+                    for_each_tls_certificate(|certificate| {
+                        if let Some(expiry) = certificate.expiry_timestamp_seconds {
+                            observer.observe(
+                                expiry as u64,
+                                &tls_certificate_attributes(certificate),
+                            );
+                        }
+                    });
+                })
                 .build(),
             tls_remaining_seconds: meter
-                .f64_gauge("marula.tls.certificate.remaining_seconds")
+                .f64_observable_gauge("marula.tls.certificate.remaining_seconds")
                 .with_unit("s")
                 .with_description("Signed seconds until an internal certificate expires")
+                .with_callback(|observer| {
+                    for_each_tls_certificate(|certificate| {
+                        if let Some(remaining) = certificate.remaining_seconds {
+                            observer.observe(
+                                remaining as f64,
+                                &tls_certificate_attributes(certificate),
+                            );
+                        }
+                    });
+                })
                 .build(),
             tls_valid: meter
-                .u64_gauge("marula.tls.certificate.valid")
+                .u64_observable_gauge("marula.tls.certificate.valid")
                 .with_unit("{state}")
                 .with_description("1 while an internal certificate is inside its validity window")
+                .with_callback(|observer| {
+                    for_each_tls_certificate(|certificate| {
+                        observer.observe(
+                            u64::from(certificate.valid),
+                            &tls_certificate_attributes(certificate),
+                        );
+                    });
+                })
                 .build(),
             tls_verified: meter
-                .u64_gauge("marula.tls.certificate.verified")
+                .u64_observable_gauge("marula.tls.certificate.verified")
                 .with_unit("{state}")
                 .with_description("1 when a leaf verifies against the active internal CA")
+                .with_callback(|observer| {
+                    for_each_tls_certificate(|certificate| {
+                        observer.observe(
+                            u64::from(certificate.verified),
+                            &tls_certificate_attributes(certificate),
+                        );
+                    });
+                })
                 .build(),
             tls_san_drift: meter
-                .u64_gauge("marula.tls.certificate.san_drift")
+                .u64_observable_gauge("marula.tls.certificate.san_drift")
                 .with_unit("{state}")
                 .with_description("1 when a leaf SAN list differs from the shipped inventory")
+                .with_callback(|observer| {
+                    for_each_tls_leaf(|certificate| {
+                        observer.observe(
+                            u64::from(certificate.san_drift),
+                            &[KeyValue::new("service", certificate.service.clone())],
+                        );
+                    });
+                })
                 .build(),
             tls_san_drift_names: meter
-                .u64_gauge("marula.tls.certificate.san_drift_names")
+                .u64_observable_gauge("marula.tls.certificate.san_drift_names")
                 .with_unit("{name}")
                 .with_description("Missing plus extra SAN names on a service leaf")
+                .with_callback(|observer| {
+                    for_each_tls_leaf(|certificate| {
+                        observer.observe(
+                            certificate.san_drift_names,
+                            &[KeyValue::new("service", certificate.service.clone())],
+                        );
+                    });
+                })
                 .build(),
             tls_status_failures: meter
-                .u64_gauge("marula.tls.status.failures")
+                .u64_observable_gauge("marula.tls.status.failures")
                 .with_unit("{certificate}")
                 .with_description("Internal certificates failing validity, verification or drift")
+                .with_callback(|observer| {
+                    let guard = TLS_SNAPSHOT
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(snapshot) = guard.as_ref() {
+                        observer.observe(snapshot.failures, &[]);
+                    }
+                })
                 .build(),
         }
     })
+}
+
+fn tls_certificate_attributes(certificate: &core_tls::metrics::CertificateMetric) -> [KeyValue; 2] {
+    [
+        KeyValue::new("kind", certificate.kind),
+        KeyValue::new("service", certificate.service.clone()),
+    ]
+}
+
+fn for_each_tls_certificate(mut visit: impl FnMut(&core_tls::metrics::CertificateMetric)) {
+    let guard = TLS_SNAPSHOT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(snapshot) = guard.as_ref() {
+        for certificate in &snapshot.certificates {
+            visit(certificate);
+        }
+    }
+}
+
+fn for_each_tls_leaf(mut visit: impl FnMut(&core_tls::metrics::CertificateMetric)) {
+    for_each_tls_certificate(|certificate| {
+        if certificate.kind == core_tls::metrics::KIND_LEAF {
+            visit(certificate);
+        }
+    });
 }
 
 /// Records one finished HTTP request. `route` MUST be a route template
@@ -685,39 +786,29 @@ pub fn embedding_count(org_id: &str, embeddings: u64) {
         .record(embeddings, &[KeyValue::new("org", org_id.to_string())]);
 }
 
-/// Emit the certificate health snapshot read from the public TLS directory.
+/// Publish the certificate health snapshot read from the public TLS directory.
 ///
-/// One sample covers the active CA (`kind="ca"`, `service="ca"`) and every
-/// inventory leaf (`kind="leaf"`, `service=<name>`). The two expiry gauges are
-/// recorded only when the certificate parsed; `valid`/`verified` are recorded
-/// for every inventory leaf including a missing one, so a deleted leaf becomes
-/// `0` rather than an absent series. `san_drift*` carry only `service`
-/// because the CA has no SAN inventory.
+/// The TLS gauges are asynchronous: collection reads the latest snapshot and
+/// observes only what it contains. One sample covers the active CA (`kind="ca"`,
+/// `service="ca"`) and every inventory leaf (`kind="leaf"`, `service=<name>`).
+/// The two expiry gauges are observed only when the certificate parsed, so a
+/// missing leaf after a successful sample drops its old expiry series instead
+/// of retaining it; `valid`/`verified` are observed for every inventory leaf
+/// including a missing one, so a deleted leaf becomes `0`. `san_drift*` carry
+/// only `service` because the CA has no SAN inventory.
 pub fn tls_snapshot(snapshot: &core_tls::metrics::CertificateSnapshot) {
-    let i = instruments();
-    for certificate in &snapshot.certificates {
-        let attrs = [
-            KeyValue::new("kind", certificate.kind),
-            KeyValue::new("service", certificate.service.clone()),
-        ];
-        if let Some(expiry) = certificate.expiry_timestamp_seconds {
-            i.tls_expiry_timestamp_seconds.record(expiry as u64, &attrs);
-        }
-        if let Some(remaining) = certificate.remaining_seconds {
-            i.tls_remaining_seconds.record(remaining as f64, &attrs);
-        }
-        i.tls_valid.record(u64::from(certificate.valid), &attrs);
-        i.tls_verified
-            .record(u64::from(certificate.verified), &attrs);
-        if certificate.kind == core_tls::metrics::KIND_LEAF {
-            let leaf_attrs = [KeyValue::new("service", certificate.service.clone())];
-            i.tls_san_drift
-                .record(u64::from(certificate.san_drift), &leaf_attrs);
-            i.tls_san_drift_names
-                .record(certificate.san_drift_names, &leaf_attrs);
-        }
-    }
-    i.tls_status_failures.record(snapshot.failures, &[]);
+    *TLS_SNAPSHOT
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(snapshot.clone());
+}
+
+/// Drop the published TLS snapshot. Called when the configured public
+/// directory has no readable `ca.crt`, so the next collection observes no TLS
+/// series instead of replaying the last successful sample.
+pub fn clear_tls_snapshot() {
+    *TLS_SNAPSHOT
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 #[cfg(test)]

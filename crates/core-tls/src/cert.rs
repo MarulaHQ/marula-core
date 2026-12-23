@@ -189,6 +189,9 @@ pub struct Generation {
     pub bundle: PathBuf,
     /// One entry per [`SERVICES`] item.
     pub leaves: Vec<Leaf>,
+    /// Set when the audit receipt for the operation that produced this
+    /// generation could not be written.
+    pub audit_warning: Option<String>,
 }
 
 /// Why certificate material could not be produced.
@@ -393,17 +396,17 @@ pub fn init(dir: &Path, force: bool) -> Result<Generation, Error> {
         write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&cert_pem))?;
         issue_all_into_at(gen_dir, &issuer, time::OffsetDateTime::now_utc())?;
         write_staging(gen_dir)?;
-        write_public(gen_dir)?;
         Ok(())
     })?;
-    crate::audit::record(
+    let mut generation = to_generation(dir, &staged);
+    generation.audit_warning = crate::audit::warning(crate::audit::record(
         dir,
         crate::audit::AuditFields::new("issue", "ok")
             .generation(Some(&staged.id))
             .root_fingerprint(root_fingerprint.as_deref())
             .detail(Some("generated the internal CA and service leaves")),
-    );
-    Ok(to_generation(dir, &staged))
+    ));
+    Ok(generation)
 }
 
 /// Reissue every leaf from the CA already in `dir`, leaving the root and its
@@ -490,7 +493,6 @@ pub(crate) fn rotate_generation_at_locked(
         }
         issue_all_into_at(gen_dir, &issuer, now)?;
         write_staging(gen_dir)?;
-        write_public(gen_dir)?;
         Ok(())
     })?;
     let mut keep: Vec<&str> = vec![&staged.id];
@@ -504,16 +506,17 @@ pub(crate) fn rotate_generation_at_locked(
     }
     prune_generations(dir, &keep);
     let root_fingerprint = crate::lifecycle::certificate_fingerprint(&ca.active_cert_pem);
-    crate::audit::record(
+    let mut generation = to_generation(dir, &staged);
+    generation.audit_warning = crate::audit::warning(crate::audit::record(
         dir,
         crate::audit::AuditFields::new("rotate", "ok")
             .generation(Some(&staged.id))
             .previous_generation(previous.as_deref())
             .root_fingerprint(root_fingerprint.as_deref())
             .detail(Some("reissued every leaf from the active root")),
-    );
+    ));
     Ok(Rotation {
-        generation: to_generation(dir, &staged),
+        generation,
         previous,
         current: staged.id,
     })
@@ -546,8 +549,15 @@ pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), E
         });
     }
     let previous = current_generation_id(dir);
-    replace_current_link(dir, previous_id)?;
-    if let Err(error) = ensure_links(dir, &gen_dir) {
+    let prepared_public = prepare_public_generation(dir, &gen_dir, None)?;
+    let publish = (|| -> Result<(), Error> {
+        replace_current_link(dir, previous_id)?;
+        ensure_links(dir, &gen_dir)?;
+        publish_public_prepared(dir, &prepared_public)?;
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        let _ = fs::remove_dir_all(&prepared_public.dir);
         if let Some(previous) = previous {
             if previous != previous_id {
                 let previous_dir = dir.join(GENERATIONS_DIR).join(&previous);
@@ -763,6 +773,11 @@ fn ensure_links(dir: &Path, gen_dir: &Path) -> Result<(), Error> {
     })?;
     for entry in entries.flatten() {
         if let Some(name) = entry.file_name().to_str() {
+            if name == PUBLIC_DIR {
+                // `public` is a stable directory with its own generation
+                // pointer; never replace it with a top-level `current` link.
+                continue;
+            }
             names.push(name.to_string());
         }
     }
@@ -879,7 +894,12 @@ fn ensure_layout(dir: &Path) -> Result<Option<String>, Error> {
         write_staging(&gen_dir)?;
     }
     if gen_dir.join(CA_CERT_FILE).is_file() {
-        write_public(&gen_dir)?;
+        let prepared = prepare_public_generation(dir, &gen_dir, Some(&id))?;
+        let published = publish_public_prepared(dir, &prepared);
+        if let Err(error) = published {
+            let _ = fs::remove_dir_all(&prepared.dir);
+            return Err(error);
+        }
     }
     replace_current_link(dir, &id)?;
     ensure_links(dir, &gen_dir)?;
@@ -902,8 +922,16 @@ pub(crate) fn stage_generation(
         return Err(error);
     }
     let final_dir = gens.join(&id);
+    let prepared_public = match prepare_public_generation(dir, &staging, Some(&id)) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
     if let Err(source) = fs::rename(&staging, &final_dir) {
         let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_dir_all(&prepared_public.dir);
         return Err(Error::Io {
             action: "publish the generation",
             path: final_dir,
@@ -911,18 +939,29 @@ pub(crate) fn stage_generation(
         });
     }
     let previous = current_generation_id(dir);
-    replace_current_link(dir, &id)?;
-    if let Err(error) = ensure_links(dir, &final_dir) {
+    let publish = (|| -> Result<(), Error> {
+        replace_current_link(dir, &id)?;
+        ensure_links(dir, &final_dir)?;
+        publish_public_prepared(dir, &prepared_public)?;
+        Ok(())
+    })();
+    if let Err(error) = publish {
         // Publication already moved `current`, and a top-level name may have
         // been updated. Put the previous publication back so the error the
         // caller sees describes a tree that did not change, then drop the
-        // unpublished generation only when the restore held.
+        // unpublished generation and public snapshot only when the restore held.
         let restored = match previous.as_deref() {
             Some(previous) => {
                 let previous_dir = gens.join(previous);
-                previous_dir.is_dir()
+                let host_restored = previous_dir.is_dir()
                     && replace_current_link(dir, previous).is_ok()
-                    && ensure_links(dir, &previous_dir).is_ok()
+                    && ensure_links(dir, &previous_dir).is_ok();
+                if host_restored {
+                    if let Some(previous_public) = public_current_id(dir) {
+                        let _ = replace_public_current(dir, &previous_public);
+                    }
+                }
+                host_restored
             }
             None => {
                 let _ = fs::remove_file(dir.join(CURRENT_LINK));
@@ -930,6 +969,7 @@ pub(crate) fn stage_generation(
                 true
             }
         };
+        let _ = fs::remove_dir_all(&prepared_public.dir);
         if restored {
             let _ = fs::remove_dir_all(&final_dir);
         }
@@ -993,6 +1033,7 @@ pub(crate) fn to_generation(dir: &Path, staged: &StagedGeneration) -> Generation
         ca_key: ca_key_path(dir),
         bundle: bundle_path(dir),
         leaves,
+        audit_warning: None,
     }
 }
 
@@ -1160,66 +1201,227 @@ pub(crate) fn write_staging(gen_dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Write the public metrics copy: `ca.crt` and each service leaf certificate,
-/// no private keys. The directory itself is `0755` so the non-root worker can
-/// mount and read it; certificates are `0644` like the bundle. The mounted
-/// bind source is the resolved `public` directory, so the host TLS directory
-/// can stay `0700`.
-pub(crate) fn write_public(gen_dir: &Path) -> Result<(), Error> {
-    let public = gen_dir.join(PUBLIC_DIR);
-    let temporary = gen_dir.join(format!(".public-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&temporary);
-    fs::create_dir_all(&temporary).map_err(|source| Error::Io {
+struct PreparedPublic {
+    id: String,
+    dir: PathBuf,
+}
+
+fn public_root(dir: &Path) -> PathBuf {
+    dir.join(PUBLIC_DIR)
+}
+
+fn public_generations_dir(dir: &Path) -> PathBuf {
+    public_root(dir).join(GENERATIONS_DIR)
+}
+
+/// Create the stable `public` mount root if it is absent and remove the old
+/// top-level `public -> current/public` symlink from an earlier layout.
+fn ensure_public_root(dir: &Path) -> Result<(), Error> {
+    let root = public_root(dir);
+    if let Ok(metadata) = fs::symlink_metadata(&root) {
+        if metadata.file_type().is_symlink() {
+            fs::remove_file(&root).map_err(|source| Error::Io {
+                action: "replace the legacy public link",
+                path: root.clone(),
+                source,
+            })?;
+        } else if !metadata.is_dir() {
+            fs::remove_file(&root).map_err(|source| Error::Io {
+                action: "replace the non-directory public path",
+                path: root.clone(),
+                source,
+            })?;
+        }
+    }
+    fs::create_dir_all(&root).map_err(|source| Error::Io {
         action: "create",
-        path: temporary.clone(),
+        path: root.clone(),
         source,
     })?;
-    set_mode(&temporary, 0o755)?;
-    if gen_dir.join(CA_CERT_FILE).is_file() {
-        copy_entry(
-            &gen_dir.join(CA_CERT_FILE),
-            &temporary.join(CA_CERT_FILE),
-            false,
-        )?;
+    set_mode(&root, 0o755)?;
+    let gens = public_generations_dir(dir);
+    fs::create_dir_all(&gens).map_err(|source| Error::Io {
+        action: "create",
+        path: gens.clone(),
+        source,
+    })?;
+    set_mode(&gens, 0o755)
+}
+
+fn public_current_id(dir: &Path) -> Option<String> {
+    let target = fs::read_link(public_root(dir).join(CURRENT_LINK)).ok()?;
+    target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+}
+
+fn unique_public_id(dir: &Path, preferred: Option<&str>) -> Result<String, Error> {
+    let gens = public_generations_dir(dir);
+    if let Some(id) = preferred {
+        if is_generation_id(id) && !gens.join(id).exists() {
+            return Ok(id.to_owned());
+        }
     }
-    for service in SERVICES {
-        let cert = leaf_cert_path(gen_dir, service.name);
-        if cert.is_file() {
+    let base = format!("{:012}", time::OffsetDateTime::now_utc().unix_timestamp());
+    for attempt in 1..=1000_u16 {
+        let id = if attempt == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{attempt}")
+        };
+        if !gens.join(&id).exists() {
+            return Ok(id);
+        }
+    }
+    Err(Error::Io {
+        action: "allocate a public certificate snapshot under",
+        path: gens,
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "1000 public snapshot names taken in this second",
+        ),
+    })
+}
+
+/// Prepare one public certificate snapshot under the stable `public` directory:
+/// `ca.crt` and each service leaf, no private keys, directory mode `0755`.
+fn prepare_public_generation(
+    dir: &Path,
+    source: &Path,
+    preferred_id: Option<&str>,
+) -> Result<PreparedPublic, Error> {
+    ensure_public_root(dir)?;
+    let id = unique_public_id(dir, preferred_id)?;
+    let gens = public_generations_dir(dir);
+    let temporary = gens.join(format!(".staging-{id}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temporary);
+    let build = (|| -> Result<(), Error> {
+        fs::create_dir_all(&temporary).map_err(|source| Error::Io {
+            action: "create",
+            path: temporary.clone(),
+            source,
+        })?;
+        set_mode(&temporary, 0o755)?;
+        if source.join(CA_CERT_FILE).is_file() {
             copy_entry(
-                &cert,
-                &temporary.join(format!("{}.crt", service.name)),
+                &source.join(CA_CERT_FILE),
+                &temporary.join(CA_CERT_FILE),
                 false,
             )?;
         }
+        for service in SERVICES {
+            let cert = leaf_cert_path(source, service.name);
+            if cert.is_file() {
+                copy_entry(
+                    &cert,
+                    &temporary.join(format!("{}.crt", service.name)),
+                    false,
+                )?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = build {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(error);
     }
-    if public.exists() || fs::symlink_metadata(&public).is_ok() {
-        let metadata = fs::symlink_metadata(&public).map_err(|source| Error::Io {
-            action: "read the metadata of",
-            path: public.clone(),
+    let target = gens.join(&id);
+    fs::rename(&temporary, &target).map_err(|source| {
+        let _ = fs::remove_dir_all(&temporary);
+        Error::Io {
+            action: "publish the public certificate copy",
+            path: target.clone(),
             source,
-        })?;
-        if metadata.is_dir() {
-            fs::remove_dir_all(&public).map_err(|source| Error::Io {
-                action: "replace",
-                path: public.clone(),
-                source,
-            })?;
-        } else {
-            fs::remove_file(&public).map_err(|source| Error::Io {
-                action: "replace",
-                path: public.clone(),
+        }
+    })?;
+    Ok(PreparedPublic { id, dir: target })
+}
+
+fn replace_public_area_link(root: &Path, name: &str, target: &str) -> Result<(), Error> {
+    let link = root.join(name);
+    let temporary = root.join(format!(".link-{name}-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    symlink_relative(target, &temporary).map_err(|source| Error::Io {
+        action: "create the symlink",
+        path: temporary.clone(),
+        source,
+    })?;
+    if let Ok(metadata) = fs::symlink_metadata(&link) {
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            fs::remove_dir_all(&link).map_err(|source| Error::Io {
+                action: "replace the directory",
+                path: link.clone(),
                 source,
             })?;
         }
     }
-    fs::rename(&temporary, &public).map_err(|source| Error::Io {
-        action: "publish the public certificate copy",
-        path: public,
-        source,
-    })?;
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_file(&link);
+    }
+    if let Err(source) = fs::rename(&temporary, &link) {
+        let _ = fs::remove_file(&temporary);
+        return Err(Error::Io {
+            action: "replace the link",
+            path: link,
+            source,
+        });
+    }
     Ok(())
 }
 
+fn replace_public_current(dir: &Path, id: &str) -> Result<(), Error> {
+    replace_public_area_link(
+        &public_root(dir),
+        CURRENT_LINK,
+        &format!("{GENERATIONS_DIR}/{id}"),
+    )
+}
+
+fn ensure_public_entry_links(dir: &Path) -> Result<(), Error> {
+    let root = public_root(dir);
+    let mut names = vec![CA_CERT_FILE.to_string()];
+    for service in SERVICES {
+        names.push(format!("{}.crt", service.name));
+    }
+    for name in names {
+        replace_public_area_link(&root, &name, &format!("{CURRENT_LINK}/{name}"))?;
+    }
+    Ok(())
+}
+
+fn prune_public_generations(dir: &Path, keep: &[&str]) {
+    let Ok(entries) = fs::read_dir(public_generations_dir(dir)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || keep.contains(&name.as_str()) {
+            continue;
+        }
+        let _ = fs::remove_dir_all(entry.path());
+    }
+}
+
+fn publish_public_prepared(dir: &Path, prepared: &PreparedPublic) -> Result<(), Error> {
+    ensure_public_root(dir)?;
+    ensure_public_entry_links(dir)?;
+    let previous = public_current_id(dir);
+    replace_public_current(dir, &prepared.id)?;
+    let mut keep = vec![prepared.id.as_str()];
+    if let Some(previous) = previous.as_deref() {
+        if previous != prepared.id {
+            keep.push(previous);
+        }
+    }
+    prune_public_generations(dir, &keep);
+    Ok(())
+}
+
+/// Replace the top-level link for `name` (used for the host `staging` link).
 fn replace_public_link(dir: &Path, name: &str) -> Result<(), Error> {
     let link = dir.join(name);
     let temporary = dir.join(format!(".link-{name}-{}.tmp", std::process::id()));
@@ -1255,7 +1457,8 @@ fn replace_public_link(dir: &Path, name: &str) -> Result<(), Error> {
 ///
 /// The compose TLS copy one-shots mount only this directory, so an upgrade on
 /// an install created before the staging directory existed can provide it
-/// without reissuing leaves.
+/// without reissuing leaves. The worker's public mount is a stable directory
+/// whose `current` link is swapped atomically, so `sync` never detaches it.
 pub fn sync_staging(dir: &Path) -> Result<(), Error> {
     ensure_private_dir(dir)?;
     let _lock = lock_generations(dir)?;
@@ -1263,12 +1466,19 @@ pub fn sync_staging(dir: &Path) -> Result<(), Error> {
     if current_generation_id(dir).is_some() {
         let live = dir.join(CURRENT_LINK);
         write_staging(&live)?;
-        write_public(&live)?;
         replace_public_link(dir, STAGING_DIR)?;
-        replace_public_link(dir, PUBLIC_DIR)?;
+        let prepared = prepare_public_generation(dir, &live, None)?;
+        if let Err(error) = publish_public_prepared(dir, &prepared) {
+            let _ = fs::remove_dir_all(&prepared.dir);
+            return Err(error);
+        }
     } else {
         write_staging(dir)?;
-        write_public(dir)?;
+        let prepared = prepare_public_generation(dir, dir, None)?;
+        if let Err(error) = publish_public_prepared(dir, &prepared) {
+            let _ = fs::remove_dir_all(&prepared.dir);
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -1626,6 +1836,20 @@ mod tests {
             ca_before,
             "the root did not move"
         );
+    }
+
+    #[test]
+    fn a_failed_audit_append_is_surfaced_on_the_completed_generation() {
+        let dir = tempdir();
+        let tls = dir.path().join("tls");
+        fs::create_dir_all(tls.join(crate::audit::AUDIT_FILE)).expect("block audit path");
+        let generation = init(&tls, false).expect("certificate issuance still completes");
+        let warning = generation
+            .audit_warning
+            .as_deref()
+            .expect("the operator is told the audit receipt was not saved");
+        assert!(warning.contains("audit trail not updated"), "{warning}");
+        assert!(generation.ca_cert.is_file());
     }
 
     #[test]

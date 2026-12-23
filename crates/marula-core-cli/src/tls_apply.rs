@@ -15,9 +15,9 @@ use core_tls::cert::{
     rotate_generation_keeping_locked, Rotation,
 };
 use core_tls::lifecycle::{
-    active_generation_id, certificate_fingerprint, record_renewal_failure_now,
-    record_services_applied, renew_now_locked, rollover_ready_to_commit,
-    services_applied_generation, ApplyAction, LiveProof, RenewOutcome, APPLY_CONTRACT,
+    active_generation_id, certificate_fingerprint, record_services_applied, renew_now_locked,
+    rollover_ready_to_commit, services_applied_generation, ApplyAction, LiveProof, RenewOutcome,
+    APPLY_CONTRACT,
 };
 
 /// Where compose lives for the apply steps.
@@ -554,16 +554,27 @@ fn audit_target(dir: &Path) -> (Option<String>, Option<String>) {
     (generation, fingerprint)
 }
 
-fn record_apply(dir: &Path, outcome: &str, previous_generation: Option<&str>, detail: &str) {
+fn record_apply_warning(
+    dir: &Path,
+    outcome: &str,
+    previous_generation: Option<&str>,
+    detail: &str,
+) -> Option<String> {
     let (generation, fingerprint) = audit_target(dir);
-    core_tls::audit::record(
+    core_tls::audit::warning(core_tls::audit::record(
         dir,
         core_tls::audit::AuditFields::new("apply", outcome)
             .generation(generation.as_deref())
             .previous_generation(previous_generation)
             .root_fingerprint(fingerprint.as_deref())
             .detail(Some(detail)),
-    );
+    ))
+}
+
+fn append_warning(message: &mut String, warning: Option<String>) {
+    if let Some(warning) = warning {
+        message.push_str(&format!(" ({warning})"));
+    }
 }
 
 /// Rotate every leaf and apply the result to the running compose stack.
@@ -586,13 +597,13 @@ pub fn perform_rotation(
         None => match query_active_services(runner, &options) {
             Ok(active) => active,
             Err(error) => {
-                record_apply(
-                    dir,
-                    "failed",
-                    None,
-                    &format!("service discovery failed: {error}"),
+                let detail = format!("service discovery failed: {error}");
+                let mut message = error;
+                append_warning(
+                    &mut message,
+                    record_apply_warning(dir, "failed", None, &detail),
                 );
-                return Err(error);
+                return Err(message);
             }
         },
     };
@@ -602,21 +613,23 @@ pub fn perform_rotation(
     let rotation: Rotation = match rotate_generation_keeping_locked(dir, &retain) {
         Ok(rotation) => rotation,
         Err(error) => {
-            record_apply(
-                dir,
-                "failed",
-                applied_before.as_deref(),
-                &format!("rotation failed: {error}"),
+            let detail = format!("rotation failed: {error}");
+            let mut message = error.to_string();
+            append_warning(
+                &mut message,
+                record_apply_warning(dir, "failed", applied_before.as_deref(), &detail),
             );
-            return Err(error.to_string());
+            return Err(message);
         }
     };
     if active.is_empty() {
-        let message = format!(
+        let mut message = format!(
             "rotated every leaf in {}; no running compose services matched, so nothing was reloaded",
             dir.display()
         );
-        record_apply(dir, "ok", rotation.previous.as_deref(), &message);
+        append_warning(&mut message, rotation.generation.audit_warning.clone());
+        let apply_warning = record_apply_warning(dir, "ok", rotation.previous.as_deref(), &message);
+        append_warning(&mut message, apply_warning);
         drop(lock);
         let _ = core_tls::snapshot::write_status_snapshot(dir);
         return Ok(message);
@@ -634,38 +647,55 @@ pub fn perform_rotation(
                     " (services applied, but the applied generation could not be recorded: {error})"
                 ));
             }
-            record_apply(dir, "ok", rotation.previous.as_deref(), &message);
+            append_warning(&mut message, rotation.generation.audit_warning.clone());
+            let apply_warning =
+                record_apply_warning(dir, "ok", rotation.previous.as_deref(), &message);
+            append_warning(&mut message, apply_warning);
             drop(lock);
             let _ = core_tls::snapshot::write_status_snapshot(dir);
             Ok(message)
         }
         Err(failure) => {
             let rollback_target = applied_before.as_deref().or(rotation.previous.as_deref());
+            // The generation that failed to apply is the one rollback moves
+            // away from; keep it for the audit row before the swap restores
+            // the rollback target.
+            let failed_generation = active_generation_id(dir);
             let (rollback, restored) =
                 rollback_services(runner, &options, dir, rollback_target, &active, switches);
             if restored {
                 let _ = record_services_applied(dir);
             }
             let detail = format!("{failure}; rollback: {rollback}");
-            record_apply(dir, "failed", rotation.previous.as_deref(), &detail);
+            let mut audit_warning =
+                record_apply_warning(dir, "failed", failed_generation.as_deref(), &detail);
             let (generation, fingerprint) = audit_target(dir);
-            core_tls::audit::record(
+            if let Some(warning) = core_tls::audit::record(
                 dir,
                 core_tls::audit::AuditFields::new(
                     "rollback",
                     if restored { "rolled-back" } else { "failed" },
                 )
                 .generation(generation.as_deref())
-                .previous_generation(rollback_target)
+                .previous_generation(failed_generation.as_deref())
                 .root_fingerprint(fingerprint.as_deref())
                 .detail(Some(&rollback)),
-            );
+            )
+            .err()
+            .map(|error| format!("audit trail not updated: {error}"))
+            {
+                audit_warning.get_or_insert(warning);
+            }
             drop(lock);
             let _ = core_tls::snapshot::write_status_snapshot(dir);
-            Err(format!(
+            let mut message = format!(
                 "rotation of {} failed: {failure}; rollback: {rollback}",
                 dir.display()
-            ))
+            );
+            if let Some(warning) = audit_warning {
+                message.push_str(&format!(" ({warning})"));
+            }
+            Err(message)
         }
     }
 }
@@ -722,9 +752,11 @@ pub fn perform_renewal(
             Ok(active) => active,
             Err(error) => {
                 let message = format!("renewal discovery for {} failed: {error}", dir.display());
-                record_renewal_failure_now(dir, &message);
+                let warning = core_tls::lifecycle::record_renewal_failure_now(dir, &message);
                 drop(lock);
                 let _ = core_tls::snapshot::write_status_snapshot(dir);
+                let mut message = message;
+                append_warning(&mut message, warning);
                 return Err(message);
             }
         },
@@ -739,15 +771,19 @@ pub fn perform_renewal(
     if !outcome.renewed && !outcome.ca_committed && !pending {
         drop(lock);
         let _ = core_tls::snapshot::write_status_snapshot(dir);
-        return Ok(outcome.summary);
+        let mut message = outcome.summary;
+        append_warning(&mut message, outcome.audit_warning);
+        return Ok(message);
     }
     if active.is_empty() {
         drop(lock);
         let _ = core_tls::snapshot::write_status_snapshot(dir);
-        return Ok(format!(
+        let mut message = format!(
             "{}; no running compose services matched, so nothing was reloaded",
             outcome.summary
-        ));
+        );
+        append_warning(&mut message, outcome.audit_warning);
+        return Ok(message);
     }
     match apply_active(runner, &options, dir, &active, switches) {
         Ok(done) => {
@@ -763,7 +799,10 @@ pub fn perform_renewal(
                     " (services applied, but the applied generation could not be recorded: {error})"
                 ));
             }
-            record_apply(dir, "ok", outcome.previous_generation.as_deref(), &message);
+            append_warning(&mut message, outcome.audit_warning.clone());
+            let apply_warning =
+                record_apply_warning(dir, "ok", outcome.previous_generation.as_deref(), &message);
+            append_warning(&mut message, apply_warning);
             drop(lock);
             let _ = core_tls::snapshot::write_status_snapshot(dir);
             Ok(message)
@@ -772,37 +811,46 @@ pub fn perform_renewal(
             let rollback_target = applied_before
                 .as_deref()
                 .or(outcome.previous_generation.as_deref());
+            let failed_generation = active_generation_id(dir);
             let (rollback, restored) =
                 rollback_services(runner, &options, dir, rollback_target, &active, switches);
             let message = format!(
                 "renewal apply for {} failed: {failure}; rollback: {rollback}",
                 dir.display()
             );
-            record_renewal_failure_now(dir, &message);
+            let mut audit_warning = core_tls::lifecycle::record_renewal_failure_now(dir, &message);
             let detail = format!("{failure}; rollback: {rollback}");
-            record_apply(
-                dir,
-                "failed",
-                outcome.previous_generation.as_deref(),
-                &detail,
-            );
+            if let Some(warning) =
+                record_apply_warning(dir, "failed", failed_generation.as_deref(), &detail)
+            {
+                audit_warning.get_or_insert(warning);
+            }
             let (generation, fingerprint) = audit_target(dir);
-            core_tls::audit::record(
+            if let Some(warning) = core_tls::audit::record(
                 dir,
                 core_tls::audit::AuditFields::new(
                     "rollback",
                     if restored { "rolled-back" } else { "failed" },
                 )
                 .generation(generation.as_deref())
-                .previous_generation(rollback_target)
+                .previous_generation(failed_generation.as_deref())
                 .root_fingerprint(fingerprint.as_deref())
                 .detail(Some(&rollback)),
-            );
+            )
+            .err()
+            .map(|error| format!("audit trail not updated: {error}"))
+            {
+                audit_warning.get_or_insert(warning);
+            }
             if restored {
                 let _ = record_services_applied(dir);
             }
             drop(lock);
             let _ = core_tls::snapshot::write_status_snapshot(dir);
+            let mut message = message;
+            if let Some(warning) = audit_warning {
+                message.push_str(&format!(" ({warning})"));
+            }
             Err(message)
         }
     }
@@ -1438,6 +1486,23 @@ mod tests {
             leaf_cert_path(&dir, "redis").is_file(),
             "rollback restored the leaf"
         );
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        let rollback = trail
+            .records
+            .iter()
+            .rev()
+            .find(|row| row.action == "rollback")
+            .expect("rollback audit row");
+        assert_eq!(
+            rollback.generation.as_deref(),
+            core_tls::lifecycle::active_generation_id(&dir).as_deref(),
+            "the rollback row names the restored destination generation"
+        );
+        assert!(
+            rollback.previous_generation.is_some()
+                && rollback.previous_generation != rollback.generation,
+            "the rollback row must name the failed generation it moved away from: {rollback:?}"
+        );
     }
 
     #[test]
@@ -1489,6 +1554,22 @@ mod tests {
             core_tls::lifecycle::services_applied_generation(&dir),
             core_tls::lifecycle::active_generation_id(&dir),
             "the restored services are recorded as the accepted generation"
+        );
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        let rollback = trail
+            .records
+            .iter()
+            .rev()
+            .find(|row| row.action == "rollback")
+            .expect("rollback audit row");
+        assert_eq!(
+            rollback.generation.as_deref(),
+            core_tls::lifecycle::active_generation_id(&dir).as_deref()
+        );
+        assert!(
+            rollback.previous_generation.is_some()
+                && rollback.previous_generation != rollback.generation,
+            "rotation rollback records the failed generation, not the destination: {rollback:?}"
         );
     }
 

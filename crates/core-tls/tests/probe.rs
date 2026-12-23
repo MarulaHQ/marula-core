@@ -180,6 +180,19 @@ fn probe_reports_the_hybrid_group() {
         Some(REQUIRED_KX_GROUP_NAME)
     );
     assert!(report.is_hybrid());
+    let leaf_pem =
+        std::fs::read(cert::leaf_cert_path(fixture.dir.path(), "postgres")).expect("leaf cert");
+    let leaf_der = pem::parse(leaf_pem).expect("leaf parses").into_contents();
+    let expected: String = {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(&leaf_der);
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    };
+    assert_eq!(
+        report.leaf_fingerprint_sha256.as_deref(),
+        Some(expected.as_str()),
+        "the report carries the presented leaf SHA-256 for generation comparison"
+    );
     report.ensure_hybrid().expect("hybrid group accepted");
 }
 
@@ -395,9 +408,73 @@ fn link_probe_is_bounded_against_a_silent_server() {
     let outcomes = links::probe_links(&[link], &fixture.bundle(), timeout);
     let elapsed = started.elapsed();
     server.join().expect("server thread");
-    assert!(outcomes[0].result.is_err(), "silent peer must time out");
+    let error = outcomes[0]
+        .result
+        .as_ref()
+        .expect_err("silent peer must time out");
     assert!(
-        elapsed < Duration::from_secs(1),
-        "the bounded timeout should return well before the peer wakes: {elapsed:?}"
+        matches!(
+            error,
+            probe::Error::Io { source, .. }
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                )
+        ),
+        "the error must be the probe deadline, not the server closing later: {error:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(450),
+        "the bounded deadline should return well before the peer closes at 600ms: {elapsed:?}"
+    );
+}
+
+#[test]
+fn link_probe_enforces_one_deadline_across_smtp_continuation_lines() {
+    install();
+    let fixture = Fixture::new();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let address = listener.local_addr().expect("local address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept one probe");
+        // Each keepalive line arrives inside the socket timeout, but the
+        // handshake never starts: only one elapsed deadline stops the loop.
+        for _ in 0..30 {
+            if stream.write_all(b"220-keepalive\r\n").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    });
+    let link = LinkSpec {
+        name: "smtp",
+        host: "127.0.0.1".to_owned(),
+        port: address.port(),
+        servername: "smtp".to_owned(),
+        starttls: Some(StartTls::Smtp),
+    };
+    let timeout = Duration::from_millis(180);
+    let started = std::time::Instant::now();
+    let outcomes = links::probe_links(&[link], &fixture.bundle(), timeout);
+    let elapsed = started.elapsed();
+    server.join().expect("server thread");
+    let error = outcomes[0]
+        .result
+        .as_ref()
+        .expect_err("a peer dripping lines must not extend the link past its deadline");
+    assert!(
+        matches!(
+            error,
+            probe::Error::Io { source, .. }
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                )
+        ),
+        "expected a timeout error, got {error:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(450),
+        "the whole link must stop near its 180ms deadline: {elapsed:?}"
     );
 }

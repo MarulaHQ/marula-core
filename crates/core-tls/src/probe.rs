@@ -20,7 +20,7 @@
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
@@ -67,6 +67,9 @@ pub struct Report {
     pub key_exchange_group: Option<String>,
     /// Whether [`Self::key_exchange_group`] is [`REQUIRED_KX_GROUP`].
     pub hybrid: bool,
+    /// SHA-256 of the leaf certificate the endpoint presented, so the caller
+    /// can compare it with the expected generation's leaf fingerprint.
+    pub leaf_fingerprint_sha256: Option<String>,
 }
 
 impl Report {
@@ -186,6 +189,80 @@ pub fn probe(target: Target<'_>, trust_bundle: &[u8]) -> Result<Report, Error> {
     probe_with_timeout(target, trust_bundle, CONNECT_TIMEOUT, IO_TIMEOUT)
 }
 
+/// Run the probe under one elapsed-time deadline covering address resolution,
+/// connection, protocol preamble and the TLS handshake. Every blocking
+/// operation receives only the remaining budget, so a peer that drips reply
+/// lines inside the per-read timeout cannot extend a link past `deadline`.
+pub fn probe_with_deadline(
+    target: Target<'_>,
+    trust_bundle: &[u8],
+    deadline: Duration,
+) -> Result<Report, Error> {
+    let deadline_at = Instant::now() + deadline;
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .ok_or(Error::NoProvider)?;
+    let roots = roots_from_pem(trust_bundle)?;
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|source| Error::Config { source })?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name =
+        ServerName::try_from(target.servername.to_owned()).map_err(|source| Error::ServerName {
+            servername: target.servername.to_owned(),
+            source,
+        })?;
+    let mut connection = ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|source| Error::Handshake { source })?;
+
+    let stream = connect_until(target, deadline_at)?;
+    let mut stream = DeadlineStream {
+        stream,
+        deadline: deadline_at,
+    };
+    match target.starttls {
+        Some(StartTls::Postgres) => postgres_preamble(&mut stream)?,
+        Some(StartTls::Smtp) => smtp_preamble(&mut stream)?,
+        None => {}
+    }
+
+    connection
+        .complete_io(&mut stream)
+        .map_err(|source| Error::Io {
+            stage: "TLS handshake",
+            source,
+        })?;
+    Ok(report_from_connection(&connection))
+}
+
+fn report_from_connection(connection: &ClientConnection) -> Report {
+    let protocol_version = connection
+        .protocol_version()
+        .map(|version| format!("{version:?}"))
+        .unwrap_or_else(|| "none".to_owned());
+    let cipher_suite = connection
+        .negotiated_cipher_suite()
+        .map(|suite| format!("{:?}", suite.suite()))
+        .unwrap_or_else(|| "none".to_owned());
+    let group = connection.negotiated_key_exchange_group();
+    let key_exchange_group = group.map(|group| format!("{:?}", group.name()));
+    let hybrid = group
+        .map(|group| group.name() == REQUIRED_KX_GROUP)
+        .unwrap_or(false);
+    let leaf_fingerprint_sha256 = connection
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .map(|cert| crate::lifecycle::sha256_hex(cert.as_ref()));
+    Report {
+        protocol_version,
+        cipher_suite,
+        key_exchange_group,
+        hybrid,
+        leaf_fingerprint_sha256,
+    }
+}
+
 /// Run the probe with explicit connect and per-operation I/O timeouts.
 ///
 /// Used by the synthetic internal-link probes and the rotation drill, where a
@@ -230,26 +307,7 @@ pub fn probe_with_timeout(
             source,
         })?;
 
-    let protocol_version = connection
-        .protocol_version()
-        .map(|version| format!("{version:?}"))
-        .unwrap_or_else(|| "none".to_owned());
-    let cipher_suite = connection
-        .negotiated_cipher_suite()
-        .map(|suite| format!("{:?}", suite.suite()))
-        .unwrap_or_else(|| "none".to_owned());
-    let group = connection.negotiated_key_exchange_group();
-    let key_exchange_group = group.map(|group| format!("{:?}", group.name()));
-    let hybrid = group
-        .map(|group| group.name() == REQUIRED_KX_GROUP)
-        .unwrap_or(false);
-
-    Ok(Report {
-        protocol_version,
-        cipher_suite,
-        key_exchange_group,
-        hybrid,
-    })
+    Ok(report_from_connection(&connection))
 }
 
 /// Build a trust store from every `CERTIFICATE` block in `bundle`.
@@ -315,7 +373,102 @@ fn connect(
     })
 }
 
-fn postgres_preamble(stream: &mut TcpStream) -> Result<(), Error> {
+fn timeout_io(stage: &'static str) -> Error {
+    Error::Io {
+        stage,
+        source: io::Error::new(io::ErrorKind::TimedOut, "probe deadline elapsed"),
+    }
+}
+
+fn normalise_timeout(error: io::Error) -> io::Error {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ) {
+        io::Error::new(io::ErrorKind::TimedOut, "probe deadline elapsed")
+    } else {
+        error
+    }
+}
+
+/// A stream whose every read or write is capped by the remaining budget of one
+/// deadline, so rustls' `complete_io` loop cannot exceed the link timeout.
+struct DeadlineStream {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl DeadlineStream {
+    fn remaining(&self) -> io::Result<Duration> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "probe deadline elapsed",
+            ));
+        }
+        Ok(self.deadline - now)
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.remaining()?;
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buf).map_err(normalise_timeout)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let remaining = self.remaining()?;
+        self.stream.set_write_timeout(Some(remaining))?;
+        self.stream.write(buf).map_err(normalise_timeout)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn connect_until(target: Target<'_>, deadline: Instant) -> Result<TcpStream, Error> {
+    let addresses = (target.host, target.port)
+        .to_socket_addrs()
+        .map_err(|source| Error::Resolve {
+            host: target.host.to_owned(),
+            port: target.port,
+            source,
+        })?;
+    let mut last: Option<io::Error> = None;
+    for address in addresses {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(timeout_io("connecting"));
+        }
+        let remaining = deadline - now;
+        match TcpStream::connect_timeout(&address, remaining) {
+            Ok(stream) => return Ok(stream),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(timeout_io("connecting"));
+            }
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(Error::Connect {
+        host: target.host.to_owned(),
+        port: target.port,
+        source: last.unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "the name resolved to no addresses")
+        }),
+    })
+}
+
+fn postgres_preamble<R: Read + Write>(stream: &mut R) -> Result<(), Error> {
     // Length 8, then 80877103 (0x04D2162F): the protocol's TLS request.
     stream
         .write_all(&[0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F])
@@ -339,7 +492,7 @@ fn postgres_preamble(stream: &mut TcpStream) -> Result<(), Error> {
     }
 }
 
-fn smtp_preamble(stream: &mut TcpStream) -> Result<(), Error> {
+fn smtp_preamble<R: Read + Write>(stream: &mut R) -> Result<(), Error> {
     let greeting = read_reply(stream, "reading the SMTP greeting")?;
     if greeting.code != "220" {
         return Err(Error::Preamble(format!(
@@ -386,7 +539,7 @@ struct SmtpReply {
 /// the code is `-`; any other byte (a space, CR, or the end of the line) ends
 /// the reply. Reading one line and calling it final would stall on a bare code
 /// and leave a multi-line greeting half-consumed.
-fn read_reply(stream: &mut TcpStream, stage: &'static str) -> Result<SmtpReply, Error> {
+fn read_reply<R: Read>(stream: &mut R, stage: &'static str) -> Result<SmtpReply, Error> {
     let mut text = String::new();
     loop {
         let line = read_line(stream, stage)?;
@@ -413,7 +566,7 @@ fn read_reply(stream: &mut TcpStream, stage: &'static str) -> Result<SmtpReply, 
     }
 }
 
-fn write_line(stream: &mut TcpStream, line: &str, stage: &'static str) -> Result<(), Error> {
+fn write_line<W: Write>(stream: &mut W, line: &str, stage: &'static str) -> Result<(), Error> {
     stream
         .write_all(line.as_bytes())
         .map_err(|source| Error::Io { stage, source })
@@ -421,7 +574,7 @@ fn write_line(stream: &mut TcpStream, line: &str, stage: &'static str) -> Result
 
 /// Read one CRLF- (or bare LF-) terminated line, one byte at a time so no
 /// TLS bytes are consumed before the handshake begins.
-fn read_line(stream: &mut TcpStream, stage: &'static str) -> Result<String, Error> {
+fn read_line<R: Read>(stream: &mut R, stage: &'static str) -> Result<String, Error> {
     let mut line = Vec::new();
     loop {
         let mut byte = [0u8; 1];

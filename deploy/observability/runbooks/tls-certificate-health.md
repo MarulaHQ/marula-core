@@ -46,7 +46,10 @@ certificate that failed.
    Every issuance, rotation, renewal, rollover and apply is appended to
    `audit.jsonl`. A failed apply with `rolled-back` below it means the old
    generation is serving. A failed apply without a rollback needs the renewal
-   command run again.
+   command run again. If a command prints `warning: audit trail not updated`,
+   the certificate change completed but its receipt was not saved; repair the
+   TLS directory and keep the existing file rather than repeating the completed
+   rotation to recreate evidence.
 
 3. Probe the internal links from the Compose network:
 
@@ -55,9 +58,12 @@ certificate that failed.
    ```
 
    Each enabled link performs a verified TLS handshake against the internal
-   CA and checks the hybrid key-exchange group. A link that fails while status
-   is clean points at a service that has not loaded the new generation. A link
-   that fails with a certificate error matches the status problem.
+   CA and checks the hybrid key-exchange group. Compare the reported
+   `leaf_sha256` with that service's `leaves[].fingerprint_sha256` in
+   `marula tls status --json`: the handshake alone would also accept a
+   still-valid previous leaf. A link that fails while status is clean points
+   at a service that has not loaded the new generation. A link that fails
+   with a certificate error matches the status problem.
 
 ## Escape hatch
 
@@ -78,10 +84,15 @@ marula tls ca rotate --stage --dir /srv/marula/tls
   --env-file /srv/marula/marula.env \
   --compose-file deploy/docker-compose.yml --project marula
 marula tls ca rotate --commit --force --dir /srv/marula/tls
+./marula tls rotate --dir /srv/marula/tls --apply \
+  --env-file /srv/marula/marula.env \
+  --compose-file deploy/docker-compose.yml --project marula
 ```
 
-Then re-run `marula tls status`, `marula tls audit`, and
-`deploy/tls/check-links.sh`. If an apply failed and the rollback did not
+The second apply after `--commit --force` is what replaces the dual-trust
+bundle in service volumes with the new-root-only one; without it running
+consumers still trust the retired root. Then re-run `marula tls status`,
+`marula tls audit`, and `deploy/tls/check-links.sh`. If an apply failed and the rollback did not
 restore the previous generation, follow the revocation and emergency
 replacement page in `docs/site/how-to/tls-revocation.md`.
 

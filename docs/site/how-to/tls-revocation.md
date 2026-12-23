@@ -43,22 +43,27 @@ Ask which secret an attacker holds before running anything:
 
 | Compromised or failing | Replace | Command family |
 |---|---|---|
-| One leaf key or a leaf certificate expired, unreadable or drifted | Every leaf from the existing root | `marula tls rotate` / `marula tls renew` |
-| Leaf key was copied to another system | Every leaf from a new root, then retire the old root | `marula tls ca rotate --stage` then `--commit` |
+| A leaf certificate expired, unreadable or drifted | Every leaf from the existing root | `marula tls rotate` / `marula tls renew` |
+| Leaf key leaked or copied to another system | Every leaf from a new root, then retire the old root | `marula tls ca rotate --stage` then `--commit` |
 | Root key leaked, or the root is expired | New root with dual trust, then all leaves | staged rollover flow below |
 | Root key cannot be trusted at all | New root immediately, accepting a short outage on links that pin the old root | `--replace-root` after staging the replacement, then rotate and re-apply |
 
 Leaves are short-lived on purpose: the 90-day lifetime makes an unused or
 forgotten leaf expire instead of remaining valid forever, and the installer
 schedules a daily `marula tls renew --within 30 --apply`. A leaf that is inside
-the 30-day window is refreshed by that schedule. A leaf that is already
-compromised is refreshed immediately below rather than waiting for the window.
+the 30-day window is refreshed by that schedule. A leaf that has expired or
+drifted is reissued immediately below rather than waiting for the window.
 
-## Replace a leaf immediately
+## Reissue leaves for expiry or drift
 
-Reissuing every leaf from the existing root is the fastest safe response to a
-leaf-key leak. One command stages a complete new generation, copies it through
-the per-service one-shots, reloads or restarts each service, proves the new leaf
+Reissuing every leaf from the existing root does not revoke a leaked leaf key:
+clients that verify the internal root keep accepting the old leaf until its
+`not_after` date. For a leaked leaf key, replace the root instead, as described
+in [Replace a root](#replace-a-root-including-an-emergency-cutover).
+
+Use `rotate --apply` to reissue leaves that are expired, unreadable or drifted.
+One command stages a complete new generation, copies it through the
+per-service one-shots, reloads or restarts each service, proves the new leaf
 fingerprint, and rolls the previous generation back if any step fails.
 
 ```sh
@@ -69,21 +74,24 @@ fingerprint, and rolls the previous generation back if any step fails.
 
 `marula tls renew --apply` is the same apply path, but it only reissues when a
 leaf is due, missing, expired, unverified or drifted. Use `renew` when the
-leaf is inside the renewal window or failing a health check. Use `rotate` when
-you are responding to a leak and must replace every leaf now.
+leaf is inside the renewal window or failing a health check; use `rotate` to
+reissue every leaf immediately for expiry or drift.
 
 Confirm three things before calling the replacement finished:
 
 ```sh
-marula tls status --dir "$TLS_DIR"
+marula tls status --dir "$TLS_DIR" --json
 marula tls audit --dir "$TLS_DIR"
-deploy/tls/check-links.sh --env-file "$INSTALL/marula.env"
+deploy/tls/check-links.sh --env-file "$INSTALL/marula.env" --json
 ```
 
 The status must show fresh `not_after` dates, verification against the active
 root and no SAN drift. The audit trail must end in a successful `rotate` and
 `apply` row with the new generation and root fingerprint. Every enabled link in
-the probe output must report the hybrid `X25519MLKEM768` handshake.
+the probe output must report the hybrid `X25519MLKEM768` handshake and a
+`leaf_sha256` matching that service's `leaves[].fingerprint_sha256` in the
+status JSON; the probe's hostname/trust verification alone would also accept a
+still-valid previous leaf.
 
 Outside clients that verified the old leaf learn the new fingerprint from
 `marula tls status`. Any client pinning the old leaf must be updated.
@@ -167,10 +175,10 @@ binary, and run `marula tls rotate --apply`. Nothing else in the deployment
 hard-codes the lifetime. The renewal schedule must run at least twice inside
 the window you choose.
 
-When client-certificate mTLS is added later, the same rule applies to client
-identities: removing a client certificate's trust or reissuing it from a new
-root is the revocation act. Until then, "revoking" a server leaf is replacing
-it and verifying that every enabled link presents the replacement.
+When client-certificate mTLS is added later, removing a client certificate's
+trust or reissuing it from a new root is the revocation act. Until then, a
+leaked server leaf key is contained by replacing the root and retiring the old
+trust; reissuing leaves from the same root only refreshes expiry or drift.
 
 ## Rotation drill: watch metrics, probes and audit end to end
 
@@ -196,7 +204,7 @@ Now run the live drill against a running stack:
 
    ```sh
    ./marula tls status --dir "$TLS_DIR" --json
-   deploy/tls/check-links.sh --env-file "$INSTALL/marula.env"
+   deploy/tls/check-links.sh --env-file "$INSTALL/marula.env" --json
    ```
 
 2. Rotate and apply, exactly as an emergency leaf replacement would:
@@ -219,10 +227,12 @@ Now run the live drill against a running stack:
    read by an operator or a management-plane seam with
    `marula tls audit --json`.
 
-4. Re-run `deploy/tls/check-links.sh` and confirm every enabled internal link
-   still negotiates `X25519MLKEM768` and verifies the new leaf. Each probe is a
-   real TLS handshake over the internal trust bundle, not a port check, and it
-   sends no credentials.
+4. Re-run `deploy/tls/check-links.sh --env-file "$INSTALL/marula.env" --json`
+   and confirm every enabled internal link still negotiates
+   `X25519MLKEM768`, verifies the new leaf, and reports a `leaf_sha256` equal
+   to the service's `leaves[].fingerprint_sha256` from `marula tls status
+   --json`. Each probe is a real TLS handshake over the internal trust bundle,
+   not a port check, and it sends no credentials.
 
 5. With the observability profile running, query the certificate metrics. The
    worker reads the public certificate copy mounted at

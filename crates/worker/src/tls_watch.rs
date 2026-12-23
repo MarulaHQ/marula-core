@@ -64,6 +64,7 @@ pub fn interval() -> Duration {
 /// snapshot was present and emitted.
 pub fn sample(dir: &Path) -> bool {
     let Some(snapshot) = core_tls::metrics::snapshot(dir) else {
+        core_otel::metrics::clear_tls_snapshot();
         tracing::debug!(
             dir = %dir.display(),
             "TLS public directory has no readable ca.crt; certificate metrics not emitted"

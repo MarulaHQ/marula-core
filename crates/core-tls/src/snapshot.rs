@@ -688,7 +688,7 @@ mod tests {
             "renewal discovery for {} failed: docker compose --project-name marula --env-file /srv/marula/marula.env -f /srv/marula/deploy/docker-compose.yml ps exited 1: permission denied",
             dir.path().display()
         );
-        crate::lifecycle::record_renewal_failure_now(dir.path(), &summary);
+        let _ = crate::lifecycle::record_renewal_failure_now(dir.path(), &summary);
         let snapshot = write_status_snapshot(dir.path()).expect("snapshot");
         let stored = &snapshot.last_renewal.as_ref().expect("renewal").summary;
         assert!(!stored.contains("/srv/marula/marula.env"), "{stored}");
@@ -706,7 +706,7 @@ mod tests {
             "renewal for {} failed: open /srv/marula/marula.env: permission denied; stat \"/var/lib/docker/volumes/marula-certs\" refused",
             dir.path().display()
         );
-        crate::lifecycle::record_renewal_failure_now(dir.path(), &summary);
+        let _ = crate::lifecycle::record_renewal_failure_now(dir.path(), &summary);
         let snapshot = write_status_snapshot(dir.path()).expect("snapshot");
         let stored = &snapshot.last_renewal.as_ref().expect("renewal").summary;
         assert!(!stored.contains("/srv/marula"), "{stored}");

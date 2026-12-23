@@ -25,6 +25,7 @@ deploy/backup/restic.env
 # Regenerate with `marula tls init`/`rotate`; nothing under here is tracked.
 /deploy/tls/*
 !/deploy/tls/.gitkeep
+!/deploy/tls/check-links.sh
 
 # Infisical project config (the CLI writes these beside the checkout). They hold
 # an internal project id and environment name — not a credential, but

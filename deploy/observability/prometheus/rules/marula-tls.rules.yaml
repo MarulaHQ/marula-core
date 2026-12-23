@@ -20,7 +20,7 @@ groups:
     interval: 30s
     rules:
       - alert: MarulaTlsCertificateExpired
-        expr: min(marula_tls_certificate_remaining_seconds) <= 0
+        expr: marula_tls_certificate_remaining_seconds <= 0
         for: 5m
         labels:
           severity: page
@@ -37,9 +37,9 @@ groups:
 
       - alert: MarulaTlsCertificateRenewalWindow
         expr: >-
-          min(marula_tls_certificate_remaining_seconds) > 0
+          (marula_tls_certificate_remaining_seconds > 0)
           and
-          min(marula_tls_certificate_remaining_seconds) < 2592000
+          (marula_tls_certificate_remaining_seconds < 2592000)
         for: 10m
         labels:
           severity: ticket
@@ -55,7 +55,7 @@ groups:
           runbook: deploy/observability/runbooks/tls-certificate-health.md
 
       - alert: MarulaTlsCertificateVerificationFailed
-        expr: min(marula_tls_certificate_verified) == 0
+        expr: marula_tls_certificate_verified == 0
         for: 5m
         labels:
           severity: page
@@ -71,7 +71,7 @@ groups:
           runbook: deploy/observability/runbooks/tls-certificate-health.md
 
       - alert: MarulaTlsCertificateSanDrift
-        expr: max(marula_tls_certificate_san_drift) == 1
+        expr: marula_tls_certificate_san_drift == 1
         for: 5m
         labels:
           severity: ticket

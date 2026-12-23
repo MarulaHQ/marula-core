@@ -159,7 +159,10 @@ pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) 
     let dir = resolve_tls_dir(install_dir, env)?;
     let status = core_tls::lifecycle::status(&dir);
     let detail = tls_detail(&status, &dir);
-    let last_audit = core_tls::audit::latest(&dir);
+    let trail = core_tls::audit::read(&dir).ok();
+    let last_audit = trail
+        .as_ref()
+        .and_then(|trail| trail.records.last().cloned());
     if !status.ok {
         let problems = if status.problems.is_empty() {
             "the certificate directory is not usable".to_string()
@@ -189,6 +192,15 @@ pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) 
             "renewal schedule not installed; run `marula tls renew --dir {}` from cron, or re-apply the install to write the timer",
             dir.display()
         ));
+    }
+    if let Some(trail) = &trail {
+        if !trail.damaged.is_empty() {
+            warnings.push(format!(
+                "{} TLS audit record(s) could not be parsed and were skipped; inspect `marula tls audit --dir {}`",
+                trail.damaged.len(),
+                dir.display()
+            ));
+        }
     }
     if let Some(record) = last_audit.as_ref().filter(|record| record.outcome != "ok") {
         warnings.push(format!(
