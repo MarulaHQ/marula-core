@@ -51,7 +51,7 @@ use axum::{
     http::{Extensions, HeaderMap},
     Json,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use core_domain::entities::{Actor, AuditEvent};
 use core_domain::policy::Permission;
 use core_tls::lifecycle::{ApplyAction, ApplyContract, LiveProof};
@@ -536,17 +536,51 @@ fn view_unreadable(org_id: Uuid, config: &Config) -> CertificateLifecycleView {
     }
 }
 
-fn ca_severity(ca: &CaSnapshot) -> &'static str {
-    if !ca.present || !ca.key_matches_cert || ca.expired || ca.not_yet_valid || ca.error.is_some() {
+fn ca_severity(
+    ca: &CaSnapshot,
+    expired: bool,
+    not_yet_valid: bool,
+    days_remaining: Option<i64>,
+) -> &'static str {
+    if !ca.present || !ca.key_matches_cert || expired || not_yet_valid || ca.error.is_some() {
         "failure"
-    } else if ca
-        .days_remaining
-        .is_some_and(|days| days <= core_tls::cert::DEFAULT_RENEW_WITHIN_DAYS)
-    {
+    } else if days_remaining.is_some_and(|days| days <= core_tls::cert::DEFAULT_RENEW_WITHIN_DAYS) {
         "warning"
     } else {
         "ok"
     }
+}
+
+fn parse_snapshot_time(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
+}
+
+/// Recomputes the time-dependent fields of a stored snapshot from its recorded
+/// validity dates. A snapshot the host stopped refreshing must not keep
+/// claiming `healthy` after its certificates crossed the renewal window or
+/// expired.
+fn validity_at(
+    not_before: Option<&str>,
+    not_after: Option<&str>,
+    now: DateTime<Utc>,
+) -> (Option<i64>, bool, bool) {
+    let not_after = not_after.and_then(parse_snapshot_time);
+    let not_before = not_before.and_then(parse_snapshot_time);
+    let days_remaining = not_after.map(|at| (at - now).num_days());
+    let expired = not_after.is_some_and(|at| now >= at);
+    let not_yet_valid = not_before.is_some_and(|at| now < at);
+    (days_remaining, expired, not_yet_valid)
+}
+
+/// Problem lines the host derived from its clock; they are rebuilt from the
+/// current time so an old snapshot does not keep stale expiry wording.
+fn is_time_derived_problem(problem: &str) -> bool {
+    (problem.contains(" leaf expires in ") && problem.ends_with(" day(s)"))
+        || problem.contains(" leaf is expired")
+        || problem.contains(" leaf is not valid yet")
+        || (problem.contains("the internal CA ") && problem.contains(" expired "))
 }
 
 fn leaf_recommended_action(severity: &str, ca_present: bool, ca_usable: bool) -> &'static str {
@@ -571,12 +605,12 @@ fn refresh_snapshot_command() -> String {
 
 fn recommended_action(
     snapshot: &StatusSnapshot,
+    ca_usable: bool,
+    rollover_due: bool,
+    ok: bool,
+    has_warnings: bool,
     pending_apply: bool,
 ) -> CertificateRecommendedAction {
-    let ca_usable = snapshot.ca.present
-        && snapshot.ca.key_matches_cert
-        && !snapshot.ca.expired
-        && !snapshot.ca.not_yet_valid;
     if !snapshot.ca.present {
         return CertificateRecommendedAction {
             action: "init".into(),
@@ -592,17 +626,17 @@ fn recommended_action(
             command: Some("marula tls ca rotate --stage --dir \"$TLS_DIR\"".into()),
         };
     }
-    if snapshot.rollover.state == "staged" && snapshot.rollover.due {
+    if snapshot.rollover.state == "staged" && rollover_due {
         return CertificateRecommendedAction {
             action: "commit_ca_rollover".into(),
             summary: "The staged root rollover overlap has elapsed. Commit the rollover to retire the old root.".into(),
             command: Some("marula tls ca rotate --commit --dir \"$TLS_DIR\"".into()),
         };
     }
-    if !snapshot.ok || snapshot.has_warnings {
+    if !ok || has_warnings {
         return CertificateRecommendedAction {
             action: "renew".into(),
-            summary: if snapshot.ok {
+            summary: if ok {
                 "One or more certificates are inside the renewal window. Renew the leaves from the existing root.".into()
             } else {
                 "One or more certificate checks failed. Renew the leaves from the existing root, or follow the problem list.".into()
@@ -648,22 +682,29 @@ fn view_from_snapshot(
     config: &Config,
     snapshot: &StatusSnapshot,
 ) -> CertificateLifecycleView {
-    let has_warnings =
-        snapshot.has_warnings || (snapshot.rollover.state == "staged" && snapshot.rollover.due);
-    let state = if !snapshot.ok {
-        "failure"
-    } else if has_warnings {
-        "warning"
-    } else {
-        "healthy"
-    };
-    let pending_apply = snapshot.last_apply.pending_apply;
-    let ca_ok = snapshot.ca.present
-        && snapshot.ca.key_matches_cert
-        && !snapshot.ca.expired
-        && !snapshot.ca.not_yet_valid;
+    let now = Utc::now();
+    let (ca_days_remaining, ca_expired, ca_not_yet_valid) = validity_at(
+        snapshot.ca.not_before.as_deref(),
+        snapshot.ca.not_after.as_deref(),
+        now,
+    );
+    let ca_severity_word = ca_severity(
+        &snapshot.ca,
+        ca_expired,
+        ca_not_yet_valid,
+        ca_days_remaining,
+    );
+    let ca_ok =
+        snapshot.ca.present && snapshot.ca.key_matches_cert && !ca_expired && !ca_not_yet_valid;
+    let rollover_due = snapshot.rollover.state == "staged"
+        && snapshot
+            .rollover
+            .commit_after
+            .as_deref()
+            .and_then(parse_snapshot_time)
+            .map_or(snapshot.rollover.due, |at| now >= at);
 
-    let leaves = snapshot
+    let leaves: Vec<CertificateLeafView> = snapshot
         .leaves
         .iter()
         .map(|leaf| {
@@ -674,9 +715,21 @@ fn view_from_snapshot(
                 Some(endpoint) => format!("{label} ({endpoint})"),
                 None => label.to_string(),
             };
-            let severity = match leaf.severity.as_str() {
+            let (days_remaining, expired, not_yet_valid) =
+                validity_at(leaf.not_before.as_deref(), leaf.not_after.as_deref(), now);
+            let host_severity = match leaf.severity.as_str() {
                 "ok" | "warning" | "failure" => leaf.severity.as_str(),
                 _ => "failure",
+            };
+            let severity = if host_severity == "failure" || expired || not_yet_valid {
+                "failure"
+            } else if host_severity == "warning"
+                || days_remaining
+                    .is_some_and(|days| days <= core_tls::cert::DEFAULT_RENEW_WITHIN_DAYS)
+            {
+                "warning"
+            } else {
+                "ok"
             };
             CertificateLeafView {
                 service: leaf.service.clone(),
@@ -698,9 +751,9 @@ fn view_from_snapshot(
                 drift: leaf.drift,
                 not_before: leaf.not_before.clone(),
                 not_after: leaf.not_after.clone(),
-                days_remaining: leaf.days_remaining,
-                expired: leaf.expired,
-                not_yet_valid: leaf.not_yet_valid,
+                days_remaining,
+                expired,
+                not_yet_valid,
                 verifies_against_ca: leaf.verifies_against_ca,
                 fingerprint_sha256: leaf.fingerprint_sha256.clone(),
                 severity: severity.into(),
@@ -711,13 +764,67 @@ fn view_from_snapshot(
         })
         .collect();
 
-    let recommended = recommended_action(snapshot, pending_apply);
+    let any_leaf_failure = leaves.iter().any(|leaf| leaf.severity == "failure");
+    let any_leaf_warning = leaves.iter().any(|leaf| leaf.severity == "warning");
+    let has_warnings = any_leaf_warning || ca_severity_word == "warning" || rollover_due;
+    let ok = snapshot.ok && ca_severity_word != "failure" && !any_leaf_failure;
+    let state = if !ok {
+        "failure"
+    } else if has_warnings {
+        "warning"
+    } else {
+        "healthy"
+    };
+    let pending_apply = snapshot.last_apply.pending_apply;
+    let recommended = recommended_action(
+        snapshot,
+        ca_ok,
+        rollover_due,
+        ok,
+        has_warnings,
+        pending_apply,
+    );
+
+    // Keep the host's static findings, but rebuild the clock-derived problem
+    // lines from `now` so an old snapshot cannot carry stale expiry wording.
+    let mut problems: Vec<String> = snapshot
+        .problems
+        .iter()
+        .filter(|problem| !is_time_derived_problem(problem))
+        .map(|problem| sanitize(problem))
+        .collect();
+    if ca_expired {
+        problems.push("the internal CA is expired".into());
+    } else if ca_not_yet_valid {
+        problems.push("the internal CA is not valid yet".into());
+    } else if snapshot.ca.present
+        && snapshot.ca.key_matches_cert
+        && ca_days_remaining.is_some_and(|days| days <= core_tls::cert::DEFAULT_RENEW_WITHIN_DAYS)
+    {
+        problems.push(format!(
+            "the internal CA expires in {} day(s)",
+            ca_days_remaining.unwrap_or(0)
+        ));
+    }
+    for leaf in &leaves {
+        if leaf.expired {
+            problems.push(format!("{} leaf is expired", leaf.service));
+        } else if leaf.not_yet_valid {
+            problems.push(format!("{} leaf is not valid yet", leaf.service));
+        } else if leaf.severity == "warning" {
+            problems.push(format!(
+                "{} leaf expires in {} day(s)",
+                leaf.service,
+                leaf.days_remaining.unwrap_or(0)
+            ));
+        }
+    }
 
     CertificateLifecycleView {
         org_id,
         generated_at: snapshot.generated_at.clone(),
         state: state.into(),
-        ok: snapshot.ok,
+        ok,
         has_warnings,
         issuer: issuer_view(config),
         ca: CertificateAuthorityView {
@@ -726,12 +833,12 @@ fn view_from_snapshot(
             subject: snapshot.ca.subject.clone(),
             not_before: snapshot.ca.not_before.clone(),
             not_after: snapshot.ca.not_after.clone(),
-            days_remaining: snapshot.ca.days_remaining,
-            expired: snapshot.ca.expired,
-            not_yet_valid: snapshot.ca.not_yet_valid,
+            days_remaining: ca_days_remaining,
+            expired: ca_expired,
+            not_yet_valid: ca_not_yet_valid,
             key_matches_cert: snapshot.ca.key_matches_cert,
             previous_fingerprints: snapshot.ca.previous_fingerprints.clone(),
-            severity: ca_severity(&snapshot.ca).into(),
+            severity: ca_severity_word.into(),
             error: snapshot.ca.error.as_deref().map(sanitize),
         },
         bundle: CertificateBundleView {
@@ -749,7 +856,7 @@ fn view_from_snapshot(
             staged_at: snapshot.rollover.staged_at.clone(),
             commit_after: snapshot.rollover.commit_after.clone(),
             committed_at: snapshot.rollover.committed_at.clone(),
-            due: snapshot.rollover.due,
+            due: rollover_due,
         },
         schedule: snapshot
             .schedule
@@ -775,11 +882,7 @@ fn view_from_snapshot(
             applied: snapshot.last_apply.applied,
             pending_apply,
         },
-        problems: snapshot
-            .problems
-            .iter()
-            .map(|problem| sanitize(problem))
-            .collect(),
+        problems,
         recommended_action: CertificateRecommendedAction {
             action: recommended.action,
             summary: sanitize(&recommended.summary),
@@ -918,7 +1021,7 @@ async fn audit_refusal(
     org_id: Uuid,
     action: CertificateActionKind,
     reason: &str,
-) {
+) -> ApiResult<()> {
     let actor = audit_actor(authed);
     let event = audit_event(
         org_id,
@@ -931,14 +1034,12 @@ async fn audit_refusal(
         }),
     );
     let user_id = authed.principal.user.id;
-    let result = with_org_tx(state, org_id, user_id, |mut ctx| async move {
+    with_org_tx(state, org_id, user_id, |mut ctx| async move {
         core_db::audit::insert(&mut *ctx.tx, &event).await?;
         Ok((ctx, ()))
     })
-    .await;
-    if let Err(error) = result {
-        tracing::warn!(%error, "certificate lifecycle refusal audit failed");
-    }
+    .await?;
+    Ok(())
 }
 
 struct ActionOutcome {
@@ -1033,7 +1134,7 @@ async fn perform_action(
     });
 
     if let Err(reason) = request_refusal(&state.config) {
-        audit_refusal(state, authed, org_id, req.action, &reason).await;
+        audit_refusal(state, authed, org_id, req.action, &reason).await?;
         return Err(ApiError::Conflict(format!(
             "certificate issuer action refused: {reason}"
         )));
@@ -1245,7 +1346,8 @@ mod tests {
             .leaves
             .iter()
             .all(|leaf| leaf.severity == "ok" && leaf.recommended_action == "none"));
-        assert_eq!(view.recommended_action.action, "none");
+        assert!(view.last_apply.pending_apply);
+        assert_eq!(view.recommended_action.action, "apply");
         assert_eq!(view.docs_url, TLS_DOCS_URL);
         let postgres = view
             .leaves
@@ -1412,6 +1514,45 @@ mod tests {
             .command
             .as_deref()
             .is_some_and(|command| command.contains("--apply")));
+    }
+
+    #[test]
+    fn an_unrefreshed_snapshot_recomputes_expiry_from_the_recorded_validity_dates() {
+        let raw = tempfile::tempdir().expect("raw tls dir");
+        core_tls::cert::init(raw.path(), false).expect("init CA");
+        let mut snapshot = core_tls::snapshot::write_status_snapshot(raw.path()).expect("snapshot");
+        let now = Utc::now();
+        let expired_at = (now - chrono::Duration::days(1)).to_rfc3339();
+        let soon_at = (now + chrono::Duration::days(10)).to_rfc3339();
+        snapshot.generated_at = (now - chrono::Duration::days(60)).to_rfc3339();
+        snapshot.ca.not_after = Some(soon_at.clone());
+        snapshot.ca.days_remaining = Some(70);
+        snapshot.ca.expired = false;
+        snapshot.leaves.iter_mut().for_each(|leaf| {
+            leaf.not_after = Some(expired_at.clone());
+            leaf.days_remaining = Some(70);
+            leaf.expired = false;
+            leaf.severity = "ok".into();
+        });
+        assert!(snapshot.ok);
+        let config = local_config(&core_tls::snapshot::snapshot_path(raw.path()));
+        let view = view_from_snapshot(Uuid::nil(), &config, &snapshot);
+        assert_eq!(view.state, "failure");
+        assert!(!view.ok);
+        assert_eq!(view.ca.severity, "warning");
+        assert!(!view.ca.expired);
+        assert!(
+            view.ca.days_remaining.is_some_and(|days| days <= 10),
+            "stale days_remaining was recomputed: {:?}",
+            view.ca.days_remaining
+        );
+        assert!(view.leaves.iter().all(|leaf| leaf.expired));
+        assert!(view.leaves.iter().all(|leaf| leaf.severity == "failure"));
+        assert!(view
+            .problems
+            .iter()
+            .any(|problem| problem.contains("leaf is expired")));
+        assert_eq!(view.recommended_action.action, "renew");
     }
 
     #[test]

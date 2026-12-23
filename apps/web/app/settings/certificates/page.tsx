@@ -17,7 +17,7 @@ import {
   Card,
   Spinner,
 } from "@marula-core/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LocalTime } from "../../../components/local-time";
 import {
   NotAvailable,
@@ -198,6 +198,9 @@ export default function CertificatesSettingsPage() {
     summary: string;
     command: string | null;
   } | null>(null);
+  // Kept across a failed request so retrying the same action replays the
+  // original idempotency key instead of recording a second host-action row.
+  const pendingAction = useRef<{ action: CertificateActionKind; key: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -205,6 +208,9 @@ export default function CertificatesSettingsPage() {
     const result = await fetchCertificateStatus();
     if (result.kind === "forbidden") {
       setDenied(true);
+      setView(null);
+      setActionError(null);
+      setActionResult(null);
     } else if (result.kind === "error") {
       setError(result.message);
     } else {
@@ -225,12 +231,18 @@ export default function CertificatesSettingsPage() {
       setBusyAction(action);
       setActionError(null);
       setActionResult(null);
-      const result = await postCertificateAction(view.org_id, action, newActionKey(action));
+      const idempotencyKey =
+        pendingAction.current?.action === action
+          ? pendingAction.current.key
+          : newActionKey(action);
+      pendingAction.current = { action, key: idempotencyKey };
+      const result = await postCertificateAction(view.org_id, action, idempotencyKey);
       if (!result.ok) {
         setActionError(result.message);
         setBusyAction(null);
         return;
       }
+      pendingAction.current = null;
       setActionResult({
         requested: result.result.status === "requested",
         summary: result.result.summary,
@@ -291,7 +303,7 @@ export default function CertificatesSettingsPage() {
 
       {view === null && !denied && error === null ? <Spinner /> : null}
 
-      {view !== null && meta !== null ? (
+      {view !== null && !denied && meta !== null ? (
         <>
           <Card className="p-4 grid gap-3" data-testid="certificate-summary">
             <div className="flex flex-wrap items-center justify-between gap-2">

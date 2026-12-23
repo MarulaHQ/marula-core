@@ -2,8 +2,8 @@
 // expired/drifted/failed states, lifecycle action requests, external-issuer
 // refusal, and role gating.
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { AuthProvider } from "../../lib/api";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { AuthProvider, useAuth } from "../../lib/api";
 import CertificatesSettingsPage from "../../app/settings/certificates/page";
 import { CertificateHealthBanner } from "../../components/certificates/certificate-health-banner";
 import { ME_FIXTURE, MockApi, seedAuthTokens } from "../helpers/mock-api";
@@ -16,7 +16,19 @@ vi.mock("next/navigation", () => ({
 const OWNER_FIXTURE = {
   ...ME_FIXTURE,
   permissions: ["special:manage_users"],
+  roles: ["owner"],
 };
+
+const MEMBER_FIXTURE = {
+  ...ME_FIXTURE,
+  permissions: ["tickets:view"],
+  roles: ["technician"],
+};
+
+function AuthStatus() {
+  const auth = useAuth();
+  return <span data-testid="auth-status">{auth.status}</span>;
+}
 
 function leaf(overrides: Record<string, unknown> = {}) {
   return {
@@ -328,8 +340,146 @@ describe("/settings/certificates integration", () => {
     cleanup();
   });
 
-  it("refuses a member account without the owner/admin permission", async () => {
-    const mock = setupApi(view(), ME_FIXTURE);
+  it("shows an API status error and recovers on refresh", async () => {
+    let statusCalls = 0;
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: OWNER_FIXTURE }));
+    mock.on("GET", "/api/v1/settings/certificates", () => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return { status: 500, json: { error: { message: "status read failed" } } };
+      }
+      return { json: view() };
+    });
+    mock.install();
+    render(
+      <AuthProvider>
+        <CertificatesSettingsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByTestId("certificate-error")).toHaveTextContent(
+      "Certificate health could not be loaded (500).",
+    );
+    expect(screen.queryByTestId("certificate-summary")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByTestId("certificate-state-badge")).toHaveTextContent("Healthy");
+    expect(mock.callsTo("GET", "/api/v1/settings/certificates")).toHaveLength(2);
+    cleanup();
+  });
+
+  it("shows an action error, restores controls, and retries with the same idempotency key", async () => {
+    let actionCalls = 0;
+    const mock = setupApi(view());
+    mock.on("POST", `/api/v1/orgs/${ME_FIXTURE.org_id}/certificates/actions`, () => {
+      actionCalls += 1;
+      if (actionCalls === 1) {
+        return { status: 500, json: { error: { message: "host action failed" } } };
+      }
+      return {
+        json: {
+          org_id: ME_FIXTURE.org_id,
+          action: "rotate",
+          status: "requested",
+          accepted: true,
+          summary: "Leaf rotation requested.",
+          command: "marula tls rotate --dir $TLS_DIR",
+          generation: null,
+          renewed: null,
+          reasons: [],
+          leaves: [],
+          ca_committed: false,
+          mutation: { seq: 1, version: 1, idempotency_key: "k" },
+        },
+      };
+    });
+    render(
+      <AuthProvider>
+        <CertificatesSettingsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByTestId("certificate-state-badge")).toHaveTextContent("Healthy");
+    const rotate = screen.getByTestId("certificate-action-rotate");
+    fireEvent.click(rotate);
+    expect(await screen.findByTestId("certificate-action-error")).toHaveTextContent(
+      "host action failed",
+    );
+    expect(rotate).toBeEnabled();
+
+    fireEvent.click(rotate);
+    expect(await screen.findByTestId("certificate-action-result")).toHaveTextContent(
+      "Leaf rotation requested.",
+    );
+    const calls = mock.callsTo(
+      "POST",
+      `/api/v1/orgs/${ME_FIXTURE.org_id}/certificates/actions`,
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.headers["idempotency-key"]).toMatch(/^rotate-/);
+    expect(calls[1]?.headers["idempotency-key"]).toBe(calls[0]?.headers["idempotency-key"]);
+    cleanup();
+  });
+
+  it("refreshes expired credentials and retries an action with the same idempotency key", async () => {
+    let actionCalls = 0;
+    let refreshCalls = 0;
+    const mock = setupApi(view());
+    mock.on("POST", "/api/v1/auth/refresh", () => {
+      refreshCalls += 1;
+      return {
+        json: {
+          access_token: "fresh-access",
+          refresh_token: "fresh-refresh",
+          session_id: "sess",
+          expires_in: 900,
+        },
+      };
+    });
+    mock.on("POST", `/api/v1/orgs/${ME_FIXTURE.org_id}/certificates/actions`, () => {
+      actionCalls += 1;
+      if (actionCalls === 1) {
+        return { status: 401, json: { error: { code: 401, reason: "unauthorized" } } };
+      }
+      return {
+        json: {
+          org_id: ME_FIXTURE.org_id,
+          action: "rotate",
+          status: "requested",
+          accepted: true,
+          summary: "Leaf rotation requested.",
+          command: "marula tls rotate --dir $TLS_DIR",
+          generation: null,
+          renewed: null,
+          reasons: [],
+          leaves: [],
+          ca_committed: false,
+          mutation: { seq: 1, version: 1, idempotency_key: "k" },
+        },
+      };
+    });
+    render(
+      <AuthProvider>
+        <CertificatesSettingsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByTestId("certificate-state-badge")).toHaveTextContent("Healthy");
+    fireEvent.click(screen.getByTestId("certificate-action-rotate"));
+    expect(await screen.findByTestId("certificate-action-result")).toHaveTextContent(
+      "Leaf rotation requested.",
+    );
+    expect(refreshCalls).toBe(1);
+    const calls = mock.callsTo(
+      "POST",
+      `/api/v1/orgs/${ME_FIXTURE.org_id}/certificates/actions`,
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.headers["idempotency-key"]).toMatch(/^rotate-/);
+    expect(calls[1]?.headers["idempotency-key"]).toBe(calls[0]?.headers["idempotency-key"]);
+    cleanup();
+  });
+
+  it("refuses a member account without the owner/admin role", async () => {
+    const mock = setupApi(view(), MEMBER_FIXTURE);
     render(
       <AuthProvider>
         <CertificatesSettingsPage />
@@ -338,6 +488,23 @@ describe("/settings/certificates integration", () => {
     expect(await screen.findByText(/limited to org owners and admins/i)).toBeInTheDocument();
     expect(mock.callsTo("GET", "/api/v1/settings/certificates")).toHaveLength(0);
     expect(screen.queryByTestId("certificate-action-renew")).not.toBeInTheDocument();
+    cleanup();
+  });
+
+  it("refuses a custom role with manage_users because the certificate API requires owner/admin", async () => {
+    const customAdmin = {
+      ...ME_FIXTURE,
+      permissions: ["special:manage_users"],
+      roles: ["cert-reviewer"],
+    };
+    const mock = setupApi(view(), customAdmin);
+    render(
+      <AuthProvider>
+        <CertificatesSettingsPage />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText(/limited to org owners and admins/i)).toBeInTheDocument();
+    expect(mock.callsTo("GET", "/api/v1/settings/certificates")).toHaveLength(0);
     cleanup();
   });
 });
@@ -416,16 +583,24 @@ describe("CertificateHealthBanner", () => {
 
     const member = setupApi(
       view({ state: "failure", ok: false, problems: ["expired"] }),
-      ME_FIXTURE,
+      MEMBER_FIXTURE,
     );
     render(
       <AuthProvider>
+        <AuthStatus />
         <CertificateHealthBanner />
       </AuthProvider>,
     );
     await waitFor(() => {
-      expect(document.body.textContent).not.toContain("Certificate failure");
+      expect(screen.getByTestId("auth-status")).toHaveTextContent("authed");
     });
+    // Let the banner's post-auth effect settle before asserting silence.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).not.toContain("Certificate failure");
+    expect(screen.queryByTestId("certificate-health-banner")).not.toBeInTheDocument();
     expect(member.callsTo("GET", "/api/v1/settings/certificates")).toHaveLength(0);
     cleanup();
   });

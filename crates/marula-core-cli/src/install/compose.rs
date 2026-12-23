@@ -2866,9 +2866,15 @@ pub(crate) fn tls_steps(
                 });
             }
         }
-        // Write the redacted status snapshot after any mint/rotate/sync so the
-        // read-only mount `${MARULA_TLS_DIR}/status:/etc/marula/tls-status:ro`
-        // always carries a fresh snapshot for the admin certificate view.
+        let (mut schedule_steps, _info) =
+            tls_schedule_steps(compose_state, install_dir, apply, &exe);
+        steps.append(&mut schedule_steps);
+        // Write the redacted status snapshot after the schedule file is current
+        // and after any mint/rotate/sync so the read-only mount
+        // `${MARULA_TLS_DIR}/status:${MARULA_TLS_STATUS_DIR}:ro` always carries
+        // a fresh snapshot with the installed renewal schedule. `--allow-unhealthy`
+        // records an unhealthy status without turning snapshot publication into a
+        // new health gate on install/reconfigure.
         steps.push(Step {
             kind: StepKind::Run {
                 program: exe.clone(),
@@ -2876,6 +2882,7 @@ pub(crate) fn tls_steps(
                     "tls".to_string(),
                     "status".to_string(),
                     "--write-snapshot".to_string(),
+                    "--allow-unhealthy".to_string(),
                     "--dir".to_string(),
                     tls_dir.display().to_string(),
                 ],
@@ -2884,10 +2891,18 @@ pub(crate) fn tls_steps(
                 .to_string(),
             source: "MARULA_TLS_STATUS_DIR".to_string(),
         });
-        let (mut schedule_steps, _info) =
-            tls_schedule_steps(compose_state, install_dir, apply, &exe);
-        steps.append(&mut schedule_steps);
     } else {
+        let tls_status_dir = compose_state.tls_dir.join(core_tls::snapshot::STATUS_DIR);
+        if std::fs::symlink_metadata(&tls_status_dir).is_err() {
+            steps.push(Step {
+                kind: StepKind::CreateDir {
+                    path: tls_status_dir,
+                },
+                reason: "creates the certificate status mount source as the installing user before Compose could create it owned by root"
+                    .to_string(),
+                source: "MARULA_TLS_STATUS_DIR".to_string(),
+            });
+        }
         let staging = compose_state.tls_dir.join(core_tls::STAGING_DIR);
         if std::fs::symlink_metadata(&staging).is_err() {
             steps.push(Step {
@@ -5359,6 +5374,33 @@ mod tests {
             status_step.iter().any(|arg| arg == "--write-snapshot"),
             "{status_step:?}"
         );
+        assert!(
+            status_step.iter().any(|arg| arg == "--allow-unhealthy"),
+            "{status_step:?}"
+        );
+        let schedule_step = plan
+            .steps
+            .iter()
+            .position(|step| match &step.kind {
+                StepKind::WriteFile { path, .. } => path.ends_with(core_tls::SCHEDULE_FILE),
+                _ => false,
+            })
+            .expect("the plan writes schedule.json");
+        let snapshot_step = plan
+            .steps
+            .iter()
+            .position(|step| match &step.kind {
+                StepKind::Run { args, .. } => {
+                    args.first().map(String::as_str) == Some("tls")
+                        && args.iter().any(|arg| arg == "--write-snapshot")
+                }
+                _ => false,
+            })
+            .expect("the plan publishes the snapshot");
+        assert!(
+            schedule_step < snapshot_step,
+            "snapshot publication follows the renewal schedule write"
+        );
         let env = env_contents(&plan);
         assert!(
             env.contains("MARULA_TLS_STATUS_DIR=/etc/marula/tls-status\n"),
@@ -5372,8 +5414,14 @@ mod tests {
         .expect("the base compose file is part of the release");
         let block = service_block(&compose, "core-api");
         assert!(
-            block.contains("${MARULA_TLS_DIR:-./tls}/status:/etc/marula/tls-status:ro"),
+            block.contains(
+                "${MARULA_TLS_DIR:-./tls}/status:${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}:ro"
+            ),
             "core-api mounts only the redacted status snapshot directory: {block}"
+        );
+        assert!(
+            block.contains("MARULA_TLS_STATUS_FILE: ${MARULA_TLS_STATUS_FILE:-}"),
+            "core-api receives the status-file override: {block}"
         );
         assert!(
             !block.contains("${MARULA_TLS_DIR:-./tls}:/etc/marula/tls-status")

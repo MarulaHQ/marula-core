@@ -10,7 +10,7 @@
 // Non-purpose: no certificate parsing and no secret handling. The payload
 // never carries private key material.
 
-import { apiBaseUrl, authHeaders, type Me } from "./api";
+import { api, apiBaseUrl, authHeaders, saveTokens, type Me } from "./api";
 
 export type CertificateLifecycleState =
   | "healthy"
@@ -161,18 +161,38 @@ export type CertificateStatusResult =
   | { kind: "forbidden" }
   | { kind: "error"; message: string };
 
-/** The privileged install-admin role in the web app: org owner/admin holds
- *  `special:manage_users`. Matches the self-host services page gate. */
+/** The privileged certificate-lifecycle gate, matching the API's
+ *  `Principal::is_owner_or_admin`: builtin Owner/Admin role keys only, never a
+ *  custom role that happens to hold `special:manage_users`. */
 export function isCertificateAdmin(me: Me | null): boolean {
-  return (me?.permissions ?? []).includes("special:manage_users");
+  return (me?.roles ?? []).some((role) => role === "owner" || role === "admin");
+}
+
+async function fetchWithAuthRetry(
+  url: string,
+  init: RequestInit,
+  headers: Record<string, string>,
+): Promise<Response> {
+  const send = () =>
+    fetch(url, { ...init, headers: { ...authHeaders(), ...headers } });
+  let response = await send();
+  if (response.status !== 401) return response;
+  try {
+    const tokens = await api.refresh();
+    saveTokens(tokens);
+  } catch {
+    return response;
+  }
+  return send();
 }
 
 export async function fetchCertificateStatus(): Promise<CertificateStatusResult> {
   try {
-    const response = await fetch(`${apiBaseUrl()}/api/v1/settings/certificates`, {
-      headers: { ...authHeaders(), accept: "application/json" },
-      cache: "no-store",
-    });
+    const response = await fetchWithAuthRetry(
+      `${apiBaseUrl()}/api/v1/settings/certificates`,
+      { cache: "no-store" },
+      { accept: "application/json" },
+    );
     if (response.status === 403) return { kind: "forbidden" };
     if (!response.ok) {
       return {
@@ -212,21 +232,20 @@ export async function postCertificateAction(
   options: { withinDays?: number; overlapDays?: number; force?: boolean } = {},
 ): Promise<{ ok: true; result: CertificateActionResponse } | { ok: false; message: string }> {
   try {
-    const response = await fetch(
+    const response = await fetchWithAuthRetry(
       `${apiBaseUrl()}/api/v1/orgs/${encodeURIComponent(orgId)}/certificates/actions`,
       {
         method: "POST",
-        headers: {
-          ...authHeaders(),
-          "content-type": "application/json",
-          "idempotency-key": idempotencyKey,
-        },
         body: JSON.stringify({
           action,
           within_days: options.withinDays,
           overlap_days: options.overlapDays,
           force: options.force,
         }),
+      },
+      {
+        "content-type": "application/json",
+        "idempotency-key": idempotencyKey,
       },
     );
     const body: unknown = await response.json().catch(() => null);

@@ -970,7 +970,10 @@ impl ComposeState {
             .unwrap_or(true);
         let mut values = BTreeMap::new();
         values.insert("MARULA_TLS_DIR", compose_path(&tls_dir));
-        values.insert(TLS_STATUS_DIR_NAME, DEFAULT_TLS_STATUS_DIR.to_string());
+        values.insert(
+            TLS_STATUS_DIR_NAME,
+            pick(TLS_STATUS_DIR_NAME).unwrap_or_else(|| DEFAULT_TLS_STATUS_DIR.to_string()),
+        );
         values.insert(
             "MARULA_POSTGRES_SSL",
             if postgres_tls { "on" } else { "off" }.to_string(),
@@ -2191,6 +2194,34 @@ mod tests {
         assert!(
             Path::new(written).is_absolute(),
             "the file carries the path tls init used, not the raw override: {written}"
+        );
+    }
+
+    #[test]
+    fn a_custom_tls_status_dir_override_is_preserved_in_state_and_env() {
+        let desc = deploy::descriptor();
+        let mut selection = Selection::new("split", "/tmp");
+        selection
+            .set("MARULA_TLS_STATUS_DIR=/etc/marula/custom-status")
+            .expect("a custom status dir");
+        let resolved = resolve_required(&desc, &selection, &BTreeMap::new());
+        let state = ComposeState::resolve(
+            "split",
+            Path::new("/tmp"),
+            &selection.overrides,
+            &selection.carried,
+        );
+        assert_eq!(
+            state
+                .values
+                .get("MARULA_TLS_STATUS_DIR")
+                .map(String::as_str),
+            Some("/etc/marula/custom-status")
+        );
+        let text = render_env(&desc, &profile("split"), &selection, &resolved, &state);
+        assert!(
+            text.contains("MARULA_TLS_STATUS_DIR=/etc/marula/custom-status\n"),
+            "{text}"
         );
     }
 

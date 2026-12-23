@@ -180,9 +180,22 @@ fn require_grantable(authed: &crate::auth::AuthedUser, scopes: &[String]) -> Api
             )));
         };
         if !core_domain::policy::check(&authed.principal.permissions, perm).is_allowed() {
-            return Err(ApiError::Forbidden(format!(
-                "cannot grant {key:?}: the caller does not hold it"
-            )));
+            // Owner/Admin humans manage the certificate lifecycle through
+            // their built-in standing rather than an explicit matrix grant, so
+            // they may delegate the narrow certificate pair to machine
+            // credentials even though the resolved permission list does not
+            // spell them out. Every other caller must hold the exact permission.
+            let owner_admin_certificate_delegation = !authed.via_api_key
+                && authed.principal.is_owner_or_admin()
+                && matches!(
+                    perm,
+                    Permission::ViewCertificateLifecycle | Permission::ManageCertificateLifecycle
+                );
+            if !owner_admin_certificate_delegation {
+                return Err(ApiError::Forbidden(format!(
+                    "cannot grant {key:?}: the caller does not hold it"
+                )));
+            }
         }
     }
     Ok(())
@@ -743,5 +756,60 @@ mod tests {
         // Unknown keys are refused at write time (typed validation).
         assert!(permission_from_key("not:real").is_none());
         assert!(permission_from_key("tickets:reade").is_none());
+    }
+
+    fn test_caller(
+        builtin: core_domain::policy::BuiltinRole,
+        via_api_key: bool,
+    ) -> crate::auth::AuthedUser {
+        let org_id = Uuid::now_v7();
+        let role = core_domain::entities::Role {
+            id: Uuid::now_v7(),
+            org_id,
+            name: builtin.as_str().into(),
+            builtin: Some(builtin),
+            permissions: builtin.permissions(),
+            is_system: true,
+        };
+        crate::auth::AuthedUser {
+            principal: core_domain::entities::Principal {
+                user: core_domain::entities::User {
+                    id: Uuid::now_v7(),
+                    org_id,
+                    email: "owner@example.test".into(),
+                    display_name: "Owner".into(),
+                    timezone: "UTC".into(),
+                    is_active: true,
+                    mfa_totp_secret: None,
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                },
+                roles: vec![role],
+                permissions: builtin.permissions(),
+            },
+            session_id: None,
+            via_api_key,
+        }
+    }
+
+    #[test]
+    fn owners_and_admins_can_delegate_only_the_certificate_pair() {
+        use core_domain::policy::BuiltinRole;
+        for builtin in [BuiltinRole::Owner, BuiltinRole::Admin] {
+            let caller = test_caller(builtin, false);
+            require_grantable(
+                &caller,
+                &["certificates:read".into(), "certificates:manage".into()],
+            )
+            .expect("owner/admin delegates the certificate grants");
+            assert!(
+                require_grantable(&caller, &["org_usage:read".into()]).is_err(),
+                "delegation stays scoped to the certificate pair"
+            );
+        }
+        let technician = test_caller(BuiltinRole::Technician, false);
+        assert!(require_grantable(&technician, &["certificates:read".into()]).is_err());
+        let machine_owner = test_caller(BuiltinRole::Owner, true);
+        assert!(require_grantable(&machine_owner, &["certificates:read".into()]).is_err());
     }
 }

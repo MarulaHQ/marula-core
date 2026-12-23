@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::lifecycle::{active_generation_id, services_applied_generation, status, Severity};
+use crate::lifecycle::{active_generation_id, services_applied_generation, Severity};
 
 /// Schema identifier carried by every status snapshot.
 pub const STATUS_SNAPSHOT_SCHEMA: &str = "marula-tls-status/1";
@@ -200,14 +200,17 @@ fn severity_word(severity: Severity) -> &'static str {
 pub fn redact_status_text(text: &str, dir: &Path) -> String {
     let mut out = text.to_string();
     let raw = dir.display().to_string();
-    if !raw.is_empty() {
-        out = out.replace(&raw, "$TLS_DIR");
-    }
+    // Replace the longer canonical path before the raw path: otherwise the raw
+    // replacement rewrites the prefix and the canonical form can no longer match,
+    // leaving the host's parent path in the snapshot.
     if let Ok(canonical) = fs::canonicalize(dir) {
         let canonical = canonical.display().to_string();
         if !canonical.is_empty() && canonical != raw {
             out = out.replace(&canonical, "$TLS_DIR");
         }
+    }
+    if !raw.is_empty() {
+        out = out.replace(&raw, "$TLS_DIR");
     }
     strip_pem_material(&out)
 }
@@ -237,17 +240,37 @@ fn strip_pem_material(text: &str) -> String {
     out
 }
 
+/// The public template the snapshot exports in place of the installed scheduled
+/// command. The installed command names host paths (executable, compose file,
+/// env file); the snapshot exposes placeholders an operator can fill instead.
+#[must_use]
+pub fn schedule_command_template() -> String {
+    format!(
+        "marula tls renew --dir \"$TLS_DIR\" --within {} --apply --env-file \"$INSTALL/marula.env\" --compose-file deploy/docker-compose.yml --project marula",
+        crate::cert::DEFAULT_RENEW_WITHIN_DAYS
+    )
+}
+
 /// Builds the redacted snapshot from the host TLS directory. This reads the
 /// host's key files through `lifecycle::status` and is for host use only.
 #[must_use]
 pub fn build_status_snapshot(dir: &Path) -> StatusSnapshot {
-    let status = status(dir);
+    let _lock = if dir.is_dir() {
+        crate::cert::lock_dir(dir).ok()
+    } else {
+        None
+    };
+    build_status_snapshot_locked(dir)
+}
+
+fn build_status_snapshot_locked(dir: &Path) -> StatusSnapshot {
+    let now = OffsetDateTime::now_utc();
+    let status =
+        crate::lifecycle::status_at_locked(dir, now, crate::cert::DEFAULT_RENEW_WITHIN_DAYS);
     let active_generation = active_generation_id(dir);
     let services_applied_generation = services_applied_generation(dir);
-    let pending_apply = matches!(
-        (&active_generation, &services_applied_generation),
-        (Some(active), Some(applied)) if active != applied
-    );
+    let pending_apply =
+        active_generation.is_some() && active_generation != services_applied_generation;
     let applied = active_generation.is_some() && active_generation == services_applied_generation;
     let rollover_due = status.rollover.state == "staged" && status.rollover.due;
     let has_warnings = status.has_warnings || rollover_due;
@@ -326,7 +349,7 @@ pub fn build_status_snapshot(dir: &Path) -> StatusSnapshot {
         schedule: status.schedule.as_ref().map(|schedule| ScheduleSnapshot {
             schedule: schedule.schedule.clone(),
             runner: schedule.runner.clone(),
-            command: scrub(&schedule.command),
+            command: schedule_command_template(),
         }),
         last_renewal: status.last_renewal.as_ref().map(|renewal| RenewalSnapshot {
             last_run: renewal.last_run.clone(),
@@ -353,7 +376,12 @@ pub fn build_status_snapshot(dir: &Path) -> StatusSnapshot {
 /// 0644, returning the snapshot written. Host CLI verbs call this after each
 /// lifecycle change; the API only ever reads the result.
 pub fn write_status_snapshot(dir: &Path) -> Result<StatusSnapshot, SnapshotError> {
-    let snapshot = build_status_snapshot(dir);
+    let _lock = if dir.is_dir() {
+        crate::cert::lock_dir(dir).ok()
+    } else {
+        None
+    };
+    let snapshot = build_status_snapshot_locked(dir);
     let status_dir = dir.join(STATUS_DIR);
     fs::create_dir_all(&status_dir).map_err(|source| SnapshotError::Io {
         path: status_dir.clone(),
@@ -495,17 +523,21 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_redacts_host_paths_and_keeps_failure_problems_safe() {
+    fn snapshot_redacts_host_paths_and_exports_a_schedule_command_template() {
         let dir = fresh_dir();
         fs::remove_file(crate::leaf_cert_path(dir.path(), "redis")).expect("remove leaf");
+        let host_root = dir.path().parent().expect("parent").join("marula-release");
         crate::lifecycle::write_schedule(
             dir.path(),
             &crate::lifecycle::ScheduleInfo {
                 schedule: "daily".into(),
                 runner: "cron".into(),
                 command: format!(
-                    "marula tls renew --dir {} --within 30",
-                    dir.path().display()
+                    "{}/marula-installer tls renew --dir {} --within 30 --apply --compose-file {}/deploy/docker-compose.yml --env-file {}/marula.env --project marula",
+                    host_root.display(),
+                    dir.path().display(),
+                    host_root.display(),
+                    host_root.display()
                 ),
             },
         )
@@ -519,12 +551,70 @@ mod tests {
             .any(|problem| problem.contains("$TLS_DIR")));
         let raw = fs::read_to_string(snapshot_path(dir.path())).expect("snapshot text");
         assert!(!raw.contains(&dir.path().display().to_string()));
-        assert!(snapshot
-            .schedule
-            .as_ref()
-            .expect("schedule")
-            .command
-            .contains("$TLS_DIR"));
+        assert!(!raw.contains(&host_root.display().to_string()));
+        let command = &snapshot.schedule.as_ref().expect("schedule").command;
+        assert!(command.contains("$TLS_DIR"));
+        assert!(command.contains("$INSTALL/marula.env"));
+        assert!(command.contains("deploy/docker-compose.yml"));
+        assert!(!command.contains("marula-installer"));
+    }
+
+    #[test]
+    fn schedule_template_never_exposes_installed_host_paths() {
+        let dir = fresh_dir();
+        crate::lifecycle::write_schedule(
+            dir.path(),
+            &crate::lifecycle::ScheduleInfo {
+                schedule: "daily".into(),
+                runner: "systemd user timer".into(),
+                command: "/opt/marula/bin/marula tls renew --dir /srv/marula/tls --within 30 --apply --compose-file /srv/marula/deploy/docker-compose.yml --env-file /srv/marula/marula.env --project marula".into(),
+            },
+        )
+        .expect("schedule");
+        let snapshot = build_status_snapshot(dir.path());
+        let command = &snapshot.schedule.as_ref().expect("schedule").command;
+        assert_eq!(command, &schedule_command_template());
+        assert!(!command.contains("/opt/"));
+        assert!(!command.contains("/srv/"));
+    }
+
+    #[test]
+    fn redaction_replaces_the_canonical_path_before_the_relative_path() {
+        let unique = format!(
+            "target/snapshot-redact-{}-{}",
+            std::process::id(),
+            OffsetDateTime::now_utc().unix_timestamp_nanos()
+        );
+        let root = PathBuf::from(&unique);
+        let dir = root.join("deploy").join("tls");
+        fs::create_dir_all(&dir).expect("create");
+        let canonical = fs::canonicalize(&dir).expect("canonicalize");
+        let text = format!("error reading {}/leaf.crt", canonical.display());
+        let redacted = redact_status_text(&text, &dir);
+        let _ = fs::remove_dir_all(&root);
+        assert!(!redacted.contains(&canonical.display().to_string()));
+        assert!(redacted.contains("$TLS_DIR/leaf.crt"), "{redacted}");
+    }
+
+    #[test]
+    fn pending_apply_is_true_when_an_active_generation_has_no_applied_record() {
+        let dir = fresh_dir();
+        let snapshot = write_status_snapshot(dir.path()).expect("snapshot");
+        let active = snapshot
+            .last_apply
+            .active_generation
+            .clone()
+            .expect("fresh init publishes an active generation");
+        assert!(snapshot.last_apply.pending_apply);
+        assert!(!snapshot.last_apply.applied);
+        crate::lifecycle::record_services_applied(dir.path()).expect("record applied");
+        let applied = write_status_snapshot(dir.path()).expect("snapshot applied");
+        assert_eq!(
+            applied.last_apply.services_applied_generation.as_deref(),
+            Some(active.as_str())
+        );
+        assert!(!applied.last_apply.pending_apply);
+        assert!(applied.last_apply.applied);
     }
 
     #[test]

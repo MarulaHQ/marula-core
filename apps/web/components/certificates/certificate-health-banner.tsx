@@ -14,7 +14,7 @@
 
 import { Button } from "@marula-core/ui";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../../lib/api";
 import {
   certificateConditionSignature,
@@ -63,9 +63,13 @@ export function CertificateHealthBanner(): React.JSX.Element | null {
   const admin = auth.status === "authed" && isCertificateAdmin(auth.me);
   const [view, setView] = useState<CertificateLifecycleView | null>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const [dismissedSignature, setDismissedSignature] = useState<string | null>(null);
+  const requestIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     const result = await fetchCertificateStatus();
+    if (requestId !== requestIdRef.current) return;
     if (result.kind === "ok") {
       setView(result.view);
     }
@@ -73,45 +77,43 @@ export function CertificateHealthBanner(): React.JSX.Element | null {
   }, []);
 
   useEffect(() => {
-    if (!admin) return;
-    let alive = true;
-    void (async () => {
-      const result = await fetchCertificateStatus();
-      if (alive && result.kind === "ok") setView(result.view);
-    })();
+    if (!admin) {
+      requestIdRef.current += 1;
+      return;
+    }
+    void load();
     const onFocus = () => {
       if (document.visibilityState === "visible") void load();
     };
     window.addEventListener("focus", onFocus);
     const timer = window.setInterval(onFocus, 5 * 60_000);
     return () => {
-      alive = false;
+      requestIdRef.current += 1;
       window.removeEventListener("focus", onFocus);
       window.clearInterval(timer);
     };
   }, [admin, load]);
 
   // A changed condition drops any earlier dismissal: a dismissed warning that
-  // becomes a failure must show again.
+  // becomes a failure must show again. The signature stays in component state
+  // so dismissal works even when localStorage is unavailable.
   useEffect(() => {
     if (view === null) return;
     if (view.state !== "failure" && view.state !== "warning") {
       clearDismissal();
       setCollapsed(false);
+      setDismissedSignature(null);
       return;
     }
     const signature = certificateConditionSignature(view);
     const stored = readDismissal();
     if (stored !== null && stored.signature === signature) {
-      if (view.state === "failure") {
-        setCollapsed(stored.collapsed);
-      } else {
-        // A warning dismissal hides the banner until the condition changes.
-        setCollapsed(false);
-      }
+      setDismissedSignature(signature);
+      setCollapsed(view.state === "failure" ? stored.collapsed : false);
     } else {
       clearDismissal();
       setCollapsed(false);
+      setDismissedSignature(null);
     }
   }, [view]);
 
@@ -120,9 +122,7 @@ export function CertificateHealthBanner(): React.JSX.Element | null {
   if (view.state !== "failure" && view.state !== "warning") return null;
 
   const signature = certificateConditionSignature(view);
-  const stored = readDismissal();
-  const dismissedForCondition =
-    stored !== null && stored.signature === signature;
+  const dismissedForCondition = dismissedSignature === signature;
   if (view.state === "warning" && dismissedForCondition) return null;
 
   const failure = view.state === "failure";
@@ -172,6 +172,7 @@ export function CertificateHealthBanner(): React.JSX.Element | null {
       writeDismissal({ signature, collapsed: true });
     } else {
       setCollapsed(true);
+      setDismissedSignature(signature);
       writeDismissal({ signature, collapsed: true });
     }
   };

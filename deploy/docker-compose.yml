@@ -1162,6 +1162,9 @@ services:
       # or any leaf key. `MARULA_TLS_ISSUER=external` makes the control-plane
       # seam read-only for a management plane that owns key custody.
       MARULA_TLS_STATUS_DIR: ${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}
+      # Optional direct path to the redacted snapshot file; overrides the
+      # directory form. Empty keeps the directory fallback.
+      MARULA_TLS_STATUS_FILE: ${MARULA_TLS_STATUS_FILE:-}
       MARULA_TLS_ISSUER: ${MARULA_TLS_ISSUER:-local}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-${MARULA_OLLAMA_TLS_URL:-http://localhost:11434}}
       # Self-host visibility (Wave 36 lane 3): the Settings → Self-host
@@ -1202,7 +1205,7 @@ services:
       - postgres-tls:/etc/marula/tls:ro
       # Redacted certificate status snapshot only (no keys). Never mount the
       # whole MARULA_TLS_DIR here: ca.key stays host-operator-only.
-      - ${MARULA_TLS_DIR:-./tls}/status:/etc/marula/tls-status:ro
+      - ${MARULA_TLS_DIR:-./tls}/status:${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

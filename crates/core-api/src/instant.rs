@@ -343,6 +343,33 @@ pub async fn claim(ctx: &mut OrgTx<'_>, spec: ClaimSpec<'_>) -> ApiResult<Instan
 /// same entity only.
 pub async fn entity_seq(ctx: &mut OrgTx<'_>, spec: SeqSpec<'_>) -> ApiResult<i64> {
     for _ in 0..3 {
+        // Ensure the counter row exists before taking its row lock. INSERT ...
+        // ON CONFLICT DO NOTHING never raises 23505, so a concurrent first
+        // writer cannot abort the request transaction; the loser falls through
+        // to the locked read below after the winner commits.
+        let inserted = sqlx::query(
+            "INSERT INTO entity_write_seqs (org_id, entity, entity_id, seq) \
+             VALUES ($1, $2, $3, 1) \
+             ON CONFLICT (org_id, entity, entity_id) DO NOTHING",
+        )
+        .bind(ctx.org_id)
+        .bind(spec.entity)
+        .bind(spec.entity_id)
+        .execute(&mut *ctx.tx)
+        .await?;
+        if inserted.rows_affected() == 1 {
+            // Fresh entity: there is nothing to match; a presented version
+            // other than 0 cannot ever have been observed.
+            if let Some(provided) = spec.version {
+                if provided != 0 {
+                    return Err(ApiError::VersionConflict {
+                        expected: 0,
+                        provided,
+                    });
+                }
+            }
+            return Ok(1);
+        }
         let current: Option<i64> = sqlx::query_scalar(
             "SELECT seq FROM entity_write_seqs \
              WHERE org_id = $1 AND entity = $2 AND entity_id = $3 FOR UPDATE",
@@ -352,54 +379,30 @@ pub async fn entity_seq(ctx: &mut OrgTx<'_>, spec: SeqSpec<'_>) -> ApiResult<i64
         .bind(spec.entity_id)
         .fetch_optional(&mut *ctx.tx)
         .await?;
-        if let Some(cur) = current {
-            if let Some(provided) = spec.version {
-                if provided != cur {
-                    return Err(ApiError::VersionConflict {
-                        expected: cur,
-                        provided,
-                    });
-                }
-            }
-            let next = cur + 1;
-            sqlx::query(
-                "UPDATE entity_write_seqs SET seq = $4, updated_at = now() \
-                 WHERE org_id = $1 AND entity = $2 AND entity_id = $3",
-            )
-            .bind(ctx.org_id)
-            .bind(spec.entity)
-            .bind(spec.entity_id)
-            .bind(next)
-            .execute(&mut *ctx.tx)
-            .await?;
-            return Ok(next);
-        }
-        // Fresh entity: there is nothing to match; a presented version
-        // other than 0 cannot ever have been observed.
+        let Some(cur) = current else {
+            // The row vanished between the insert and the lock; retry.
+            continue;
+        };
         if let Some(provided) = spec.version {
-            if provided != 0 {
+            if provided != cur {
                 return Err(ApiError::VersionConflict {
-                    expected: 0,
+                    expected: cur,
                     provided,
                 });
             }
         }
-        let inserted = sqlx::query(
-            "INSERT INTO entity_write_seqs (org_id, entity, entity_id, seq) \
-             VALUES ($1, $2, $3, 1)",
+        let next = cur + 1;
+        sqlx::query(
+            "UPDATE entity_write_seqs SET seq = $4, updated_at = now() \
+             WHERE org_id = $1 AND entity = $2 AND entity_id = $3",
         )
         .bind(ctx.org_id)
         .bind(spec.entity)
         .bind(spec.entity_id)
+        .bind(next)
         .execute(&mut *ctx.tx)
-        .await;
-        match inserted {
-            Ok(_) => return Ok(1),
-            // A concurrent writer created the counter row between our
-            // locked read and insert; retry on the locked path.
-            Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => continue,
-            Err(e) => return Err(ApiError::from(e)),
-        }
+        .await?;
+        return Ok(next);
     }
     Err(ApiError::Conflict("entity write contention; retry".into()))
 }

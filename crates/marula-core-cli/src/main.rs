@@ -685,6 +685,11 @@ enum TlsAction {
         /// API's certificate view reads without touching key material.
         #[arg(long)]
         write_snapshot: bool,
+        /// Exit 0 even when the status reports a problem, after writing the
+        /// snapshot. Used by installer steps that persist an unhealthy snapshot
+        /// without turning publication into a health gate.
+        #[arg(long)]
+        allow_unhealthy: bool,
     },
     /// Reissue every leaf from the existing CA. The root and its key do not
     /// change. `--apply` copies the leaves through the one-shots, reloads or
@@ -2710,15 +2715,18 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
                 );
             }
             let generation = core_tls::cert::init(&dir, force)?;
-            write_tls_status_snapshot(&dir)?;
             println!("generated an internal CA in {}", generation.dir.display());
             print_generation(&generation);
+            write_tls_status_snapshot(&dir).map_err(|error| {
+                snapshot_failure_after(&dir, "transport TLS initialization completed", error)
+            })?;
             Ok(())
         }
         TlsAction::Status {
             dir,
             json,
             write_snapshot,
+            allow_unhealthy,
         } => {
             if write_snapshot {
                 write_tls_status_snapshot(&dir)?;
@@ -2729,7 +2737,7 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             } else {
                 print_tls_status(&status);
             }
-            if !status.ok {
+            if !status.ok && !allow_unhealthy {
                 anyhow::bail!(
                     "transport TLS status found {} problem(s); {}",
                     status.problems.len().max(1),
@@ -2756,19 +2764,52 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
                 } else {
                     write_tls_status_snapshot(&dir)
                 };
-                let message = result.map_err(anyhow::Error::msg)?;
-                snapshot_result?;
-                println!("{message}");
-                return Ok(());
+                match result {
+                    Ok(message) => {
+                        println!("{message}");
+                        snapshot_result.map_err(|error| {
+                            snapshot_failure_after(&dir, "transport TLS rotation completed", error)
+                        })?;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        if let Err(snapshot_error) = snapshot_result {
+                            eprintln!(
+                                "warning: transport TLS rotation failed and the status snapshot could not be written: {snapshot_error}"
+                            );
+                        }
+                        Err(anyhow::Error::msg(error))
+                    }
+                }
+            } else {
+                let result = core_tls::cert::rotate(&dir);
+                let snapshot_result = write_tls_status_snapshot(&dir);
+                match result {
+                    Ok(generation) => {
+                        println!(
+                            "reissued every leaf from the CA in {} (the root did not change)",
+                            generation.dir.display()
+                        );
+                        print_generation(&generation);
+                        snapshot_result.map_err(|error| {
+                            snapshot_failure_after(
+                                &dir,
+                                "transport TLS leaf rotation completed",
+                                error,
+                            )
+                        })?;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        if let Err(snapshot_error) = snapshot_result {
+                            eprintln!(
+                                "warning: transport TLS leaf rotation failed and the status snapshot could not be written: {snapshot_error}"
+                            );
+                        }
+                        Err(error.into())
+                    }
+                }
             }
-            let generation = core_tls::cert::rotate(&dir)?;
-            write_tls_status_snapshot(&dir)?;
-            println!(
-                "reissued every leaf from the CA in {} (the root did not change)",
-                generation.dir.display()
-            );
-            print_generation(&generation);
-            Ok(())
         }
         TlsAction::Renew {
             dir,
@@ -2789,15 +2830,44 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
                 } else {
                     write_tls_status_snapshot(&dir)
                 };
-                let message = result.map_err(anyhow::Error::msg)?;
-                snapshot_result?;
-                println!("{message}");
-                return Ok(());
+                match result {
+                    Ok(message) => {
+                        println!("{message}");
+                        snapshot_result.map_err(|error| {
+                            snapshot_failure_after(&dir, "transport TLS renewal completed", error)
+                        })?;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        if let Err(snapshot_error) = snapshot_result {
+                            eprintln!(
+                                "warning: transport TLS renewal failed and the status snapshot could not be written: {snapshot_error}"
+                            );
+                        }
+                        Err(anyhow::Error::msg(error))
+                    }
+                }
+            } else {
+                let outcome = core_tls::lifecycle::renew_now(&dir, within);
+                let snapshot_result = write_tls_status_snapshot(&dir);
+                match outcome {
+                    Ok(outcome) => {
+                        println!("{}", outcome.summary);
+                        snapshot_result.map_err(|error| {
+                            snapshot_failure_after(&dir, "transport TLS renewal completed", error)
+                        })?;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        if let Err(snapshot_error) = snapshot_result {
+                            eprintln!(
+                                "warning: transport TLS renewal failed and the status snapshot could not be written: {snapshot_error}"
+                            );
+                        }
+                        Err(error.into())
+                    }
+                }
             }
-            let outcome = core_tls::lifecycle::renew_now(&dir, within)?;
-            write_tls_status_snapshot(&dir)?;
-            println!("{}", outcome.summary);
-            Ok(())
         }
         TlsAction::Sync { dir } => {
             core_tls::cert::sync_staging(&dir)?;
@@ -2837,7 +2907,9 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
                     }
                     _ => anyhow::bail!("pass exactly one of --stage or --commit"),
                 }
-                write_tls_status_snapshot(&dir)?;
+                write_tls_status_snapshot(&dir).map_err(|error| {
+                    snapshot_failure_after(&dir, "transport TLS CA rollover completed", error)
+                })?;
                 Ok(())
             }
         },
@@ -2865,12 +2937,14 @@ fn tls_command(action: TlsAction) -> anyhow::Result<()> {
             let passphrase = read_backup_passphrase(passphrase_file.as_deref())?;
             let (cert, key) = core_tls::lifecycle::read_ca_backup(&text, &passphrase)?;
             let generation = core_tls::lifecycle::restore_ca(&dir, &cert, &key)?;
-            write_tls_status_snapshot(&dir)?;
             println!(
                 "restored the internal CA into {}; issue fresh leaves with `marula tls rotate --dir {}`",
                 generation.dir.display(),
                 dir.display()
             );
+            write_tls_status_snapshot(&dir).map_err(|error| {
+                snapshot_failure_after(&dir, "transport TLS CA restore completed", error)
+            })?;
             Ok(())
         }
         TlsAction::Probe {
@@ -2886,6 +2960,21 @@ fn write_tls_status_snapshot(dir: &std::path::Path) -> anyhow::Result<()> {
     core_tls::snapshot::write_status_snapshot(dir)
         .map(|_| ())
         .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+/// A snapshot failure after the TLS mutation itself already completed. The
+/// message names the finished operation and the recovery command so the
+/// operator repairs the snapshot path instead of repeating a completed (and
+/// non-repeatable) mutation.
+fn snapshot_failure_after(
+    dir: &std::path::Path,
+    completed: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{completed}, but the status snapshot could not be written: {error}. Repair the snapshot path and run `marula tls status --write-snapshot --dir \"{}\"` to refresh it; do not repeat the completed operation.",
+        dir.display()
+    )
 }
 
 fn read_backup_passphrase(file: Option<&std::path::Path>) -> anyhow::Result<String> {
@@ -4772,12 +4861,60 @@ mod tests {
             dir: dir.clone(),
             json: true,
             write_snapshot: true,
+            allow_unhealthy: false,
         })
         .expect("status --write-snapshot");
         assert!(
             snapshot_path.is_file(),
             "status --write-snapshot refreshes the snapshot"
         );
+    }
+
+    #[test]
+    fn a_snapshot_failure_reports_the_completed_tls_mutation_and_recovery_command() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        std::fs::create_dir_all(&dir).expect("tls dir");
+        // A regular file at the snapshot directory path makes publication fail
+        // only after the TLS initialization itself has completed.
+        std::fs::write(dir.join("status"), "not a directory").expect("obstacle");
+        let error = tls_command(TlsAction::Init {
+            dir: dir.clone(),
+            force: true,
+            replace_root: true,
+        })
+        .expect_err("snapshot publication fails");
+        let message = error.to_string();
+        assert!(
+            message.contains("transport TLS initialization completed"),
+            "{message}"
+        );
+        assert!(message.contains("tls status --write-snapshot"), "{message}");
+        assert!(core_tls::ca_cert_path(&dir).is_file(), "CA was initialized");
+    }
+
+    #[test]
+    fn a_failed_plain_rotation_still_refreshes_the_snapshot() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        core_tls::cert::init(&dir, false).expect("init");
+        write_tls_status_snapshot(&dir).expect("healthy snapshot");
+        std::fs::remove_file(core_tls::ca_key_path(&dir)).expect("remove ca key");
+        let error = tls_command(TlsAction::Rotate {
+            dir: dir.clone(),
+            apply: false,
+            dry_run: false,
+            compose_file: "deploy/docker-compose.yml".into(),
+            env_file: "marula.env".into(),
+            project: "marula".into(),
+        })
+        .expect_err("rotation cannot proceed without the CA key");
+        assert!(!error.to_string().is_empty());
+        let snapshot =
+            core_tls::snapshot::read_status_snapshot(&core_tls::snapshot::snapshot_path(&dir))
+                .expect("snapshot after failed rotation");
+        assert_eq!(snapshot.state, "failure");
+        assert!(!snapshot.ok);
     }
 
     #[test]
