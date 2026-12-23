@@ -9,11 +9,13 @@
 // Run with `node --test test/` (the package's `npm test`).
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createPrivateKey, createPublicKey, verify } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   canonicalJson,
@@ -207,6 +209,44 @@ fs.writeFileSync(out, ${JSON.stringify(mldsaFixture.expected_mldsa_signature_hex
     );
     assert.throws(() =>
       signMldsaMessage(message, keyPath, join(dir, "missing-marula")),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the CLI signs a catalog and rejects a missing option value", () => {
+  const dir = mkdtempSync(join(tmpdir(), "marula-plugin-kit-cli-"));
+  try {
+    const key = privateKeyFromSeed(fixture.private_key_seed_hex);
+    const keyPath = join(dir, "publisher.pem");
+    writeFileSync(keyPath, key.export({ type: "pkcs8", format: "pem" }));
+    const catalogPath = join(dir, "catalog.json");
+    writeFileSync(
+      catalogPath,
+      JSON.stringify({
+        slug: "ticket-summarizer",
+        tag: "v1.4.0",
+        artifact: { digest: fixture.artifact_digest },
+        manifest: fixture.manifest,
+      }),
+    );
+    const signScript = fileURLToPath(new URL("../bin/sign.mjs", import.meta.url));
+    const stdout = execFileSync(
+      process.execPath,
+      [signScript, catalogPath, "--key", keyPath, "--key-id", "ops-2026"],
+      { encoding: "utf8" },
+    );
+    const signed = JSON.parse(stdout);
+    assert.equal(signed.artifact.signature.key_id, "ops-2026");
+    assert.equal(signed.artifact.signature.signature, fixture.expected_signature_hex);
+    assert.throws(() =>
+      execFileSync(process.execPath, [signScript, catalogPath, "--key", keyPath, "--out"], {
+        stdio: "ignore",
+      }),
+    );
+    assert.throws(() =>
+      execFileSync(process.execPath, [signScript, catalogPath, "--key"], { stdio: "ignore" }),
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

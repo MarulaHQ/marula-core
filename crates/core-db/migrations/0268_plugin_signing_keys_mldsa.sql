@@ -14,7 +14,11 @@ ALTER TABLE plugin_signing_keys
   ADD CONSTRAINT plugin_signing_keys_public_key_check
   CHECK (
     public_key ~ '^[0-9a-f]{64}$'
-    OR public_key ~ '^mldsa65:[0-9a-f]{3904}$'
+    OR (
+      length(public_key) = 3912
+      AND left(public_key, 8) = 'mldsa65:'
+      AND substr(public_key, 9) ~ '^[0-9a-f]+$'
+    )
   );
 
 COMMENT ON COLUMN plugin_signing_keys.public_key IS

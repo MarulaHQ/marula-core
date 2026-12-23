@@ -30,7 +30,7 @@ throwaway keys under a temporary directory and never write into this checkout.
 |---|---|
 | `contract.json` | Layout, bundle order, lifetimes, reload map, and key-custody rules |
 | `san-inventory.json` | SAN inventory data checked against `crates/core-tls/src/cert.rs` |
-| `step-ca/ca.template.json` | Online intermediate `ca.json` template with the `marula-leaf` ACME provisioner; add the `fleet-ops` JWK provisioner with `step ca provisioner add` |
+| `step-ca/ca.template.json` | Online intermediate `ca.json` template with the `marula-leaf` ACME provisioner. Add the `fleet-ops` JWK provisioner with `step ca provisioner add` |
 | `k8s/issuer.yaml` | Cert-manager `ClusterIssuer` signing from the issuer-only intermediate Secret for every inventory SAN |
 | `k8s/certificates.yaml` | Cert-manager `Certificate` resources with exact SANs and 24-hour TTL |
 | `render-tls-material.py` | Validates issued leaves, renders the contract directory, emits the Kubernetes Secret YAML |
@@ -107,18 +107,21 @@ deploy/fleet/backup-issuer.sh \
 unset MARULA_FLEET_BACKUP_PASSPHRASE MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE
 
 MARULA_FLEET_BACKUP_PASSPHRASE='a long passphrase stored offline' \
+MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE='the intermediate key passphrase' \
   deploy/fleet/restore-issuer.sh \
   --input /secure/offline/issuer-backup.enc \
   --issuer-dir /etc/step-ca
 ```
 
+Supply `MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE` to restore as well when the
+archived `intermediate.key` is encrypted. Omit it for an unencrypted key.
 The backup verifies the intermediate chain and key match, encrypts with
 AES-256-CBC and PBKDF2, writes mode `0600`, and refuses to overwrite an
 existing archive. It accepts an encrypted `intermediate.key` when
 `MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE` is set and preserves the encrypted
-key bytes; an unencrypted key needs no extra variable. The restore refuses a
+key bytes. An unencrypted key needs no extra variable. The restore refuses a
 wrong passphrase, a damaged archive, an unexpected entry, a broken chain, a
-key mismatch, and a non-empty target; it writes only after validation and
+key mismatch, and a non-empty target. It writes only after validation and
 keeps `intermediate.key` at `0600`. When
 the intermediate key lives in a KMS or HSM, restore the provider key and
 access policy instead of a file, and preserve the root signing capability the

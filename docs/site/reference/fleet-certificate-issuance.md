@@ -184,12 +184,28 @@ and Ollama.
 
 With cert-manager, create the issuer-only intermediate Secret in cert-manager's
 cluster resource namespace (default `cert-manager`) and then apply
-`deploy/fleet/k8s/issuer.yaml` and `deploy/fleet/k8s/certificates.yaml`:
+`deploy/fleet/k8s/issuer.yaml` and `deploy/fleet/k8s/certificates.yaml`.
+cert-manager's CA issuer reads only unencrypted PEM and has no passphrase
+input, so stage a protected mode-`0600` unencrypted copy of the intermediate
+key from the issuer's encrypted key, load it into the Secret, and delete the
+copy. Keep the source key and its backup encrypted:
 
 ```sh
+set -euo pipefail
+umask 077
+install -d -m 0700 /secure/issuer-secret
+if [ -n "${MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE:-}" ]; then
+  openssl pkey -in /etc/step-ca/secrets/intermediate.key \
+    -passin env:MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE \
+    -out /secure/issuer-secret/intermediate.key
+else
+  install -m 0600 /etc/step-ca/secrets/intermediate.key \
+    /secure/issuer-secret/intermediate.key
+fi
 kubectl -n cert-manager create secret generic marula-fleet-intermediate-ca \
   --from-file=tls.crt=/etc/step-ca/certs/intermediate.crt \
-  --from-file=tls.key=/etc/step-ca/secrets/intermediate.key
+  --from-file=tls.key=/secure/issuer-secret/intermediate.key
+rm -f /secure/issuer-secret/intermediate.key
 kubectl apply -f deploy/fleet/k8s/issuer.yaml \
   -f deploy/fleet/k8s/certificates.yaml
 ```
@@ -411,11 +427,14 @@ unset MARULA_FLEET_BACKUP_PASSPHRASE MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE
 
 # On the replacement issuer host, into an empty /etc/step-ca:
 MARULA_FLEET_BACKUP_PASSPHRASE='a long passphrase stored offline' \
+MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE='the intermediate key passphrase' \
   deploy/fleet/restore-issuer.sh \
   --input /secure/offline/issuer-backup.enc \
   --issuer-dir /etc/step-ca
 ```
 
+Supply `MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE` to restore as well when the
+archived `intermediate.key` is encrypted; omit it for an unencrypted key.
 `backup-issuer.sh` packs only `config/ca.json`, `certs/root.crt`,
 `certs/intermediate.crt`, and `secrets/intermediate.key`, verifies the
 intermediate chains to the root and matches its key, encrypts with AES-256-CBC

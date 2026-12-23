@@ -212,6 +212,7 @@ function main(argv) {
   let mldsaKeyPath;
   let mldsaKeyId;
   let mldsaHelper;
+  let i = 0;
   const takeValue = (flag) => {
     const value = rest[i + 1];
     if (value === undefined || value === "" || value.startsWith("--"))
@@ -219,7 +220,7 @@ function main(argv) {
     i += 1;
     return value;
   };
-  for (let i = 0; i < rest.length; i += 1) {
+  for (; i < rest.length; i += 1) {
     const flag = rest[i];
     if (flag === "--key") keyPath = takeValue(flag);
     else if (flag === "--key-id") keyId = takeValue(flag);
