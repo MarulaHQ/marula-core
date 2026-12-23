@@ -66,6 +66,21 @@ the contract.
 
 ## Turn it on
 
+Before running the command, configure outbound mail for TLS. `tls.enabled=true`
+sets `MARULA_REQUIRE_TRANSPORT_TLS=1` on core-api and the worker, so the chart
+refuses to render `email.transport=smtp` (the default) without
+`email.smtpTlsMode=starttls` or `implicit`. Set `email.smtpHost` and
+`email.smtpPort` to a TLS-capable relay, `email.smtpTlsMode` to `starttls` or
+`implicit`, and `email.smtpTlsCa` to the trust bundle its certificate verifies
+against (`/etc/marula/tls/bundle.crt` contains the public roots and the
+internal CA for an internal relay). If the deployment does not send mail, set
+`email.transport=none` and omit the SMTP settings. The chart wires
+`SMTP_TLS_MODE` and `SMTP_TLS_CA` into both core-api and the worker.
+
+The command below enables internal TLS with a STARTTLS relay; replace the
+example relay host and port, or pass `--set email.transport=none` instead of
+the SMTP settings when mail is unused:
+
 ```sh
 helm upgrade --install marula deploy/helm/marula \
   -n marula --create-namespace \
@@ -73,18 +88,11 @@ helm upgrade --install marula deploy/helm/marula \
   --set tls.enabled=true \
   --set tls.secretName=marula-internal-tls \
   --set-string tls.revision=2026-12-22 \
+  --set email.smtpHost=smtp.internal.example \
+  --set email.smtpPort=587 \
   --set email.smtpTlsMode=starttls \
   --set email.smtpTlsCa=/etc/marula/tls/bundle.crt
 ```
-
-`tls.enabled=true` sets `MARULA_REQUIRE_TRANSPORT_TLS=1` on core-api and the
-worker, so the chart also refuses to render `email.transport=smtp` (the
-default) without `email.smtpTlsMode=starttls` or `implicit`. Point
-`email.smtpHost` and `email.smtpPort` at a TLS-capable relay and set
-`email.smtpTlsCa` to its trust bundle (`/etc/marula/tls/bundle.crt` for an
-internal relay). If the deployment does not send mail, set
-`--set email.transport=none` instead. The chart wires `SMTP_TLS_MODE` and
-`SMTP_TLS_CA` into both core-api and the worker.
 
 When `tls.enabled` is true the chart renders the following.
 
