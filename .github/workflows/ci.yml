@@ -132,6 +132,21 @@ jobs:
       - name: Check the open/closed boundary
         run: ./scripts/check-boundary.sh
 
+  # The uninstall scripts are shell only, so their refusal and preserve-data
+  # checks run on every pull request without building or booting a stack.
+  uninstall-scripts:
+    name: Installer uninstall scripts — shellcheck and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Shell syntax and shellcheck
+        run: |
+          bash -n scripts/uninstall-desktop.sh scripts/uninstall-installer.sh scripts/test-uninstall.sh
+          shellcheck -S warning scripts/uninstall-desktop.sh scripts/uninstall-installer.sh scripts/test-uninstall.sh
+      - name: Refusal and preserve-data tests
+        run: scripts/test-uninstall.sh
+
   rust:
     name: Rust — fmt · clippy · sqlx offline cache
     needs: changes

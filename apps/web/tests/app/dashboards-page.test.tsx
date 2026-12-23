@@ -1067,9 +1067,11 @@ describe("/dashboards saved reports and describe entry (Wave 46 lane 6)", () => 
       {},
       { timeout: 5000 },
     );
-    expect(
-      mock.callsTo("GET", `/api/v1/report-definitions/${DEFINITION_ID}/run`),
-    ).toHaveLength(1);
+    await waitFor(() =>
+      expect(
+        mock.callsTo("GET", `/api/v1/report-definitions/${DEFINITION_ID}/run`),
+      ).toHaveLength(1),
+    );
     expect(await within(card).findByText("P1")).toBeInTheDocument();
     cleanup();
   });

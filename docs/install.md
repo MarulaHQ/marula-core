@@ -1145,8 +1145,12 @@ files the record owns, earlier backups and `install.json`. Files the record does
 not own stay in the directory and are named in the receipt, and the directory
 itself is removed only when it is empty. The purge's own backup directory stays
 so you can delete it later. The installer app, the desktop client and Docker
-remain installed; see [install the desktop app](site/how-to/install-the-desktop-app.md)
-for its own removal path.
+remain installed. On macOS and Linux, `scripts/uninstall-installer.sh` removes
+the CLI binary and the release bundle without touching an instance, and its
+`--purge` flag calls `marula uninstall --purge` first. [Remove an
+install](site/how-to/remove-an-install.md#remove-the-installer-or-the-desktop-app)
+has each platform's removal path for the installer app, the release bundle and
+[the desktop app](site/how-to/install-the-desktop-app.md#uninstall).
 
 ## Backup and restore
 

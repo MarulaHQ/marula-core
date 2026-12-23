@@ -107,3 +107,8 @@ this page links them. Nothing here promises a date.
   `~/.local/share/Marula`.
 - **Windows.** Uninstall from Settings, Apps, or with `msiexec /x <file>.msi`.
   The Windows build is connected-only, so it holds no local database.
+
+The desktop script never removes a server instance or its Docker resources;
+use `marula uninstall` for the instance. [Remove the installer or the desktop
+app](remove-an-install.md#remove-the-installer-or-the-desktop-app) also covers
+removing the installer app and the macOS/Linux release bundle.
