@@ -35,11 +35,6 @@
         "options": {
           "x509": {}
         }
-      },
-      {
-        "type": "JWK",
-        "name": "fleet-ops",
-        "encryptedKey": "REPLACE_WITH_STEP_CA_PROVISIONER_ADD_JWK_OUTPUT"
       }
     ]
   },

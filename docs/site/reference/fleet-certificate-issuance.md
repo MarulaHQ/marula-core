@@ -26,8 +26,8 @@ socket, and runs no cluster.
 |---|---|
 | `deploy/fleet/contract.json` | Machine-readable layout, bundle order, lifetimes, reload map, and key-custody rules |
 | `deploy/fleet/san-inventory.json` | SAN inventory data for the nine leaf identities, checked against `crates/core-tls/src/cert.rs` |
-| `deploy/fleet/step-ca/ca.template.json` | Online intermediate configuration for step-ca with the `marula-leaf` ACME provisioner and a 24-hour TTL |
-| `deploy/fleet/k8s/issuer.yaml` | Cert-manager ACME `ClusterIssuer` template pointing at the step-ca directory |
+| `deploy/fleet/step-ca/ca.template.json` | Online intermediate configuration for step-ca with the `marula-leaf` ACME provisioner and a 24-hour TTL; the operator JWK provisioner is added by command |
+| `deploy/fleet/k8s/issuer.yaml` | Cert-manager `ClusterIssuer` that signs from the issuer-only intermediate Secret and supports every inventory SAN |
 | `deploy/fleet/k8s/certificates.yaml` | One cert-manager `Certificate` per inventory service, with exact SANs and the 24-hour leaf TTL |
 | `deploy/fleet/render-tls-material.py` | Validates issued leaves, renders the contract directory, and emits the Kubernetes Secret YAML |
 | `deploy/fleet/backup-issuer.sh` | Encrypted backup of the issuer directory with chain and key-match validation |
@@ -129,33 +129,78 @@ and certificate paths. The template sets:
   `24h`.
 - An ACME provisioner named `marula-leaf` with `maxTLSCertDuration` and
   `defaultTLSCertDuration` at `24h`.
-- A JWK provisioner named `fleet-ops` for operator and automation commands.
-  Replace the placeholder `encryptedKey` with the output of
-  `step ca provisioner add fleet-ops --type JWK --create --ca-config /etc/step-ca/config/ca.json`.
 - TLS 1.3 only for the CA listener.
 
+After copying the template, add the operator JWK provisioner so the `ca.json`
+the CA loads has complete key material rather than a placeholder entry:
+
+```sh
+cp deploy/fleet/step-ca/ca.template.json /etc/step-ca/config/ca.json
+step ca provisioner add fleet-ops --type JWK --create \
+  --ca-config /etc/step-ca/config/ca.json
+```
+
+`step ca provisioner add` writes the complete provisioner entry (public key
+and encrypted private key) into the copied file.
+
 The ACME directory URL is
-`https://<ca-host>:9000/acme/marula-leaf/directory`. The JWK provisioner is for
-issuer administration and is not the provisioner workloads use. Keep the
-issuer listener on the internal network. It never needs a public address.
+`https://<ca-host>:9000/acme/marula-leaf/directory` when an ACME client uses
+the `marula-leaf` provisioner. The `fleet-ops` JWK provisioner is the
+authenticated path for operator and automation issuance, including leaves
+that carry `localhost`. Keep the issuer listener on the internal network. It
+never needs a public address.
 
 ### Issue leaves and render contract material
 
 Request each service leaf with the exact DNS names from
-`san-inventory.json`. With the step CLI:
+`san-inventory.json`. The `--san` flags must repeat every `dnsNames` entry for
+the service, because Smallstep otherwise uses the subject as the only SAN.
+The authenticated `fleet-ops` JWK provisioner works for every inventory name,
+including `localhost`:
 
 ```sh
-step ca certificate postgres postgres.crt postgres.key \
-  --ca-url https://step-ca.fleet.internal:9000 \
-  --root /etc/step-ca/certs/root.crt \
-  --provisioner marula-leaf \
-  --not-after 24h
+# Write the operator's JWK provisioner password to /secure/fleet-ops-password
+# (mode 0600) before running this loop. It issues all nine inventory leaves.
+python3 - <<'PY' | sh
+import json, shlex
+for service in json.load(open("deploy/fleet/san-inventory.json"))["services"]:
+    name = shlex.quote(service["name"])
+    sans = " ".join(f"--san {shlex.quote(dns)}" for dns in service["dnsNames"])
+    print(
+        f"step ca certificate {name} {name}.crt {name}.key "
+        "--ca-url https://step-ca.fleet.internal:9000 "
+        "--root /etc/step-ca/certs/root.crt "
+        "--provisioner fleet-ops "
+        "--provisioner-password-file /secure/fleet-ops-password "
+        f"--not-after 24h {sans}"
+    )
+PY
 ```
 
-With cert-manager, apply `deploy/fleet/k8s/issuer.yaml` and
-`deploy/fleet/k8s/certificates.yaml` after replacing the placeholder email,
-DNS name, and solver. Each `Certificate` writes a Secret named
-`marula-leaf-<service>` with `tls.crt`, `tls.key`, and `ca.crt`. Use
+For PostgreSQL, the command it generates requests `--san postgres --san
+marula-postgres --san localhost`, and the same loop passes every inventory
+name for PgBouncer, Valkey, Garage, SMTP, the collector, core-api, the worker,
+and Ollama.
+
+With cert-manager, create the issuer-only intermediate Secret in cert-manager's
+cluster resource namespace (default `cert-manager`) and then apply
+`deploy/fleet/k8s/issuer.yaml` and `deploy/fleet/k8s/certificates.yaml`:
+
+```sh
+kubectl -n cert-manager create secret generic marula-fleet-intermediate-ca \
+  --from-file=tls.crt=/etc/step-ca/certs/intermediate.crt \
+  --from-file=tls.key=/etc/step-ca/secrets/intermediate.key
+kubectl apply -f deploy/fleet/k8s/issuer.yaml \
+  -f deploy/fleet/k8s/certificates.yaml
+```
+
+The `ClusterIssuer` signs directly with the intermediate instead of using an
+ACME challenge, so it supports every SAN in the inventory, including the
+`localhost` names that HTTP-01 cannot validate. The Secret is read only by the
+cert-manager controller and is never mounted into an application or server
+pod; restrict RBAC to that controller and enable Secret encryption at rest or
+an external Secret store for its namespace. Each `Certificate` writes a Secret
+named `marula-leaf-<service>` with `tls.crt`, `tls.key`, and `ca.crt`. Use
 `tls.crt` and `tls.key` as the leaf pair. If `tls.crt` does not already end
 with the issuing intermediate, append the intermediate certificate before
 rendering so the leaf file carries the full chain.
@@ -206,7 +251,7 @@ The file names and container path do not change.
 | Choice | Use when | How the contract material reaches the workload |
 |---|---|---|
 | Existing Secret | The fleet issuer or a delivery pipeline owns issuance | The renderer emits the contract Secret. The chart mounts that Secret at `/etc/marula/tls` and references its name in values. See the [Helm reference](../../../deploy/helm/README.md). |
-| External issuer | The cluster already runs cert-manager or a Smallstep issuer | cert-manager requests the leaves with `certificates.yaml`. A delivery job copies `tls.crt`/`tls.key` and the root into the contract Secret, or the issuer integration writes the same keys directly |
+| External issuer | The cluster already runs cert-manager or a Smallstep issuer | cert-manager signs the leaves with the issuer-only intermediate Secret in `issuer.yaml` and writes them according to `certificates.yaml`; a delivery job copies `tls.crt`/`tls.key` and the root into the contract Secret, or the issuer integration writes the same keys directly |
 | Chart-managed single-node | One evaluation node has no external issuer | The chart creates or manages the same files for that single node. It is not a fleet issuer because a CA signing key must not live in chart values or a shared namespace Secret |
 
 The Helm reference path in this repository is
@@ -226,11 +271,15 @@ close the loop:
   changed leaf or trust anchor. A checksum annotation on the pod template, a
   controller-driven rollout, or the chart's documented reload path is fine.
   Editing the Secret and assuming kubelet timing is not.
-- Postgres reloads its server leaf with `select pg_reload_conf()`. Valkey,
-  PgBouncer, the S3 terminator, and the shared HTTP proxy restart because they
-  read their leaf at process start. `core-api` and `worker` restart when the
-  changed material feeds a trust store they built at boot (Valkey, S3, or HTTP
-  TLS).
+- On a host that mounts the contract directory directly, Postgres reloads its
+  server leaf with `select pg_reload_conf()`. On the documented Helm
+  deployment Postgres copies the leaf into an emptyDir at pod initialization,
+  so `pg_reload_conf()` keeps reading the old copy; change `tls.revision` so
+  the StatefulSet recreates the pod and its init container refreshes the files.
+  Valkey, PgBouncer, the S3 terminator, and the shared HTTP proxy restart
+  because they read their leaf at process start. `core-api` and `worker`
+  restart when the changed material feeds a trust store they built at boot
+  (Valkey, S3, or HTTP TLS).
 - Prove a served certificate fingerprint against the new leaf with hostname
   verification through `ca.crt` for each affected service. Do not treat a pod
   in `Running` state or a TCP connection as proof.
@@ -353,10 +402,12 @@ The reference backup and restore commands are:
 
 ```sh
 export MARULA_FLEET_BACKUP_PASSPHRASE='a long passphrase stored offline'
+# If secrets/intermediate.key is encrypted, also export its passphrase:
+# export MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE='the intermediate key passphrase'
 deploy/fleet/backup-issuer.sh \
   --issuer-dir /etc/step-ca \
   --out /secure/offline/issuer-backup.enc
-unset MARULA_FLEET_BACKUP_PASSPHRASE
+unset MARULA_FLEET_BACKUP_PASSPHRASE MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE
 
 # On the replacement issuer host, into an empty /etc/step-ca:
 MARULA_FLEET_BACKUP_PASSPHRASE='a long passphrase stored offline' \
@@ -367,16 +418,21 @@ MARULA_FLEET_BACKUP_PASSPHRASE='a long passphrase stored offline' \
 
 `backup-issuer.sh` packs only `config/ca.json`, `certs/root.crt`,
 `certs/intermediate.crt`, and `secrets/intermediate.key`, verifies the
-intermediate chains to the root and matches
-its key, encrypts with AES-256-CBC and PBKDF2, writes mode `0600`, and refuses
-to overwrite an existing archive. The passphrase comes from the environment,
-never from argv, and the script prints no key material. `restore-issuer.sh`
-decrypts into a private temporary directory, refuses a wrong passphrase, a
-damaged archive, an unexpected entry, a broken chain, a key mismatch, or a
-non-empty target. It writes the issuer directory only after every check
-passes and keeps `intermediate.key` at `0600`. When the intermediate key is
-KMS/HSM-backed, restore the provider key and access policy instead of a PEM
-file. The root signing capability is restored in the KMS/HSM the same way.
+intermediate chains to the root and matches its key, encrypts with AES-256-CBC
+and PBKDF2, writes mode `0600`, and refuses to overwrite an existing archive
+(including under concurrent invocations, by publishing the final name with an
+atomic no-replace link). An encrypted `intermediate.key` is validated with
+`MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE` when set and archived byte for byte;
+an unencrypted key works without it. The backup passphrase comes from the
+environment, never from argv, and the script prints no key material.
+`restore-issuer.sh` decrypts into a private temporary directory, refuses a
+wrong passphrase, a damaged archive, an unexpected entry, a broken chain, a key
+mismatch, or a non-empty target. It writes the issuer directory only after
+every check passes and keeps `intermediate.key` at `0600` (encrypted or not,
+using `MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE` when it is encrypted).
+When the intermediate key is KMS/HSM-backed, restore the provider key and
+access policy instead of a PEM file. The root signing capability is restored in
+the KMS/HSM the same way.
 
 ### Restore drill procedure
 
@@ -388,8 +444,8 @@ Run this drill on a schedule and after any change to the issuer:
    intermediate backup with `restore-issuer.sh`.
 3. Verify `openssl verify -CAfile root.crt intermediate.crt` succeeds and the
    intermediate key matches its certificate.
-4. Start step-ca with the restored `ca.json`. Confirm the ACME directory
-   answers at `/acme/marula-leaf/directory` over verified TLS.
+4. Start step-ca with the restored `ca.json`. Confirm the CA listener answers
+   over verified TLS and the restored provisioner can issue.
 5. Issue one leaf per inventory service or a scratch service leaf, assemble
    the contract directory with `render-tls-material.py`, and run `--check`.
 6. Deliver the scratch material to a test workload and prove a verified
@@ -397,11 +453,23 @@ Run this drill on a schedule and after any change to the issuer:
 7. Record the drill date, restored fingerprints, issuance result, handshake
    result, and elapsed time. Delete scratch leaf keys when the drill ends.
 
-If the issuer was lost to a compromise rather than a hardware failure, treat
-the old intermediate as revoked: restore the root, create a new intermediate
-under the root, and run the staged rollover with dual trust before issuing
-production leaves. Replacing the intermediate is the revocation lever until
-mutual TLS exists. The 24-hour leaf TTL bounds exposure in the meantime.
+If the issuer was lost to a compromise rather than a hardware failure, the
+compromised intermediate must be made untrusted for every client. Replacing
+the intermediate under the retained root restores issuance but does not contain
+the compromise: workloads that trust that root still accept chains through the
+old intermediate, and the template publishes no CRL that clients enforce. The
+24-hour leaf TTL limits each issued leaf, not the holder of the intermediate
+key, who can issue a fresh leaf at will.
+
+Retire the root that signed the compromised intermediate: create a new root,
+stage dual trust with the new root and the old root, then stand up new
+intermediates under the new root and issue fresh leaves for every service.
+Commit the new-root-only bundle so the old root and every chain through the
+compromised intermediate fail verification. If the deployment instead operates an effective revocation
+control that every workload enforces (for example a functioning CRL or OCSP
+path with mandatory checking), revoke the intermediate there before issuing
+replacements. Until one of those controls is complete, do not describe
+intermediate replacement under the retained root as containment.
 
 ## Acceptance evidence
 

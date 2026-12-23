@@ -115,9 +115,11 @@ is refused with a pointer to the staged rollover. A renewal run with nothing due
 is an idempotent no-op.
 
 Short-lived fleet leaves bound the time a stolen leaf remains useful. Before
-mutual TLS exists between internal services, revocation relies on replacing the
-intermediate or root through the staged rollover below, and on the leaf TTL
-being short enough to bound exposure.
+mutual TLS exists between internal services, containing a compromised issuer
+relies on retiring the signing root through the staged rollover below (or an
+effective revocation control every workload enforces), and on the leaf TTL
+bounding exposure. Replacing an intermediate under the retained root restores
+issuance but does not make the old intermediate untrusted.
 
 ## Reload and APPLY contract
 
