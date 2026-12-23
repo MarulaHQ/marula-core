@@ -44,28 +44,59 @@ cleanup() {
 }
 trap cleanup EXIT
 
-say "cloning $TAP"
-GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
-  git -c credential.username=x-access-token clone --depth 1 \
-  "https://github.com/$TAP.git" "$WORK/tap" >/dev/null
+current_version() {
+  sed -n 's/^[[:space:]]*version "\([^"]*\)".*$/\1/p' "$1" | head -n 1
+}
 
-mkdir -p "$WORK/tap/Formula" "$WORK/tap/Casks"
-if [ -f "$SOURCE/Formula/marula.rb" ]; then
-  cp "$SOURCE/Formula/marula.rb" "$WORK/tap/Formula/marula.rb"
-fi
-if [ -f "$SOURCE/Casks/marula.rb" ]; then
-  cp "$SOURCE/Casks/marula.rb" "$WORK/tap/Casks/marula.rb"
-fi
+clone_tap() {
+  rm -rf "$WORK/tap"
+  GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
+    git -c credential.username=x-access-token clone --depth 1 \
+    "https://github.com/$TAP.git" "$WORK/tap" >/dev/null
+}
 
-git -C "$WORK/tap" config user.name "Marula Release"
-git -C "$WORK/tap" config user.email "releases@getmarula.com"
-[ -f "$SOURCE/Formula/marula.rb" ] && git -C "$WORK/tap" add Formula/marula.rb
-[ -f "$SOURCE/Casks/marula.rb" ] && git -C "$WORK/tap" add Casks/marula.rb
-if git -C "$WORK/tap" diff --cached --quiet; then
-  say "tap already holds $VERSION; nothing to commit"
-  exit 0
-fi
-git -C "$WORK/tap" commit -m "Update marula to ${VERSION}" >/dev/null
-GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
-  git -c credential.username=x-access-token -C "$WORK/tap" push origin HEAD >/dev/null
-say "published marula $VERSION to $TAP"
+attempt=1
+while [ "$attempt" -le 5 ]; do
+  say "cloning $TAP (attempt $attempt)"
+  clone_tap
+  mkdir -p "$WORK/tap/Formula" "$WORK/tap/Casks"
+  changed=0
+  for rel in Formula/marula.rb Casks/marula.rb; do
+    [ -f "$SOURCE/$rel" ] || continue
+    target="$WORK/tap/$rel"
+    current=""
+    if [ -f "$target" ]; then current=$(current_version "$target"); fi
+    if [ -n "$current" ] && [ "$current" != "$VERSION" ] &&
+      [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" = "$current" ]; then
+      say "$rel already holds newer $current; leaving it instead of replacing it with $VERSION"
+      continue
+    fi
+    if [ -f "$target" ] && cmp -s "$SOURCE/$rel" "$target"; then
+      continue
+    fi
+    cp "$SOURCE/$rel" "$target"
+    git -C "$WORK/tap" add "$rel"
+    changed=1
+  done
+  if [ "$changed" -eq 0 ]; then
+    say "tap already holds $VERSION; nothing to commit"
+    exit 0
+  fi
+  git -C "$WORK/tap" config user.name "Marula Release"
+  git -C "$WORK/tap" config user.email "releases@getmarula.com"
+  git -C "$WORK/tap" commit -m "Update marula to ${VERSION}" >/dev/null
+  push_log="$WORK/push.log"
+  if GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
+    git -c credential.username=x-access-token -C "$WORK/tap" push origin HEAD \
+    >/dev/null 2>"$push_log"; then
+    say "published marula $VERSION to $TAP"
+    exit 0
+  fi
+  if [ "$attempt" -ge 5 ]; then
+    cat "$push_log" >&2
+    die "could not push marula $VERSION to $TAP after 5 attempts"
+  fi
+  say "push was rejected; retrying from the latest tap revision"
+  sleep "$attempt"
+  attempt=$((attempt + 1))
+done

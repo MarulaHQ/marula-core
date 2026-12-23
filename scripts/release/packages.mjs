@@ -207,6 +207,12 @@ export function renderFormula(input) {
     '    prefix.install "LICENSE", "README.md"',
     "    if OS.mac?",
     '      prefix.install "installers/macos/Marula Installer.app"',
+    '      (bin/"marula-installer").write <<~SH',
+    "        #!/bin/sh",
+    '        export MARULA_COMPOSE_FILE="${MARULA_COMPOSE_FILE:-#{opt_pkgshare}/deploy/docker-compose.yml}"',
+    '        exec "#{opt_prefix}/Marula Installer.app/Contents/MacOS/marula-installer" "$@"',
+    "      SH",
+    '      chmod 0755, bin/"marula-installer"',
     "    else",
     '      deb = Dir["installers/deb/*/data"].first',
     '      odie "the release archive carries no installer app" unless deb',
@@ -235,6 +241,9 @@ export function renderFormula(input) {
     "        --ui-dir #{opt_pkgshare}/apps/installer/dist \\\\",
     "        --image-manifest #{opt_pkgshare}/release.json --images registry",
     "      The installer app is #{installer}.",
+    "      Launch the installer with `marula-installer` so it receives the packaged",
+    "      compose file (opening the macOS bundle directly needs",
+    "      MARULA_COMPOSE_FILE=#{opt_pkgshare}/deploy/docker-compose.yml).",
     "      Removing the formula or upgrading it leaves marula.env and your data alone.",
     "    EOS",
     "  end",
@@ -243,6 +252,7 @@ export function renderFormula(input) {
     '    assert_match version.to_s, shell_output("#{bin}/marula --version")',
     "    if OS.mac?",
     '      assert_path_exists prefix/"Marula Installer.app"',
+    '      assert_path_exists bin/"marula-installer"',
     "    else",
     '      assert_path_exists bin/"marula-installer"',
     "    end",
@@ -625,6 +635,14 @@ function selfTest() {
     assert(formula.includes("https://github.com/MarulaHQ/marula-core/releases/download/v0.9.0/marula-0.9.0-linux-x64.tar.gz"), "Linux x64 URL missing");
     assert(formula.includes("does not re-verify the release's SSH signature"), "formula must state signature scope");
     assert(formula.includes("does not deploy a stack"), "formula must say install does not deploy");
+    assert(
+      formula.includes("export MARULA_COMPOSE_FILE=\"${MARULA_COMPOSE_FILE:-#{opt_pkgshare}/deploy/docker-compose.yml}\""),
+      "macOS installer launcher must bind the packaged compose file",
+    );
+    assert(
+      formula.includes('exec "#{opt_prefix}/Marula Installer.app/Contents/MacOS/marula-installer" "$@"'),
+      "macOS installer launcher must exec the bundled app binary",
+    );
     const cask = renderCask(homebrew.cask);
     assert(cask.includes(`version "0.9.0"`), "cask version missing");
     assert(cask.includes(sha256File(desktopZip)), "cask sha256 missing");

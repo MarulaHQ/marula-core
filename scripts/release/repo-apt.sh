@@ -88,6 +88,15 @@ for arch in "${ARCHES[@]}"; do
     dpkg-scanpackages --multiversion --arch "$arch" "pool/$COMPONENT" /dev/null >"$dir/Packages"
   )
   gzip -9 -n -c "$dir/Packages" >"$dir/Packages.gz"
+  for pair in "MD5Sum:md5sum" "SHA1:sha1sum" "SHA256:sha256sum" "SHA512:sha512sum"; do
+    algo=${pair%%:*}
+    tool=${pair##*:}
+    mkdir -p "$dir/by-hash/$algo"
+    for file in Packages Packages.gz; do
+      hash=$("$tool" "$dir/$file" | awk '{print $1}')
+      cp -f "$dir/$file" "$dir/by-hash/$algo/$hash"
+    done
+  done
 done
 
 release="$OUT/dists/$DISTRIBUTION/Release"
@@ -104,6 +113,7 @@ fi
   echo "Date: $date_value"
   echo "Architectures: ${ARCHES[*]}"
   echo "Components: $COMPONENT"
+  echo "Acquire-By-Hash: yes"
   echo "Description: Marula apt repository"
 } >"$release"
 for algo in MD5Sum SHA1 SHA256 SHA512; do

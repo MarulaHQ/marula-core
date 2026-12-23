@@ -497,27 +497,35 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          mkdir -p dist/release dist/desktop
+          mkdir -p dist/release
           gh release download "$TAG" --repo "$GH_REPO" --dir dist/release \
             --pattern "marula-${version}-macos-arm64.tar.gz" \
+            --pattern "SHA256SUMS-macos-arm64" \
+            --pattern "SHA256SUMS-macos-arm64.sig" \
             --pattern "marula-${version}-linux-x64.tar.gz" \
-            --pattern "marula-${version}-linux-arm64.tar.gz"
-          if gh release view "desktop-v${version}" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release download "desktop-v${version}" --repo "$GH_REPO" --dir dist/desktop --pattern "*.zip" || true
-          fi
-      - name: Render the formula and cask
+            --pattern "SHA256SUMS-linux-x64" \
+            --pattern "SHA256SUMS-linux-x64.sig" \
+            --pattern "marula-${version}-linux-arm64.tar.gz" \
+            --pattern "SHA256SUMS-linux-arm64" \
+            --pattern "SHA256SUMS-linux-arm64.sig"
+      - name: Verify the release archives against the signed checksums
+        run: |
+          set -euo pipefail
+          for spec in macos-arm64 linux-x64 linux-arm64; do
+            ssh-keygen -Y verify \
+              -f release-keys/allowed_signers \
+              -I releases@getmarula.com -n file \
+              -s "dist/release/SHA256SUMS-$spec.sig" \
+              < "dist/release/SHA256SUMS-$spec"
+            (cd dist/release && sha256sum -c "SHA256SUMS-$spec")
+          done
+      - name: Render the formula
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          args=()
-          zip=$(find dist/desktop -maxdepth 1 -name '*.zip' | LC_ALL=C sort | head -n 1 || true)
-          if [ -n "$zip" ]; then
-            args+=(--desktop-version "$VERSION" --desktop-zip "$zip")
-          fi
           node scripts/release/packages.mjs homebrew \
-            --version "$VERSION" --release-dir dist/release --out dist/packages/homebrew \
-            ${args[@]+"${args[@]}"}
+            --version "$VERSION" --release-dir dist/release --out dist/packages/homebrew
       - name: Publish the tap files
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -570,38 +578,33 @@ jobs:
         id: version
         env:
           ARCH: ${{ matrix.arch }}
-          DEB_ARCH: ${{ matrix.deb_arch }}
         run: |
           set -euo pipefail
           version="${TAG#v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          mkdir -p dist/release dist/desktop
+          mkdir -p dist/release
           gh release download "$TAG" --repo "$GH_REPO" --dir dist/release \
-            --pattern "marula-${version}-linux-${ARCH}.tar.gz"
+            --pattern "marula-${version}-linux-${ARCH}.tar.gz" \
+            --pattern "SHA256SUMS-linux-${ARCH}" \
+            --pattern "SHA256SUMS-linux-${ARCH}.sig"
+          ssh-keygen -Y verify \
+            -f release-keys/allowed_signers \
+            -I releases@getmarula.com -n file \
+            -s "dist/release/SHA256SUMS-linux-${ARCH}.sig" \
+            < "dist/release/SHA256SUMS-linux-${ARCH}"
+          (cd dist/release && sha256sum -c "SHA256SUMS-linux-${ARCH}")
           tar -xzf "dist/release/marula-${version}-linux-${ARCH}.tar.gz" -C dist/release
-          if gh release view "desktop-v${version}" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release download "desktop-v${version}" --repo "$GH_REPO" --dir dist/desktop --pattern "*.deb" || true
-          fi
-          deb=$(find dist/desktop -maxdepth 1 -name "*${DEB_ARCH}*.deb" | LC_ALL=C sort | head -n 1 || true)
-          echo "desktop_deb=$deb" >> "$GITHUB_OUTPUT"
       - name: Build this architecture's packages
         env:
           VERSION: ${{ steps.version.outputs.version }}
           ARCH: ${{ matrix.arch }}
-          DESKTOP_DEB: ${{ steps.version.outputs.desktop_deb }}
         run: |
           set -euo pipefail
           mkdir -p dist/packages/deb dist/packages/rpm
-          desktop_args=()
-          if [ -n "$DESKTOP_DEB" ]; then
-            desktop_args=(--desktop-package "$DESKTOP_DEB" --desktop-version "$VERSION")
-          fi
           bash scripts/release/build-linux-packages.sh deb --version "$VERSION" --arch "$ARCH" \
-            --release-dir "dist/release/marula-${VERSION}-linux-${ARCH}" --out dist/packages/deb \
-            ${desktop_args[@]+"${desktop_args[@]}"}
+            --release-dir "dist/release/marula-${VERSION}-linux-${ARCH}" --out dist/packages/deb
           bash scripts/release/build-linux-packages.sh rpm --version "$VERSION" --arch "$ARCH" \
-            --release-dir "dist/release/marula-${VERSION}-linux-${ARCH}" --out dist/packages/rpm \
-            ${desktop_args[@]+"${desktop_args[@]}"}
+            --release-dir "dist/release/marula-${VERSION}-linux-${ARCH}" --out dist/packages/rpm
       - uses: actions/upload-artifact@v7
         with:
           name: packages-${{ steps.version.outputs.version }}-${{ matrix.arch }}
@@ -613,6 +616,9 @@ jobs:
     needs: release-linux-packages
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
+    # GitHub keeps one running and one pending job per group. If a third
+    # package-bearing release overlaps, rerun the replaced publish job; its
+    # fetch step merges from the published state so a rerun is safe.
     concurrency:
       group: package-repo-publish
       cancel-in-progress: false
@@ -659,9 +665,9 @@ jobs:
           KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
           gpg --armor --export "$KEY" > dist/fixture/public.asc
           node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
-            --out dist/apt --allow-empty
+            --public-key dist/fixture/public.asc --out dist/apt --allow-empty
           node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
-            --out dist/rpm --allow-empty
+            --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
           bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
             --gpg-key "$KEY" --public-key dist/fixture/public.asc
           bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
@@ -673,6 +679,9 @@ jobs:
           else
             echo "::warning::CLOUDFLARE_API_TOKEN is not set, so apt.getmarula.com and rpm.getmarula.com were not updated. The signed repositories are in the workflow artifact."
           fi
+      - name: Say why apt and dnf were not published
+        if: env.GPG_PRIVATE_KEY == ''
+        run: echo "::warning::MARULA_PACKAGE_GPG_PRIVATE_KEY is not set, so the signed apt and dnf repositories were not built or uploaded. The raw package artifacts were kept by the build jobs."
       - name: Keep the signed repositories when signing was skipped or publishing stayed local
         if: env.GPG_PRIVATE_KEY != ''
         uses: actions/upload-artifact@v7
@@ -710,26 +719,40 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          mkdir -p dist/release dist/desktop dist/packages
+          mkdir -p dist/release dist/packages
           gh release download "$TAG" --repo "$GH_REPO" --dir dist/release \
-            --pattern "marula-${version}-windows-x64.tar.gz"
+            --pattern "marula-${version}-windows-x64.tar.gz" \
+            --pattern "SHA256SUMS-windows-x64" \
+            --pattern "SHA256SUMS-windows-x64.sig"
+          ssh-keygen -Y verify \
+            -f release-keys/allowed_signers \
+            -I releases@getmarula.com -n file \
+            -s "dist/release/SHA256SUMS-windows-x64.sig" \
+            < "dist/release/SHA256SUMS-windows-x64"
+          (cd dist/release && sha256sum -c "SHA256SUMS-windows-x64")
           tar -xzf "dist/release/marula-${version}-windows-x64.tar.gz" -C dist/release
+          installer="dist/packages/marula-${version}-windows-x64-setup.exe"
           bash scripts/release/build-windows-package.sh --version "$version" \
             --release-dir "dist/release/marula-${version}-windows-x64" --out dist/packages
-          if gh release view "desktop-v${version}" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release download "desktop-v${version}" --repo "$GH_REPO" --dir dist/desktop \
-              --pattern "*.msi" --pattern "*.exe" || true
-          fi
-          desktop_args=()
-          desktop_asset=$(find dist/desktop -maxdepth 1 \( -name '*.msi' -o -name '*.exe' \) | LC_ALL=C sort | head -n 1 || true)
-          if [ -n "$desktop_asset" ]; then
-            desktop_args=(--desktop-version "$version" --desktop-artifact "$desktop_asset")
+          asset_name="$(basename "$installer")"
+          asset_exists=false
+          existing_assets=$(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name')
+          if printf '%s\n' "$existing_assets" | grep -Fxq "$asset_name"; then
+            asset_exists=true
+            mkdir -p dist/existing
+            gh release download "$TAG" --repo "$GH_REPO" --dir dist/existing --pattern "$asset_name"
+            if ! cmp -s "$installer" "dist/existing/$asset_name"; then
+              echo "::warning::the rebuilt $asset_name differs from the already-published asset; reusing the published bytes so the manifest URL stays immutable."
+            fi
+            cp "dist/existing/$asset_name" "$installer"
           fi
           node scripts/release/packages.mjs winget \
-            --version "$version" --installer "dist/packages/marula-${version}-windows-x64-setup.exe" \
-            --out dist/packages ${desktop_args[@]+"${desktop_args[@]}"}
-          gh release upload "$TAG" "dist/packages/marula-${version}-windows-x64-setup.exe" \
-            --repo "$GH_REPO" --clobber
+            --version "$version" --installer "$installer" --out dist/packages
+          if [ "$asset_exists" = false ]; then
+            gh release upload "$TAG" "$installer" --repo "$GH_REPO"
+          else
+            echo "$asset_name is already on $TAG; left the published bytes in place"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: winget-${{ github.event.release.tag_name }}
@@ -772,7 +795,7 @@ jobs:
           winget uninstall --id MarulaHQ.Marula --silent --disable-interactivity
           for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $dir 'marula.exe')); $i++) { Start-Sleep -Seconds 1 }
           if (Test-Path (Join-Path $dir 'marula.exe')) { throw 'winget uninstall left marula.exe behind' }
-      - name: Submit the manifests to microsoft/winget-pkgs
+      - name: Submit the manifest to microsoft/winget-pkgs
         if: env.WINGET_SUBMIT_TOKEN != ''
         shell: pwsh
         run: |
@@ -781,14 +804,10 @@ jobs:
           $version = $env:RELEASE_TAG -replace '^v',''
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
           & .\wingetcreate.exe submit --prtitle "Update: MarulaHQ.Marula to $version" --token $env:WINGET_SUBMIT_TOKEN --no-open "pkg/manifests/m/MarulaHQ/Marula/$version"
-          $desktop = "pkg/manifests/m/MarulaHQ/MarulaDesktop/$version"
-          if (Test-Path $desktop) {
-            & .\wingetcreate.exe submit --prtitle "Update: MarulaHQ.MarulaDesktop to $version" --token $env:WINGET_SUBMIT_TOKEN --no-open $desktop
-          }
-      - name: Say why the manifests were not submitted
+      - name: Say why the manifest was not submitted
         if: env.WINGET_SUBMIT_TOKEN == ''
         shell: pwsh
-        run: Write-Host '::warning::WINGET_SUBMIT_TOKEN is not set, so the manifests were validated and tested but no PR was opened on microsoft/winget-pkgs.'
+        run: Write-Host '::warning::WINGET_SUBMIT_TOKEN is not set, so the manifest was validated and tested but no PR was opened on microsoft/winget-pkgs.'
 
   # ── desktop release jobs ───────────────────────────────────────────────────
   release-desktop-homebrew:
@@ -911,6 +930,9 @@ jobs:
     needs: release-desktop-linux-packages
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
     runs-on: ubuntu-24.04
+    # GitHub keeps one running and one pending job per group. If a third
+    # package-bearing release overlaps, rerun the replaced publish job; its
+    # fetch step merges from the published state so a rerun is safe.
     concurrency:
       group: package-repo-publish
       cancel-in-progress: false
@@ -957,9 +979,9 @@ jobs:
           KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
           gpg --armor --export "$KEY" > dist/fixture/public.asc
           node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
-            --out dist/apt --allow-empty
+            --public-key dist/fixture/public.asc --out dist/apt --allow-empty
           node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
-            --out dist/rpm --allow-empty
+            --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
           bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
             --gpg-key "$KEY" --public-key dist/fixture/public.asc
           bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
@@ -971,6 +993,9 @@ jobs:
           else
             echo "::warning::CLOUDFLARE_API_TOKEN is not set, so the desktop packages stayed in the workflow artifact."
           fi
+      - name: Say why the desktop packages were not published
+        if: env.GPG_PRIVATE_KEY == ''
+        run: echo "::warning::MARULA_PACKAGE_GPG_PRIVATE_KEY is not set, so the signed desktop apt and dnf repositories were not built or uploaded. The raw desktop package artifacts were kept by the build jobs."
       - name: Keep the signed desktop repositories when signing was skipped or publishing stayed local
         if: env.GPG_PRIVATE_KEY != ''
         uses: actions/upload-artifact@v7

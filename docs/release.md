@@ -402,14 +402,30 @@ instance.
 tests on pull requests: a local Homebrew tap on macOS and Linux, signed apt and
 dnf repositories in the supported containers on amd64/arm64 with an ephemeral
 GPG key, the Windows NSIS installer, and `winget validate`. Release events build
-from the published release assets. The release workflows create drafts only, so
-the `release: published` event is a human publish action rather than a
-re-trigger from `GITHUB_TOKEN`. Publication is skipped with a warning when the
-channel's credential is absent, and the generated files stay on the run as
-workflow artifacts. The repository publisher runs once per release, not once
-per architecture, and both repository publish jobs share a non-cancelling
-concurrency group so a core release and a desktop release cannot overwrite each
-other's indexes.
+from the published release assets. Before packaging, the release jobs verify
+each core archive against its release-key-signed `SHA256SUMS-<os>-<arch>`. The
+release workflows create drafts only, so the `release: published` event is a
+human publish action rather than a re-trigger from `GITHUB_TOKEN`.
+
+Publication is skipped with a warning when a channel's credential is absent,
+and the generated files stay on the run as workflow artifacts. A core `v*`
+release owns the Homebrew formula, the CLI winget manifest and the `marula`
+packages; a `desktop-v*` release owns the cask, the desktop winget manifest and
+`marula-desktop`. The repository publisher runs once per release, fetches the
+previous apt/dnf state only after verifying its signatures with the package key,
+merges only the publishing product's packages, and preserves the other
+product's packages. A first publication is accepted only when no signed
+repository root metadata exists. The apt repository sets `Acquire-By-Hash` and
+uploads `InRelease` last, so a client can keep reading the previous generation
+while a publish is in flight; dnf uploads `repomd.xml` and its detached
+signature back to back, so a client with `repo_gpgcheck=1` may need one retry
+when a refresh lands in that window.
+
+Both repository publish jobs share a non-cancelling concurrency group so a core
+release and a desktop release cannot overwrite each other's indexes. GitHub
+Actions holds one running and one pending job per group, so if three
+package-bearing releases overlap, the pending one is replaced and should be
+re-run; its fetch step merges from the published state, so rerunning it is safe.
 
 For release publishing the channels expect:
 

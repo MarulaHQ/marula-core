@@ -58,7 +58,7 @@ cat >"$tmpl" <<'NSIS'
 Unicode True
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
-${StrStr}
+${StrRep}
 ${UnStrRep}
 !define APPNAME "Marula"
 !define VERSION "@@VERSION@@"
@@ -67,6 +67,7 @@ ${UnStrRep}
 Name "${APPNAME} ${VERSION}"
 OutFile "@@OUTFILE@@"
 InstallDir "$LOCALAPPDATA\Programs\Marula"
+InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
@@ -75,6 +76,42 @@ Page instfiles
 
 UninstPage uninstConfirm
 UninstPage instfiles
+
+Function NormalizePath
+  Exch $R0
+  Push $R1
+  Push $R2
+  ${StrRep} $R0 "$R0" '"' ""
+  StrLen $R1 "$R0"
+  ${If} $R1 > 1
+    IntOp $R1 $R1 - 1
+    StrCpy $R2 "$R0" 1 $R1
+    ${If} $R2 == '\'
+      StrCpy $R0 "$R0" $R1
+    ${EndIf}
+  ${EndIf}
+  Pop $R2
+  Pop $R1
+  Exch $R0
+FunctionEnd
+
+Function un.NormalizePath
+  Exch $R0
+  Push $R1
+  Push $R2
+  ${UnStrRep} $R0 "$R0" '"' ""
+  StrLen $R1 "$R0"
+  ${If} $R1 > 1
+    IntOp $R1 $R1 - 1
+    StrCpy $R2 "$R0" 1 $R1
+    ${If} $R2 == '\'
+      StrCpy $R0 "$R0" $R1
+    ${EndIf}
+  ${EndIf}
+  Pop $R2
+  Pop $R1
+  Exch $R0
+FunctionEnd
 
 Section "Install"
   SetOutPath "$INSTDIR"
@@ -108,15 +145,61 @@ Section "Install"
   ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"
   IfErrors install_path_read_failed
-  ${StrStr} $1 "$0" "$INSTDIR"
-  ${If} $1 == ""
-    ${If} $0 == ""
-      WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
-    ${Else}
-      WriteRegExpandStr HKCU "Environment" "Path" "$0;$INSTDIR"
+  StrCpy $R6 "$INSTDIR"
+  Push "$R6"
+  Call NormalizePath
+  Pop $R6
+  StrCpy $R3 0
+  StrCpy $R0 "$0"
+  install_path_scan:
+    StrLen $R4 "$R0"
+    ${If} $R4 == 0
+      Goto install_path_scan_done
     ${EndIf}
-  ${EndIf}
-  Goto install_path_done
+    StrCpy $R1 ""
+  install_path_entry:
+    StrLen $R4 "$R0"
+    ${If} $R4 == 0
+      Push "$R1"
+      Call NormalizePath
+      Pop $R1
+      ${If} $R1 == "$R6"
+        StrCpy $R3 1
+      ${EndIf}
+      Goto install_path_scan_done
+    ${EndIf}
+    StrCpy $R2 "$R0" 1
+    IntOp $R4 $R4 - 1
+    StrCpy $R0 "$R0" $R4 1
+    ${If} $R2 == ";"
+      Push "$R1"
+      Call NormalizePath
+      Pop $R1
+      ${If} $R1 == "$R6"
+        StrCpy $R3 1
+        Goto install_path_scan_done
+      ${EndIf}
+      Goto install_path_scan
+    ${EndIf}
+    StrCpy $R1 "$R1$R2"
+    Goto install_path_entry
+  install_path_scan_done:
+    ${If} $R3 == 0
+      ${If} $0 == ""
+        WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
+      ${Else}
+        StrLen $R4 "$0"
+        StrLen $R5 "$INSTDIR"
+        IntOp $R4 $R4 + $R5
+        IntOp $R4 $R4 + 1
+        ${If} $R4 > 1023
+          DetailPrint "The user PATH is too long to extend safely; left it unchanged. Add $INSTDIR to PATH manually."
+          Goto install_path_done
+        ${EndIf}
+        WriteRegExpandStr HKCU "Environment" "Path" "$0;$INSTDIR"
+      ${EndIf}
+    ${EndIf}
+    Goto install_path_done
   install_path_read_failed:
     StrCpy $3 0
   install_path_enum:
@@ -132,6 +215,7 @@ Section "Install"
   install_path_unreadable:
     DetailPrint "The user PATH is too long to read; left it unchanged. Add $INSTDIR to PATH manually."
   install_path_done:
+    System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x001A, i 0, t "Environment", i 0, i 1000, *i .r0)'
 SectionEnd
 
 Section "Uninstall"
@@ -151,11 +235,64 @@ Section "Uninstall"
   ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"
   IfErrors uninstall_path_done
-  ${UnStrRep} $0 "$0" "$INSTDIR;" ""
-  ${UnStrRep} $0 "$0" "$INSTDIR" ""
-  WriteRegExpandStr HKCU "Environment" "Path" "$0"
-  Goto uninstall_path_done
+  StrCpy $R6 "$INSTDIR"
+  Push "$R6"
+  Call un.NormalizePath
+  Pop $R6
+  StrCpy $R0 "$0"
+  StrCpy $R8 ""
+  StrCpy $R9 0
+  uninstall_path_scan:
+    StrLen $R4 "$R0"
+    ${If} $R4 == 0
+      Goto uninstall_path_write
+    ${EndIf}
+    StrCpy $R1 ""
+  uninstall_path_entry:
+    StrLen $R4 "$R0"
+    ${If} $R4 == 0
+      Goto uninstall_path_end_entry
+    ${EndIf}
+    StrCpy $R2 "$R0" 1
+    IntOp $R4 $R4 - 1
+    StrCpy $R0 "$R0" $R4 1
+    ${If} $R2 == ";"
+      Goto uninstall_path_delim_entry
+    ${EndIf}
+    StrCpy $R1 "$R1$R2"
+    Goto uninstall_path_entry
+  uninstall_path_end_entry:
+    StrCpy $R5 "$R1"
+    Push "$R1"
+    Call un.NormalizePath
+    Pop $R1
+    ${If} $R1 != "$R6"
+      ${If} $R9 == 0
+        StrCpy $R8 "$R5"
+        StrCpy $R9 1
+      ${Else}
+        StrCpy $R8 "$R8;$R5"
+      ${EndIf}
+    ${EndIf}
+    Goto uninstall_path_write
+  uninstall_path_delim_entry:
+    StrCpy $R5 "$R1"
+    Push "$R1"
+    Call un.NormalizePath
+    Pop $R1
+    ${If} $R1 != "$R6"
+      ${If} $R9 == 0
+        StrCpy $R8 "$R5"
+        StrCpy $R9 1
+      ${Else}
+        StrCpy $R8 "$R8;$R5"
+      ${EndIf}
+    ${EndIf}
+    Goto uninstall_path_scan
+  uninstall_path_write:
+    WriteRegExpandStr HKCU "Environment" "Path" "$R8"
   uninstall_path_done:
+    System::Call 'user32::SendMessageTimeout(i 0xFFFF, i 0x001A, i 0, t "Environment", i 0, i 1000, *i .r0)'
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DetailPrint "Marula package files removed. Deployments, marula.env and data were left in place; marula uninstall --purge removes an instance."
