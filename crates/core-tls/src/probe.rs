@@ -18,7 +18,8 @@
 //! transport.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -431,14 +432,68 @@ impl Write for DeadlineStream {
     }
 }
 
-fn connect_until(target: Target<'_>, deadline: Instant) -> Result<TcpStream, Error> {
-    let addresses = (target.host, target.port)
-        .to_socket_addrs()
+/// Resolve `host:port` in a worker thread and wait only for the remaining
+/// budget. A stuck libc resolver cannot extend the probe past its deadline.
+fn resolve_with<F>(
+    host: String,
+    port: u16,
+    deadline: Instant,
+    resolver: F,
+) -> Result<Vec<SocketAddr>, Error>
+where
+    F: FnOnce(String, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+{
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(timeout_io("resolving"));
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("marula-tls-resolve".to_owned())
+        .spawn(move || {
+            let _ = sender.send(resolver(host, port));
+        })
         .map_err(|source| Error::Resolve {
-            host: target.host.to_owned(),
-            port: target.port,
+            host: "resolver".to_owned(),
+            port,
             source,
         })?;
+    match receiver.recv_timeout(deadline - now) {
+        Ok(Ok(addresses)) => Ok(addresses),
+        Ok(Err(source)) => Err(Error::Resolve {
+            host: "resolved host".to_owned(),
+            port,
+            source,
+        }),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(timeout_io("resolving")),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Error::Resolve {
+            host: "resolver".to_owned(),
+            port,
+            source: io::Error::other("resolver thread ended without a result"),
+        }),
+    }
+}
+
+fn resolve_until(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, Error> {
+    let owned_host = host.to_owned();
+    let resolved_host = owned_host.clone();
+    resolve_with(owned_host, port, deadline, move |host, port| {
+        (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.collect())
+    })
+    .map_err(|error| match error {
+        Error::Resolve { source, .. } => Error::Resolve {
+            host: resolved_host,
+            port,
+            source,
+        },
+        other => other,
+    })
+}
+
+fn connect_until(target: Target<'_>, deadline: Instant) -> Result<TcpStream, Error> {
+    let addresses = resolve_until(target.host, target.port, deadline)?;
     let mut last: Option<io::Error> = None;
     for address in addresses {
         let now = Instant::now();
@@ -593,4 +648,42 @@ fn read_line<R: Read>(stream: &mut R, stage: &'static str) -> Result<String, Err
     }
     String::from_utf8(line)
         .map_err(|_| Error::Preamble("the peer sent a non-UTF-8 line".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_resolution_is_bounded_by_the_probe_deadline() {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(80);
+        let error = resolve_with(
+            "slow-resolver.example.test".to_owned(),
+            443,
+            deadline,
+            |_host, _port| {
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(vec![SocketAddr::from(([127, 0, 0, 1], 443))])
+            },
+        )
+        .expect_err("a slow resolver must not extend the link past its deadline");
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(
+                error,
+                Error::Io {
+                    ref source, ..
+                } if matches!(
+                    source.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                )
+            ),
+            "expected deadline timeout from resolution, got {error:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(350),
+            "resolution must stop near its 80ms deadline: {elapsed:?}"
+        );
+    }
 }
