@@ -182,8 +182,9 @@ init containers.
    the migration Job, so each rolls onto the new leaf and CA.
 4. Watch the rollout and verify the served leaf against the deployment CA,
    expected hostname and intended fingerprint. Set the values below to match
-   your release namespace, chart fullname, Secret name, and `tls.secretKeys`
-   mapping before running the commands:
+   your release namespace, chart fullname, Secret name, `tls.secretKeys`
+   mapping, and which services the release deploys before running the
+   commands:
 
 ```sh
 set -euo pipefail
@@ -193,56 +194,84 @@ SECRET=marula-internal-tls   # tls.secretName
 CA_KEY=ca.crt                # tls.secretKeys.ca
 POSTGRES_KEY=postgres.crt    # tls.secretKeys.postgresCert
 REDIS_KEY=redis.crt          # tls.secretKeys.redisCert
+POSTGRES_DEPLOY=true         # postgresql.deploy
+REDIS_DEPLOY=true            # redis.deploy
 
-kubectl -n "$NAMESPACE" rollout status "statefulset/${FULLNAME}-postgres"
-kubectl -n "$NAMESPACE" rollout status "deployment/${FULLNAME}-redis"
 kubectl -n "$NAMESPACE" rollout status "deployment/${FULLNAME}-core-api"
 kubectl -n "$NAMESPACE" rollout status "deployment/${FULLNAME}-worker"
+if [ "$POSTGRES_DEPLOY" = true ]; then
+  kubectl -n "$NAMESPACE" rollout status "statefulset/${FULLNAME}-postgres"
+fi
+if [ "$REDIS_DEPLOY" = true ]; then
+  kubectl -n "$NAMESPACE" rollout status "deployment/${FULLNAME}-redis"
+fi
 
 CA_FILE="$(mktemp)"
 PG_SESSION="$(mktemp)"
 REDIS_SESSION="$(mktemp)"
-trap 'rm -f "$CA_FILE" "$PG_SESSION" "$REDIS_SESSION"' EXIT
+PG_PF=""
+REDIS_PF=""
+cleanup() {
+  [ -n "$PG_PF" ] && kill "$PG_PF" 2>/dev/null || true
+  [ -n "$REDIS_PF" ] && kill "$REDIS_PF" 2>/dev/null || true
+  rm -f "$CA_FILE" "$PG_SESSION" "$REDIS_SESSION"
+}
+trap cleanup EXIT
 kubectl -n "$NAMESPACE" get secret "$SECRET" \
   -o go-template="{{index .data \"$CA_KEY\"}}" | base64 -d > "$CA_FILE"
-WANT_PG="$(kubectl -n "$NAMESPACE" get secret "$SECRET" \
-  -o go-template="{{index .data \"$POSTGRES_KEY\"}}" | base64 -d \
-  | openssl x509 -noout -fingerprint -sha256)"
-WANT_REDIS="$(kubectl -n "$NAMESPACE" get secret "$SECRET" \
-  -o go-template="{{index .data \"$REDIS_KEY\"}}" | base64 -d \
-  | openssl x509 -noout -fingerprint -sha256)"
-[ -n "$WANT_PG" ] && [ -n "$WANT_REDIS" ]
+if [ "$POSTGRES_DEPLOY" = true ]; then
+  WANT_PG="$(kubectl -n "$NAMESPACE" get secret "$SECRET" \
+    -o go-template="{{index .data \"$POSTGRES_KEY\"}}" | base64 -d \
+    | openssl x509 -noout -fingerprint -sha256)"
+  [ -n "$WANT_PG" ]
+fi
+if [ "$REDIS_DEPLOY" = true ]; then
+  WANT_REDIS="$(kubectl -n "$NAMESPACE" get secret "$SECRET" \
+    -o go-template="{{index .data \"$REDIS_KEY\"}}" | base64 -d \
+    | openssl x509 -noout -fingerprint -sha256)"
+  [ -n "$WANT_REDIS" ]
+fi
 
-kubectl -n "$NAMESPACE" port-forward "service/${FULLNAME}-postgres" 15432:5432 &
-PG_PF=$!
-kubectl -n "$NAMESPACE" port-forward "service/${FULLNAME}-redis" 16380:6380 &
-REDIS_PF=$!
+if [ "$POSTGRES_DEPLOY" = true ]; then
+  kubectl -n "$NAMESPACE" port-forward "service/${FULLNAME}-postgres" 15432:5432 &
+  PG_PF=$!
+fi
+if [ "$REDIS_DEPLOY" = true ]; then
+  kubectl -n "$NAMESPACE" port-forward "service/${FULLNAME}-redis" 16380:6380 &
+  REDIS_PF=$!
+fi
 sleep 2
-openssl s_client -starttls postgres -connect 127.0.0.1:15432 \
-  -servername "${FULLNAME}-postgres" -CAfile "$CA_FILE" \
-  -verify_hostname "${FULLNAME}-postgres" -verify_return_error \
-  </dev/null >"$PG_SESSION" 2>/dev/null
-openssl s_client -connect 127.0.0.1:16380 \
-  -servername "${FULLNAME}-redis" -CAfile "$CA_FILE" \
-  -verify_hostname "${FULLNAME}-redis" -verify_return_error \
-  </dev/null >"$REDIS_SESSION" 2>/dev/null
-GOT_PG="$(openssl x509 -in "$PG_SESSION" -noout -fingerprint -sha256)"
-GOT_REDIS="$(openssl x509 -in "$REDIS_SESSION" -noout -fingerprint -sha256)"
-kill "$PG_PF" "$REDIS_PF"
-[ -n "$GOT_PG" ] && [ -n "$GOT_REDIS" ]
-[ "$GOT_PG" = "$WANT_PG" ]
-[ "$GOT_REDIS" = "$WANT_REDIS" ]
-echo "postgres serves the intended leaf"
-echo "valkey serves the intended leaf"
+if [ "$POSTGRES_DEPLOY" = true ]; then
+  openssl s_client -starttls postgres -connect 127.0.0.1:15432 \
+    -servername "${FULLNAME}-postgres" -CAfile "$CA_FILE" \
+    -verify_hostname "${FULLNAME}-postgres" -verify_return_error \
+    </dev/null >"$PG_SESSION" 2>/dev/null
+  GOT_PG="$(openssl x509 -in "$PG_SESSION" -noout -fingerprint -sha256)"
+  [ -n "$GOT_PG" ]
+  [ "$GOT_PG" = "$WANT_PG" ]
+  echo "postgres serves the intended leaf"
+fi
+if [ "$REDIS_DEPLOY" = true ]; then
+  openssl s_client -connect 127.0.0.1:16380 \
+    -servername "${FULLNAME}-redis" -CAfile "$CA_FILE" \
+    -verify_hostname "${FULLNAME}-redis" -verify_return_error \
+    </dev/null >"$REDIS_SESSION" 2>/dev/null
+  GOT_REDIS="$(openssl x509 -in "$REDIS_SESSION" -noout -fingerprint -sha256)"
+  [ -n "$GOT_REDIS" ]
+  [ "$GOT_REDIS" = "$WANT_REDIS" ]
+  echo "valkey serves the intended leaf"
+fi
 ```
 
-Both `s_client` calls exit non-zero unless the served chain verifies against
-`ca.crt` for the expected hostname; the fingerprint comparison then proves the
-pod is serving the intended leaf rather than an old but still valid certificate
-from the previous trust generation. The script also stops when either Secret
-fingerprint or either served fingerprint is empty. After changing
-`tls.revision`, an old pod may still answer for a moment. Wait for the rollout
-status to report the new revision before comparing fingerprints.
+Each enabled service's `s_client` call exits non-zero unless the served chain
+verifies against `ca.crt` for the expected hostname; the fingerprint
+comparison then proves the pod is serving the intended leaf rather than an old
+but still valid certificate from the previous trust generation. The script
+also stops when an enabled service's Secret fingerprint or served fingerprint
+is empty, and the `EXIT` trap stops both port forwards on success or failure
+so a retry can bind the same local ports. After changing `tls.revision`, an
+old pod may still answer for a moment. Wait for the rollout status to report
+the new revision before comparing fingerprints.
 
 Postgres in this chart copies its leaf into an emptyDir at pod initialization,
 so `select pg_reload_conf()` alone would reload the old file. The
@@ -265,9 +294,13 @@ new-root-only CA and bundle and bump the revision once more.
 
 To turn internal TLS off, set `tls.enabled=false` and run `helm upgrade`. The
 chart returns to plaintext listeners, URLs without TLS parameters and pods
-without the CA volume. Update `email.smtpTlsCa` in the same upgrade: disabling
-internal TLS removes the `/etc/marula/tls/bundle.crt` mount, so point it at a
-trust bundle the sender can still read, or clear it when the relay verifies
-against the default system trust store. Set `email.transport=none` instead
-when mail is unused. Replace or drop the Secret yourself. The chart does not
-delete it.
+without the CA volume. When `email.transport=smtp` stays enabled, set
+`email.smtpTlsCa` in that same upgrade to a PEM trust bundle accessible in
+both core-api and the worker containers: the stock image's public roots are at
+`/etc/ssl/certs/ca-certificates.crt`, while a relay with a private CA needs a
+deployment that mounts its bundle into both containers because the chart
+mounts no extra trust files once internal TLS is off. Do not clear
+`email.smtpTlsCa` to select system trust: an unset value falls back to
+`/etc/marula/tls/ca.crt`, which this upgrade unmounts, so sends fail when the
+sender reads it. Set `email.transport=none` when mail is unused. Replace or
+drop the Secret yourself. The chart does not delete it.
