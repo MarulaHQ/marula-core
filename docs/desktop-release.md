@@ -172,6 +172,10 @@ is handed — never the certificate blob itself, which is a certificate, not a
 hash of one. Local builds need none of these: `scripts/build-desktop.sh` stays
 ad-hoc signed by design.
 
+The desktop checksum lists use `MARULA_CHECKSUM_SIGNING_KEY`, the SSH release
+key described in `docs/release.md`. It signs `SHA256SUMS-<os>-<arch>` after the
+build legs finish and is not a code-signing certificate.
+
 `scripts/check-desktop-trust.mjs` refuses a placeholder pubkey, a key that is
 not a minisign document, a plaintext endpoint, and a workflow whose secrets or
 whose unsigned posture have drifted from the list above.
