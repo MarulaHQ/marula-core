@@ -421,11 +421,14 @@ while a publish is in flight; dnf uploads `repomd.xml` and its detached
 signature back to back, so a client with `repo_gpgcheck=1` may need one retry
 when a refresh lands in that window.
 
-Both repository publish jobs share a non-cancelling concurrency group so a core
-release and a desktop release cannot overwrite each other's indexes. GitHub
-Actions holds one running and one pending job per group, so if three
-package-bearing releases overlap, the pending one is replaced and should be
-re-run; its fetch step merges from the published state, so rerunning it is safe.
+Both repository publish jobs enter a durable publication queue held under
+`refs/heads/package-publish-queue/` in the repository. Each package-bearing
+release adds its own entry and starts publishing only once it is the oldest
+active run; the job removes its entry when it ends, and waiters remove entries
+whose workflow run has completed. This retains every overlapping release
+instead of relying on GitHub Actions concurrency, which keeps only one pending
+job per group. The queue needs a job token with `contents: write` and
+`actions: read`, and stale entries disappear as waiters observe completed runs.
 
 For release publishing the channels expect:
 

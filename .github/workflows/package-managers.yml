@@ -24,6 +24,7 @@ on:
       - "scripts/release/assemble.mjs"
       - "scripts/release/packages.mjs"
       - "scripts/release/publish-packages.mjs"
+      - "scripts/release/publish-queue.mjs"
       - "scripts/release/publish-homebrew.sh"
       - "scripts/release/build-linux-packages.sh"
       - "scripts/release/build-windows-package.sh"
@@ -66,6 +67,8 @@ jobs:
           node scripts/release/packages.mjs --self-test
           node --check scripts/release/publish-packages.mjs
           node scripts/release/publish-packages.mjs --self-test
+          node --check scripts/release/publish-queue.mjs
+          node scripts/release/publish-queue.mjs --self-test
       - name: Upload dry run keeps indexes last
         run: |
           set -euo pipefail
@@ -616,17 +619,14 @@ jobs:
     needs: release-linux-packages
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
-    # GitHub keeps one running and one pending job per group. If a third
-    # package-bearing release overlaps, rerun the replaced publish job; its
-    # fetch step merges from the published state so a rerun is safe.
-    concurrency:
-      group: package-repo-publish
-      cancel-in-progress: false
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
+      actions: read
     env:
       TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
       GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -636,6 +636,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Wait for this release's publication turn
+        run: node scripts/release/publish-queue.mjs acquire --name package-repo-publish
       - name: Resolve the version and fetch both architecture artifacts
         id: version
         run: |
@@ -691,6 +693,9 @@ jobs:
             dist/apt
             dist/rpm
           if-no-files-found: error
+      - name: Leave the publication queue
+        if: always()
+        run: node scripts/release/publish-queue.mjs release --name package-repo-publish
 
   release-winget:
     name: Release — Windows installer and winget manifests
@@ -930,17 +935,14 @@ jobs:
     needs: release-desktop-linux-packages
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
     runs-on: ubuntu-24.04
-    # GitHub keeps one running and one pending job per group. If a third
-    # package-bearing release overlaps, rerun the replaced publish job; its
-    # fetch step merges from the published state so a rerun is safe.
-    concurrency:
-      group: package-repo-publish
-      cancel-in-progress: false
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
+      actions: read
     env:
       TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
       GPG_PRIVATE_KEY: ${{ secrets.MARULA_PACKAGE_GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.MARULA_PACKAGE_GPG_PASSPHRASE }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -950,6 +952,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Wait for this release's publication turn
+        run: node scripts/release/publish-queue.mjs acquire --name package-repo-publish
       - name: Resolve the version
         id: version
         run: |
@@ -1005,6 +1009,9 @@ jobs:
             dist/apt
             dist/rpm
           if-no-files-found: error
+      - name: Leave the publication queue
+        if: always()
+        run: node scripts/release/publish-queue.mjs release --name package-repo-publish
 
   release-desktop-winget:
     name: Desktop release — winget manifest
