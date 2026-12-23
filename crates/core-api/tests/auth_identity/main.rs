@@ -23,8 +23,8 @@
 //!   sibling case verified a password inside the same window. Its timing
 //!   ratios are no happier under a loaded binary.
 //!
-//! All three stay top-level targets, unchanged. `auth_identity` keeps six
-//! modules.
+//! All three stay out of this binary: they live in `auth_bounds` with the
+//! other process-wide admission suites. `auth_identity` keeps six modules.
 
 mod common;
 

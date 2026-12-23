@@ -8,7 +8,9 @@
 //!
 //! Snapshots are reviewed like code. A changed envelope arrives as a diff,
 //! never as a silent pass; `INSTA_UPDATE=always cargo test -p core-api --test
-//! error_envelope_snapshots` is how a deliberate change is accepted.
+//! contracts error_envelope_snapshots` is how a deliberate change is accepted.
+//! Snapshots live under `tests/contracts/snapshots/` because insta names them
+//! from the target and module path.
 
 use axum::body::to_bytes;
 use axum::http::{header::RETRY_AFTER, HeaderMap, StatusCode};

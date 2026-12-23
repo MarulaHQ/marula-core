@@ -24,6 +24,9 @@
 //!
 //! Non-purpose: engine arithmetic (core-billing unit tests, including the
 //! FEFO block draw), the credit-note surface, and the invoice run pipeline.
+//!
+//! Stays a top-level target (#323): it sets the process-global
+//! `MARULA_STRIPE_WEBHOOK_SECRET` env var, so it needs its own environment.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

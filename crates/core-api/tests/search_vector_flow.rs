@@ -10,6 +10,9 @@
 //!
 //! Non-purpose: SQL-layer RLS/fusion behavior (core-db db_suite), live
 //! provider HTTP (ai:: parse unit tests), the worker indexer loop.
+//!
+//! Stays a top-level target (#323): it writes `OLLAMA_BASE_URL` into the
+//! process environment, so it needs its own environment.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

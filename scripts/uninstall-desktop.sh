@@ -27,6 +27,7 @@ BUNDLE_ID="org.marula.desktop"
 
 APPLY=0
 PURGE=0
+REFUSED=0
 APPS=()
 
 usage() {
@@ -61,42 +62,140 @@ else
   DATA_DIR="$DATA_DIR_OTHER"
 fi
 
-# The bundle's own identifier is the only proof that a `.app` is ours. A path
-# that does not carry it is named and skipped, never removed: an uninstaller
-# that deletes by path alone is one typo away from someone's other app.
-is_marula_bundle() {
-  local app="$1" plist identifier=""
-  [ -d "$app" ] || return 1
-  plist="$app/Contents/Info.plist"
-  [ -f "$plist" ] || return 1
+# Read CFBundleIdentifier from an XML Info.plist. Prefer plutil; when it is
+# absent or fails, scan the plist for the key's own <string> value. A missing,
+# malformed or non-string value yields no output, so the caller rejects the
+# bundle instead of trusting another field's string.
+read_bundle_identifier() {
+  local plist="$1" identifier=""
   if command -v plutil >/dev/null 2>&1; then
     identifier=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)
   fi
   if [ -z "$identifier" ]; then
-    identifier=$(grep -A1 'CFBundleIdentifier' "$plist" 2>/dev/null | grep -o 'org\.marula\.[a-z.]*' | head -1 || true)
+    identifier=$(awk '
+      BEGIN { in_comment = 0; depth = 0; root_done = 0; want = 0; found = 0; bad = 0 }
+      function scan(s,   tag, endtag, idx, val) {
+        while (match(s, /<[^>]+>/)) {
+          tag = substr(s, RSTART + 1, RLENGTH - 2)
+          s = substr(s, RSTART + RLENGTH)
+          if (tag == "dict") {
+            if (want || (depth == 0 && root_done)) { bad = 1; return 0 }
+            depth++
+            continue
+          }
+          if (tag == "/dict") {
+            if (want || depth == 0) { bad = 1; return 0 }
+            depth--
+            if (depth == 0) root_done = 1
+            continue
+          }
+          if (tag == "key" || tag == "string") {
+            endtag = "</" tag ">"
+            idx = index(s, endtag)
+            if (idx == 0) { bad = 1; return 0 }
+            val = substr(s, 1, idx - 1)
+            s = substr(s, idx + length(endtag))
+            if (depth != 1) continue
+            if (tag == "key") {
+              if (want) { bad = 1; return 0 }
+              want = (val == "CFBundleIdentifier")
+            } else if (want) {
+              value = val
+              found = 1
+              return 1
+            }
+          } else if (want) {
+            bad = 1
+            return 0
+          }
+        }
+        return 0
+      }
+      {
+        line = $0
+        clean = ""
+        while (length(line) > 0) {
+          if (in_comment) {
+            p = index(line, "-->")
+            if (p == 0) { line = "" }
+            else { line = substr(line, p + 3); in_comment = 0 }
+          } else {
+            p = index(line, "<!--")
+            if (p == 0) { clean = clean line; line = "" }
+            else {
+              clean = clean substr(line, 1, p - 1)
+              line = substr(line, p + 4)
+              in_comment = 1
+            }
+          }
+        }
+        if (found || bad) next
+        if (scan(clean)) exit 0
+      }
+      END {
+        if (found && !bad) print value
+        else exit 1
+      }
+    ' "$plist" 2>/dev/null || true)
   fi
+  printf '%s\n' "$identifier"
+}
+
+# The bundle's own identifier is the only proof that a `.app` is ours. A path
+# that does not carry it is named and skipped, never removed: an uninstaller
+# that deletes by path alone is one typo away from someone's other app.
+is_marula_bundle() {
+  local app="$1" plist identifier
+  [ -d "$app" ] || return 1
+  plist="$app/Contents/Info.plist"
+  [ -f "$plist" ] || return 1
+  identifier=$(read_bundle_identifier "$plist")
   [ "$identifier" = "$BUNDLE_ID" ]
 }
 
 # Default locations: the installed app, and the repo-local build the desktop
 # script leaves in dist/.
-DEFAULT_APPS=("/Applications/Marula.app" "$HOME/Applications/Marula.app")
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-[ -d "$REPO_ROOT/dist/Marula.app" ] && DEFAULT_APPS+=("$REPO_ROOT/dist/Marula.app")
+APP_DIRS="${MARULA_DESKTOP_APP_DIRS-/Applications:$HOME/Applications:$REPO_ROOT/dist}"
+DEFAULT_APPS=()
+IFS=':' read -r -a app_dirs <<<"$APP_DIRS"
+for dir in "${app_dirs[@]}"; do
+  [ -n "$dir" ] && DEFAULT_APPS+=("$dir/Marula.app")
+done
 
-FOUND=()
-for app in "${DEFAULT_APPS[@]}" "${APPS[@]:-}"; do
-  [ -n "$app" ] || continue
+consider_app() {
+  local app="$1" named="$2" existing
   case "$app" in
     /*) ;;
     *) app="$PWD/$app" ;;
   esac
+  for existing in ${FOUND[@]+"${FOUND[@]}"}; do
+    [ "$existing" = "$app" ] && return 0
+  done
   if is_marula_bundle "$app"; then
     FOUND+=("$app")
-  elif [ -e "$app" ]; then
-    echo "skip $app — not a Marula app bundle (identifier is not $BUNDLE_ID)"
+  elif [ -e "$app" ] || [ -L "$app" ]; then
+    if [ "$named" -eq 1 ]; then
+      echo "refuse $app — not a Marula app bundle (identifier is not $BUNDLE_ID)" >&2
+      REFUSED=1
+    else
+      echo "skip $app — not a Marula app bundle (identifier is not $BUNDLE_ID)" >&2
+    fi
   fi
+}
+
+FOUND=()
+for app in ${DEFAULT_APPS[@]+"${DEFAULT_APPS[@]}"}; do
+  consider_app "$app" 0
 done
+for app in ${APPS[@]+"${APPS[@]}"}; do
+  consider_app "$app" 1
+done
+
+if [ "$REFUSED" -ne 0 ]; then
+  echo "Refusing to remove anything: a named path does not carry Marula's identifier." >&2
+  exit 2
+fi
 
 if [ "${#FOUND[@]}" -eq 0 ] && [ "$PURGE" -eq 0 ]; then
   echo "Nothing to remove: no Marula.app found in the default locations, and --purge was not given."
@@ -118,7 +217,8 @@ fi
 if [ "$PURGE" -eq 1 ]; then
   echo
   if [ -d "$DATA_DIR" ]; then
-    SIZE=$(du -sh "$DATA_DIR" 2>/dev/null | cut -f1)
+    SIZE=$(du -sh "$DATA_DIR" 2>/dev/null | cut -f1 || true)
+    SIZE=${SIZE:-unknown}
     echo "App data ($SIZE): $DATA_DIR"
     for entry in connection.json desktop-secret printers.json window-state.json pgdata; do
       [ -e "$DATA_DIR/$entry" ] && echo "  $entry"
@@ -138,8 +238,7 @@ if [ "$APPLY" -eq 0 ]; then
   exit 0
 fi
 
-for app in "${FOUND[@]:-}"; do
-  [ -n "$app" ] || continue
+for app in ${FOUND[@]+"${FOUND[@]}"}; do
   rm -rf "$app"
   echo "removed $app"
 done

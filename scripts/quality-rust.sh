@@ -4,7 +4,7 @@
 # Why opt-in: `cargo llvm-cov` instruments the build (`-C instrument-coverage`),
 # and instrumented artifacts are a separate set from the shared cache this repo
 # relies on. A `--workspace` run is a full cold rebuild on the order of the
-# 26 GB the build rules already budget for. So this script is package-scoped by
+# ~15 GB the build rules already budget for. So this script is package-scoped by
 # default and is expected to run nightly or on demand, not on a pull request.
 #
 #   scripts/quality-rust.sh                       # core-domain
