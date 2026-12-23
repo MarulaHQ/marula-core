@@ -40,9 +40,10 @@
 
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const STATEMENT_PREFIX = "marula-plugin-registry-statement-v2";
 const MAX_CANONICAL_INT = 9007199254740991; // 2^53 - 1
@@ -211,14 +212,21 @@ function main(argv) {
   let mldsaKeyPath;
   let mldsaKeyId;
   let mldsaHelper;
+  const takeValue = (flag) => {
+    const value = rest[i + 1];
+    if (value === undefined || value === "" || value.startsWith("--"))
+      fail(`${flag} requires a value`);
+    i += 1;
+    return value;
+  };
   for (let i = 0; i < rest.length; i += 1) {
     const flag = rest[i];
-    if (flag === "--key") keyPath = rest[(i += 1)];
-    else if (flag === "--key-id") keyId = rest[(i += 1)];
-    else if (flag === "--out") out = rest[(i += 1)];
-    else if (flag === "--mldsa-key") mldsaKeyPath = rest[(i += 1)];
-    else if (flag === "--mldsa-key-id") mldsaKeyId = rest[(i += 1)];
-    else if (flag === "--mldsa-helper") mldsaHelper = rest[(i += 1)];
+    if (flag === "--key") keyPath = takeValue(flag);
+    else if (flag === "--key-id") keyId = takeValue(flag);
+    else if (flag === "--out") out = takeValue(flag);
+    else if (flag === "--mldsa-key") mldsaKeyPath = takeValue(flag);
+    else if (flag === "--mldsa-key-id") mldsaKeyId = takeValue(flag);
+    else if (flag === "--mldsa-helper") mldsaHelper = takeValue(flag);
     else fail(`unknown argument ${flag}`);
   }
   if (keyPath === undefined) fail("--key <private-key.pem> is required");
@@ -253,7 +261,18 @@ function main(argv) {
   if (out !== undefined) console.error(`plugin-kit sign: wrote ${out}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    // npm exposes bin entries through a symlink; resolve it before comparing
+    // with import.meta.url, which Node has already resolved to the real file.
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   try {
     main(process.argv.slice(2));
   } catch (error) {

@@ -32,17 +32,24 @@ rotation still verify, then removes it.
 second detached ML-DSA-65 signature beside each signed list and `release.json`
 as `<file>.mldsa`; plugin catalogs can carry `mldsa_signature` inside
 `artifact.signature`. The Ed25519/SSH signature remains accepted and remains
-required, and a release without ML-DSA sidecars still verifies exactly as
-before.
+required for release publication, while a release without ML-DSA sidecars
+still verifies exactly as before. To check the SSH signature during
+verification, pass both `--signature` and `--key`; with only `--mldsa-key` the
+Ed25519/OpenSSH leg is skipped.
 
 The file ships with no key line. The maintainer generates the key once:
 
 ```sh
-marula artifact keygen \
+tmp="$(mktemp -d)"
+if ! marula artifact keygen \
   --out ~/.marula-release/mldsa65.secret \
-  --public-out /tmp/mldsa65.pub
-printf 'releases@getmarula.com %s\n' "$(cat /tmp/mldsa65.pub)" \
+  --public-out "$tmp/mldsa65.pub"; then
+  rm -rf "$tmp"
+  exit 1
+fi
+printf 'releases@getmarula.com %s\n' "$(cat "$tmp/mldsa65.pub")" \
   >> release-keys/mldsa65.pub
+rm -rf "$tmp"
 ```
 
 `keygen` writes the secret seed with mode 0600 and refuses to overwrite an
@@ -57,10 +64,13 @@ and this file carries a `mldsa65:` key line. If the secret is set and the anchor
 is missing, the job fails rather than publishing signatures nobody can verify.
 On a pull request the publish job does not run and the secret is not read.
 
-Rotation works like the SSH anchor: add the new line, keep the old line for one
-release so already-published sidecars still verify, then remove it. A configured
-ML-DSA-65 key makes the signature required when verifying with `--mldsa-key`
-and in `plugin-host`: a missing or malformed sidecar is refused, never skipped.
+Rotation works like the SSH anchor: add the new line beside the old one and
+keep both for one release so already-published sidecars still verify, then
+remove the old line. The verifier reads every key line in the file and accepts
+a signature that matches any of them, and the publish job verifies its
+sidecars against that same set. A configured ML-DSA-65 key makes the signature
+required when verifying with `--mldsa-key` and in `plugin-host`: a missing or
+malformed sidecar is refused, never skipped.
 
 The signing and verification commands are documented in
 [`docs/site/reference/release-signing.md`](../docs/site/reference/release-signing.md).

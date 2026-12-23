@@ -19,10 +19,12 @@ anchors are configured, both must verify.
 | `release-keys/allowed_signers` | Ed25519 / OpenSSH | Release tags, `SHA256SUMS*`, `release.json`, and the update channel envelope. |
 | `release-keys/mldsa65.pub` | ML-DSA-65 | Detached `<file>.mldsa` sidecars and plugin catalogs carrying an ML-DSA-65 key. |
 
-Public key files hold one line, either `<identity> mldsa65:<3904 hex>` or a bare
-`mldsa65:<3904 hex>`. Comments start with `#`. Plugin trust stores use the same
-`mldsa65:<hex>` spelling in the public-key field, beside the existing bare
-64-hex Ed25519 keys.
+Public key files hold one or more lines, each either
+`<identity> mldsa65:<3904 hex>` or a bare `mldsa65:<3904 hex>`; a rotation
+overlap keeps the old and new anchors in the same file, and verification
+accepts a signature from any configured key. Comments start with `#`. Plugin
+trust stores use the same `mldsa65:<hex>` spelling in the public-key field,
+beside the existing bare 64-hex Ed25519 keys.
 
 ## Wire formats
 
@@ -44,12 +46,16 @@ Public key files hold one line, either `<identity> mldsa65:<3904 hex>` or a bare
 Generate the key on the maintainer's machine, never in CI:
 
 ```sh
-marula artifact keygen \
+tmp="$(mktemp -d)"
+if ! marula artifact keygen \
   --out ~/.marula-release/mldsa65.secret \
-  --public-out /tmp/mldsa65.pub
-printf 'releases@getmarula.com %s\n' "$(cat /tmp/mldsa65.pub)" \
+  --public-out "$tmp/mldsa65.pub"; then
+  rm -rf "$tmp"
+  exit 1
+fi
+printf 'releases@getmarula.com %s\n' "$(cat "$tmp/mldsa65.pub")" \
   >> release-keys/mldsa65.pub
-rm /tmp/mldsa65.pub
+rm -rf "$tmp"
 ```
 
 The secret file holds one line: a 32-byte seed (64 hex characters, optionally

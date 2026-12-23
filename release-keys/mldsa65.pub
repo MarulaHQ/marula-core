@@ -13,5 +13,6 @@
 # both the secret and a key line here are present, so a release without this
 # key still verifies with the Ed25519 anchor in `allowed_signers`.
 #
-# Rotation: add the new line, keep the old one for one release so artifacts
-# signed before the rotation still verify, then remove it.
+# Rotation: add the new line beside the old one, keep both for one release so
+# artifacts signed before the rotation still verify, then remove the old line.
+# The verifier reads every key line in this file and accepts any match.
