@@ -6,6 +6,7 @@
 -- trust anchor through the database registry.
 --
 -- Existing Ed25519 rows are unchanged and continue to satisfy the check.
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE plugin_signing_keys
   DROP CONSTRAINT IF EXISTS plugin_signing_keys_public_key_check;
 
