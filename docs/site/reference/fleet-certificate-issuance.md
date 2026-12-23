@@ -188,14 +188,18 @@ cluster resource namespace (default `cert-manager`) and then apply
 cert-manager's CA issuer reads only unencrypted PEM and has no passphrase
 input, so stage a protected mode-`0600` unencrypted copy of the intermediate
 key from the issuer's encrypted key, load it into the Secret, and delete the
-copy when the command exits. Keep the source key and its backup encrypted.
+copy when the block ends. Keep the source key and its backup encrypted.
 If the issuer's `intermediate.key` is encrypted, export its passphrase first:
 
 ```sh
 export MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE='the intermediate key passphrase'
 ```
 
+Run the block in a subshell so the `EXIT` trap removes the temporary key as
+soon as the block finishes, then unset the passphrase:
+
 ```sh
+(
 set -euo pipefail
 umask 077
 SECRET_DIR=/secure/issuer-secret
@@ -216,6 +220,8 @@ kubectl -n cert-manager create secret generic marula-fleet-intermediate-ca \
   --from-file=tls.key="$TMP_KEY"
 kubectl apply -f deploy/fleet/k8s/issuer.yaml \
   -f deploy/fleet/k8s/certificates.yaml
+)
+unset MARULA_FLEET_INTERMEDIATE_KEY_PASSPHRASE
 ```
 
 The `ClusterIssuer` signs directly with the intermediate instead of using an
