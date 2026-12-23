@@ -1048,8 +1048,8 @@ pub async fn effects(
     let store = state.store.clone();
     let plugin_pool = state.plugin_pool.clone();
     // The at-rest key the parent-side egress transport needs (W53-12): it is
-    // `Copy`, so it rides into the closure beside the handles.
-    let secret_key = state.config.secret_key;
+    // cloned here, so it rides into the closure beside the handles.
+    let secret_key = state.config.secret_key.clone();
 
     let applied = org_tx::with_org_tx(&state, org_id, author, move |mut ctx| async move {
         // The grant check a manual write needs is the matrix one, and the org
@@ -1268,9 +1268,9 @@ pub async fn effects(
                     // module and the audit row (ADR 0023 Decisions 3 and 7).
                     // A refused attempt is a skip for this batch, exactly as the
                     // hardcoded effect skipped — and now it is audited.
-                    // `secret_key` is a copy taken before the transaction, so
-                    // this closure does not borrow the state it runs inside.
-                    let mut egress = crate::plugin_http::ParentEgress::new(secret_key);
+                    // `secret_key` is cloned before the transaction, so this
+                    // closure does not borrow the state it runs inside.
+                    let mut egress = crate::plugin_http::ParentEgress::new(secret_key.clone());
                     let outcome = plugin_exec::invoke_surface_with(
                         &mut ctx.tx,
                         &db,
@@ -2625,8 +2625,8 @@ pub async fn workflow_node(
     let store = state.store.clone();
     let plugin_pool = state.plugin_pool.clone();
     // The at-rest key the parent-side egress transport needs (W53-12): it is
-    // `Copy`, so it rides into the closure beside the handles.
-    let secret_key = state.config.secret_key;
+    // cloned here, so it rides into the closure beside the handles.
+    let secret_key = state.config.secret_key.clone();
     let effect_node = node_id.clone();
     let effect_params = params.clone();
     let effect_context = context.clone();
@@ -3178,7 +3178,7 @@ async fn execute_workflow_node(
             // install, the pinned manifest, `authorize_invocation`, the module
             // and the audit row (ADR 0023 Decisions 3 and 7). This arm names
             // the entry and the ticket; it decides no authority.
-            let mut egress = crate::plugin_http::ParentEgress::new(secret_key);
+            let mut egress = crate::plugin_http::ParentEgress::new(secret_key.clone());
             let outcome = plugin_exec::invoke_surface_with(
                 &mut ctx.tx,
                 pool,

@@ -19,6 +19,10 @@
 //! `app_consume_calendar_oauth_state` bridge (migration 0132) the callback now
 //! uses, and guards against the consume ever returning to a bare-pool read.
 //! See `internal/design/qa-p43-calendar-sync-oauth-scope/`.
+//!
+//! Stays a top-level target (#323): it sets the process-global
+//! `GOOGLE_CALENDAR_CLIENT_ID`/`GOOGLE_CALENDAR_CLIENT_SECRET` env vars before
+//! building config, so it needs its own environment.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

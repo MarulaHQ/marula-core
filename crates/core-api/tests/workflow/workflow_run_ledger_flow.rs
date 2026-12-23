@@ -29,7 +29,7 @@ use sqlx::Row as _;
 use uuid::Uuid;
 
 async fn test_state() -> AppState {
-    state_with(|config| config.secret_key = core_api::config::SecretKey([37; 32])).await
+    state_with(|config| config.secret_key = core_api::config::SecretKey::new([37; 32])).await
 }
 
 async fn register_org(app: &Router, slug: &str) -> String {

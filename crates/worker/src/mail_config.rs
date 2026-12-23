@@ -72,7 +72,7 @@ impl DbOrgMailResolver {
         else {
             return Ok(None);
         };
-        let Some(key) = self.key else {
+        let Some(key) = self.key.as_ref() else {
             return Err(format!(
                 "credential {provider} is sealed but MARULA_SECRET_KEY is unset"
             ));

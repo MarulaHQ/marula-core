@@ -1,6 +1,9 @@
 //! A1 per-org vault write-budget admission control (Wave 16 lane 9),
 //! isolated in its own test binary so the process-global budget
 //! statics + env override never race the other secrets-flow tests.
+//!
+//! Stays a top-level target (#323): it mutates the process-global vault
+//! write-budget env var and static bucket state.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

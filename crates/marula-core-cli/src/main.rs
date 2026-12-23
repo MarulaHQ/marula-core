@@ -13,7 +13,9 @@
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use marula_core_cli::install::grammar::{self, Document, Output};
-use marula_core_cli::{attachments, data, deploy, fixture, install, update, upgrade};
+use marula_core_cli::{
+    attachments, data, deploy, fixture, install, secret_rewrap, update, upgrade,
+};
 
 mod tls_apply;
 use tokio::sync::watch;
@@ -250,6 +252,15 @@ enum Command {
         /// or an ed25519 public key in hex (repeatable).
         #[arg(long = "key")]
         key: Vec<std::path::PathBuf>,
+        /// Optional ML-DSA-65 trust anchor (`release-keys/mldsa65.pub`). When
+        /// given, the detached ML-DSA-65 signature (`--mldsa-signature` or
+        /// `release.json.mldsa`) is required and verified.
+        #[arg(long = "mldsa-key")]
+        mldsa_key: Vec<std::path::PathBuf>,
+        /// Detached ML-DSA-65 signature over the manifest's bytes. Defaults to
+        /// `<manifest>.mldsa` when `--mldsa-key` is given.
+        #[arg(long = "mldsa-signature")]
+        mldsa_signature: Option<std::path::PathBuf>,
         /// The identity line an OpenSSH signature names.
         #[arg(long, default_value = "releases@getmarula.com")]
         identity: String,
@@ -442,7 +453,7 @@ enum Command {
     },
 }
 
-/// Artifact verification verbs.
+/// Artifact verification and signing verbs.
 #[derive(Debug, Subcommand)]
 enum ArtifactAction {
     /// Verify a signed `SHA256SUMS` and every file it names.
@@ -458,6 +469,16 @@ enum ArtifactAction {
         /// or an ed25519 public key in hex (repeatable).
         #[arg(long = "key")]
         key: Vec<std::path::PathBuf>,
+        /// Optional ML-DSA-65 trust anchor (`release-keys/mldsa65.pub`). When
+        /// given, the detached ML-DSA-65 signature (`--mldsa-signature` or
+        /// `<sums>.mldsa`) is required and verified; a missing or malformed
+        /// signature refuses.
+        #[arg(long = "mldsa-key")]
+        mldsa_key: Vec<std::path::PathBuf>,
+        /// Detached ML-DSA-65 signature over the sums file. Defaults to
+        /// `<sums>.mldsa` when `--mldsa-key` is given.
+        #[arg(long = "mldsa-signature")]
+        mldsa_signature: Option<std::path::PathBuf>,
         /// The identity line an OpenSSH signature names.
         #[arg(long, default_value = "releases@getmarula.com")]
         identity: String,
@@ -467,6 +488,61 @@ enum ArtifactAction {
     },
     /// Print the SHA-256 of one file, as `SHA256SUMS` writes it.
     Checksum { file: std::path::PathBuf },
+    /// Generate an ML-DSA-65 signing key. Writes the secret seed to `--out`
+    /// (mode 0600, refuses to overwrite) and prints or writes the public key.
+    Keygen {
+        /// Path for the secret key seed. Keep it offline; production keys live
+        /// only in release secrets.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Path for the public key (`mldsa65:<hex>`). Printed to stdout when
+        /// omitted.
+        #[arg(long = "public-out")]
+        public_out: Option<std::path::PathBuf>,
+    },
+    /// Sign a file's exact bytes with ML-DSA-65, writing a detached signature.
+    Sign {
+        /// Secret key file (32-byte seed or expanded private key).
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// File to sign.
+        #[arg(long)]
+        input: std::path::PathBuf,
+        /// Detached signature output path. Defaults to `<input>.mldsa`.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Sign a plugin catalog's v2 registry statement with ML-DSA-65. Prints
+    /// the signature hex, or writes it to `--out`.
+    SignStatement {
+        /// Secret key file (32-byte seed or expanded private key).
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// Catalog JSON whose `artifact.digest` and `manifest` are bound.
+        #[arg(long)]
+        catalog: Option<std::path::PathBuf>,
+        /// Artifact sha256 hex when not reading a catalog.
+        #[arg(long = "artifact-digest")]
+        artifact_digest: Option<String>,
+        /// Canonical manifest sha256 hex when not reading a catalog.
+        #[arg(long = "manifest-sha256")]
+        manifest_sha256: Option<String>,
+        /// Write the hex signature here instead of stdout.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Verify a detached ML-DSA-65 signature over a file.
+    VerifyMldsa {
+        /// ML-DSA-65 public key file (`mldsa65:<hex>` or allowed-signers line).
+        #[arg(long = "key", required = true)]
+        key: Vec<std::path::PathBuf>,
+        /// File whose exact bytes were signed.
+        #[arg(long)]
+        input: std::path::PathBuf,
+        /// Detached ML-DSA-65 signature file.
+        #[arg(long)]
+        signature: std::path::PathBuf,
+    },
 }
 
 /// Data-lifecycle verbs.
@@ -493,6 +569,26 @@ enum DataAction {
         dry_run: bool,
         /// Owner-role connection string (defaults to DATABASE_URL). The RLS app
         /// role cannot erase a tenant.
+        #[arg(long)]
+        database_url: Option<String>,
+    },
+    /// Rewrap stored at-rest ciphertexts from previous MARULA_SECRET_KEY
+    /// generations to the active key after a rotation. Reads with the active
+    /// key plus MARULA_SECRET_KEY_PREVIOUS; legacy ciphertexts and vault
+    /// frames migrate to the envelope format.
+    #[command(name = "rewrap-secrets")]
+    RewrapSecrets {
+        /// Report what would change and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The changed-count the dry run reported. Required to write.
+        #[arg(long)]
+        confirm: Option<i64>,
+        /// Rows fetched per query batch.
+        #[arg(long, default_value_t = 200)]
+        batch_size: i64,
+        /// Owner-role connection string (defaults to DATABASE_URL). The RLS app
+        /// role cannot read across organizations.
         #[arg(long)]
         database_url: Option<String>,
     },
@@ -729,15 +825,17 @@ enum PluginKeyAction {
     #[command(name = "list")]
     List,
     /// Register a public key as ACTIVE (a new key in the trust set).
-    /// `--public-key` is the ed25519 PUBLIC key (64 hex chars) — private
-    /// keys never enter this surface.
+    /// `--public-key` is a 64-hex ed25519 PUBLIC key or an
+    /// `mldsa65:<3904 hex>` ML-DSA-65 public key — private keys never enter
+    /// this surface.
     #[command(name = "add")]
     Add {
         /// Stable trust identity; defaults to the first 16 hex chars of
-        /// the public key.
+        /// the public key material.
         #[arg(long)]
         key_id: Option<String>,
-        /// The ed25519 public key, 64 hex chars.
+        /// The ed25519 public key (64 hex chars) or ML-DSA-65 public key
+        /// (`mldsa65:<3904 hex>`).
         #[arg(long)]
         public_key: String,
         /// Free-label for the operator's runbook trail (e.g. "HSM slot
@@ -1076,6 +1174,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             profile,
             signature,
             key,
+            mldsa_key,
+            mldsa_signature,
             identity,
             dir,
             release,
@@ -1096,6 +1196,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 profile,
                 signature,
                 key,
+                mldsa_key,
+                mldsa_signature,
                 identity,
                 dir,
                 release,
@@ -1128,7 +1230,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Artifact { action } => artifact_command(action),
+        Command::Artifact { action } => {
+            // Artifact verification and keygen read/write files and run the
+            // ML-DSA-65 verifier synchronously; keep them off the async workers
+            // like the TLS and lifecycle verbs.
+            Ok(tokio::task::spawn_blocking(move || artifact_command(action)).await??)
+        }
         Command::Reconfigure {
             dir,
             set,
@@ -1276,56 +1383,117 @@ fn signature_beside(manifest: &std::path::Path) -> Option<std::path::PathBuf> {
     beside.is_file().then_some(beside)
 }
 
-/// Verifies a release document's detached signature, when there is one.
+/// Verifies a release document's detached signatures.
 ///
 /// One rule for the whole command family: an OpenSSH signature is verified by
-/// the tool that made it, a hex signature by the ed25519 verifier. A manifest
-/// signed by the release pipeline is the former, and refusing it as "not hex"
-/// was the W60-5 gap this lane found.
+/// the tool that made it, a hex signature by the ed25519 verifier, and an
+/// ML-DSA-65 sidecar by the shared post-quantum verifier. A manifest signed by
+/// the release pipeline is the OpenSSH shape, and refusing it as "not hex" was
+/// the W60-5 gap this lane found.
+///
+/// An ML-DSA-65 key in `mldsa_keys` makes the ML-DSA-65 signature required: a
+/// missing or malformed sidecar refuses rather than being skipped. A sidecar
+/// present with no ML-DSA-65 key configured is noted, never reported as
+/// verified.
+#[allow(clippy::too_many_arguments)]
 fn verify_manifest_file(
     manifest: &std::path::Path,
     text: &str,
     signature: Option<&std::path::Path>,
     keys: &[std::path::PathBuf],
+    mldsa_keys: &[std::path::PathBuf],
+    mldsa_signature: Option<&std::path::Path>,
     identity: &str,
     output: Output,
     json: bool,
 ) -> anyhow::Result<bool> {
-    let Some(path) = signature else {
-        return Ok(false);
-    };
-    let detached = std::fs::read_to_string(path)
-        .with_context(|| format!("reading the signature at {}", path.display()))?;
-    if update::artifact::is_ssh_signature(&detached) {
-        let anchor = keys.first().ok_or_else(|| {
-            anyhow::anyhow!(
-                "an OpenSSH signature needs --key <allowed_signers>; trust is a file the operator \
-                 names"
-            )
-        })?;
-        update::artifact::verify_ssh_signature(manifest, path, anchor, identity)?;
-        if !json && output.progress() {
-            eprintln!(
-                "the signature over {} holds, against {}",
-                manifest.display(),
-                anchor.display()
-            );
-        }
-    } else {
-        let trusted = keys
-            .iter()
-            .map(|path| update::read_public_key(path))
-            .collect::<Result<Vec<_>, _>>()?;
-        update::verify_signature(&trusted, text.as_bytes(), &detached)?;
-        if !json && output.progress() {
-            eprintln!(
-                "the signature over {} holds, against {} key(s)",
-                manifest.display(),
-                trusted.len()
-            );
+    let trusted_mldsa = update::read_mldsa_public_key_files(mldsa_keys)?;
+    let mut verified = false;
+
+    // The Ed25519/OpenSSH leg. When an ML-DSA-only trust anchor is configured
+    // and no --key was given, the base signature is not checked (it is a
+    // separate trust root the operator did not ask for); ML-DSA covers the same
+    // bytes below.
+    if let Some(path) = signature {
+        if !keys.is_empty() || trusted_mldsa.is_empty() {
+            let detached = std::fs::read_to_string(path)
+                .with_context(|| format!("reading the signature at {}", path.display()))?;
+            if update::artifact::is_ssh_signature(&detached) {
+                let anchor = keys.first().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "an OpenSSH signature needs --key <allowed_signers>; trust is a file the \
+                         operator names"
+                    )
+                })?;
+                update::artifact::verify_ssh_signature(manifest, path, anchor, identity)?;
+                if !json && output.progress() {
+                    eprintln!(
+                        "the signature over {} holds, against {}",
+                        manifest.display(),
+                        anchor.display()
+                    );
+                }
+            } else {
+                let trusted = keys
+                    .iter()
+                    .map(|path| update::read_public_key(path))
+                    .collect::<Result<Vec<_>, _>>()?;
+                update::verify_signature(&trusted, text.as_bytes(), &detached)?;
+                if !json && output.progress() {
+                    eprintln!(
+                        "the signature over {} holds, against {} key(s)",
+                        manifest.display(),
+                        trusted.len()
+                    );
+                }
+            }
+            verified = true;
         }
     }
-    Ok(true)
+
+    // The ML-DSA-65 leg.
+    if trusted_mldsa.is_empty() {
+        if let Some(explicit) = mldsa_signature {
+            anyhow::bail!(
+                "--mldsa-signature names {} but no --mldsa-key was given, so it cannot be verified",
+                explicit.display()
+            );
+        }
+        if let Some(sidecar) = update::mldsa_signature_beside(manifest) {
+            if !json && output.progress() {
+                eprintln!(
+                    "note: {} is present; pass --mldsa-key <mldsa65.pub> to verify its ML-DSA-65 \
+                     signature. Only the Ed25519/OpenSSH signature was checked.",
+                    sidecar.display()
+                );
+            }
+        }
+    } else {
+        let path = match mldsa_signature {
+            Some(path) => path.to_path_buf(),
+            None => update::mldsa_signature_beside(manifest).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--mldsa-key is configured, so an ML-DSA-65 signature is required. Expected \
+                     {}.mldsa beside {}, or pass --mldsa-signature. Refusing to treat the manifest \
+                     as post-quantum verified without it.",
+                    manifest.display(),
+                    manifest.display()
+                )
+            })?,
+        };
+        let detached = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading the ML-DSA-65 signature at {}", path.display()))?;
+        update::verify_mldsa_signature(&trusted_mldsa, text.as_bytes(), &detached)?;
+        if !json && output.progress() {
+            eprintln!(
+                "the ML-DSA-65 signature over {} holds, against {} key(s)",
+                manifest.display(),
+                trusted_mldsa.len()
+            );
+        }
+        verified = true;
+    }
+    Ok(verified)
 }
 
 /// `marula update` (Wave 60 lane W60-5). Reads a signed release, says what is
@@ -1342,6 +1510,8 @@ async fn update_command(
     profile: Option<String>,
     signature: Option<std::path::PathBuf>,
     keys: Vec<std::path::PathBuf>,
+    mldsa_keys: Vec<std::path::PathBuf>,
+    mldsa_signature: Option<std::path::PathBuf>,
     identity: String,
     dir: std::path::PathBuf,
     release: Option<std::path::PathBuf>,
@@ -1359,6 +1529,8 @@ async fn update_command(
     let channel_arg = channel.clone();
     let signature_arg = signature.clone();
     let keys_arg = keys.clone();
+    let mldsa_keys_arg = mldsa_keys.clone();
+    let mldsa_signature_arg = mldsa_signature.clone();
     let release_arg = release.clone();
     let compose_arg = compose_file.clone();
     let set_arg = set.clone();
@@ -1400,15 +1572,31 @@ async fn update_command(
             // common command is the verified one, and an explicit --signature
             // still wins.
             let signature = signature.or_else(|| signature_beside(manifest));
-            let verified = verify_manifest_file(
-                manifest,
-                &text,
-                signature.as_deref(),
-                &keys,
-                &identity,
-                output,
-                json,
-            )?;
+            // Verification reads the manifest, detached signatures and key
+            // files and runs the ML-DSA-65 verifier synchronously; keep it off
+            // the async runtime.
+            let manifest_owned = manifest.clone();
+            let text_owned = text.clone();
+            let signature_owned = signature.clone();
+            let keys_owned = keys.clone();
+            let mldsa_keys_owned = mldsa_keys.clone();
+            let mldsa_signature_owned = mldsa_signature.clone();
+            let identity_owned = identity.clone();
+            let verified = tokio::task::spawn_blocking(move || {
+                verify_manifest_file(
+                    &manifest_owned,
+                    &text_owned,
+                    signature_owned.as_deref(),
+                    &keys_owned,
+                    &mldsa_keys_owned,
+                    mldsa_signature_owned.as_deref(),
+                    &identity_owned,
+                    output,
+                    json,
+                )
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("verifying the manifest failed: {error}"))??;
             (text, verified)
         }
         (None, Some(channel)) => {
@@ -1416,6 +1604,11 @@ async fn update_command(
                 signature.is_none(),
                 "--signature names a detached signature for --manifest. A channel check reads the \
                  signature the channel serves; drop --signature."
+            );
+            anyhow::ensure!(
+                mldsa_signature.is_none(),
+                "--mldsa-signature names a detached signature for --manifest. A channel check reads \
+                 the ML-DSA-65 signature the channel serves; drop --mldsa-signature."
             );
             anyhow::ensure!(
                 check,
@@ -1488,6 +1681,31 @@ async fn update_command(
                         "the signature over the channel document holds, against the project's \
                          pinned release key"
                     ),
+                }
+            }
+            let trusted_mldsa = {
+                let paths = mldsa_keys.clone();
+                tokio::task::spawn_blocking(move || update::read_mldsa_public_key_files(&paths))
+                    .await
+                    .map_err(|error| {
+                        anyhow::anyhow!("reading the ML-DSA-65 trust anchors failed: {error}")
+                    })??
+            };
+            if trusted_mldsa.is_empty() {
+                if fetched.mldsa_signature.is_some() && !json && output.progress() {
+                    eprintln!(
+                        "note: the channel answer carries an ML-DSA-65 signature; pass --mldsa-key \
+                         <mldsa65.pub> to verify it. Only the Ed25519/OpenSSH signature was checked."
+                    );
+                }
+            } else {
+                update::channel::verify_mldsa(&fetched, &trusted_mldsa)
+                    .map_err(anyhow::Error::msg)?;
+                if !json && output.progress() {
+                    eprintln!(
+                        "the ML-DSA-65 signature over the channel document holds, against {} key(s)",
+                        trusted_mldsa.len()
+                    );
                 }
             }
             (fetched.manifest, true)
@@ -1579,6 +1797,10 @@ async fn update_command(
                     parts.push(grammar::shell_arg(&key.display().to_string()));
                 }
             }
+            if let Some(signature) = &mldsa_signature_arg {
+                parts.push("--mldsa-signature".to_string());
+                parts.push(grammar::shell_arg(&signature.display().to_string()));
+            }
             if identity_arg != "releases@getmarula.com" {
                 parts.push("--identity".to_string());
                 parts.push(grammar::shell_arg(&identity_arg));
@@ -1623,6 +1845,13 @@ async fn update_command(
                 "The channel {channel_label} check only reports what is published; download \
                  the signed release.json, unpack the archive, and replace the placeholders."
             ));
+        }
+        // ML-DSA-65 trust anchors apply to both a local manifest apply and the
+        // channel follow-up command. A detached --mldsa-signature is only for a
+        // local manifest (the channel answer carries its own).
+        for key in &mldsa_keys_arg {
+            parts.push("--mldsa-key".to_string());
+            parts.push(grammar::shell_arg(&key.display().to_string()));
         }
         let note = if notes.is_empty() {
             String::new()
@@ -2134,6 +2363,8 @@ fn artifact_command(action: ArtifactAction) -> anyhow::Result<()> {
             sums,
             signature,
             key,
+            mldsa_key,
+            mldsa_signature,
             identity,
             root,
         } => {
@@ -2169,10 +2400,136 @@ fn artifact_command(action: ArtifactAction) -> anyhow::Result<()> {
                      proves the bytes arrived intact, not who published them."
                 ),
             }
+            let trusted_mldsa = update::read_mldsa_public_key_files(&mldsa_key)?;
+            if trusted_mldsa.is_empty() {
+                if let Some(explicit) = mldsa_signature {
+                    anyhow::bail!(
+                        "--mldsa-signature names {} but no --mldsa-key was given, so it cannot be verified",
+                        explicit.display()
+                    );
+                }
+                if let Some(sidecar) = update::mldsa_signature_beside(&sums) {
+                    eprintln!(
+                        "note: {} is present; pass --mldsa-key <mldsa65.pub> to verify its \
+                         ML-DSA-65 signature. Only the Ed25519/OpenSSH signature was checked.",
+                        sidecar.display()
+                    );
+                }
+            } else {
+                let path = match mldsa_signature {
+                    Some(path) => path,
+                    None => update::mldsa_signature_beside(&sums).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--mldsa-key is configured, so an ML-DSA-65 signature is required. \
+                             Expected {}.mldsa beside {}, or pass --mldsa-signature. Refusing to \
+                             treat the checksum list as post-quantum verified without it.",
+                            sums.display(),
+                            sums.display()
+                        )
+                    })?,
+                };
+                let detached = std::fs::read_to_string(&path).with_context(|| {
+                    format!("reading the ML-DSA-65 signature at {}", path.display())
+                })?;
+                update::verify_mldsa_signature(&trusted_mldsa, &bytes, &detached)?;
+                println!(
+                    "ML-DSA-65 signature verified against {} key(s)",
+                    trusted_mldsa.len()
+                );
+            }
             let text = std::str::from_utf8(&bytes)
                 .map_err(|error| anyhow::anyhow!("{} is not UTF-8: {error}", sums.display()))?;
             let count = update::verify_sums(text, &root)?;
             println!("verified {count} file(s) under {}", root.display());
+            Ok(())
+        }
+        ArtifactAction::Keygen { out, public_out } => {
+            let anchor =
+                marula_core_cli::artifact_signing::generate_keypair(&out, public_out.as_deref())?;
+            match public_out {
+                Some(path) => {
+                    eprintln!(
+                        "wrote ML-DSA-65 secret key to {} (mode 0600) and public key to {}",
+                        out.display(),
+                        path.display()
+                    );
+                }
+                None => {
+                    eprintln!(
+                        "wrote ML-DSA-65 secret key to {} (mode 0600); keep it offline or in release secrets",
+                        out.display()
+                    );
+                    println!("{anchor}");
+                }
+            }
+            Ok(())
+        }
+        ArtifactAction::Sign { key, input, out } => {
+            let secret = marula_core_cli::artifact_signing::read_secret_key(&key)?;
+            let bytes =
+                std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let signature = marula_core_cli::artifact_signing::sign_message(&secret, &bytes)?;
+            let path = out
+                .unwrap_or_else(|| std::path::PathBuf::from(format!("{}.mldsa", input.display())));
+            std::fs::write(&path, format!("{signature}\n"))
+                .with_context(|| format!("writing {}", path.display()))?;
+            println!(
+                "signed {} with ML-DSA-65; wrote {}",
+                input.display(),
+                path.display()
+            );
+            Ok(())
+        }
+        ArtifactAction::SignStatement {
+            key,
+            catalog,
+            artifact_digest,
+            manifest_sha256,
+            out,
+        } => {
+            let secret = marula_core_cli::artifact_signing::read_secret_key(&key)?;
+            let signature = match (catalog, artifact_digest, manifest_sha256) {
+                (Some(catalog_path), None, None) => {
+                    let text = std::fs::read_to_string(&catalog_path)
+                        .with_context(|| format!("reading {}", catalog_path.display()))?;
+                    let value: serde_json::Value = serde_json::from_str(&text)
+                        .with_context(|| format!("{} is not JSON", catalog_path.display()))?;
+                    marula_core_cli::artifact_signing::sign_catalog_statement(&secret, &value)?
+                }
+                (None, Some(digest), Some(manifest)) => {
+                    let message = marula_core_cli::artifact_signing::statement_message_checked(
+                        &digest, &manifest,
+                    )?;
+                    marula_core_cli::artifact_signing::sign_message(&secret, &message)?
+                }
+                _ => anyhow::bail!(
+                    "pass either --catalog <catalog.json>, or both --artifact-digest <hex> and --manifest-sha256 <hex>"
+                ),
+            };
+            if let Some(path) = out {
+                std::fs::write(&path, format!("{signature}\n"))
+                    .with_context(|| format!("writing {}", path.display()))?;
+                eprintln!("wrote ML-DSA-65 statement signature to {}", path.display());
+            } else {
+                println!("{signature}");
+            }
+            Ok(())
+        }
+        ArtifactAction::VerifyMldsa {
+            key,
+            input,
+            signature,
+        } => {
+            let trusted = update::read_mldsa_public_key_files(&key)?;
+            let bytes =
+                std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
+            let detached = std::fs::read_to_string(&signature)
+                .with_context(|| format!("reading {}", signature.display()))?;
+            update::verify_mldsa_signature(&trusted, &bytes, &detached)?;
+            println!(
+                "ML-DSA-65 signature verified against {} key(s)",
+                trusted.len()
+            );
             Ok(())
         }
     }
@@ -2211,6 +2568,40 @@ async fn data_command(action: DataAction) -> anyhow::Result<()> {
                 dry_run,
             };
             data::purge_org(&url, store.as_ref(), &args).await
+        }
+        DataAction::RewrapSecrets {
+            dry_run,
+            confirm,
+            batch_size,
+            database_url,
+        } => {
+            let url = database_url
+                .or_else(|| std::env::var("DATABASE_URL").ok())
+                .unwrap_or_else(|| DEFAULT_DATABASE_URL.to_string());
+            if batch_size <= 0 {
+                anyhow::bail!("--batch-size must be at least 1 (0 would fetch nothing)");
+            }
+            let active = std::env::var("MARULA_SECRET_KEY").map_err(|_| {
+                anyhow::anyhow!(
+                    "MARULA_SECRET_KEY must be set to the active key being rotated to                      (64 hex chars)"
+                )
+            })?;
+            let previous = std::env::var("MARULA_SECRET_KEY_PREVIOUS").ok();
+            let key = core_api::config::SecretKey::from_hex(&active, previous.as_deref())
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if std::env::var("OBJECT_STORE").is_err() {
+                eprintln!(
+                    "warning: OBJECT_STORE is unset, so the object leg targets the default local                      directory. Point the store variables at what core-api writes, or vault files                      will be reported unreadable."
+                );
+            }
+            let choice = core_store::StoreChoice::from_env();
+            let store = tokio::task::spawn_blocking(move || core_store::build(&choice)).await?;
+            let args = secret_rewrap::RewrapArgs {
+                dry_run,
+                confirm,
+                batch_size,
+            };
+            secret_rewrap::run(&url, store.as_ref(), &key, &args).await
         }
     }
 }
@@ -3238,6 +3629,8 @@ fn doctor_command(
 /// applies every pending migration via core-db.
 async fn migrate() -> anyhow::Result<()> {
     let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_string());
+    core_db::transport_tls::require_postgres_tls([("DATABASE_URL", Some(url.as_str()))])
+        .map_err(anyhow::Error::msg)?;
     tracing::info!("applying migrations");
     let pool = core_db::connect(&url).await.context(
         "connecting to Postgres — set DATABASE_URL and make sure the \
@@ -4571,5 +4964,173 @@ mod tests {
             mask_update_set_assignment("MARULA_HTTP_PORT=8090"),
             "MARULA_HTTP_PORT=8090"
         );
+    }
+
+    #[test]
+    fn artifact_signing_subcommands_parse() {
+        assert!(matches!(
+            parse(&["artifact", "keygen", "--out", "mldsa.secret"]),
+            Ok(Command::Artifact {
+                action: ArtifactAction::Keygen { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&[
+                "artifact",
+                "sign",
+                "--key",
+                "mldsa.secret",
+                "--input",
+                "SHA256SUMS"
+            ]),
+            Ok(Command::Artifact {
+                action: ArtifactAction::Sign { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&[
+                "artifact",
+                "verify-mldsa",
+                "--key",
+                "mldsa65.pub",
+                "--input",
+                "SHA256SUMS",
+                "--signature",
+                "SHA256SUMS.mldsa"
+            ]),
+            Ok(Command::Artifact {
+                action: ArtifactAction::VerifyMldsa { .. }
+            })
+        ));
+        assert!(matches!(
+            parse(&[
+                "artifact",
+                "verify",
+                "--sums",
+                "SHA256SUMS",
+                "--signature",
+                "SHA256SUMS.sig",
+                "--key",
+                "allowed_signers",
+                "--mldsa-key",
+                "mldsa65.pub"
+            ]),
+            Ok(Command::Artifact {
+                action: ArtifactAction::Verify {
+                    mldsa_signature: None,
+                    ..
+                }
+            })
+        ));
+    }
+
+    #[test]
+    fn a_configured_mldsa_key_requires_a_sidecar_and_verifies_it() {
+        let dir =
+            std::env::temp_dir().join(format!("marula-mldsa-verify-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("scratch directory");
+        let manifest = dir.join("release.json");
+        let text = "{\"version\":\"0.4.0\"}";
+        std::fs::write(&manifest, text).expect("manifest");
+        let secret = marula_core_cli::artifact_signing::parse_secret_key(&format!(
+            "mldsa65-seed:{}",
+            hex::encode([7u8; 32])
+        ))
+        .expect("test key");
+        let anchor = dir.join("mldsa65.pub");
+        std::fs::write(&anchor, format!("{}\n", secret.public_key_anchor())).expect("anchor");
+
+        // A key without a sidecar refuses instead of silently passing.
+        let missing = verify_manifest_file(
+            &manifest,
+            text,
+            None,
+            &[],
+            std::slice::from_ref(&anchor),
+            None,
+            "releases@getmarula.com",
+            Output::default(),
+            true,
+        )
+        .expect_err("a configured key needs a signature");
+        assert!(
+            missing
+                .to_string()
+                .contains("ML-DSA-65 signature is required"),
+            "{missing}"
+        );
+
+        // With the sidecar the same check verifies the exact manifest bytes.
+        let signature = marula_core_cli::artifact_signing::sign_message(&secret, text.as_bytes())
+            .expect("sign");
+        std::fs::write(dir.join("release.json.mldsa"), format!("{signature}\n")).expect("sidecar");
+        let verified = verify_manifest_file(
+            &manifest,
+            text,
+            None,
+            &[],
+            std::slice::from_ref(&anchor),
+            None,
+            "releases@getmarula.com",
+            Output::default(),
+            true,
+        )
+        .expect("the sidecar verifies");
+        assert!(verified);
+
+        // A tampered manifest refuses.
+        let tampered = verify_manifest_file(
+            &manifest,
+            "{\"version\":\"0.5.0\"}",
+            None,
+            &[],
+            std::slice::from_ref(&anchor),
+            None,
+            "releases@getmarula.com",
+            Output::default(),
+            true,
+        )
+        .expect_err("a changed manifest refuses");
+        assert!(
+            matches!(
+                tampered.downcast_ref::<update::UpdateError>(),
+                Some(update::UpdateError::Mldsa(_))
+            ),
+            "{tampered}"
+        );
+
+        // A sidecar present with no key is never counted as verified.
+        let unverified = verify_manifest_file(
+            &manifest,
+            text,
+            None,
+            &[],
+            &[],
+            None,
+            "releases@getmarula.com",
+            Output::default(),
+            true,
+        )
+        .expect("reading without a key is allowed");
+        assert!(!unverified);
+
+        // An explicit ML-DSA signature without a key refuses.
+        let explicit_bad = verify_manifest_file(
+            &manifest,
+            text,
+            None,
+            &[],
+            &[],
+            Some(&dir.join("release.json.mldsa")),
+            "releases@getmarula.com",
+            Output::default(),
+            true,
+        )
+        .expect_err("an unverifiable signature refuses");
+        assert!(
+            explicit_bad.to_string().contains("no --mldsa-key"),
+            "{explicit_bad}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -9,8 +9,8 @@
 //! for embeds and documents riding the article's effective rule.
 //!
 //! Non-purpose: pure allowlist/regex rules (core-kb rich unit tests) and
-//! HTTP behavior (core-api kb_rich_flow). Database selection follows the
-//! documented contract in tests/common/mod.rs.
+//! HTTP behavior (core-api `runtime_flows::kb_rich_flow`). Database selection
+//! follows the documented contract in tests/common/mod.rs.
 
 mod common;
 

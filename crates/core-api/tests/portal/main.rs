@@ -13,11 +13,12 @@
 //! with its own address base, which is the cross-process collision the fixture
 //! documents; one copy per process is strictly closer to its contract.
 //!
-//! `portal_hash_bound` is NOT here, and stays a top-level target: its cases
-//! drive `auth::hash_gate::global`, a process-wide `OnceLock` whose first
-//! caller fixes the slot count, and each case is `serial`. Sharing a process
-//! with flows that sign in would let a one-slot gate drain a sibling — the
-//! measured `auth_hash_bound` failure from the rollout's first four groups.
+//! `portal_hash_bound` is NOT here: it lives in `auth_bounds` with the other
+//! process-wide hash-gate suites. Its cases drive `auth::hash_gate::global`, a
+//! process-wide `OnceLock` whose first caller fixes the slot count, and each
+//! case is `serial`. Sharing a process with flows that sign in would let a
+//! one-slot gate drain a sibling — the measured `auth_hash_bound` failure from
+//! the rollout's first four groups.
 //!
 //! What the merged binary shares that otherwise separate ones did not: one
 //! process, one tracing subscriber, one set of process-global statics and one

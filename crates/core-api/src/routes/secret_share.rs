@@ -303,7 +303,7 @@ pub async fn claim_share_link(
         return Err(ApiError::Validation("token is invalid".into()));
     }
     let token_hash = hash_token(token);
-    let secret_key = state.config.secret_key;
+    let secret_key = state.config.secret_key.clone();
     let roles: Vec<Uuid> = authed.roles.iter().map(|r| r.id).collect();
 
     // The resolve is org-agnostic (SECURITY DEFINER bridge): a hash

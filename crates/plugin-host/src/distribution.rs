@@ -84,27 +84,63 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
+use crate::mldsa::{self, MldsaError};
+
 /// One trusted operator key as the verification seam sees it. The
 /// registry (`plugin_signing_keys`, migration 0095) is the source of
 /// truth; this is the in-memory shape the signature path consumes.
+///
+/// `public_key` carries the algorithm by prefix so a mixed trust set can hold
+/// both Ed25519 and post-quantum keys without a second struct field:
+/// * bare 64 hex characters are an Ed25519 public key (the original shape);
+/// * `mldsa65:<3904 hex>` is an ML-DSA-65 public key (see [`crate::mldsa`]).
+///
+/// Keys with any other prefix refuse as malformed rather than being read as
+/// Ed25519.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedSigningKey {
     /// The stable trust identity the signature block names. Defaults to
     /// the first 16 hex chars of the public key when the operator does
     /// not name one.
     pub key_id: String,
-    /// The ed25519 PUBLIC key (64 hex chars) — verification material.
+    /// The public key — verification material only. Ed25519 bare hex, or
+    /// `mldsa65:` followed by ML-DSA-65 public key hex.
     pub public_key: String,
 }
 
-/// One ed25519 verification: key + message + wire signature (hex). The
-/// typed refusal is ALWAYS [`IngestReason::BadSignature`] — key material
-/// never reaches error text.
+impl TrustedSigningKey {
+    /// Whether this trust entry carries an ML-DSA-65 public key.
+    #[must_use]
+    pub fn is_mldsa65(&self) -> bool {
+        mldsa::is_mldsa65_key(&self.public_key)
+    }
+
+    /// Builds an ML-DSA-65 trust entry from a bare or prefixed public key.
+    /// The key is validated here; a malformed value is refused rather than
+    /// stored and discovered later at verification time.
+    pub fn mldsa65(key_id: impl Into<String>, public_key: &str) -> Result<Self, MldsaError> {
+        let canonical = mldsa::canonical_public_key(public_key)?;
+        Ok(Self {
+            key_id: key_id.into(),
+            public_key: canonical,
+        })
+    }
+}
+
+/// One verification: key + message + wire signature. Ed25519 keys use the
+/// 64-byte strict verifier; an `mldsa65:` key is verified as ML-DSA-65 over
+/// the same message. Key material never reaches error text.
 pub fn verify_signature_over(
     signing_key_hex: &str,
     message: &[u8],
     signature_hex: &str,
 ) -> Result<(), IngestReason> {
+    if mldsa::is_mldsa65_key(signing_key_hex) {
+        return verify_mldsa_over(signing_key_hex, message, signature_hex);
+    }
+    if signing_key_hex.trim().contains(':') {
+        return Err(IngestReason::BadMldsaKey);
+    }
     let key_bytes: [u8; 32] = hex::decode(signing_key_hex.trim())
         .ok()
         .and_then(|v| v.try_into().ok())
@@ -117,6 +153,64 @@ pub fn verify_signature_over(
     let sig = Signature::from_bytes(&sig_bytes);
     vk.verify_strict(message, &sig)
         .map_err(|_| IngestReason::BadSignature)
+}
+
+/// The ML-DSA-65 verification behind [`verify_signature_over`]. A malformed
+/// key is [`IngestReason::BadMldsaKey`]; a malformed or non-verifying
+/// signature is [`IngestReason::BadMldsaSignature`].
+fn verify_mldsa_over(
+    signing_key: &str,
+    message: &[u8],
+    signature_hex: &str,
+) -> Result<(), IngestReason> {
+    // `MldsaError::UnsupportedAlgorithm` does not say which side carried the
+    // foreign prefix. Check the two sides before the shared verifier so a
+    // valid key with `ed25519:...` signature is blamed on the signature, not
+    // the key.
+    let key = signing_key.trim();
+    if key.contains(':') && !key.starts_with(mldsa::ML_DSA_65_PREFIX) {
+        return Err(IngestReason::BadMldsaKey);
+    }
+    let signature = signature_hex.trim();
+    if signature.contains(':') && !signature.starts_with(mldsa::ML_DSA_65_PREFIX) {
+        return Err(IngestReason::BadMldsaSignature);
+    }
+    mldsa::verify_mldsa65(key, message, signature).map_err(|error| match error {
+        MldsaError::MalformedKey | MldsaError::UnsupportedAlgorithm => IngestReason::BadMldsaKey,
+        MldsaError::MalformedSignature | MldsaError::InvalidSignature => {
+            IngestReason::BadMldsaSignature
+        }
+    })
+}
+
+/// Verifies an ML-DSA-65 signature against the ML-DSA keys in a trust set.
+/// Empty (no ML-DSA keys) is [`IngestReason::NoTrustedKeys`]; a key that does
+/// not parse is [`IngestReason::BadMldsaKey`] when only malformed keys exist,
+/// and a signature that verifies against none is
+/// [`IngestReason::BadMldsaSignature`].
+pub fn verify_mldsa_signature_over_against_keys(
+    keys: &[TrustedSigningKey],
+    message: &[u8],
+    signature_hex: &str,
+) -> Result<(), IngestReason> {
+    let mldsa_keys: Vec<&TrustedSigningKey> = keys.iter().filter(|key| key.is_mldsa65()).collect();
+    if mldsa_keys.is_empty() {
+        return Err(IngestReason::NoTrustedKeys);
+    }
+    let mut valid_keys = 0usize;
+    for key in mldsa_keys {
+        match verify_mldsa_over(&key.public_key, message, signature_hex) {
+            Ok(()) => return Ok(()),
+            Err(IngestReason::BadMldsaKey) => {}
+            Err(_) => valid_keys += 1,
+        }
+    }
+    if valid_keys == 0 {
+        // Every ML-DSA key in the set was malformed, so the refusal names the
+        // key rather than blaming the signature alone.
+        return Err(IngestReason::BadMldsaKey);
+    }
+    Err(IngestReason::BadMldsaSignature)
 }
 
 /// The v1 statement: key + artifact digest hex + wire signature (hex).
@@ -314,26 +408,38 @@ fn write_canonical(out: &mut String, value: &serde_json::Value) -> Result<(), In
 ///   * legacy bare string `"<128-hex sig>"` — verified AGAINST THE TRUST
 ///     SET (any trusted key may have signed it; rotation overlap keeps
 ///     retired keys in the set so old artifacts keep verifying);
-///   * the key-id block `{"key_id": "...", "signature": "<128-hex>"}` —
-///     resolution pins EXACTLY one key; an unknown key_id is a typed
+///   * the key-id block
+///     `{"key_id": "...", "signature": "<128-hex>", "mldsa_signature": "<6618-hex>"}`
+///     — resolution pins EXACTLY one key; an unknown key_id is a typed
 ///     refusal (`distribution_signature_key_unknown`), never a fallback
 ///     to a wider trust set (an attacker must not be able to steer a
 ///     no-key_id artifact past a half-rotated registry).
+///
+/// `mldsa_signature` is the optional second, post-quantum signature over the
+/// same message as `signature`. It is only accepted in the object form (a bare
+/// string has no room for two signatures). When the trust set carries no
+/// ML-DSA-65 key, the field is ignored with a warning so Ed25519-only nodes
+/// keep accepting dual-signed catalogs during migration; once an ML-DSA-65
+/// key is configured, the field is REQUIRED and must verify.
 #[derive(Debug, Clone)]
 pub struct SignatureBlock {
     pub key_id: Option<String>,
     pub signature: String,
+    pub mldsa_signature: Option<String>,
+    pub mldsa_key_id: Option<String>,
 }
 
 impl SignatureBlock {
     /// Parses the `signature` field from the wire: a string or the
-    /// `{"key_id", "signature"}` object. Non-string signature values
-    /// refuse.
+    /// `{"key_id", "signature", "mldsa_signature"}` object. Non-string
+    /// signature values refuse.
     pub fn from_value(value: &serde_json::Value) -> Option<Self> {
         match value {
             serde_json::Value::String(sig) => Some(Self {
                 key_id: None,
                 signature: sig.clone(),
+                mldsa_signature: None,
+                mldsa_key_id: None,
             }),
             serde_json::Value::Object(map) => {
                 let sig = map.get("signature")?.as_str()?.to_string();
@@ -343,9 +449,30 @@ impl SignatureBlock {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
+                let mldsa_signature = match map.get("mldsa_signature") {
+                    None => None,
+                    Some(serde_json::Value::String(sig)) if !sig.trim().is_empty() => {
+                        Some(sig.clone())
+                    }
+                    Some(_) => return None,
+                };
+                let mldsa_key_id = match map.get("mldsa_key_id") {
+                    None => None,
+                    Some(serde_json::Value::String(id)) => {
+                        let trimmed = id.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    }
+                    Some(_) => return None,
+                };
                 Some(Self {
                     key_id,
                     signature: sig,
+                    mldsa_signature,
+                    mldsa_key_id,
                 })
             }
             _ => None,
@@ -363,8 +490,11 @@ impl SignatureBlock {
         self.verify_message(keys, &digest_bytes)
     }
 
-    /// Verifies this block over an arbitrary 32-byte message (the v2
-    /// statement's hash). Same narrow-resolution rules as [`Self::verify`].
+    /// Verifies this block over an arbitrary message (the v2 statement's hash
+    /// or the v1 artifact digest). Same narrow-resolution rules as
+    /// [`Self::verify`]; the Ed25519 signature is always verified, and an
+    /// ML-DSA-65 signature is verified when present and required once an
+    /// ML-DSA-65 key is configured.
     pub fn verify_message(
         &self,
         keys: &[TrustedSigningKey],
@@ -373,18 +503,89 @@ impl SignatureBlock {
         if keys.is_empty() {
             return Err(IngestReason::NoTrustedKeys);
         }
+        let ed_keys: Vec<&TrustedSigningKey> = keys.iter().filter(|k| !k.is_mldsa65()).collect();
+        let mldsa_keys: Vec<&TrustedSigningKey> = keys.iter().filter(|k| k.is_mldsa65()).collect();
+
         if let Some(key_id) = &self.key_id {
             // jotted narrow trust: block names a key, OTHER keys do not
             // count even if their material verifies — naming is
             // narrowing (the rotation model's tamper-evidence axis).
-            for key in keys {
-                if key.key_id == *key_id {
-                    return verify_signature_over(&key.public_key, message, &self.signature);
+            let named: Vec<&TrustedSigningKey> = ed_keys
+                .iter()
+                .copied()
+                .filter(|k| k.key_id == *key_id)
+                .collect();
+            if named.is_empty() {
+                return Err(IngestReason::UnknownKey);
+            }
+            let mut last = IngestReason::BadSignature;
+            let mut verified = false;
+            for key in named {
+                match verify_signature_over(&key.public_key, message, &self.signature) {
+                    Ok(()) => {
+                        verified = true;
+                        break;
+                    }
+                    Err(reason) => last = reason,
                 }
             }
-            return Err(IngestReason::UnknownKey);
+            if !verified {
+                return Err(last);
+            }
+        } else if ed_keys.is_empty() {
+            return Err(IngestReason::BadSignature);
+        } else {
+            let mut last = IngestReason::BadSignature;
+            let mut verified = false;
+            for key in &ed_keys {
+                match verify_signature_over(&key.public_key, message, &self.signature) {
+                    Ok(()) => {
+                        verified = true;
+                        break;
+                    }
+                    Err(reason) => last = reason,
+                }
+            }
+            if !verified {
+                return Err(last);
+            }
         }
-        verify_signature_over_against_keys(keys, message, &self.signature)
+
+        match (&self.mldsa_signature, mldsa_keys.is_empty()) {
+            (Some(signature), false) => {
+                let candidates: Vec<&TrustedSigningKey> = match &self.mldsa_key_id {
+                    Some(key_id) => {
+                        let named: Vec<&TrustedSigningKey> = mldsa_keys
+                            .iter()
+                            .copied()
+                            .filter(|k| k.key_id == *key_id)
+                            .collect();
+                        if named.is_empty() {
+                            return Err(IngestReason::UnknownKey);
+                        }
+                        named
+                    }
+                    None => mldsa_keys,
+                };
+                let mut last = IngestReason::BadMldsaSignature;
+                for key in candidates {
+                    match verify_mldsa_over(&key.public_key, message, signature) {
+                        Ok(()) => return Ok(()),
+                        Err(reason) => last = reason,
+                    }
+                }
+                Err(last)
+            }
+            (Some(_), true) => {
+                tracing::warn!(
+                    "an ML-DSA-65 signature is present but no ML-DSA-65 key is configured; \
+                     it was NOT verified (the Ed25519 signature was)"
+                );
+                Ok(())
+            }
+            (None, true) => Ok(()),
+            (None, false) => Err(IngestReason::MldsaSignatureMissing),
+        }
     }
 }
 
@@ -410,6 +611,14 @@ pub enum IngestReason {
     BadDigest,
     /// The registry signature block missing/empty (code-signed artifacts).
     BadSignature,
+    /// An ML-DSA-65 public key in the trust set is malformed or names another
+    /// algorithm.
+    BadMldsaKey,
+    /// The ML-DSA-65 signature is malformed or does not verify.
+    BadMldsaSignature,
+    /// An ML-DSA-65 key is configured, so the catalog must carry an ML-DSA-65
+    /// signature; it was absent.
+    MldsaSignatureMissing,
     /// The signature block named a key_id that is not in the trusted set.
     UnknownKey,
     /// The signature block carried a statement version this build does not
@@ -458,6 +667,9 @@ impl IngestReason {
             IngestReason::NoPin => "distribution_source_not_pinned",
             IngestReason::BadDigest => "distribution_digest_invalid",
             IngestReason::BadSignature => "distribution_signature_invalid",
+            IngestReason::BadMldsaKey => "distribution_mldsa_key_invalid",
+            IngestReason::BadMldsaSignature => "distribution_mldsa_signature_invalid",
+            IngestReason::MldsaSignatureMissing => "distribution_mldsa_signature_missing",
             IngestReason::UnknownKey => "distribution_signature_key_unknown",
             IngestReason::SignatureStatementUnsupported => {
                 "distribution_signature_statement_unsupported"
@@ -1845,6 +2057,8 @@ mod tests {
         let bare = SignatureBlock {
             key_id: None,
             signature: old_sig.clone(),
+            mldsa_signature: None,
+            mldsa_key_id: None,
         };
         assert_eq!(
             bare.verify(&[old_key.clone(), new_key.clone()], &digest),
@@ -1856,6 +2070,8 @@ mod tests {
         let forged = SignatureBlock {
             key_id: None,
             signature: hex::encode(other.sign(&digest_bytes_2).to_bytes()),
+            mldsa_signature: None,
+            mldsa_key_id: None,
         };
         assert_eq!(
             forged.verify(&[old_key.clone(), new_key.clone()], &digest),
@@ -1868,6 +2084,8 @@ mod tests {
         let narrow = SignatureBlock {
             key_id: Some("new-key".into()),
             signature: old_sig.clone(),
+            mldsa_signature: None,
+            mldsa_key_id: None,
         };
         assert_eq!(
             narrow.verify(&[old_key.clone(), new_key.clone()], &digest),
@@ -1877,6 +2095,8 @@ mod tests {
         let narrow_ok = SignatureBlock {
             key_id: Some("new-key".into()),
             signature: narrow_sig,
+            mldsa_signature: None,
+            mldsa_key_id: None,
         };
         assert_eq!(
             narrow_ok.verify(&[old_key.clone(), new_key.clone()], &digest),
@@ -1887,6 +2107,8 @@ mod tests {
         let stranger = SignatureBlock {
             key_id: Some("stranger".into()),
             signature: stranger_sig,
+            mldsa_signature: None,
+            mldsa_key_id: None,
         };
         assert_eq!(
             stranger.verify(&[old_key, new_key], &digest),
@@ -1897,6 +2119,8 @@ mod tests {
         let any = SignatureBlock {
             key_id: None,
             signature: old_sig,
+            mldsa_signature: None,
+            mldsa_key_id: None,
         };
         assert_eq!(any.verify(&[], &digest), Err(IngestReason::NoTrustedKeys));
     }
@@ -2551,5 +2775,235 @@ mod tests {
             fixture["expected_signature_hex"].as_str().unwrap(),
             "the plugin-kit signer and this host agree on the signature"
         );
+    }
+
+    // --- ML-DSA-65 second signature over the same statement --------------------
+
+    fn mldsa_test_key(seed: u8) -> (fips204::ml_dsa_65::PrivateKey, TrustedSigningKey) {
+        use fips204::ml_dsa_65;
+        use fips204::traits::{KeyGen as _, SerDes as _};
+        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[seed; 32]);
+        let public = format!("mldsa65:{}", hex::encode(pk.into_bytes()));
+        let key = TrustedSigningKey {
+            key_id: "ops-2026".into(),
+            public_key: public,
+        };
+        (sk, key)
+    }
+
+    fn mldsa_sign_deterministic(sk: &fips204::ml_dsa_65::PrivateKey, message: &[u8]) -> String {
+        use fips204::traits::Signer as _;
+        hex::encode(
+            sk.try_sign_with_seed(&[0x11; 32], message, &[])
+                .expect("test signature"),
+        )
+    }
+
+    fn v2_catalog_with_mldsa(
+        signing: &ed25519_dalek::SigningKey,
+        sk_mldsa: &fips204::ml_dsa_65::PrivateKey,
+        manifest: serde_json::Value,
+        digest: &str,
+    ) -> serde_json::Value {
+        let mut catalog = v2_catalog(signing, manifest, digest);
+        let manifest_sha = catalog["artifact"]["statement"]["manifest_sha256"]
+            .as_str()
+            .expect("manifest digest")
+            .to_string();
+        let message = statement_message(digest, &manifest_sha);
+        catalog["artifact"]["signature"]["mldsa_signature"] =
+            json!(mldsa_sign_deterministic(sk_mldsa, &message));
+        catalog
+    }
+
+    #[test]
+    fn a_dual_signed_v2_statement_verifies_both_algorithms() {
+        let (signing, ed_key) = publisher_key(7);
+        let (sk_mldsa, mldsa_key) = mldsa_test_key(7);
+        let digest = digest_of("artifact bytes");
+        let catalog = v2_catalog_with_mldsa(&signing, &sk_mldsa, good_manifest_value(), &digest);
+        let bundle = ingest_value(&catalog, &[ed_key.clone(), mldsa_key.clone()])
+            .expect("both signatures verify");
+        assert!(bundle.manifest_authenticated);
+
+        // A catalog with only the Ed25519 key configured still migrates: the
+        // extra ML-DSA member is ignored, leaving the Ed25519 claim intact.
+        let legacy_node = ingest_value(&catalog, std::slice::from_ref(&ed_key))
+            .expect("an Ed25519-only trust set accepts a dual-signed catalog");
+        assert!(legacy_node.manifest_authenticated);
+
+        // A changed manifest refuses before either signature: the statement
+        // digest no longer describes the manifest.
+        let mut substituted = catalog.clone();
+        substituted["manifest"]["description"] = json!("text nobody signed");
+        assert_eq!(
+            ingest_value(&substituted, &[ed_key.clone(), mldsa_key.clone()]).unwrap_err(),
+            IngestReason::ManifestDigestMismatch
+        );
+    }
+
+    #[test]
+    fn mldsa_key_id_narrows_only_the_post_quantum_key_id() {
+        let (signing, ed_key) = publisher_key(7);
+        let (sk_mldsa, mut mldsa_key) = mldsa_test_key(7);
+        mldsa_key.key_id = "ops-2026-mldsa".into();
+        let digest = digest_of("artifact bytes");
+        let catalog = v2_catalog_with_mldsa(&signing, &sk_mldsa, good_manifest_value(), &digest);
+        let both = vec![ed_key, mldsa_key];
+
+        // The Ed25519 key_id names only the Ed25519 key; without an explicit
+        // mldsa_key_id the ML-DSA signature sweeps the ML-DSA trust set.
+        ingest_value(&catalog, &both).expect("separate key ids verify");
+
+        let mut named = catalog.clone();
+        named["artifact"]["signature"]["mldsa_key_id"] = json!("ops-2026-mldsa");
+        ingest_value(&named, &both).expect("the named ML-DSA key verifies");
+
+        let mut wrong = catalog;
+        wrong["artifact"]["signature"]["mldsa_key_id"] = json!("someone-else");
+        assert_eq!(
+            ingest_value(&wrong, &both).unwrap_err(),
+            IngestReason::UnknownKey
+        );
+    }
+
+    #[test]
+    fn unsupported_prefixes_are_blamed_on_the_side_that_carried_them() {
+        let (_sk, key) = mldsa_test_key(7);
+        assert_eq!(
+            verify_mldsa_over(&key.public_key, b"message", "ed25519:abcd"),
+            Err(IngestReason::BadMldsaSignature)
+        );
+        assert_eq!(
+            verify_mldsa_over("ed25519:abcd", b"message", &"0".repeat(6618)),
+            Err(IngestReason::BadMldsaKey)
+        );
+        assert_eq!(
+            verify_mldsa_over("mldsa65:zz", b"message", &"0".repeat(6618)),
+            Err(IngestReason::BadMldsaKey)
+        );
+    }
+
+    #[test]
+    fn an_mldsa_key_in_the_trust_set_requires_a_verifying_mldsa_signature() {
+        let (signing, ed_key) = publisher_key(7);
+        let (sk_mldsa, mldsa_key) = mldsa_test_key(7);
+        let digest = digest_of("artifact bytes");
+        let catalog = v2_catalog_with_mldsa(&signing, &sk_mldsa, good_manifest_value(), &digest);
+        let both = vec![ed_key.clone(), mldsa_key.clone()];
+
+        // Missing ML-DSA signature refuses once an ML-DSA key is configured.
+        let mut missing = catalog.clone();
+        missing["artifact"]["signature"]
+            .as_object_mut()
+            .expect("signature object")
+            .remove("mldsa_signature");
+        assert_eq!(
+            ingest_value(&missing, &both).unwrap_err(),
+            IngestReason::MldsaSignatureMissing
+        );
+
+        // A malformed signature is a typed refusal.
+        let mut malformed = catalog.clone();
+        malformed["artifact"]["signature"]["mldsa_signature"] = json!("not-hex");
+        assert_eq!(
+            ingest_value(&malformed, &both).unwrap_err(),
+            IngestReason::BadMldsaSignature
+        );
+
+        // A signature from another key does not verify.
+        let (other_sk, _other_key) = mldsa_test_key(9);
+        let mut wrong_key = catalog;
+        let manifest_sha = wrong_key["artifact"]["statement"]["manifest_sha256"]
+            .as_str()
+            .expect("manifest digest")
+            .to_string();
+        let message = statement_message(&digest, &manifest_sha);
+        wrong_key["artifact"]["signature"]["mldsa_signature"] =
+            json!(mldsa_sign_deterministic(&other_sk, &message));
+        assert_eq!(
+            ingest_value(&wrong_key, &both).unwrap_err(),
+            IngestReason::BadMldsaSignature
+        );
+
+        // A malformed ML-DSA public key in the trust set is a typed refusal.
+        let broken_key = TrustedSigningKey {
+            key_id: "ops-2026".into(),
+            public_key: "mldsa65:zz".into(),
+        };
+        assert_eq!(
+            ingest_value(
+                &v2_catalog_with_mldsa(&signing, &sk_mldsa, good_manifest_value(), &digest),
+                &[ed_key, broken_key]
+            )
+            .unwrap_err(),
+            IngestReason::BadMldsaKey
+        );
+        assert_eq!(
+            IngestReason::MldsaSignatureMissing.as_str(),
+            "distribution_mldsa_signature_missing"
+        );
+        assert_eq!(
+            IngestReason::BadMldsaKey.as_str(),
+            "distribution_mldsa_key_invalid"
+        );
+        assert_eq!(
+            IngestReason::BadMldsaSignature.as_str(),
+            "distribution_mldsa_signature_invalid"
+        );
+    }
+
+    #[test]
+    fn the_published_mldsa_statement_vector_matches_the_plugin_kit() {
+        use fips204::ml_dsa_65;
+        use fips204::traits::{KeyGen as _, SerDes as _, Signer as _};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/plugin-kit/test/fixtures/registry-statement-v2-mldsa.json");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let fixture: serde_json::Value = serde_json::from_str(&raw).expect("fixture is JSON");
+        let seed: [u8; 32] = hex::decode(fixture["private_key_seed_hex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let rnd: [u8; 32] = hex::decode(fixture["signing_rnd_hex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&seed);
+        let manifest = &fixture["manifest"];
+        let artifact_digest = fixture["artifact_digest"].as_str().unwrap();
+        let manifest_sha = manifest_sha256(manifest).unwrap();
+        assert_eq!(
+            manifest_sha,
+            fixture["expected_manifest_sha256"].as_str().unwrap()
+        );
+        let statement = statement_bytes(artifact_digest, &manifest_sha);
+        assert_eq!(statement, fixture["expected_statement"].as_str().unwrap());
+        let message = statement_message(artifact_digest, &manifest_sha);
+        assert_eq!(
+            hex::encode(message),
+            fixture["expected_message_hex"].as_str().unwrap()
+        );
+        let public = hex::encode(pk.into_bytes());
+        assert_eq!(
+            public,
+            fixture["expected_mldsa_public_key_hex"].as_str().unwrap(),
+            "the seed derives the published ML-DSA-65 public key"
+        );
+        let signature = sk
+            .try_sign_with_seed(&rnd, &message, &[])
+            .expect("test signature");
+        assert_eq!(
+            hex::encode(signature),
+            fixture["expected_mldsa_signature_hex"].as_str().unwrap(),
+            "the ML-DSA-65 statement signature is deterministic for the fixture"
+        );
+        mldsa::verify_mldsa65(
+            &format!("mldsa65:{public}"),
+            &message,
+            fixture["expected_mldsa_signature_hex"].as_str().unwrap(),
+        )
+        .expect("the published vector verifies");
     }
 }

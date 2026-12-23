@@ -513,7 +513,7 @@ mod tests {
     use std::thread;
 
     fn key() -> SecretKey {
-        SecretKey([7u8; 32])
+        SecretKey::new([7u8; 32])
     }
 
     fn request(url: &str) -> HttpRequest {

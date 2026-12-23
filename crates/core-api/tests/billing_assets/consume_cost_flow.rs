@@ -50,7 +50,7 @@ async fn shelf(pool: &sqlx::PgPool, org_id: Uuid, item_id: Uuid) -> i64 {
 #[tokio::test]
 async fn consuming_bills_the_job_and_reverses_both_sides() {
     let (state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([41; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([41; 32])).await;
     let slug = format!("consume-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Consume Co", &slug).await;
 
@@ -476,7 +476,7 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
 #[tokio::test]
 async fn serialized_consumption_names_the_unit_on_the_line() {
     let (state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([42; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([42; 32])).await;
     let slug = format!("consume-sn-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Serial Co", &slug).await;
 
@@ -645,7 +645,7 @@ async fn serialized_consumption_names_the_unit_on_the_line() {
 #[tokio::test]
 async fn a_billable_use_needs_a_stocked_cost() {
     let (_state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([43; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([43; 32])).await;
     let slug = format!("consume-cost-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Cost Co", &slug).await;
 
@@ -740,7 +740,7 @@ async fn a_billable_use_needs_a_stocked_cost() {
 #[tokio::test]
 async fn a_dispatcher_sees_no_money_in_a_consumption() {
     let (state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([44; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([44; 32])).await;
     let slug = format!("consume-mask-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Mask Co", &slug).await;
 
@@ -880,7 +880,7 @@ async fn a_dispatcher_sees_no_money_in_a_consumption() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_movements_keep_one_lock_order() {
     let (_state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([45; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([45; 32])).await;
     let slug = format!("consume-lock-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Lock Co", &slug).await;
 

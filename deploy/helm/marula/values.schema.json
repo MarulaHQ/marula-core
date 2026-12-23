@@ -41,6 +41,68 @@
         ]
       }
     },
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "secretName": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secretKeys": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ca": {
+              "type": "string",
+              "minLength": 1
+            },
+            "bundle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "postgresCert": {
+              "type": "string",
+              "minLength": 1
+            },
+            "postgresKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "redisCert": {
+              "type": "string",
+              "minLength": 1
+            },
+            "redisKey": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "ca",
+            "bundle",
+            "postgresCert",
+            "postgresKey",
+            "redisCert",
+            "redisKey"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "secretName",
+        "revision",
+        "secretKeys"
+      ]
+    },
     "fsGroup": {
       "type": "integer"
     },
@@ -751,6 +813,12 @@
             "string",
             "integer"
           ]
+        },
+        "smtpTlsMode": {
+          "type": "string"
+        },
+        "smtpTlsCa": {
+          "type": "string"
         }
       }
     },

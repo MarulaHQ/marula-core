@@ -1,9 +1,10 @@
 //! In-crate conformance: the feeder mapping + wire mechanics, tested
 //! against the NinjaOne fixture and a stub API server. The FULL CI gate
-//! over the real core lives in `crates/core-api/tests/ci_feeder_gate.rs`;
-//! this file keeps the connector's own surface honest without ever
-//! importing a Marula crate. Marketplace feeder mappers (Auvik, IT
-//! Glue, community adapters) carry their own conformance suites in their
+//! over the real core lives in
+//! `crates/core-api/tests/runtime_flows/ci_feeder_gate.rs`; this file keeps the
+//! connector's own surface honest without ever importing a Marula crate.
+//! Marketplace feeder mappers (Auvik, IT Glue, community adapters) carry their
+//! own conformance suites in their
 //! repos, over the same public [`vendors`] surface.
 
 use std::sync::{Arc, Mutex};

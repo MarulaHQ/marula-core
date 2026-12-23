@@ -42,7 +42,7 @@ fn key() -> String {
 #[tokio::test]
 async fn a_package_resolves_every_class_without_a_mapping_meeting() {
     let (_state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([37; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([37; 32])).await;
     let slug = format!("acct-pkg-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Package Co", &slug).await;
 
@@ -229,7 +229,7 @@ async fn receive_and_bill(
 #[tokio::test]
 async fn a_package_carries_bills_valuation_and_ewaste_and_holds_on_an_unmapped_class() {
     let (state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([38; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([38; 32])).await;
     let slug = format!("acct-kinds-{}", Uuid::now_v7().simple());
     let token = register_org_token(&app, "Handoff Co", &slug).await;
     let (status, me) = get(&app, &token, "/api/v1/me").await;

@@ -397,7 +397,7 @@ pub async fn reveal(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
 
-    let secret_key = state.config.secret_key;
+    let secret_key = state.config.secret_key.clone();
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         let entry = core_db::passwords::get_password(&mut *ctx.tx, org_id, id)
             .await

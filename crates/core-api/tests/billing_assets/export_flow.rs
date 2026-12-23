@@ -22,7 +22,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 async fn test_state() -> AppState {
-    state_with(|config| config.secret_key = core_api::config::SecretKey([13; 32])).await
+    state_with(|config| config.secret_key = core_api::config::SecretKey::new([13; 32])).await
 }
 
 async fn register_org(app: &Router, slug: &str) -> String {

@@ -103,4 +103,6 @@ Not sure which guide you need? [Start here](../start/index.md) routes by role, a
 - [Verify a release before you install it](verify-a-release.md) — Check the signed checksum list, the archive, the extracted tree, and the image digests, in that order.
 - [Upgrade to the latest release](upgrade.md) — Run `marula upgrade --check`, back up PostgreSQL, and upgrade safely within the N-2 support window.
 - [Keep the transport TLS certificates healthy](tls-lifecycle.md) — Check expiry and SAN drift, renew on a schedule, rotate with rollback, roll over the root with dual trust, and back up or restore the CA.
+- [Turn on internal TLS for the Helm chart](helm-tls.md) — Name the certificate Secret, read what the chart renders for the in-chart data plane and app pods, and roll workloads when the material renews.
+- [Rotate the at-rest secret key](operator-secret-key-rotation.md) — Keep the old key for reads, migrate stored ciphertexts with `marula data rewrap-secrets`, move API-key clients to replacement keys, and remove the old key once both are done.
 - Also see the full [Reference section](../reference/index.md) for self-hosting runbooks and schema catalogs.

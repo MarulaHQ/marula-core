@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 async fn test_state() -> AppState {
-    state_with(|config| config.secret_key = core_api::config::SecretKey([41; 32])).await
+    state_with(|config| config.secret_key = core_api::config::SecretKey::new([41; 32])).await
 }
 
 fn bearer(token: &str) -> Vec<(&'static str, String)> {

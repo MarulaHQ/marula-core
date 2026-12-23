@@ -17,6 +17,9 @@
 //! * **Presence TTL** — heartbeats register viewers; entries expire after
 //!   the TTL (this suite runs with a 1s TTL); roster reads are pruned;
 //!   transitions ride the stream as ephemeral `type: "presence"` frames.
+//!
+//! Stays a top-level target (#323): it sets process-global presence TTL env
+//! and drives the shared realtime hub, so it needs its own environment.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

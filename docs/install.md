@@ -538,7 +538,7 @@ new install sets it to `$INSTALL/tls`, the paths below.
 | S3 switch | `MARULA_S3_SSL=on` in `marula.env` |
 | S3 endpoint URL | `MARULA_S3_TLS_URL=https://garage:3900` in `marula.env` |
 | S3 trust anchor | `MARULA_S3_TLS_CA=/etc/marula/tls/ca.crt` |
-| SMTP TLS mode | `SMTP_TLS_MODE=none` in `marula.env` by default; `starttls` or `implicit` when the relay serves a certificate |
+| SMTP TLS mode | `SMTP_TLS_MODE=none` in the dev stack; `starttls` or `implicit` when `EMAIL_TRANSPORT=smtp` and transport TLS is required |
 | SMTP trust anchor | `SMTP_TLS_CA=/etc/marula/tls/ca.crt` in `marula.env` |
 | HTTP seam switch | `MARULA_HTTP_TLS=on` in `marula.env` |
 | HTTP seam trust anchor | `MARULA_HTTP_TLS_CA=/etc/marula/tls/ca.crt` |
@@ -589,8 +589,9 @@ The processes carry the same claim. `MARULA_REQUIRE_TRANSPORT_TLS=1` in
 `marula.env` (written by the installer beside the switches) makes core-api and
 the worker refuse to start when one of their Postgres URLs would connect
 without TLS, their Valkey URL uses a plaintext scheme, their S3 endpoint is
-not HTTPS while `MARULA_S3_SSL=on`, or an internal HTTP URL uses `http://`
-while `MARULA_HTTP_TLS=on`. For Postgres that is no `sslmode`, or `disable`,
+not HTTPS while `MARULA_S3_SSL=on`, an internal HTTP URL uses `http://`
+while `MARULA_HTTP_TLS=on`, or an active `EMAIL_TRANSPORT=smtp` has
+`SMTP_TLS_MODE=none` (or unset). For Postgres that is no `sslmode`, or `disable`,
 `allow` or `prefer`; for Valkey it is `redis://` or `valkey://` instead of
 `rediss://` or `valkeys://`, or a `#insecure` fragment that skips certificate
 verification; for S3 it is an `http://` endpoint or an unreadable one. The HTTP
@@ -605,9 +606,7 @@ names the variable and the host, never the credential. `verify-full` and
 compiled-in public roots and cannot see the internal CA otherwise. An install
 that predates the S3 or HTTP switch keeps booting through the additive phase:
 with the switch absent that link remains plaintext until the update turns it
-on. SMTP TLS is opt-in in this release (`SMTP_TLS_MODE`); only an unrecognised
-mode is refused at startup, while plaintext enforcement is staged for a later
-release.
+on.
 
 `MARULA_S3_TLS_URL` is derived from `MARULA_S3_SSL`, not edited by hand. When
 the switch is on it holds `https://garage:3900`, which the compose defaults use
@@ -650,26 +649,25 @@ marks that message `dead` on the first attempt and you must resend it after
 fixing the relay. Verification is never disabled, and an unrecognised
 `SMTP_TLS_MODE` is refused at service startup.
 
-A new install writes `SMTP_TLS_MODE=none` because the bundled Mailpit sink on
-port 1025 serves plaintext, and the dev stack and test stack keep working
-without a CA. The internal `smtp` leaf names `smtp`, `mailpit` and
-`marula-mailpit`, so an internal relay that serves that leaf verifies against
-the default `SMTP_TLS_CA=/etc/marula/tls/ca.crt`. A public submission relay
-needs its public roots: mount a PEM bundle (the installer's
-`$INSTALL/tls/bundle.crt` holds the Mozilla roots plus the internal CA) into
-core-api and the worker and set `SMTP_TLS_CA` to the mounted path. The two
-settings also apply to SMTP relays configured per workspace in Settings, since
-the settings page has no TLS field of its own.
+The internal `smtp` leaf names `smtp`, `mailpit` and `marula-mailpit`, so an
+internal relay that serves that leaf verifies against the default
+`SMTP_TLS_CA=/etc/marula/tls/ca.crt`. A public submission relay needs its public
+roots: mount a PEM bundle (the installer's `$INSTALL/tls/bundle.crt` holds the
+Mozilla roots plus the internal CA) into core-api and the worker and set
+`SMTP_TLS_CA` to the mounted path. The two settings also apply to SMTP relays
+configured per workspace in Settings, since the settings page has no TLS field
+of its own.
 
-Plaintext SMTP enforcement is staged for a later release: in this release
-`SMTP_TLS_MODE=none` remains allowed even when `MARULA_REQUIRE_TRANSPORT_TLS=1`,
-so an existing Mailpit-backed SMTP install keeps booting and sending until the
-operator selects `starttls` or `implicit`. The client itself still refuses
-plaintext whenever the selected mode requires TLS. Mailpit remains a
-development sink with no TLS listener in the shipped compose file; the SMTP
-client TLS path is covered by the in-process tests in
-`crates/core-mail/tests/smtp_tls.rs` and by `marula tls probe --starttls smtp`
-against a TLS relay.
+An active `smtp` transport with `SMTP_TLS_MODE=none` (or unset) is refused at
+service startup when `MARULA_REQUIRE_TRANSPORT_TLS=1`, and the client refuses
+to send plaintext at send time, including for a relay chosen per workspace. An
+unrecognised `SMTP_TLS_MODE` is refused at startup regardless of the flag. A new
+install leaves `EMAIL_TRANSPORT=none`; the development stack keeps
+`SMTP_TLS_MODE=none` against Mailpit on port 1025 because it leaves the boot
+flag unset. Mailpit remains a development sink with no TLS listener in the
+shipped compose file; the SMTP client TLS path is covered by the in-process
+tests in `crates/core-mail/tests/smtp_tls.rs` and by
+`marula tls probe --starttls smtp` against a TLS relay.
 
 `MARULA_REDIS_TLS_URL` is derived from `MARULA_REDIS_SSL`, not edited by hand.
 When the switch is on it holds `rediss://redis:6380/0`, which the compose
@@ -1145,8 +1143,12 @@ files the record owns, earlier backups and `install.json`. Files the record does
 not own stay in the directory and are named in the receipt, and the directory
 itself is removed only when it is empty. The purge's own backup directory stays
 so you can delete it later. The installer app, the desktop client and Docker
-remain installed; see [install the desktop app](site/how-to/install-the-desktop-app.md)
-for its own removal path.
+remain installed. On macOS and Linux, `scripts/uninstall-installer.sh` removes
+the CLI binary and the release bundle without touching an instance, and its
+`--purge` flag calls `marula uninstall --purge` first. [Remove an
+install](site/how-to/remove-an-install.md#remove-the-installer-or-the-desktop-app)
+has each platform's removal path for the installer app, the release bundle and
+[the desktop app](site/how-to/install-the-desktop-app.md#uninstall).
 
 ## Backup and restore
 

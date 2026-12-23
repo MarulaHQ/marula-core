@@ -1198,6 +1198,16 @@ fn params() -> Vec<Param> {
         .consequence("Encrypts integration credentials at rest. Rotating it without re-sealing the stored values makes every third-party secret unreadable, and integrations start failing one by one.")
         .rationale("No default at all. The key that seals customer credentials cannot come from the image.")
         .effect(Effect::SignsOut),
+        param(
+            "MARULA_SECRET_KEY_PREVIOUS",
+            "secrets",
+            Secret,
+            None,
+            true,
+            "Optional comma-separated 64-hex previous at-rest keys accepted for reads during a rotation.",
+        )
+        .consequence("Lets existing ciphertexts wrapped by an older key stay readable while a rotation is in progress. Remove it only after `marula data rewrap-secrets` reports nothing left to migrate, or the objects still on the old key fail closed.")
+        .rationale("Unset by default because an ordinary deployment has one active key; the keyring exists for the rotation window only."),
         requires(
             "MARULA_INTERNAL_TOKEN",
             "secrets",
@@ -3797,7 +3807,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 189);
+        assert_eq!(params.len(), 190);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();
