@@ -26,6 +26,10 @@
 //!
 //! Non-purpose: pure engine laws (core-domain), RLS probes (core-db), and
 //! the D2 HTTP surface itself (imports_flow) are covered elsewhere.
+//!
+//! Stays a top-level target (#323): its boot drops and recreates the
+//! `public`/`ops` schema once per process, which cannot run beside sibling DB
+//! tests.
 
 use axum::Router;
 use core_api::{auth::oidc_client::OidcHttpClient, config::Config, state::AppState};

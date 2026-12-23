@@ -87,7 +87,7 @@ pub async fn run_queue<S: DeliverySink, E: EffectApi>(
             &pool,
             &effects,
             &sink,
-            webhook_secret_key,
+            webhook_secret_key.clone(),
             batch,
             stale_after_secs,
             &counters,
@@ -235,9 +235,16 @@ async fn tick<S: DeliverySink, E: EffectApi>(
         );
         let (outcome, elapsed_ms) = {
             let started = Instant::now();
-            let outcome = settle_job(pool, effects, sink, webhook_secret_key, &job, counters)
-                .instrument(job_span.clone())
-                .await?; // DB failure aborts the tick exactly as before
+            let outcome = settle_job(
+                pool,
+                effects,
+                sink,
+                webhook_secret_key.clone(),
+                &job,
+                counters,
+            )
+            .instrument(job_span.clone())
+            .await?; // DB failure aborts the tick exactly as before
             (outcome, started.elapsed().as_secs_f64() * 1000.0)
         };
         // Unlike the original, the metric outcome mirrors the settle branch

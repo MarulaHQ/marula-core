@@ -25,7 +25,12 @@
 #     plaintext garage:3900 endpoint in both directions, and defaults
 #     WALG_S3_CA_CERT_FILE to the internal bundle only for the Garage
 #     destination when the switch is on and no CA path is set. An explicit
-#     WALG_S3_CA_CERT_FILE or a custom endpoint's trust stays whole. Export
+#     WALG_S3_CA_CERT_FILE or a custom endpoint's trust stays whole. WAL-G also
+#     needs encryption at rest: set WALG_LIBSODIUM_KEY (with
+#     WALG_LIBSODIUM_KEY_TRANSFORM=base64|hex), WALG_LIBSODIUM_KEY_PATH,
+#     WALG_PGP_KEY, WALG_PGP_KEY_PATH, WALG_CSE_KMS_ID, or
+#     WALG_S3_SSE=AES256/aws:kms; the wrapper refuses
+#     plaintext WAL when none is configured. Export
 #     WALG_S3_PREFIX, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the shell
 #     (or a compose .env) before `up`, recreate PostgreSQL when the switch
 #     changes, and verify `pg_stat_archiver` advances.
@@ -36,6 +41,20 @@ services:
       WALG_S3_PREFIX: ${WALG_S3_PREFIX:-s3://marula-backups/pg}
       WALG_S3_ENDPOINT: ${WALG_S3_ENDPOINT:-${MARULA_S3_TLS_URL:-http://garage:3900}}
       WALG_S3_CA_CERT_FILE: ${WALG_S3_CA_CERT_FILE:-}
+      # WAL-G refuses to archive plaintext WAL; supply client-side encryption
+      # (WALG_LIBSODIUM_KEY or WALG_LIBSODIUM_KEY_PATH with
+      # WALG_LIBSODIUM_KEY_TRANSFORM=base64|hex), WALG_PGP_KEY or
+      # WALG_PGP_KEY_PATH for OpenPGP, WALG_CSE_KMS_ID, or server-side
+      # WALG_S3_SSE=AES256/aws:kms (and WALG_S3_SSE_KMS_ID).
+      WALG_LIBSODIUM_KEY: ${WALG_LIBSODIUM_KEY:-}
+      WALG_LIBSODIUM_KEY_PATH: ${WALG_LIBSODIUM_KEY_PATH:-}
+      WALG_LIBSODIUM_KEY_TRANSFORM: ${WALG_LIBSODIUM_KEY_TRANSFORM:-}
+      WALG_PGP_KEY: ${WALG_PGP_KEY:-}
+      WALG_PGP_KEY_PATH: ${WALG_PGP_KEY_PATH:-}
+      WALG_CSE_KMS_ID: ${WALG_CSE_KMS_ID:-}
+      WALG_CSE_KMS_REGION: ${WALG_CSE_KMS_REGION:-}
+      WALG_S3_SSE: ${WALG_S3_SSE:-}
+      WALG_S3_SSE_KMS_ID: ${WALG_S3_SSE_KMS_ID:-}
       AWS_REGION: ${AWS_REGION:-garage}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}

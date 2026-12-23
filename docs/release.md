@@ -19,6 +19,7 @@ and the tracking issue records how to restore it.
 | `marula-<version>-<os>-<arch>.tar.gz` | One platform's release, archived. This is what the bootstrap downloads and what a person unpacks. |
 | `SHA256SUMS-<os>-<arch>` | One line: the sha256 of that archive. |
 | `SHA256SUMS-<os>-<arch>.sig` | An SSH signature over that one line, made with the release key. |
+| `<file>.mldsa` | Optional detached ML-DSA-65 signature over `SHA256SUMS-<os>-<arch>`, `SHA256SUMS`, or `release.json`, published when the ML-DSA-65 release secret and trust anchor are configured. |
 | `marula-<version>-offline-<os>-<arch>.tar.zst` | The air-gapped bundle for a Linux host, built for the Linux legs only. |
 | `release.json` | The release document: the version, each platform's archive with its download address and checksum, the image digests, the channel, the advisories and the revocation floor. |
 | `release.json.sig` | An SSH signature over the release document, so `marula update --check --manifest release.json` verifies the same bytes the page carries. |
@@ -29,6 +30,7 @@ Unpacked, a release directory holds:
 ```
 marula                       the CLI (marula.exe on Windows)
 installers/<kind>/           the Tauri bundle: .app and .dmg, .exe setup, .deb
+installers/portable/         the installer app binary beside the deploy tree
 apps/installer/dist/         the wizard front end, where `marula install --ui` looks
 deploy/                      the compose files and the files they mount
 LICENSE, README.md           what a redistribution carries
@@ -129,11 +131,10 @@ that slips into a release.
 ## Where the signature comes from
 
 Checksums are signed with the same SSH key that signs release tags. Its public
-half belongs in `release-keys/allowed_signers`, and that file ships empty: the
-maintainer adds the key before the first release, and the signing job refuses to
-publish until then. `RELEASING.md` carries the command and the tag-signing
-commands. The private half is held as the `MARULA_CHECKSUM_SIGNING_KEY` Actions
-secret and nowhere else.
+half belongs in `release-keys/allowed_signers`; the signing job refuses to
+publish while that file has no key line. `RELEASING.md` carries the command and
+the tag-signing commands. The private half is held as the
+`MARULA_CHECKSUM_SIGNING_KEY` Actions secret and nowhere else.
 
 The signature is an SSH signature in the `file` namespace, which is why
 `ssh-keygen -Y verify` and `marula artifact verify` agree about it. The
@@ -141,6 +142,19 @@ workflow signs each list, then verifies its own signature against
 `release-keys/allowed_signers` before the job can pass. A key that does not
 match the allowed signers fails the job rather than producing an unusable
 signature.
+
+A release may also publish a second, post-quantum ML-DSA-65 signature as a
+detached `<file>.mldsa` sidecar beside each signed list and `release.json`. Its
+trust anchor is `release-keys/mldsa65.pub`, and the private seed is the optional
+`MARULA_MLDSA_SIGNING_KEY` Actions secret in the `release` environment. The
+publish job signs and re-verifies the sidecars with the release's own `marula`
+binary when both the secret and an anchor key line exist. When the secret is
+absent it writes a notice and publishes the SSH signatures alone; pull-request
+runs never read the secret. The Ed25519 signature stays accepted, and
+`marula artifact verify --mldsa-key` refuses a missing, malformed, or
+non-verifying sidecar instead of counting it as verified. Key generation,
+custody, and the refusal table are in
+[release signing with ML-DSA-65](site/reference/release-signing.md).
 
 Code signing is a separate matter and uses the platform's own credentials:
 `APPLE_*` for macOS signing and notarisation, `WINDOWS_*` for Authenticode.
@@ -248,6 +262,10 @@ marula artifact verify \
   --signature SHA256SUMS-linux-x64.sig \
   --key release-keys/allowed_signers
 ```
+
+To require and check the optional ML-DSA-65 sidecar in the same pass, add
+`--mldsa-key release-keys/mldsa65.pub`; `marula artifact verify-mldsa` checks
+one detached sidecar on its own.
 
 Check the archive itself against the signed line:
 
@@ -374,6 +392,102 @@ It reads the image list from `docker compose config --images` using
 `deploy/dev.env` for interpolation only, so no resolved secret enters the
 bundle. Pass `--skip-build` when the images are already in the local store.
 
+## Package-manager channels
+
+The release pipeline also renders the files the host package managers consume.
+`scripts/release/packages.mjs` writes the Homebrew formula and cask and the
+winget manifests from the published archives and their checksums. The Linux
+package builders live beside it:
+
+| Script | What it builds |
+| --- | --- |
+| `scripts/release/build-linux-packages.sh` | `marula` (CLI, deploy tree and installer app) and, when given a desktop `.deb`, `marula-desktop`, as `.deb` or `.rpm` |
+| `scripts/release/repo-apt.sh` | the signed apt pool and `InRelease`/`Release.gpg` tree |
+| `scripts/release/repo-rpm.sh` | the signed per-architecture dnf repository and `repomd.xml.asc` |
+| `scripts/release/build-windows-package.sh` | the silent NSIS installer behind `winget install MarulaHQ.Marula` |
+| `scripts/release/publish-homebrew.sh` | commits the generated formula/cask to `MarulaHQ/homebrew-tap` |
+| `scripts/release/publish-packages.mjs` | merges the previous repository state and uploads it to R2 through `wrangler` |
+
+Installing any package never pulls images, writes `marula.env`, or starts a
+stack. The `marula` package recommends Docker and the GUI libraries instead of
+requiring them, so a server can install the CLI without a desktop dependency
+tree. `apt remove`, `apt purge` and `dnf remove` leave deployments and
+`marula.env` in place; the installer app and CLI call `marula uninstall` for an
+instance.
+
+`.github/workflows/package-managers.yml` runs the generators and real lifecycle
+tests on pull requests: a local Homebrew tap on macOS and Linux, signed apt and
+dnf repositories in the supported containers on amd64/arm64 with an ephemeral
+GPG key, the Windows NSIS installer, and `winget validate`. Release events build
+from the published release assets. Before packaging, the release jobs verify
+each core archive against its release-key-signed `SHA256SUMS-<os>-<arch>` and
+require that list to name that archive. Desktop release build legs also write
+and sign `SHA256SUMS-<os>-<arch>`, and desktop package jobs verify the selected
+desktop asset against that signed list. The release workflows create drafts
+only, so the `release: published` event is a human publish action rather than a
+re-trigger from `GITHUB_TOKEN`.
+
+Publication is skipped with a warning when a channel's credential is absent,
+and the generated files stay on the run as workflow artifacts. A core `v*`
+release owns the Homebrew formula, the CLI winget manifest and the `marula`
+packages; a `desktop-v*` release owns the cask, the desktop winget manifest and
+`marula-desktop`. The Windows validation job tests the built installer bytes
+before the installer is attached to the public release; an existing asset with
+different bytes is refused rather than replaced. Desktop release attachment
+applies the same rule to every file it uploads.
+
+The repository publisher runs once per release. With R2 credentials present it
+reads the previous state directly from the bucket through authenticated
+`wrangler` calls, so a stale or unavailable public endpoint cannot hide an
+initialized channel or roll it back. It verifies the signed apt root, reads
+`Packages` through the signed `by-hash` path, verifies signed dnf roots, and
+merges only the publishing product's packages while preserving the other
+product's packages. A first publication is accepted only when the bucket has no
+signed root or keyring metadata. Existing package filenames stay in place:
+identical or rebuilt same-name packages reuse the published bytes so immutable
+cache entries do not change under clients. The apt repository sets
+`Acquire-By-Hash` and uploads `InRelease` last. Dnf stores each complete signed
+generation under an immutable `recovery/<digest>/<arch>/` path and uploads a
+clearsigned `recovery/current.asc` manifest selecting both architectures
+before replacing the live `repomd.xml` and its signature. A publisher reads the
+selected generation through that single signed pointer, so an interrupted live
+root replacement cannot leave one architecture ahead of the other.
+
+Both repository publish jobs enter a durable publication queue held under
+`refs/heads/package-publish-queue/` in the repository. Each package-bearing
+release adds a waiting entry; only the first waiting entry may acquire the
+publication turn by pushing an owner commit with a Git compare-and-swap lease.
+A lower-numbered run arriving later waits for the current owner, and stale-owner
+takeover updates the owner branch with a lease instead of deleting it, so a
+delayed cleanup cannot remove a newer owner. A rerun supersedes an earlier
+attempt of the same run. The job marks its ownership released and removes its
+waiting entry when it ends; waiters remove waiting entries whose workflow run
+has completed. This retains every overlapping release instead of relying on
+GitHub Actions concurrency, which keeps only one pending job per group. Each
+publisher waits for up to 40 minutes inside a 45-minute job, and the queue
+needs a job token with `contents: write` and `actions: read`.
+
+For release publishing the channels expect:
+
+- `MARULA_PACKAGE_GPG_PRIVATE_KEY`, optionally `MARULA_PACKAGE_GPG_PASSPHRASE`:
+  the GPG key that signs apt and dnf repository metadata and RPMs. Publish its
+  public half at `apt.getmarula.com/marula-archive-keyring.asc` and
+  `rpm.getmarula.com/marula-archive-keyring.asc` (the renderer also writes a
+  `.gpg` keyring for apt).
+- `HOMEBREW_TAP_TOKEN`: a token with contents write on
+  `MarulaHQ/homebrew-tap`.
+- `WINGET_SUBMIT_TOKEN`: a GitHub token with `public_repo` that `wingetcreate
+  submit` uses to open the manifest pull request on `microsoft/winget-pkgs`.
+- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`: read and write access to
+  the R2 buckets `marula-apt` and `marula-rpm`, exposed at `apt.getmarula.com`
+  and `rpm.getmarula.com`. The buckets must exist before the first signed
+  publish; an R2 read or write failure aborts the publish rather than replacing
+  the repository with a one-version index.
+
+The signing key is a different trust root from the SSH release key. The
+release key signs archives and `SHA256SUMS`; the package key signs repository
+metadata and RPMs, and apt/dnf verify that key through the documented keyring.
+
 ## Where the secrets live
 
 Every value below is an Actions secret on the repository. None is in the
@@ -389,7 +503,12 @@ working tree, and a pull request from a fork cannot read them.
 | `WINDOWS_CERTIFICATE_PASSWORD` | The `.pfx` password. |
 | `WINDOWS_TIMESTAMP_URL` | The timestamp endpoint your certificate authority publishes. Empty means no timestamp. |
 | `MARULA_CHECKSUM_SIGNING_KEY` | The private half of the release SSH key. |
+| `MARULA_MLDSA_SIGNING_KEY` | Optional ML-DSA-65 release key seed (or expanded key), for the `<file>.mldsa` sidecars. |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The updater channel key. Not required today, because this release config does not emit updater artifacts. |
+| `MARULA_PACKAGE_GPG_PRIVATE_KEY`, `MARULA_PACKAGE_GPG_PASSPHRASE` | The GPG key that signs the apt/dnf repositories and RPM packages. |
+| `HOMEBREW_TAP_TOKEN` | Contents-write token for the `MarulaHQ/homebrew-tap` repository. |
+| `WINGET_SUBMIT_TOKEN` | Token used to submit the generated manifests to `microsoft/winget-pkgs`. |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | R2 read/write credentials for the installer update channel and the `marula-apt`/`marula-rpm` buckets. |
 
 ## Decisions worth knowing
 

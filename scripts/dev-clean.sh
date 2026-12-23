@@ -304,7 +304,7 @@ fi
 # stale-artifact sweep: fine-grained GC of the shared cache (DX6c, 2026-09-17).
 # Cargo keeps EVERY old artifact generation forever (11 libcore_api rlib
 # generations and 132 incremental sessions were found at once) and rewrites
-# ~8GB of test binaries + incremental state per full core-api cycle. Deleting
+# ~10GB of test binaries + incremental state per full core-api cycle. Deleting
 # only artifacts whose mtime is older than N days reclaims the generations the
 # current tree no longer references while preserving today's warm cache.
 if [[ $STALE -eq 1 ]]; then

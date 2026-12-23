@@ -481,6 +481,43 @@ where
     Ok(result.rows_affected() == 1)
 }
 
+/// Serializes every refresh rotation and sign-out of one login chain.
+///
+/// Transaction-scoped advisory lock keyed by the chain id: a logout and an
+/// in-flight rotation of the same lineage take turns, so a logout either sees
+/// the newly rotated child and revokes it, or lands first and makes the
+/// rotation's parent check fail. The lock is released at commit/rollback.
+pub async fn lock_refresh_chain<'e, E>(executor: E, chain_id: Uuid) -> DbResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let key = format!("refresh_chain:{chain_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 42))")
+        .bind(key)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Revokes every live or rotated row in a chain on sign-out. Unlike reuse
+/// detection, `rotated` parents are re-marked `revoked` too because the whole
+/// login lineage is being ended (and their access tokens must stop working).
+pub async fn revoke_chain_logout<'e, E>(executor: E, chain_id: Uuid) -> DbResult<u64>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let result = sqlx::query(
+        "UPDATE auth_sessions \
+            SET revoked_at = COALESCE(revoked_at, now()), revoked_reason = 'revoked' \
+          WHERE chain_id = $1 \
+            AND (revoked_at IS NULL OR revoked_reason = 'rotated')",
+    )
+    .bind(chain_id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Revokes every session in a chain (reuse-detection response). Returns how
 /// many rows the statement touched.
 ///

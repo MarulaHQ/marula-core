@@ -374,14 +374,17 @@ once and waits for the user before running heavy verification (user directive
 
 ### Cheap gates: the arithmetic, and the three commands
 
-Added 2026-10-28 after a lane reported that the suite had become too big to run.
-It is big, and measured: `core-api` has about 116 integration targets, each is its
-own crate that statically links the whole product, and each binary is ~225 MB.
-One complete build is therefore roughly **26 GB** — which is exactly what
-`cargo clean -p core-api` reclaimed when it was measured. `[profile.test]` already
-carries no debug info (DX6d), so that size is the layout, not leftover symbols.
+Added 2026-10-28; counts updated 2026-12-23 after Wave 5 (#323).
+It is big, and measured: `core-api` has 32 integration targets after the Wave 5
+consolidation, each its own crate that statically links the whole product, and
+each binary is ~350 MB (the small pure/support ones are 4–49 MB). A fresh test
+build measured 10,374.6 MiB of executables in a 14,523 MiB target directory and
+285 s cold on the Apple Silicon dev box; the 45-target baseline before Wave 5 was
+13,905.4 MiB, 18,151 MiB and 332 s. `[profile.test]` already carries no debug
+info (DX6d), so that size is the layout, not leftover symbols. The before/after
+table lives in `docs/perf.md` §Test binary consolidation.
 
-Two things follow. A full suite needs ~26 GB of headroom before it starts, and
+Two things follow. A full suite needs ~15 GB of headroom before it starts, and
 cargo additionally never collects superseded generations, so a cache that has
 run several cycles holds a multiple of that until something sweeps it.
 
@@ -395,13 +398,18 @@ So a lane gate is three commands, cheapest first:
 - **Batch a full package on a tight disk** —
   `scripts/p13-test.sh --batch 12 -p core-api` runs the targets in chunks and
   collects the package's artifacts between them, so peak disk is one chunk
-  (~12 × 225 MB) instead of all 116 (~26 GB). `--print-plan` shows the chunks and
+  (~12 × 350 MB) instead of all 32 (~15 GB). `--print-plan` shows the chunks and
   runs nothing.
 
 The durable fix is fewer binaries, not a bigger disk: collapsing targets that
 carry no process-global state into `tests/<group>/main.rs` cuts both the count
-and the link cost. The `test-binaries` lane measured 4 → 1 as 900.7 MiB → 225.4
-MiB and −77% CPU on the link.
+and the link cost. The `test-binaries` rollout took 113 targets to 41, and Wave 5
+(#323) took 45 to 32 by grouping the pure `contracts`, serial `auth_bounds` and
+`serial_flows`, and DB `runtime_flows` suites and folding `authz_matrix` into
+`http_flows`. The 14 targets that remain standalone say why in their module
+header: six reset the schema once per process and eight need process-global
+env/config or the shared realtime hub. The original pilot measured 4 → 1 as
+900.7 MiB → 225.4 MiB and −77% CPU on the link.
 
 The workspace sweep stays an integration-owner act, not a per-lane one. A
 worktree that builds into its own `target/` pays for a second copy of every

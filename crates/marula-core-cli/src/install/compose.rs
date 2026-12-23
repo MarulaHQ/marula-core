@@ -827,6 +827,8 @@ const FILE_OWNED: &[&str] = &[
     // shell copy of the switch could make the one-shot render a plaintext
     // config while the derived client URL still points at the TLS listener.
     "MARULA_TLS_DIR",
+    "MARULA_TLS_STATUS_DIR",
+    "MARULA_TLS_ISSUER",
     "MARULA_POSTGRES_SSL",
     "MARULA_POSTGRES_TLS_PARAMS",
     "MARULA_REDIS_SSL",
@@ -1870,8 +1872,8 @@ impl DeploymentTarget for ComposeTarget {
                     }
                     done.push(format!("wrote {}", path.display()));
                 }
-                StepKind::CreateDir { path } => {
-                    if let Err(error) = create_private_dir(path) {
+                StepKind::CreateDir { path, mode } => {
+                    if let Err(error) = create_dir_with_mode(path, *mode) {
                         return Applied {
                             done,
                             failed: Some(format!("create {}: {error}", path.display())),
@@ -2149,18 +2151,18 @@ pub(crate) fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
     names
 }
 
-/// Creates a directory private to the installing user.
-///
-/// The caller only asks when the path is absent, so the mode is set on a
-/// directory this process just made; an existing directory keeps the mode its
-/// operator chose.
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
+/// Creates a directory owned by the installing user with the requested mode.
+/// `0700` is for private TLS material; `0755` is for the redacted status
+/// snapshot mount source that the API container must search.
+fn create_dir_with_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     Ok(())
 }
 
@@ -2757,6 +2759,7 @@ pub(crate) fn tls_steps(
         steps.push(Step {
             kind: StepKind::CreateDir {
                 path: compose_state.tls_dir.clone(),
+                mode: 0o700,
             },
             reason: "creates the TLS directory as the installing user and private, before a compose bind mount could create it owned by root"
                 .to_string(),
@@ -2867,11 +2870,48 @@ pub(crate) fn tls_steps(
         let (mut schedule_steps, _info) =
             tls_schedule_steps(compose_state, install_dir, apply, &exe);
         steps.append(&mut schedule_steps);
+        // Write the redacted status snapshot after the schedule file is current
+        // and after any mint/rotate/sync so the read-only mount
+        // `${MARULA_TLS_DIR}/status:${MARULA_TLS_STATUS_DIR}:ro` always carries
+        // a fresh snapshot with the installed renewal schedule. `--allow-unhealthy`
+        // records an unhealthy status without turning snapshot publication into a
+        // new health gate on install/reconfigure.
+        steps.push(Step {
+            kind: StepKind::Run {
+                program: exe.clone(),
+                args: vec![
+                    "tls".to_string(),
+                    "status".to_string(),
+                    "--write-snapshot".to_string(),
+                    "--allow-unhealthy".to_string(),
+                    "--dir".to_string(),
+                    tls_dir.display().to_string(),
+                ],
+            },
+            reason: "writes the redacted certificate status snapshot the admin certificate view reads; the API container mounts only this snapshot directory and never ca.key or leaf keys"
+                .to_string(),
+            source: "MARULA_TLS_STATUS_DIR".to_string(),
+        });
     } else {
+        let tls_status_dir = compose_state.tls_dir.join(core_tls::snapshot::STATUS_DIR);
+        if std::fs::symlink_metadata(&tls_status_dir).is_err() {
+            steps.push(Step {
+                kind: StepKind::CreateDir {
+                    path: tls_status_dir,
+                    mode: 0o755,
+                },
+                reason: "creates the certificate status mount source as the installing user before Compose could create it owned by root"
+                    .to_string(),
+                source: "MARULA_TLS_STATUS_DIR".to_string(),
+            });
+        }
         let staging = compose_state.tls_dir.join(core_tls::STAGING_DIR);
         if std::fs::symlink_metadata(&staging).is_err() {
             steps.push(Step {
-                kind: StepKind::CreateDir { path: staging },
+                kind: StepKind::CreateDir {
+                    path: staging,
+                    mode: 0o700,
+                },
                 reason: "creates the TLS staging directory the copy one-shots mount, so Compose cannot create it as root"
                     .to_string(),
                 source: "MARULA_TLS_DIR".to_string(),
@@ -3368,6 +3408,18 @@ mod tests {
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "a TLS-off install still creates the directory as the operator"
+        );
+        let status_mode = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::CreateDir { path, mode } if path.ends_with("status") => Some(*mode),
+                _ => None,
+            })
+            .expect("the TLS-off plan creates the status mount source");
+        assert_eq!(
+            status_mode, 0o755,
+            "the redacted status directory must be searchable by the API container"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5311,6 +5363,97 @@ mod tests {
                 .any(|note| note.contains("the update renews the transport TLS leaves")),
             "the plan reports the reissue: {:?}",
             plan.notes
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_install_writes_the_status_snapshot_and_mounts_only_the_snapshot_directory() {
+        let dir = temp("tls-snapshot");
+        let plan = target(&dir)
+            .plan(&facts(8, 16384, 100, true), &Selection::new("split", &dir))
+            .expect("a plan");
+        let status_step = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::Run { program, args }
+                    if program != "docker"
+                        && args.first().map(String::as_str) == Some("tls")
+                        && args.get(1).map(String::as_str) == Some("status") =>
+                {
+                    Some(args.clone())
+                }
+                _ => None,
+            })
+            .expect("the plan writes the redacted TLS status snapshot");
+        assert!(
+            status_step.iter().any(|arg| arg == "--write-snapshot"),
+            "{status_step:?}"
+        );
+        assert!(
+            status_step.iter().any(|arg| arg == "--allow-unhealthy"),
+            "{status_step:?}"
+        );
+        let schedule_step = plan
+            .steps
+            .iter()
+            .position(|step| match &step.kind {
+                StepKind::WriteFile { path, .. } => path.ends_with(core_tls::SCHEDULE_FILE),
+                _ => false,
+            })
+            .expect("the plan writes schedule.json");
+        let snapshot_step = plan
+            .steps
+            .iter()
+            .position(|step| match &step.kind {
+                StepKind::Run { args, .. } => {
+                    args.first().map(String::as_str) == Some("tls")
+                        && args.iter().any(|arg| arg == "--write-snapshot")
+                }
+                _ => false,
+            })
+            .expect("the plan publishes the snapshot");
+        assert!(
+            schedule_step < snapshot_step,
+            "snapshot publication follows the renewal schedule write"
+        );
+        let env = env_contents(&plan);
+        assert!(
+            env.contains("MARULA_TLS_STATUS_DIR=/etc/marula/tls-status\n"),
+            "the API reads the snapshot from the read-only mount: {env}"
+        );
+
+        let compose = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/docker-compose.yml"
+        ))
+        .expect("the base compose file is part of the release");
+        let block = service_block(&compose, "core-api");
+        assert!(
+            block.contains(
+                "${MARULA_TLS_DIR:-./tls}/status:${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}:ro"
+            ),
+            "core-api mounts only the redacted status snapshot directory: {block}"
+        );
+        assert!(
+            block.contains("MARULA_TLS_STATUS_FILE: ${MARULA_TLS_STATUS_FILE:-}"),
+            "core-api receives the status-file override: {block}"
+        );
+        assert!(
+            !block.contains("${MARULA_TLS_DIR:-./tls}:/etc/marula/tls-status")
+                && !block.contains("${MARULA_TLS_DIR:-./tls}:/tls"),
+            "core-api must not mount the whole TLS directory with ca.key"
+        );
+        assert!(
+            block.contains(
+                "MARULA_TLS_STATUS_DIR: ${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}"
+            ),
+            "compose passes the snapshot mount path to core-api: {block}"
+        );
+        assert!(
+            block.contains("MARULA_TLS_ISSUER:"),
+            "compose lets an external issuer disable action requests: {block}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

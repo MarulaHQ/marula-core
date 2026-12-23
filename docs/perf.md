@@ -578,3 +578,43 @@ pooled profile keeps 0 and the guardrail is the cross-tenant probe in that
 document. Follow-up: run `perf-harness journey --users 64 --think-ms 500` on the
 single-node shape with the cache off and on, and record the p50/p95 delta here
 (or the noise finding if it is inside noise).
+
+### Test binary consolidation (Wave 5, #323)
+
+Measured 2026-12-23 on the Apple Silicon dev box. Both runs used a fresh empty
+`CARGO_TARGET_DIR` and built every integration target reported by
+`node scripts/check-test-targets.mjs --list`, cold:
+
+```sh
+/usr/bin/time -p env CARGO_TARGET_DIR=<empty> SQLX_OFFLINE=true \
+  cargo test -p core-api $(node scripts/check-test-targets.mjs --list | sed 's/^/--test /') \
+  --no-run --message-format=json
+```
+
+Baseline is `origin/main` at 45 integration targets; after is the Wave 5
+consolidation at 32. Executable sizes are summed from the `--message-format=json`
+artifacts; target-dir size is `du -sm` on the fresh target directory.
+
+| Metric | Before | After | Change | Command |
+|---|---|---|---|---|
+| integration targets | 45 | 32 | -13 (-28.9%) | `node scripts/check-test-targets.mjs --list \| wc -l` |
+| cold test build wall time | 332 s | 285 s | -14.2% | `/usr/bin/time -p cargo test -p core-api ... --no-run` |
+| test executables, total | 13,905.4 MiB | 10,374.6 MiB | -3,530.9 MiB (-25.4%) | sum executable sizes from JSON artifacts |
+| fresh target dir on disk | 18,151 MiB | 14,523 MiB | -3,628 MiB (-20.0%) | `du -sm <target>` |
+
+Per consolidated group (executable MiB, old target(s) → new target):
+
+| Group | Targets | Before | After | Change |
+|---|---|---|---|---|
+| `contracts` | 4 → 1 | 63.2 | 48.6 | -14.6 (-23.1%) |
+| `auth_bounds` | 4 → 1 | 1,406.5 | 352.5 | -1,054.0 (-74.9%) |
+| `serial_flows` | 2 → 1 | 706.5 | 354.4 | -352.1 (-49.8%) |
+| `runtime_flows` | 6 → 1 | 2,114.4 | 355.4 | -1,759.0 (-83.2%) |
+| `http_flows` + `authz_matrix` | 2 → 1 | 703.9 | 352.7 | -351.2 (-49.9%) |
+
+The 14 remaining standalone targets keep their own binary because six reset the
+schema once per process and eight need process-global env/config or the shared
+realtime hub; their sizes are unchanged. `scripts/p13-test.sh --print-plan
+--batch 12 -p core-api` now plans three chunks over the 32 targets. CI wall
+time is compared on the PR run against main baseline run 51095106460
+(`core-api` shards 564 s and 502 s on 45 targets).

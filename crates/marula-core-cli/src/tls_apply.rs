@@ -580,7 +580,7 @@ pub fn perform_rotation(
     let absolute = absolute_dir(dir);
     let dir = absolute.as_path();
     let options = options.clone().with_tls_dir(dir);
-    let _lock = lock_dir(dir).map_err(|error| error.to_string())?;
+    let lock = lock_dir(dir).map_err(|error| error.to_string())?;
     let active = match active {
         Some(active) => active,
         None => match query_active_services(runner, &options) {
@@ -617,6 +617,8 @@ pub fn perform_rotation(
             dir.display()
         );
         record_apply(dir, "ok", rotation.previous.as_deref(), &message);
+        drop(lock);
+        let _ = core_tls::snapshot::write_status_snapshot(dir);
         return Ok(message);
     }
     match apply_active(runner, &options, dir, &active, switches) {
@@ -633,6 +635,8 @@ pub fn perform_rotation(
                 ));
             }
             record_apply(dir, "ok", rotation.previous.as_deref(), &message);
+            drop(lock);
+            let _ = core_tls::snapshot::write_status_snapshot(dir);
             Ok(message)
         }
         Err(failure) => {
@@ -656,6 +660,8 @@ pub fn perform_rotation(
                 .root_fingerprint(fingerprint.as_deref())
                 .detail(Some(&rollback)),
             );
+            drop(lock);
+            let _ = core_tls::snapshot::write_status_snapshot(dir);
             Err(format!(
                 "rotation of {} failed: {failure}; rollback: {rollback}",
                 dir.display()
@@ -707,7 +713,7 @@ pub fn perform_renewal(
         ));
     }
     let options = options.clone().with_tls_dir(dir);
-    let _lock = lock_dir(dir).map_err(|error| error.to_string())?;
+    let lock = lock_dir(dir).map_err(|error| error.to_string())?;
     // Discover before mutating: a failed discovery leaves the leaves due for
     // the next run instead of renewing them without applying to services.
     let active = match active {
@@ -717,6 +723,8 @@ pub fn perform_renewal(
             Err(error) => {
                 let message = format!("renewal discovery for {} failed: {error}", dir.display());
                 record_renewal_failure_now(dir, &message);
+                drop(lock);
+                let _ = core_tls::snapshot::write_status_snapshot(dir);
                 return Err(message);
             }
         },
@@ -729,9 +737,13 @@ pub fn perform_renewal(
     let pending = active_host.is_some()
         && services_applied_generation(dir).as_deref() != active_host.as_deref();
     if !outcome.renewed && !outcome.ca_committed && !pending {
+        drop(lock);
+        let _ = core_tls::snapshot::write_status_snapshot(dir);
         return Ok(outcome.summary);
     }
     if active.is_empty() {
+        drop(lock);
+        let _ = core_tls::snapshot::write_status_snapshot(dir);
         return Ok(format!(
             "{}; no running compose services matched, so nothing was reloaded",
             outcome.summary
@@ -752,6 +764,8 @@ pub fn perform_renewal(
                 ));
             }
             record_apply(dir, "ok", outcome.previous_generation.as_deref(), &message);
+            drop(lock);
+            let _ = core_tls::snapshot::write_status_snapshot(dir);
             Ok(message)
         }
         Err(failure) => {
@@ -787,6 +801,8 @@ pub fn perform_renewal(
             if restored {
                 let _ = record_services_applied(dir);
             }
+            drop(lock);
+            let _ = core_tls::snapshot::write_status_snapshot(dir);
             Err(message)
         }
     }
@@ -1346,6 +1362,28 @@ mod tests {
             "S3 TLS is off, so neither the copy nor the terminator restart runs: {:?}",
             runner.calls
         );
+    }
+
+    #[test]
+    fn apply_paths_write_the_redacted_status_snapshot() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let snapshot_path = core_tls::snapshot::snapshot_path(&dir);
+        assert!(!snapshot_path.exists());
+        let mut runner = FakeRunner::new(&dir);
+        let empty: BTreeSet<String> = BTreeSet::new();
+        perform_rotation(&dir, &mut runner, &options(), Some(empty), false)
+            .expect("rotation with no active services");
+        assert!(
+            snapshot_path.is_file(),
+            "rotate --apply writes the status snapshot"
+        );
+        let snapshot = core_tls::snapshot::read_status_snapshot(&snapshot_path).expect("snapshot");
+        assert_eq!(snapshot.schema, core_tls::snapshot::STATUS_SNAPSHOT_SCHEMA);
+        let raw = fs::read_to_string(&snapshot_path).expect("snapshot text");
+        assert!(!raw.contains("PRIVATE KEY"));
+        assert!(!raw.contains(&dir.display().to_string()));
     }
 
     #[test]

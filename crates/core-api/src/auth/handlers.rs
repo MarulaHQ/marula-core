@@ -846,6 +846,10 @@ pub async fn refresh(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
     core_db::set_org(&mut tx, resolution.org_id).await?;
+    // Hold the chain-wide lock from before the parent read through rotation:
+    // a concurrent logout either waits for this child to commit and revokes
+    // it, or wins first and leaves the parent revoked for the check below.
+    core_db::users::lock_refresh_chain(&mut *tx, resolution.chain_id).await?;
     let parent = core_db::users::find_session_any(&mut *tx, sid, &presented_hash)
         .await
         .map_err(|_| ApiError::Unauthorized("invalid refresh token".into()))?;
@@ -952,6 +956,7 @@ async fn revoke_presented_session(
     org_id: Uuid,
     user_id: Uuid,
     session_id: Uuid,
+    chain_id: Uuid,
 ) -> Result<(), ApiError> {
     let mut tx = state
         .pool
@@ -959,7 +964,10 @@ async fn revoke_presented_session(
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
     core_db::set_org(&mut tx, org_id).await?;
-    core_db::users::revoke_session(&mut *tx, session_id).await?;
+    // Serialize with refresh rotation on this chain, then end the whole
+    // lineage so a child minted by an in-flight refresh cannot outlive logout.
+    core_db::users::lock_refresh_chain(&mut *tx, chain_id).await?;
+    core_db::users::revoke_chain_logout(&mut *tx, chain_id).await?;
     core_db::audit::insert(
         &mut *tx,
         &AuditEvent {
@@ -1020,8 +1028,14 @@ pub async fn logout(
         if let Ok(Some(resolution)) =
             core_db::users::resolve_refresh(&state.pool, sid, &presented_hash).await
         {
-            let _ =
-                revoke_presented_session(&state, resolution.org_id, resolution.user_id, sid).await;
+            let _ = revoke_presented_session(
+                &state,
+                resolution.org_id,
+                resolution.user_id,
+                sid,
+                resolution.chain_id,
+            )
+            .await;
         }
     }
     let secure = state.config.public_base_url.starts_with("https");

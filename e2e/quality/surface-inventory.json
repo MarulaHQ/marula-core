@@ -98,6 +98,7 @@
     { "id": "settings-api-keys", "path": "/settings/api-keys", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-appearance", "path": "/settings/appearance", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-boards", "path": "/settings/boards", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
+    { "id": "settings-certificates", "path": "/settings/certificates", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-connectors", "path": "/settings/connectors", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-dead-work", "path": "/settings/dead-work", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },
     { "id": "settings-email", "path": "/settings/email", "area": "settings", "auth": "staff", "dynamic": false, "critical": false },

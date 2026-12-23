@@ -573,8 +573,12 @@ pub enum StepKind {
     /// Compose creates a missing bind-mount source as root, which a later
     /// certificate write by a non-root operator cannot use. Creating it as the
     /// operator, private, is the one thing that has to happen before `up`.
+    /// `mode` is the directory permission the step applies on creation: `0700`
+    /// for private TLS material, `0755` for the redacted status mount source
+    /// the API container must search.
     CreateDir {
         path: PathBuf,
+        mode: u32,
     },
 }
 
@@ -585,7 +589,7 @@ impl Step {
         match &self.kind {
             StepKind::WriteFile { path, .. } => format!("write {}", path.display()),
             StepKind::Run { program, args } => format!("run {program} {}", args.join(" ")),
-            StepKind::CreateDir { path } => format!("create {}", path.display()),
+            StepKind::CreateDir { path, .. } => format!("create {}", path.display()),
         }
     }
 }
@@ -860,6 +864,13 @@ pub const S3_SSL_NAME: &str = "MARULA_S3_SSL";
 /// The switch that turns TLS on for the internal HTTP seams.
 pub const HTTP_TLS_SWITCH_NAME: &str = "MARULA_HTTP_TLS";
 
+/// The in-container read-only mount where the core-api reads the redacted
+/// certificate status snapshot (host `<MARULA_TLS_DIR>/status/status.json`).
+pub const DEFAULT_TLS_STATUS_DIR: &str = "/etc/marula/tls-status";
+
+/// The env name carrying that in-container snapshot directory to core-api.
+pub const TLS_STATUS_DIR_NAME: &str = "MARULA_TLS_STATUS_DIR";
+
 /// The CA path the internal HTTP clients read when the seam switch is on.
 pub const HTTP_TLS_CA_NAME: &str = "MARULA_HTTP_TLS_CA";
 
@@ -963,6 +974,10 @@ impl ComposeState {
             .unwrap_or(true);
         let mut values = BTreeMap::new();
         values.insert("MARULA_TLS_DIR", compose_path(&tls_dir));
+        values.insert(
+            TLS_STATUS_DIR_NAME,
+            pick(TLS_STATUS_DIR_NAME).unwrap_or_else(|| DEFAULT_TLS_STATUS_DIR.to_string()),
+        );
         values.insert(
             "MARULA_POSTGRES_SSL",
             if postgres_tls { "on" } else { "off" }.to_string(),
@@ -1086,6 +1101,7 @@ impl ComposeState {
         matches!(
             name,
             "MARULA_TLS_DIR"
+                | TLS_STATUS_DIR_NAME
                 | "MARULA_POSTGRES_SSL"
                 | REDIS_SSL_NAME
                 | S3_SSL_NAME
@@ -1160,6 +1176,9 @@ fn compose_state_reason(name: &str) -> &'static str {
     match name {
         "MARULA_TLS_DIR" => {
             "the internal CA and the service leaves. Outside the unpacked release on purpose: an update replaces that directory, and the trust anchor must outlive it."
+        }
+        TLS_STATUS_DIR_NAME => {
+            "the in-container read-only directory holding the redacted certificate status snapshot (status.json) the admin certificate view reads. The host TLS directory with ca.key is never mounted into a workload."
         }
         "MARULA_POSTGRES_SSL" => {
             "makes Postgres serve TLS on 5432 and requires it from every TCP client. Every client in this stack verifies the server against the internal CA when it is on; set it to off to keep the link unencrypted."
@@ -1448,6 +1467,7 @@ pub fn is_published(desc: &DeployDescriptor, name: &str) -> bool {
                 | "MARULA_APP_DATABASE_URL"
                 | "MARULA_WORKER_APP_DATABASE_URL"
                 | "MARULA_TLS_DIR"
+                | TLS_STATUS_DIR_NAME
                 | "MARULA_POSTGRES_SSL"
                 | REDIS_SSL_NAME
                 | S3_SSL_NAME
@@ -2178,6 +2198,34 @@ mod tests {
         assert!(
             Path::new(written).is_absolute(),
             "the file carries the path tls init used, not the raw override: {written}"
+        );
+    }
+
+    #[test]
+    fn a_custom_tls_status_dir_override_is_preserved_in_state_and_env() {
+        let desc = deploy::descriptor();
+        let mut selection = Selection::new("split", "/tmp");
+        selection
+            .set("MARULA_TLS_STATUS_DIR=/etc/marula/custom-status")
+            .expect("a custom status dir");
+        let resolved = resolve_required(&desc, &selection, &BTreeMap::new());
+        let state = ComposeState::resolve(
+            "split",
+            Path::new("/tmp"),
+            &selection.overrides,
+            &selection.carried,
+        );
+        assert_eq!(
+            state
+                .values
+                .get("MARULA_TLS_STATUS_DIR")
+                .map(String::as_str),
+            Some("/etc/marula/custom-status")
+        );
+        let text = render_env(&desc, &profile("split"), &selection, &resolved, &state);
+        assert!(
+            text.contains("MARULA_TLS_STATUS_DIR=/etc/marula/custom-status\n"),
+            "{text}"
         );
     }
 

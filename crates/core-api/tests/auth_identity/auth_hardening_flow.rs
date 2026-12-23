@@ -940,6 +940,72 @@ async fn logout_with_an_ambient_session_cookie_and_no_csrf_header_succeeds() {
     );
 }
 
+/// A logout that presents the parent while a refresh has already minted its
+/// child (the delayed-response shape) revokes the whole chain: the child
+/// cannot rotate and its access token is refused too.
+#[tokio::test]
+async fn logout_with_the_rotated_parent_revokes_the_child_session() {
+    let admin_url = std::env::var("MARULA_TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .expect("needs MARULA_TEST_DATABASE_URL or DATABASE_URL");
+    let app = core_api::router(test_state(&admin_url).await);
+    let ip = fresh_caller_ip();
+    let slug = format!("logout-chain-{}", Uuid::now_v7().simple());
+    let seeded = register_org(&app, &slug).await;
+    let parent_refresh = seeded["refresh_token"].as_str().unwrap().to_string();
+    let parent_session = seeded["session_id"].as_str().unwrap().to_string();
+
+    let rotated = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        None,
+        &[ip.forwarded_for()],
+        Some(json!({ "refresh_token": parent_refresh, "session_id": parent_session })),
+    )
+    .await;
+    assert_eq!(rotated.status(), axum::http::StatusCode::OK);
+    let child = body_json(rotated).await;
+    let child_refresh = child["refresh_token"].as_str().unwrap().to_string();
+    let child_session = child["session_id"].as_str().unwrap().to_string();
+    let child_access = child["access_token"].as_str().unwrap().to_string();
+
+    // The client still holds the parent pair while the refresh response was
+    // in flight, so logout presents the parent.
+    let logout = send(
+        &app,
+        Method::POST,
+        "/api/auth/logout",
+        None,
+        &[ip.forwarded_for()],
+        Some(json!({ "refresh_token": parent_refresh, "session_id": parent_session })),
+    )
+    .await;
+    assert_eq!(logout.status(), axum::http::StatusCode::NO_CONTENT);
+
+    let after = send(
+        &app,
+        Method::POST,
+        "/api/auth/refresh",
+        None,
+        &[ip.forwarded_for()],
+        Some(json!({ "refresh_token": child_refresh, "session_id": child_session })),
+    )
+    .await;
+    assert_eq!(
+        after.status(),
+        axum::http::StatusCode::UNAUTHORIZED,
+        "the child minted by the in-flight refresh must not rotate after logout"
+    );
+
+    let me = send(&app, Method::GET, "/api/me", Some(&child_access), &[], None).await;
+    assert_eq!(
+        me.status(),
+        axum::http::StatusCode::UNAUTHORIZED,
+        "the child access token must be refused after logout"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // (7) two refreshes from one parent, and the logout that must land
 // ---------------------------------------------------------------------------

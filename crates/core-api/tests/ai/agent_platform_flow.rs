@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 async fn test_state() -> (AppState, Router) {
-    boot_with(|config| config.secret_key = core_api::config::SecretKey([41; 32])).await
+    boot_with(|config| config.secret_key = core_api::config::SecretKey::new([41; 32])).await
 }
 
 struct Org {

@@ -60,6 +60,7 @@ pub mod byok;
 pub mod calendar;
 pub mod calendar_sync;
 pub mod catalog;
+pub mod certificates;
 pub mod chat_runner;
 pub mod checklists;
 pub mod clients;
@@ -1778,6 +1779,16 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         // self-hoster visibility (Wave 36 lane 3): one owner/admin read of
         // the ops stack — health sweep, ClamAV detections, external links.
         .route(&rp("/settings/self-host"), get(self_host::get))
+        // Transport certificate lifecycle (owner/admin read + action) and the
+        // tenant-scoped control-plane seam under /orgs/{org_id}/certificates.
+        .route(
+            &rp("/settings/certificates"),
+            get(certificates::get_settings_certificates),
+        )
+        .route(
+            &rp("/settings/certificates/actions"),
+            post(certificates::post_settings_certificate_action),
+        )
         .route(
             &rp("/settings/org"),
             get(settings::org_values_get).put(settings::org_value_put),
@@ -1952,6 +1963,17 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
         .route(
             &rp("/orgs/{org_id}/suspension-status"),
             get(org_suspension::get_suspension_status).patch(org_suspension::set_suspension_status),
+        )
+        // Transport certificate lifecycle control-plane seam (tenant-scoped):
+        // read needs certificates:read, actions need certificates:manage, and
+        // a path org that is not the caller's own is a 404.
+        .route(
+            &rp("/orgs/{org_id}/certificates"),
+            get(certificates::get_org_certificates),
+        )
+        .route(
+            &rp("/orgs/{org_id}/certificates/actions"),
+            post(certificates::post_org_certificate_action),
         )
         // email inbound routing settings (admin)
         .route(

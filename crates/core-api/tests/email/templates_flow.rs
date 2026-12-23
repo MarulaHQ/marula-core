@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 async fn test_state() -> AppState {
     state_with(|config| {
-        config.secret_key = core_api::config::SecretKey([29; 32]);
+        config.secret_key = core_api::config::SecretKey::new([29; 32]);
         config.internal_token = Some("templates-flow-internal-token".to_string());
     })
     .await

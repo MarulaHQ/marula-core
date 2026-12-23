@@ -46,4 +46,16 @@ if [ -f /pgarch/skip ]; then
   exit 1
 fi
 
+if [ -z "${WALG_LIBSODIUM_KEY:-}" ] && [ -z "${WALG_LIBSODIUM_KEY_PATH:-}" ] \
+  && [ -z "${WALG_PGP_KEY:-}" ] && [ -z "${WALG_PGP_KEY_PATH:-}" ] \
+  && [ -z "${WALG_CSE_KMS_ID:-}" ]; then
+  case "${WALG_S3_SSE:-}" in
+    AES256|aws:kms|aws:kms:dsse) ;;
+    *)
+      echo "walg-archive: no WAL-G encryption at rest configured; refusing to ship plaintext WAL (set WALG_LIBSODIUM_KEY, WALG_LIBSODIUM_KEY_PATH, WALG_PGP_KEY, WALG_PGP_KEY_PATH, WALG_CSE_KMS_ID or WALG_S3_SSE)" >&2
+      exit 1
+      ;;
+  esac
+fi
+
 exec wal-g wal-push "$1"

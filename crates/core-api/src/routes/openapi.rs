@@ -363,6 +363,12 @@ use utoipa::OpenApi;
         // self-host services visibility (Wave 36 lane 3): owner/admin read
         // of the ops stack — health sweep, detections, link-out cards.
         crate::routes::self_host::get,
+        // transport certificate lifecycle: owner/admin status + action, and
+        // the tenant-scoped control-plane seam.
+        crate::routes::certificates::get_settings_certificates,
+        crate::routes::certificates::post_settings_certificate_action,
+        crate::routes::certificates::get_org_certificates,
+        crate::routes::certificates::post_org_certificate_action,
         // BYOK sealed credentials + completion seam (the private build tracker Phase 3
         // adapters lane): owner/admin-gated, instant-first write path.
         crate::routes::byok::get_ai_status,
@@ -1802,6 +1808,20 @@ use utoipa::OpenApi;
         crate::routes::self_host::DsnRow,
         crate::routes::self_host::SelfHostLinksView,
         crate::routes::self_host::GarageView,
+        // transport certificate lifecycle view + action seam
+        crate::routes::certificates::CertificateLifecycleView,
+        crate::routes::certificates::CertificateIssuerView,
+        crate::routes::certificates::CertificateAuthorityView,
+        crate::routes::certificates::CertificateBundleView,
+        crate::routes::certificates::CertificateLeafView,
+        crate::routes::certificates::CertificateRolloverView,
+        crate::routes::certificates::CertificateScheduleView,
+        crate::routes::certificates::CertificateRenewalView,
+        crate::routes::certificates::CertificateApplyStateView,
+        crate::routes::certificates::CertificateRecommendedAction,
+        crate::routes::certificates::CertificateActionKind,
+        crate::routes::certificates::CertificateActionRequest,
+        crate::routes::certificates::CertificateActionResponse,
         // per-ticket email read (Wave 12 lane 6)
         crate::routes::ticket_emails::TicketEmailsView,
         crate::routes::ticket_emails::TicketEmailRow,
@@ -2675,6 +2695,7 @@ use utoipa::OpenApi;
         (name = "timers", description = "Single-active-timer workflow + time entries"),
         (name = "notifications", description = "Notification center"),
         (name = "settings", description = "Typed settings registry: org + user scoped values"),
+        (name = "certificates", description = "Transport certificate lifecycle visibility and control-plane actions"),
         (name = "onboarding", description = "Wave 26 onboarding flows: org wizard + per-user first-run (skippable/disablable)"),
         (name = "audit", description = "Append-only audit log with filters + cursor pagination (admin)"),
         (name = "search", description = "Unified FTS search across tickets, comments and clients"),

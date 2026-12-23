@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "services": [
+    {
+      "name": "postgres",
+      "cert": "postgres.crt",
+      "key": "postgres.key",
+      "dnsNames": ["postgres", "marula-postgres", "localhost"]
+    },
+    {
+      "name": "pgbouncer",
+      "cert": "pgbouncer.crt",
+      "key": "pgbouncer.key",
+      "dnsNames": ["pgbouncer", "marula-pgbouncer", "localhost"]
+    },
+    {
+      "name": "redis",
+      "cert": "redis.crt",
+      "key": "redis.key",
+      "dnsNames": ["redis", "marula-redis", "localhost"]
+    },
+    {
+      "name": "garage",
+      "cert": "garage.crt",
+      "key": "garage.key",
+      "dnsNames": ["garage", "marula-garage", "localhost"]
+    },
+    {
+      "name": "smtp",
+      "cert": "smtp.crt",
+      "key": "smtp.key",
+      "dnsNames": ["smtp", "mailpit", "marula-mailpit"]
+    },
+    {
+      "name": "otel-collector",
+      "cert": "otel-collector.crt",
+      "key": "otel-collector.key",
+      "dnsNames": ["otel-collector", "marula-otel-collector", "otel-collector-tls"]
+    },
+    {
+      "name": "core-api",
+      "cert": "core-api.crt",
+      "key": "core-api.key",
+      "dnsNames": ["core-api", "marula-core-api", "core-api-tls"]
+    },
+    {
+      "name": "worker",
+      "cert": "worker.crt",
+      "key": "worker.key",
+      "dnsNames": ["worker", "marula-worker", "worker-tls"]
+    },
+    {
+      "name": "ollama",
+      "cert": "ollama.crt",
+      "key": "ollama.key",
+      "dnsNames": ["ollama", "marula-ollama", "ollama-tls"]
+    }
+  ]
+}

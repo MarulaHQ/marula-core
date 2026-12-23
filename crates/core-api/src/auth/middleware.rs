@@ -158,11 +158,20 @@ pub async fn require_auth(
         }
         // Constant-time-ish compare happens at the DB index; the hash
         // itself never leaves the process and raw keys are never logged.
-        let hash = crate::routes::api_keys::hash_raw_key(&state, raw_key);
-        let row = core_db::webhooks::find_active_api_key_by_hash(&state.pool, &hash)
-            .await
-            .map_err(|_| ApiError::Unauthorized("invalid api key".into()))?
-            .ok_or_else(|| ApiError::Unauthorized("invalid api key".into()))?;
+        // Keys created before a MARULA_SECRET_KEY rotation are hashed under
+        // a previous candidate and stay valid while that key is configured.
+        let mut row = None;
+        for candidate in state.config.secret_key.key_candidates() {
+            let hash = crate::routes::api_keys::hash_raw_key_with(candidate, raw_key);
+            if let Some(found) = core_db::webhooks::find_active_api_key_by_hash(&state.pool, &hash)
+                .await
+                .map_err(|_| ApiError::Unauthorized("invalid api key".into()))?
+            {
+                row = Some(found);
+                break;
+            }
+        }
+        let row = row.ok_or_else(|| ApiError::Unauthorized("invalid api key".into()))?;
 
         // Throttled last-used stamp: at most one write per minute per key.
         if let Err(error) =
@@ -509,6 +518,19 @@ fn permissions_from_scopes(scopes: &[String]) -> Vec<core_domain::policy::Permis
         && !out.contains(&Permission::ViewObservability)
     {
         out.push(Permission::ViewObservability);
+    }
+    // Transport certificate lifecycle: read and manage are separate grants.
+    // A management plane holding only `certificates:read` can observe the
+    // deployment's certificate state and is refused every lifecycle action.
+    if scopes.iter().any(|s| s.as_str() == "certificates:read")
+        && !out.contains(&Permission::ViewCertificateLifecycle)
+    {
+        out.push(Permission::ViewCertificateLifecycle);
+    }
+    if scopes.iter().any(|s| s.as_str() == "certificates:manage")
+        && !out.contains(&Permission::ManageCertificateLifecycle)
+    {
+        out.push(Permission::ManageCertificateLifecycle);
     }
     // Wave 52 lane R16: the directory pair. Read and write are separate keys
     // on purpose — a groups-only mirror never receives role mapping — and the

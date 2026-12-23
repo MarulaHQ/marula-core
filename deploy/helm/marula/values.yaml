@@ -43,6 +43,42 @@ secrets:
 
 imagePullSecrets: []
 
+# ------------------------------------------------------------- internal TLS --
+# Serve the in-chart data plane over verified TLS with the same contract as
+# the installer/compose stack: one internal CA, one leaf per service, a
+# combined trust bundle and the fixed container path /etc/marula/tls. Off by
+# default, so an evaluation install renders the same plaintext resources it
+# always did.
+#
+# The referenced Secret carries the files keyed under secretKeys below. Only
+# ca.crt and bundle.crt are projected into core-api, worker and the migration
+# job; the Postgres and Valkey private keys are copied by each server's init
+# container into a 0600 file owned by the uid that reads it. Leave ca.key out
+# of the Secret: the chart never reads it and no pod should see it.
+# External/custom URLs (postgresql.externalUrl/externalAppUrl, pooler.*,
+# redis.externalUrl) are kept whole; they must carry their own TLS parameters
+# or rediss:// scheme. docs/site/how-to/helm-tls.md has the operator workflow.
+tls:
+  enabled: false
+  # Existing Kubernetes Secret name. Required when enabled; a render with an
+  # empty or invalid name fails before any manifest is produced.
+  secretName: ""
+  # Deterministic rollout trigger for renewed material. The value is written as
+  # the marula.io/tls-revision annotation on every pod template that consumes
+  # the material, so bump it when the Secret's leaves or CA change and run
+  # helm upgrade.
+  revision: "1"
+  # Key names inside the Secret. The defaults are the fixed artefact names the
+  # installer contract uses; override only when an existing Secret (for example
+  # one synced from another namespace) stores them under different keys.
+  secretKeys:
+    ca: ca.crt
+    bundle: bundle.crt
+    postgresCert: postgres.crt
+    postgresKey: postgres.key
+    redisCert: redis.crt
+    redisKey: redis.key
+
 images:
   registry: ghcr.io/marulahq
   pullPolicy: IfNotPresent
@@ -321,6 +357,13 @@ email:
   transport: smtp
   smtpHost: ""
   smtpPort: "1025"
+  # SMTP transport TLS. With tls.enabled=true the chart sets
+  # MARULA_REQUIRE_TRANSPORT_TLS=1 and refuses a plaintext SMTP transport at
+  # boot, so set smtpTlsMode=starttls or implicit for a TLS-capable relay, or
+  # set transport=none when email is not used. smtpTlsCa is the relay trust
+  # bundle; use /etc/marula/tls/bundle.crt for an internal relay.
+  smtpTlsMode: ""
+  smtpTlsCa: ""
 
 mailpit:
   # Dev/demo mail sink: in-chart Mailpit + SMTP port + web UI.

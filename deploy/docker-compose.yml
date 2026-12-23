@@ -1067,6 +1067,10 @@ services:
       # signing key is: a value that ships in this repository is a value
       # anyone who read it can decrypt sealed rows with.
       MARULA_SECRET_KEY: "${MARULA_SECRET_KEY:?MARULA_SECRET_KEY is required - 64 hex chars, the at-rest key (openssl rand -hex 32)}"
+      # Optional previous at-rest key(s) accepted for reads during a rotation.
+      # Comma-separated 64-hex values; remove once `marula data rewrap-secrets`
+      # reports nothing left to migrate and API-key clients use replacement keys.
+      MARULA_SECRET_KEY_PREVIOUS: ${MARULA_SECRET_KEY_PREVIOUS:-}
       # The dev marker. Off unless the operator or dev.env sets it; core-api
       # mounts /api/dev/* and allows seed-demo only when it equals 1.
       MARULA_DEV_TOOLS: ${MARULA_DEV_TOOLS:-}
@@ -1152,6 +1156,16 @@ services:
       # collector use the public roots alone).
       MARULA_HTTP_TLS: ${MARULA_HTTP_TLS:-off}
       MARULA_HTTP_TLS_CA: ${MARULA_HTTP_TLS_CA:-}
+      # Transport certificate lifecycle: the host's `marula tls` verbs write a
+      # redacted snapshot to `<MARULA_TLS_DIR>/status/status.json`; core-api
+      # reads only that file (mounted read-only below) and never opens ca.key
+      # or any leaf key. `MARULA_TLS_ISSUER=external` makes the control-plane
+      # seam read-only for a management plane that owns key custody.
+      MARULA_TLS_STATUS_DIR: ${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}
+      # Optional direct path to the redacted snapshot file; overrides the
+      # directory form. Empty keeps the directory fallback.
+      MARULA_TLS_STATUS_FILE: ${MARULA_TLS_STATUS_FILE:-}
+      MARULA_TLS_ISSUER: ${MARULA_TLS_ISSUER:-local}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-${MARULA_OLLAMA_TLS_URL:-http://localhost:11434}}
       # Self-host visibility (Wave 36 lane 3): the Settings → Self-host
       # services pane probes each loop's /healthz and renders external-UI
@@ -1189,6 +1203,9 @@ services:
       - objectdata:/data/objects
       # The CA `MARULA_POSTGRES_TLS_PARAMS` names in both database URLs.
       - postgres-tls:/etc/marula/tls:ro
+      # Redacted certificate status snapshot only (no keys). Never mount the
+      # whole MARULA_TLS_DIR here: ca.key stays host-operator-only.
+      - ${MARULA_TLS_DIR:-./tls}/status:${MARULA_TLS_STATUS_DIR:-/etc/marula/tls-status}:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -1237,6 +1254,9 @@ services:
       # the same guard core-api carries, so the two cannot disagree by
       # accident.
       MARULA_SECRET_KEY: "${MARULA_SECRET_KEY:?MARULA_SECRET_KEY is required - 64 hex chars, the at-rest key (openssl rand -hex 32)}"
+      # Same rotation-read fallback as core-api: sealed webhook/mail secrets
+      # still wrapped by a previous key remain readable while it is listed.
+      MARULA_SECRET_KEY_PREVIOUS: ${MARULA_SECRET_KEY_PREVIOUS:-}
       RELAY_BATCH: "200"
       # Pool ceilings (Wave 49 lane R1); see docs/perf.md §5.
       MARULA_DB_POOL_MAX: ${MARULA_DB_POOL_MAX:-20}

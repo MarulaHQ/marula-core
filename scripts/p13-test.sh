@@ -51,8 +51,8 @@ detect
 # --sweep N     reclaim stale artifact generations before running (DX6c). Cargo
 #               never collects old artifact generations, so the shared cache
 #               grows by roughly one cycle per source change until something
-#               sweeps it. A full core-api cycle is ~116 integration binaries at
-#               ~2-3GB per generation.
+#               sweeps it. A full core-api cycle is 32 grouped integration
+#               binaries at ~10GB of test executables after Wave 5 (#323).
 # --batch N     run a package's integration targets in chunks of N and clean the
 #               package's artifacts between chunks, so peak disk is one chunk
 #               rather than every target at once. --test is a cargo test flag,

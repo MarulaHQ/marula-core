@@ -24,6 +24,7 @@ pub mod lifecycle;
 pub mod links;
 pub mod metrics;
 pub mod probe;
+pub mod snapshot;
 pub mod trust;
 
 pub use cert::{

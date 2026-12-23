@@ -8375,6 +8375,48 @@ export interface paths {
         patch: operations["org_users_set_status"];
         trace?: never;
     };
+    "/api/v1/orgs/{org_id}/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * `GET /api/v1/orgs/{org_id}/certificates` — the tenant-scoped control-plane
+         *     read seam. Owner/admin human or a service account holding
+         *     `certificates:read`.
+         */
+        get: operations["org_certificates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/certificates/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /api/v1/orgs/{org_id}/certificates/actions` — the tenant-scoped
+         *     control-plane action seam. Owner/admin human or a service account holding
+         *     `certificates:manage`.
+         */
+        post: operations["org_certificate_action_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org_id}/custom-domain": {
         parameters: {
             query?: never;
@@ -13754,6 +13796,40 @@ export interface paths {
         get: operations["settings_ai_usage_org_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** `GET /api/v1/settings/certificates` — owner/admin certificate health. */
+        get: operations["settings_certificates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/certificates/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** `POST /api/v1/settings/certificates/actions` — owner/admin lifecycle request. */
+        post: operations["settings_certificate_action_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19432,6 +19508,205 @@ export interface components {
         CategoryMutationResponse: components["schemas"]["KbCategory"] & {
             mutation: components["schemas"]["MutationMeta"];
         };
+        /**
+         * @description One lifecycle operation a caller can request.
+         * @enum {string}
+         */
+        CertificateActionKind: "renew" | "rotate" | "apply" | "stage_ca_rollover" | "commit_ca_rollover" | "backup" | "restore";
+        /**
+         * @description A lifecycle action request. Every action records a host-action request and
+         *     returns a guided command; the API never touches certificate files. Callers
+         *     must never send passphrases or key bytes.
+         */
+        CertificateActionRequest: {
+            action: components["schemas"]["CertificateActionKind"];
+            /**
+             * @description Force the rollover commit before the overlap elapses, for
+             *     `commit_ca_rollover` only.
+             */
+            force?: boolean | null;
+            /** @description Idempotency key; the `Idempotency-Key` header wins when both are sent. */
+            idempotency_key?: string | null;
+            /**
+             * @description Dual-trust overlap for `stage_ca_rollover`; defaults to the core-tls
+             *     7-day overlap.
+             */
+            overlap_days?: number | null;
+            /** @description Renewal window for `renew`; defaults to the core-tls 30-day window. */
+            within_days?: number | null;
+        };
+        /** @description The result of a lifecycle action request. */
+        CertificateActionResponse: {
+            accepted: boolean;
+            action: components["schemas"]["CertificateActionKind"];
+            ca_committed: boolean;
+            /** @description Guided host command using `$TLS_DIR`. */
+            command?: string | null;
+            generation?: string | null;
+            leaves?: string[];
+            mutation?: components["schemas"]["MutationMeta"] | null;
+            /** Format: uuid */
+            org_id: string;
+            reasons?: string[];
+            renewed?: boolean | null;
+            /** @description Always `requested`: the host operator runs the guided command. */
+            status: string;
+            summary: string;
+        };
+        /** @description Whether the running services have loaded the active generation. */
+        CertificateApplyStateView: {
+            active_generation?: string | null;
+            /** @description True when the services have applied the active generation. */
+            applied: boolean;
+            /**
+             * @description True when a generation was published and the services have recorded an
+             *     older applied generation.
+             */
+            pending_apply: boolean;
+            services_applied_generation?: string | null;
+        };
+        /** @description The active root CA's public status. */
+        CertificateAuthorityView: {
+            /** Format: int64 */
+            days_remaining?: number | null;
+            error?: string | null;
+            expired: boolean;
+            fingerprint_sha256?: string | null;
+            /** @description Host-computed from the CA key; the API never reads the key itself. */
+            key_matches_cert: boolean;
+            not_after?: string | null;
+            not_before?: string | null;
+            not_yet_valid: boolean;
+            present: boolean;
+            previous_fingerprints: string[];
+            /** @description `ok`, `warning`, or `failure`. */
+            severity: string;
+            subject?: string | null;
+        };
+        /** @description Whether `bundle.crt` carries the public roots followed by the internal CA. */
+        CertificateBundleView: {
+            carries_ca: boolean;
+            carries_previous_ca: boolean;
+            error?: string | null;
+            ok: boolean;
+            present: boolean;
+        };
+        /** @description Whether the deployment owns the issuer or delegates key custody. */
+        CertificateIssuerView: {
+            /** @description True when lifecycle action requests are accepted for host execution. */
+            actions_enabled: boolean;
+            /** @description True when this deployment owns its internal CA on the host. */
+            managed_locally: boolean;
+            /** @description `local`, `external`, or `not_configured`. */
+            mode: string;
+            /** @description Why action requests are refused, when they are. */
+            refusal_reason?: string | null;
+        };
+        /** @description One leaf certificate's public status plus the affected link. */
+        CertificateLeafView: {
+            /** @description Human-readable name of the link this leaf protects. */
+            affected_link: string;
+            /**
+             * @description How the running service loads a new leaf: `reload`, `restart`,
+             *     `pending`, or `none`.
+             */
+            apply_action: string;
+            /** @description The compose service that loads the leaf, when it differs from `service`. */
+            apply_service?: string | null;
+            /** @description The one-shot that copies the leaf into the service volume, when any. */
+            copy_oneshot?: string | null;
+            /** Format: int64 */
+            days_remaining?: number | null;
+            dns_names: string[];
+            drift: boolean;
+            /**
+             * @description The compose/dial endpoint this leaf is proven on, when the apply
+             *     contract names one.
+             */
+            endpoint?: string | null;
+            error?: string | null;
+            expected_dns_names: string[];
+            expired: boolean;
+            extra_dns_names: string[];
+            fingerprint_sha256?: string | null;
+            /** @description Host-computed from the leaf key; the API never reads the key itself. */
+            key_matches_cert: boolean;
+            /** @description Host-computed from the leaf key; the API never reads the key itself. */
+            key_present: boolean;
+            missing_dns_names: string[];
+            not_after?: string | null;
+            not_before?: string | null;
+            not_yet_valid: boolean;
+            present: boolean;
+            /**
+             * @description Recommended next step for this leaf: `none`, `renew`,
+             *     `stage_ca_rollover`, or `init`.
+             */
+            recommended_action: string;
+            service: string;
+            /** @description `ok`, `warning`, or `failure`. */
+            severity: string;
+            subject?: string | null;
+            verifies_against_ca: boolean;
+        };
+        /** @description The redacted certificate lifecycle status for one deployment. */
+        CertificateLifecycleView: {
+            bundle: components["schemas"]["CertificateBundleView"];
+            ca: components["schemas"]["CertificateAuthorityView"];
+            docs_url: string;
+            /** @description RFC 3339 timestamp when the host wrote the snapshot. */
+            generated_at: string;
+            has_warnings: boolean;
+            issuer: components["schemas"]["CertificateIssuerView"];
+            last_apply: components["schemas"]["CertificateApplyStateView"];
+            last_renewal?: components["schemas"]["CertificateRenewalView"] | null;
+            leaves: components["schemas"]["CertificateLeafView"][];
+            ok: boolean;
+            /** Format: uuid */
+            org_id: string;
+            /** @description Redacted problem descriptions; never key material or host paths. */
+            problems: string[];
+            recommended_action: components["schemas"]["CertificateRecommendedAction"];
+            rollover: components["schemas"]["CertificateRolloverView"];
+            schedule?: components["schemas"]["CertificateScheduleView"] | null;
+            /** @description `healthy`, `warning`, `failure`, or `not_configured`. */
+            state: string;
+        };
+        /** @description Plain-language next step derived from the lifecycle snapshot. */
+        CertificateRecommendedAction: {
+            /**
+             * @description `none`, `init`, `renew`, `rotate`, `apply`, `stage_ca_rollover`,
+             *     `commit_ca_rollover`, `configure_status`, or `investigate`.
+             */
+            action: string;
+            /** @description Guided operator command using `$TLS_DIR`, when one applies. */
+            command?: string | null;
+            summary: string;
+        };
+        /** @description The last renewal result. */
+        CertificateRenewalView: {
+            ca_committed: boolean;
+            last_run: string;
+            renewed: boolean;
+            result: string;
+            summary: string;
+        };
+        /** @description Staged or committed CA rollover metadata. */
+        CertificateRolloverView: {
+            commit_after?: string | null;
+            committed_at?: string | null;
+            due: boolean;
+            new_fingerprint?: string | null;
+            old_fingerprint?: string | null;
+            staged_at?: string | null;
+            state: string;
+        };
+        /** @description The installed renewal schedule, as the installer recorded it. */
+        CertificateScheduleView: {
+            command: string;
+            runner: string;
+            schedule: string;
+        };
         /** @description One proposed edit to a draft, in plain words plus a machine-applicable path. */
         ChangeOperation: {
             /** @description `edit` | `add`. */
@@ -21124,7 +21399,7 @@ export interface components {
              *     conditional, so the schema states neither and the operation
              *     documents the 422 both produce.
              */
-            scopes: ("tickets:read" | "tickets:write" | "tickets_correspondence:read" | "clients:read" | "clients:write" | "migration:read" | "migration:write" | "dispatch:read" | "dispatch:write" | "documents:read" | "documents:write" | "voip:write" | "org_usage:read" | "rag:read" | "rag:write" | "org_custom_domain:read" | "org_custom_domain:manage" | "org_suspension:read" | "observability:read" | "directory_groups:read" | "directory_groups:write")[];
+            scopes: ("tickets:read" | "tickets:write" | "tickets_correspondence:read" | "clients:read" | "clients:write" | "migration:read" | "migration:write" | "dispatch:read" | "dispatch:write" | "documents:read" | "documents:write" | "voip:write" | "org_usage:read" | "rag:read" | "rag:write" | "org_custom_domain:read" | "org_custom_domain:manage" | "org_suspension:read" | "observability:read" | "directory_groups:read" | "directory_groups:write" | "certificates:read" | "certificates:manage")[];
             /** @description Bind the key to a service account, making it that agent. */
             service_account_id?: string | null;
         } & (unknown & unknown);
@@ -58145,6 +58420,114 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
+    org_certificates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the org; must be the caller's own org */
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateLifecycleView"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            /** @description not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an owner/admin or a service account without certificates:read */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such org for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    org_certificate_action_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the org; must be the caller's own org */
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CertificateActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateActionResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            /** @description not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not an owner/admin or a service account without certificates:manage */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description no such org for this caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description issuer action refused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid action parameters or idempotency key reused */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     org_custom_domain_get: {
         parameters: {
             query?: never;
@@ -70689,6 +71072,92 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    settings_certificates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateLifecycleView"];
+                };
+            };
+            /** @description not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description requires an org owner or admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    settings_certificate_action_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CertificateActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateActionResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            /** @description not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description requires an org owner or admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description issuer action refused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description invalid action parameters or idempotency key reused */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

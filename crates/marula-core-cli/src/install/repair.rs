@@ -791,6 +791,7 @@ pub fn plan(
             steps.push(Step {
                 kind: StepKind::CreateDir {
                     path: tls.tls_dir.clone(),
+                    mode: 0o700,
                 },
                 reason: "creates the TLS directory as the installing user, so the start cannot leave it owned by root and unusable for a certificate"
                     .to_string(),
@@ -1559,7 +1560,7 @@ mod tests {
 
         let tls_dir = crate::install::record::absolute_dir(&dir).join("tls");
         let created = plan.steps.iter().position(
-            |step| matches!(&step.kind, StepKind::CreateDir { path } if path == &tls_dir),
+            |step| matches!(&step.kind, StepKind::CreateDir { path, .. } if path == &tls_dir),
         );
         let started = plan.steps.iter().position(|step| {
             matches!(&step.kind, StepKind::Run { args, .. } if args.iter().any(|arg| arg == "up"))
@@ -1600,7 +1601,9 @@ mod tests {
         let created = plan
             .steps
             .iter()
-            .position(|step| matches!(&step.kind, StepKind::CreateDir { path } if path == &tls_dir))
+            .position(
+                |step| matches!(&step.kind, StepKind::CreateDir { path, .. } if path == &tls_dir),
+            )
             .expect("the directory is created as the operator");
         let copied = plan
             .steps

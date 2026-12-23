@@ -145,7 +145,7 @@ pub async fn run(
             .map_err(anyhow::Error::msg)?;
     }
     if let core_mail::TransportKind::Smtp { host, tls, .. } = &config.email.transport_kind {
-        core_db::transport_tls::validate_smtp_tls_mode(
+        core_db::transport_tls::require_smtp_tls(
             "smtp",
             Some(tls.mode.as_str()),
             Some(host.as_str()),
@@ -385,7 +385,7 @@ pub async fn run(
     let mail_resolver: Arc<dyn mail_config::OrgMailResolver> =
         Arc::new(mail_config::DbOrgMailResolver::new(
             pool.clone(),
-            config.webhook_secret_key,
+            config.webhook_secret_key.clone(),
             config.email.transport_kind.clone(),
             config.email.smtp_tls.clone(),
         ));
@@ -491,7 +491,7 @@ pub async fn run(
         let batch = config.queue_batch;
         let stale = config.queue_stale_after_secs;
         let idle_ms = config.queue_idle_ms;
-        let secret_key = config.webhook_secret_key;
+        let secret_key = config.webhook_secret_key.clone();
         let seen = shutdown.clone();
         let queue_pacing = if let Some(wakeup) = &queue_wakeup {
             tracing::info!(

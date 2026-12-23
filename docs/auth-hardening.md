@@ -18,15 +18,17 @@ SSO, and refresh-token reuse detection.
 | OIDC SSO | Generic provider config (org-scoped). Authorization-code flow with signed state JWT (provider-bound), nonce echo check, PKCE S256 always on, RS256 id_token verification against provider JWKS, issuer pinning. Conservative linking (explicit authenticated link flow only), JIT provisioning default OFF and requiring a verified email claim |
 | Audit query API | `GET /api/audit-events` gains actor / action-prefix / from–to filters plus opaque keyset cursor (`next_cursor`). Legacy `before` param still works |
 | Audit emission | auth.register, login (+failures), mfa_challenge_issued, mfa_verify_failed (+reasons incl. replay), mfa_login_success (method-tagged), mfa_step_up, totp enabled/disabled/enroll-started (with `authorized_by` on a replacement), recovery regenerated, webauthn credential added/removed (with `authorized_by` and `remaining_factors`), admin factor reset, logout, session_revoked, refresh_reuse_detected, oidc_provider_saved/deleted, oidc_login_success/failed, oidc_account_linked, oidc_jit_provisioned |
-| Secrets rule | Provider client secrets and TOTP secrets sealed with AES-256-GCM (12-byte nonce prefix). Never returned after write (verified by test + e2e). Key: `MARULA_SECRET_KEY` env (64 hex chars) |
+| Secrets rule | Provider client secrets, TOTP seeds and other stored secrets sealed with AES-256-GCM envelope encryption (fresh per-object data key wrapped by the active master key; legacy nonce-prefixed ciphertexts still open). Never returned after write (verified by test + e2e). Keys: `MARULA_SECRET_KEY` (64 hex chars) plus optional `MARULA_SECRET_KEY_PREVIOUS` for rotation reads; see the [secret-key rotation guide](site/how-to/operator-secret-key-rotation.md) |
 | Web UI | `/mfa` challenge screen (code or passkey), `/settings/security` (TOTP wizard, recovery display-once, passkey register/remove, session list + revoke), SSO buttons on `/login` driven by enabled providers, `/sso` handoff landing |
 
 ### Known gaps (honest)
 
-- **At-rest encryption is app-level, not envelope encryption.** One AES-256
-  key from `MARULA_SECRET_KEY` (dev fallback derives it from
-  `JWT_SECRET`, loudly logged). Per-org data keys under a rotating master
-  key remain the documented upgrade path. Call sites won't change.
+- **TOTP and provider secrets use one deployment-wide master keyring.** Each
+  object has its own data key wrapped by the active `MARULA_SECRET_KEY`, and
+  previous keys can be listed in `MARULA_SECRET_KEY_PREVIOUS` while
+  `marula data rewrap-secrets` moves stored ciphertexts to the active key.
+  The dev fallback derives the key from `JWT_SECRET` and logs a warning; it
+  is not a production posture.
 - **JIT-provisioned users get the org's builtin Technician role** — role
   mapping per provider is not configurable yet.
 - **No rate limiting** on login/MFA endpoints yet (Stage-4 hardening).
@@ -63,7 +65,7 @@ env DATABASE_URL=$DATABASE_URL BIND_ADDR=0.0.0.0:18185 \
   - OIDC provider metadata never exposing ciphertext. Link uniqueness.
   - state codec tamper/expiry/type checks. Conservative decision matrix.
   - full HTTP loop against a real in-process mock IdP:
-    `cargo test -p core-api --test oidc_flow`
+    `cargo test -p core-api --test runtime_flows oidc_flow`
     (explicit link → SSO login → tokens via single-use handoff code. Unlinked subject ⇒ `link_required`. JIT-off refusal vs JIT-on provisioning. Forged state ⇒ redirect w/ error. Nonce mismatch ⇒ 401. Secret never in responses).
 
 ## Manual verification steps
@@ -102,7 +104,7 @@ The automated suite spins its own IdP. To reproduce manually:
 
 1. Run any compliant stub IdP on `127.0.0.1:<port>` exposing discovery,
    `/authorize`, `/token`, JWKS (RS256). A ready-made one runs inside
-   `cargo test -p core-api --test oidc_flow` — set `RUST_LOG=debug` and copy
+   `cargo test -p core-api --test runtime_flows oidc_flow` — set `RUST_LOG=debug` and copy
    the printed endpoints if you want to poke it with curl.
 2. As an admin: `PUT /api/auth/oidc/providers/{name}` with
    `{issuer, discovery_url, client_id, client_secret, jit_provisioning:false}`.

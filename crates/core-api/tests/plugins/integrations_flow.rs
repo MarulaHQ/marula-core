@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 async fn test_state() -> AppState {
-    state_with(|config| config.secret_key = core_api::config::SecretKey([11; 32])).await
+    state_with(|config| config.secret_key = core_api::config::SecretKey::new([11; 32])).await
 }
 
 async fn register_org(app: &Router, slug: &str) -> String {
@@ -442,7 +442,7 @@ async fn a_loopback_or_metadata_connector_url_is_refused_at_write_time() {
     // environment's build posture or marker.
     let state = state_with(|config| {
         config.dev_tools = false;
-        config.secret_key = core_api::config::SecretKey([11; 32]);
+        config.secret_key = core_api::config::SecretKey::new([11; 32]);
     })
     .await;
     let app = core_api::routes::build_router(state);

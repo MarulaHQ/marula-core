@@ -129,6 +129,7 @@
         "how-to/upgrade",
         "how-to/tls-lifecycle",
         "how-to/tls-revocation",
+        "how-to/helm-tls",
         "how-to/verify-a-release",
         "how-to/export-data",
         "how-to/local-demo-stack",
@@ -153,9 +154,11 @@
         "reference/self-host-local-ai",
         "reference/self-host-observability",
         "reference/reverse-proxy-tls",
+        "reference/fleet-certificate-issuance",
         "reference/db-observability",
         "reference/pg18-upgrade",
         "reference/upgrade-matrix",
+        "reference/release-signing",
         "reference/embedding-model-catalogue"
       ]
     },
@@ -173,7 +176,8 @@
         "explanation/fx-additivity",
         "explanation/kb-class-categories",
         "explanation/portal-isolation",
-        "explanation/upgrade-policy"
+        "explanation/upgrade-policy",
+        "explanation/certificate-lifecycle-contract"
       ]
     },
     {

@@ -2,13 +2,143 @@
 //!
 //! Stage-2 auth hardening additions: the at-rest secret-encryption key,
 //! MFA pending-token TTL, and WebAuthn relying-party identity. The
-//! encryption key is a single app-level key from env — envelope
-//! encryption (per-org data keys under a master key) is a documented
-//! upgrade path, tracked as a known gap.
+//! encryption keyring is the active `MARULA_SECRET_KEY` plus optional
+//! previous keys in `MARULA_SECRET_KEY_PREVIOUS` for rotation reads;
+//! `crypto` wraps a fresh per-object data key under the active key.
 
 /// AES-256 key material for encrypting provider secrets at rest.
-#[derive(Debug, Clone, Copy)]
-pub struct SecretKey(pub [u8; 32]);
+///
+/// The active key seals every new object. Previous keys exist only so a
+/// rotation can keep reading ciphertexts that are still wrapped by the old
+/// master key; the CLI rewrap pass migrates those objects off the previous
+/// key before it is removed from the environment.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretKey {
+    active: [u8; 32],
+    previous: Vec<[u8; 32]>,
+}
+
+impl std::fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretKey")
+            .field("active", &"<redacted>")
+            .field(
+                "previous",
+                &format_args!("<{} redacted>", self.previous.len()),
+            )
+            .finish()
+    }
+}
+
+impl SecretKey {
+    /// A keyring with one active key and no previous keys.
+    #[must_use]
+    pub const fn new(active: [u8; 32]) -> Self {
+        Self {
+            active,
+            previous: Vec::new(),
+        }
+    }
+
+    /// A keyring with an active key and fallback keys for rotation reads.
+    #[must_use]
+    pub fn with_previous(active: [u8; 32], previous: Vec<[u8; 32]>) -> Self {
+        Self { active, previous }
+    }
+
+    /// The key used for every new seal.
+    #[must_use]
+    pub fn active_key(&self) -> &[u8; 32] {
+        &self.active
+    }
+
+    /// The active key followed by every previous key, in read order.
+    pub fn key_candidates(&self) -> impl Iterator<Item = &[u8; 32]> {
+        std::iter::once(&self.active).chain(self.previous.iter())
+    }
+
+    /// The previous keys in configured order.
+    #[must_use]
+    pub fn previous_keys(&self) -> &[[u8; 32]] {
+        &self.previous
+    }
+
+    /// Parses the explicit active key and the optional comma-separated
+    /// previous-key list. Used by the operator rewrap command so it applies
+    /// the same validation as boot.
+    pub fn from_hex(active_hex: &str, previous_hex: Option<&str>) -> Result<Self, String> {
+        let active = decode_secret_key(active_hex, "MARULA_SECRET_KEY")?;
+        let previous = parse_previous_secret_keys(previous_hex)?;
+        Ok(Self::with_previous(active, previous))
+    }
+}
+
+fn decode_secret_key(hex_key: &str, var: &str) -> Result<[u8; 32], String> {
+    if !is_64_hex(hex_key) {
+        return Err(format!("{var} must be exactly 64 hex characters"));
+    }
+    let mut bytes = [0u8; 32];
+    hex::decode_to_slice(hex_key, &mut bytes)
+        .map_err(|_| format!("{var} is not valid hex (64 hex chars expected)"))?;
+    Ok(bytes)
+}
+
+/// `MARULA_SECRET_KEY_PREVIOUS` is a comma-separated list of 64-hex keys
+/// accepted for reads during a rotation. Unset or blank means no previous
+/// key. A present value with any malformed entry refuses boot.
+fn parse_previous_secret_keys(raw: Option<&str>) -> Result<Vec<[u8; 32]>, String> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut keys = Vec::new();
+    for entry in raw.split(',') {
+        let token = entry.trim();
+        if token.is_empty() {
+            return Err(
+                "MARULA_SECRET_KEY_PREVIOUS contains an empty entry (expected comma-separated 64 hex characters)"
+                    .into(),
+            );
+        }
+        keys.push(decode_secret_key(token, "MARULA_SECRET_KEY_PREVIOUS")?);
+    }
+    Ok(keys)
+}
+
+/// Who owns this deployment's transport certificate issuer. `Local` means the
+/// deployment owns the core-tls CA on the host and the API accepts lifecycle
+/// action requests for host execution; `External` means a management plane or
+/// KMS owns issuance, so the lifecycle seam is read-only and refuses requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsIssuerMode {
+    Local,
+    External,
+}
+
+impl TlsIssuerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::External => "external",
+        }
+    }
+
+    /// Parses `MARULA_TLS_ISSUER`. Unset defaults to `local` when a status
+    /// snapshot file is configured and `external` otherwise.
+    fn parse(raw: Option<&str>, has_status_file: bool) -> Result<Self, String> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("local") => Ok(Self::Local),
+            Some("external" | "kms" | "acm" | "issuer") => Ok(Self::External),
+            Some(other) => Err(format!(
+                "MARULA_TLS_ISSUER must be local or external (got {other:?})"
+            )),
+            None if has_status_file => Ok(Self::Local),
+            None => Ok(Self::External),
+        }
+    }
+}
 
 /// Asymmetric access-token signing material (Wave 34 lane 6, threat-model
 /// §A4 upgrade path). When present, every token this process issues is
@@ -189,6 +319,19 @@ pub struct Config {
     /// `cargo run`, `cargo test` and the debug profile keep the whole local
     /// test app. See [`Config::local_dev_tools`].
     pub dev_tools: bool,
+    /// The resolved snapshot file the certificate lifecycle view reads.
+    /// Env `MARULA_TLS_STATUS_FILE` names the file directly, otherwise
+    /// `MARULA_TLS_STATUS_DIR` resolves to `<dir>/status.json`. Neither falls
+    /// back to `MARULA_TLS_DIR`: the API must never open the raw TLS directory
+    /// (which holds `ca.key` and leaf private keys). `None` makes the read
+    /// surface report `not_configured` and refuses action requests.
+    pub tls_status_file: Option<std::path::PathBuf>,
+    /// Whether this deployment owns the transport certificate issuer
+    /// (`MARULA_TLS_ISSUER=local|external`). Local accepts host-action requests
+    /// (recorded, idempotent and audited; the host runs them). External/KMS
+    /// keeps the seam read-only and refuses requests with a clear
+    /// issuer-not-owned conflict so the management plane keeps key custody.
+    pub tls_issuer_mode: TlsIssuerMode,
     /// Routing provider selection (Wave 32 lane 7, ADR 0014): operator
     /// infrastructure config, env-parsed like the email transport because
     /// credentials are operator secrets — never org settings.
@@ -634,6 +777,10 @@ impl Config {
             plugin_signing_key: None,
             plugin_signing_keys: None,
             dev_tools: Self::local_dev_tools(release_build),
+            // Desktop/local profile: no deployment certificate status
+            // snapshot is mounted; the certificate challenge is not claimed.
+            tls_status_file: None,
+            tls_issuer_mode: TlsIssuerMode::External,
             // Desktop/test profile: NONE mode — never dials a routing
             // service the operator did not configure.
             routing: RoutingChoice::None,
@@ -780,7 +927,7 @@ impl Config {
             core_db::transport_tls::require_s3_tls([("S3_ENDPOINT", cfg.endpoint.as_deref())])?;
         }
         if let TransportKind::Smtp { host, tls, .. } = &self.email_transport {
-            core_db::transport_tls::validate_smtp_tls_mode(
+            core_db::transport_tls::require_smtp_tls(
                 "smtp",
                 Some(tls.mode.as_str()),
                 Some(host.as_str()),
@@ -990,16 +1137,16 @@ impl Config {
                 )
             }
         };
-        let secret_key = match std::env::var("MARULA_SECRET_KEY") {
+        let active_key = match std::env::var("MARULA_SECRET_KEY") {
             Ok(hex_key) if is_64_hex(&hex_key) => {
                 let mut bytes = [0u8; 32];
                 if hex::decode_to_slice(&hex_key, &mut bytes).is_err() {
                     return Err(
                         "MARULA_SECRET_KEY is not valid hex (64 hex chars expected)"
-                        .into(),
+                            .into(),
                     );
                 }
-                SecretKey(bytes)
+                bytes
             }
             Ok(_) => {
                 return Err(
@@ -1013,7 +1160,7 @@ impl Config {
                 tracing::warn!(
                     "MARULA_DEV_TOOLS=1: at-rest secret encryption derives from JWT_SECRET (dev fallback — never ship)"
                 );
-                derive_dev_key(&jwt_secret)
+                *derive_dev_key(&jwt_secret).active_key()
             }
             _ => {
                 return Err(
@@ -1022,6 +1169,10 @@ impl Config {
                 )
             }
         };
+        let previous_secret_keys = parse_previous_secret_keys(
+            std::env::var("MARULA_SECRET_KEY_PREVIOUS").ok().as_deref(),
+        )?;
+        let secret_key = SecretKey::with_previous(active_key, previous_secret_keys);
         let jwt_signing = jwt_signing_from_env()?;
         // Resolved before the struct so a floor refusal fails boot with the
         // numbers, not on the first search after a green health check.
@@ -1064,6 +1215,26 @@ impl Config {
             }
             _ => None,
         };
+        // The API reads only the redacted status snapshot the host writes; it
+        // never opens ca.key or the raw TLS directory. MARULA_TLS_STATUS_FILE
+        // names the file; MARULA_TLS_STATUS_DIR resolves a directory to
+        // status.json. There is deliberately no fallback to MARULA_TLS_DIR.
+        let tls_status_file = match std::env::var("MARULA_TLS_STATUS_FILE")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(file) => Some(std::path::PathBuf::from(file)),
+            None => std::env::var("MARULA_TLS_STATUS_DIR")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(|dir| std::path::PathBuf::from(dir).join(core_tls::snapshot::STATUS_FILE)),
+        };
+        let tls_issuer_mode = TlsIssuerMode::parse(
+            std::env::var("MARULA_TLS_ISSUER").ok().as_deref(),
+            tls_status_file.is_some(),
+        )?;
         let cfg = Self {
             database_url: std::env::var("DATABASE_URL").unwrap_or_else(|_| {
                 "postgres://marula_app:marula_app@localhost:15432/marula".into()
@@ -1195,6 +1366,8 @@ impl Config {
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             dev_tools,
+            tls_status_file,
+            tls_issuer_mode,
             routing: routing_from_env(),
             trusted_proxies: crate::client_ip::TrustedProxies::from_env(),
             all_in_one: std::env::var("MARULA_ALL_IN_ONE").as_deref() == Ok("1"),
@@ -1246,20 +1419,42 @@ pub fn bootstrap_signing_keys(
 ) -> Vec<plugin_host::distribution::TrustedSigningKey> {
     use plugin_host::distribution::TrustedSigningKey;
     let mut keys: Vec<TrustedSigningKey> = Vec::new();
-    let mut push = |key_id: Option<&str>, public_key_hex: &str| {
-        let pk = public_key_hex.trim().to_lowercase();
-        if pk.len() != 64 || !pk.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let mut push = |key_id: Option<&str>, public_key: &str| {
+        let raw = public_key.trim();
+        // Two trust formats share the public_key field: bare 64-hex Ed25519
+        // keys and `mldsa65:<3904 hex>` ML-DSA-65 keys (a bare 3904-hex
+        // value also canonicalises to the prefixed form).
+        let (pk, material) = if raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let pk = raw.to_ascii_lowercase();
+            (pk.clone(), pk)
+        } else if raw.starts_with("mldsa65:") || raw.len() == 3904 {
+            match plugin_host::mldsa::canonical_public_key(raw) {
+                Ok(canonical) => {
+                    let hex_part = canonical
+                        .trim_start_matches(plugin_host::mldsa::ML_DSA_65_PREFIX)
+                        .to_string();
+                    (canonical, hex_part)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[plugins] MARULA signing key dropped: public key is not a valid ML-DSA-65 key ({})",
+                        error.code()
+                    );
+                    return;
+                }
+            }
+        } else {
             eprintln!(
-                "[plugins] MARULA signing key dropped: public key must be 64 hex chars (got {} chars)",
-                pk.len()
+                "[plugins] MARULA signing key dropped: public key must be 64 hex chars (ed25519) or mldsa65:<3904 hex> (got {} chars)",
+                raw.len()
             );
             return;
-        }
+        };
         let key_id = key_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .unwrap_or_else(|| pk.chars().take(16).collect());
+            .unwrap_or_else(|| material.chars().take(16).collect());
         if keys.iter().any(|k| k.key_id == key_id) {
             return;
         }
@@ -1320,6 +1515,24 @@ mod signing_keys_tests {
         let keys = bootstrap_signing_keys(&config);
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].key_id, "ops-good");
+    }
+
+    #[test]
+    fn mldsa_trust_key_is_loaded_alongside_ed25519_keys() {
+        use plugin_host::mldsa::ML_DSA_65_PUBLIC_KEY_BYTES;
+        let ed = "a".repeat(64);
+        // A syntactically valid ML-DSA-65 key: canonical_public_key accepts
+        // any 1952-byte value here; structural key validation happens at
+        // verification time.
+        let mldsa = format!("mldsa65:{}", "b".repeat(ML_DSA_65_PUBLIC_KEY_BYTES * 2));
+        let mut config = Config::test_with_secret("s");
+        config.plugin_signing_keys = Some(format!("ed={ed},pq={mldsa}"));
+        let keys = bootstrap_signing_keys(&config);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].public_key, ed);
+        assert_eq!(keys[1].key_id, "pq");
+        assert_eq!(keys[1].public_key, mldsa);
+        assert!(keys[1].is_mldsa65());
     }
 }
 
@@ -1462,7 +1675,7 @@ fn parse_bounded_u64(var: &str, default: u64, min: u64, max: u64) -> Result<u64,
 }
 
 fn derive_dev_key(jwt_secret: &str) -> SecretKey {
-    SecretKey(core_db::demo::derive_dev_seal_key(jwt_secret))
+    SecretKey::new(core_db::demo::derive_dev_seal_key(jwt_secret))
 }
 
 #[cfg(test)]
@@ -1550,6 +1763,8 @@ impl Config {
             plugin_signing_key: None,
             plugin_signing_keys: None,
             dev_tools: false,
+            tls_status_file: None,
+            tls_issuer_mode: TlsIssuerMode::External,
             routing: RoutingChoice::None,
             trusted_proxies: crate::client_ip::TrustedProxies::from_env(),
             // Resolved from env like the rest of this test fixture, so a test
@@ -1644,6 +1859,7 @@ mod hardening_tests {
             for key in [
                 "JWT_SECRET",
                 "MARULA_SECRET_KEY",
+                "MARULA_SECRET_KEY_PREVIOUS",
                 "MARULA_DEV_TOOLS",
                 "MARULA_JWT_EDDSA_PRIVATE_KEY",
                 "MARULA_JWT_EDDSA_PRIVATE_KEY_FILE",
@@ -1685,6 +1901,10 @@ mod hardening_tests {
                 "SMTP_TLS_MODE",
                 "SMTP_TLS_CA",
                 "MARULA_HTTP_TLS",
+                "MARULA_TLS_STATUS_DIR",
+                "MARULA_TLS_STATUS_FILE",
+                "MARULA_TLS_DIR",
+                "MARULA_TLS_ISSUER",
                 "WORKER_INTERNAL_URL",
                 "OLLAMA_BASE_URL",
                 "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -1752,6 +1972,65 @@ mod hardening_tests {
             err.contains("MARULA_SECRET_KEY"),
             "operator copy names the variable: {err}"
         );
+    }
+
+    #[test]
+    fn secret_key_ring_parses_and_validates_previous_keys() {
+        let active = "ab".repeat(32);
+        let old = "cd".repeat(32);
+        let ring = SecretKey::from_hex(&active, Some(&format!("{old}, {old}")))
+            .expect("active plus previous keys parse");
+        assert_eq!(*ring.active_key(), [0xab; 32]);
+        assert_eq!(ring.previous_keys(), &[[0xcd; 32], [0xcd; 32]]);
+        assert!(SecretKey::from_hex(&active, None)
+            .expect("no previous keys")
+            .previous_keys()
+            .is_empty());
+        assert!(SecretKey::from_hex(&active, Some("  "))
+            .expect("blank previous list is none")
+            .previous_keys()
+            .is_empty());
+        for bad in [
+            "short",
+            &"z".repeat(64),
+            &format!("{old},"),
+            &format!("{old},,"),
+        ] {
+            let error = SecretKey::from_hex(&active, Some(bad))
+                .expect_err("malformed previous list must refuse");
+            assert!(error.contains("MARULA_SECRET_KEY_PREVIOUS"), "{error}");
+        }
+        let error = SecretKey::from_hex("not-hex", None).expect_err("bad active key");
+        assert!(error.contains("MARULA_SECRET_KEY"), "{error}");
+    }
+
+    #[test]
+    fn production_boot_loads_previous_keys_and_refuses_malformed_ones() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_DEV_TOOLS");
+        std::env::set_var("JWT_SECRET", "f".repeat(64));
+        std::env::set_var("MARULA_SECRET_KEY", "a".repeat(64));
+        std::env::set_var("EMAIL_INTERNAL_TOKEN", "test-email-token");
+        std::env::set_var("MARULA_INTERNAL_TOKEN", "test-internal-token");
+        std::env::set_var(
+            "MARULA_SECRET_KEY_PREVIOUS",
+            format!("{}, {}", "b".repeat(64), "c".repeat(64)),
+        );
+        let cfg = Config::from_env().expect("valid previous keys boot");
+        assert_eq!(*cfg.secret_key.active_key(), [0xaa; 32]);
+        assert_eq!(cfg.secret_key.previous_keys(), &[[0xbb; 32], [0xcc; 32]]);
+
+        std::env::set_var("MARULA_SECRET_KEY_PREVIOUS", "not-hex");
+        let err = Config::from_env().expect_err("malformed previous must refuse boot");
+        assert!(err.contains("MARULA_SECRET_KEY_PREVIOUS"), "{err}");
+
+        std::env::set_var("MARULA_SECRET_KEY_PREVIOUS", format!("{},", "b".repeat(64)));
+        let err = Config::from_env().expect_err("trailing comma must refuse boot");
+        assert!(err.contains("MARULA_SECRET_KEY_PREVIOUS"), "{err}");
+
+        std::env::remove_var("MARULA_SECRET_KEY_PREVIOUS");
+        let cfg = Config::from_env().expect("unset previous keeps the old posture");
+        assert!(cfg.secret_key.previous_keys().is_empty());
     }
 
     #[test]
@@ -1902,7 +2181,7 @@ mod hardening_tests {
     }
 
     #[test]
-    fn the_transport_flag_does_not_yet_refuse_plaintext_smtp() {
+    fn the_transport_flag_refuses_a_plaintext_smtp_transport_at_boot() {
         let _guard = CleanEnv::snapshot();
         std::env::remove_var("MARULA_DEV_TOOLS");
         std::env::set_var("JWT_SECRET", "f".repeat(64));
@@ -1918,18 +2197,25 @@ mod hardening_tests {
         );
         std::env::set_var("REDIS_URL", "rediss://redis:6380/0");
         std::env::set_var("EMAIL_TRANSPORT", "smtp");
-        std::env::set_var("SMTP_HOST", "mailpit");
-        std::env::set_var("SMTP_PORT", "1025");
+        std::env::set_var("SMTP_HOST", "smtp.internal");
+        std::env::set_var("SMTP_PORT", "587");
         std::env::set_var("SMTP_PASSWORD", "smtpsecret");
         std::env::remove_var("SMTP_TLS_MODE");
         std::env::set_var("MARULA_REQUIRE_TRANSPORT_TLS", "1");
 
-        Config::from_env().expect("SMTP TLS enforcement is staged for a later release");
+        let error = Config::from_env().expect_err("plaintext SMTP must refuse boot");
+        assert!(error.contains("MARULA_REQUIRE_TRANSPORT_TLS"), "{error}");
+        assert!(error.contains("SMTP_TLS_MODE"), "{error}");
+        assert!(error.contains("smtp.internal"), "{error}");
+        assert!(!error.contains("smtpsecret"), "{error}");
 
         std::env::set_var("SMTP_TLS_MODE", "startls");
         let error = Config::from_env().expect_err("an unrecognised SMTP_TLS_MODE must refuse boot");
         assert!(error.contains("SMTP_TLS_MODE=startls"), "{error}");
         assert!(error.contains("not a recognised mode"), "{error}");
+
+        std::env::set_var("SMTP_TLS_MODE", "starttls");
+        Config::from_env().expect("starttls satisfies the transport posture");
     }
 
     #[test]
@@ -2396,6 +2682,39 @@ mod hardening_tests {
             std::path::PathBuf::from("./objects"),
         );
         assert_eq!(built.dev_tools, cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn tls_status_file_config_resolves_and_never_falls_back_to_the_raw_tls_dir() {
+        let _guard = CleanEnv::snapshot();
+        std::env::remove_var("MARULA_TLS_STATUS_FILE");
+        std::env::remove_var("MARULA_TLS_STATUS_DIR");
+        std::env::remove_var("MARULA_TLS_ISSUER");
+        std::env::set_var("MARULA_TLS_DIR", "/srv/marula/tls");
+        let cfg = Config::from_env_allow_dev_fallback().expect("config");
+        assert_eq!(
+            cfg.tls_status_file, None,
+            "MARULA_TLS_DIR must never point the API at raw key material"
+        );
+        assert_eq!(cfg.tls_issuer_mode, TlsIssuerMode::External);
+
+        std::env::set_var("MARULA_TLS_STATUS_DIR", "/etc/marula/tls-status");
+        let cfg = Config::from_env_allow_dev_fallback().expect("config");
+        assert_eq!(
+            cfg.tls_status_file.as_deref(),
+            Some(std::path::Path::new("/etc/marula/tls-status/status.json"))
+        );
+        assert_eq!(cfg.tls_issuer_mode, TlsIssuerMode::Local);
+
+        std::env::set_var("MARULA_TLS_STATUS_FILE", "/run/marula/status.json");
+        std::env::set_var("MARULA_TLS_ISSUER", "external");
+        let cfg = Config::from_env_allow_dev_fallback().expect("config");
+        assert_eq!(
+            cfg.tls_status_file.as_deref(),
+            Some(std::path::Path::new("/run/marula/status.json"))
+        );
+        assert_eq!(cfg.tls_issuer_mode, TlsIssuerMode::External);
+        std::env::remove_var("MARULA_TLS_DIR");
     }
 }
 

@@ -172,6 +172,10 @@ is handed — never the certificate blob itself, which is a certificate, not a
 hash of one. Local builds need none of these: `scripts/build-desktop.sh` stays
 ad-hoc signed by design.
 
+The desktop checksum lists use `MARULA_CHECKSUM_SIGNING_KEY`, the SSH release
+key described in `docs/release.md`. It signs `SHA256SUMS-<os>-<arch>` after the
+build legs finish and is not a code-signing certificate.
+
 `scripts/check-desktop-trust.mjs` refuses a placeholder pubkey, a key that is
 not a minisign document, a plaintext endpoint, and a workflow whose secrets or
 whose unsigned posture have drifted from the list above.
@@ -335,9 +339,10 @@ jq -r '.plugins.updater.pubkey' desktop/tauri.conf.json | base64 -d > marula-upd
 minisign -Vm Marula_*.AppImage -p marula-updater.pub
 ```
 
-Linux, the deb: compare its sha256 against the checksums on the workflow run.
-`dpkg` checks archive integrity at install time, not origin; the signed origin
-arrives with the apt repository, not before.
+Linux, the deb: compare its sha256 against the release-key-signed
+`SHA256SUMS-linux-<arch>` attached to the desktop release. `dpkg` checks
+archive integrity at install time, not origin; the signed apt repository
+signature arrives with the repository, not before.
 
 Unsigned bundles are the rehearsal posture, and the job Summary names them.
 The updater key in `desktop/tauri.conf.json` is independent of the OS signing

@@ -766,11 +766,11 @@ pub async fn create_install(
     let org_id = authed.principal.user.org_id;
     let requested = parse_capability_keys(&req.granted_capabilities)?;
     let now = chrono::Utc::now();
-    // The at-rest key is Copy, so it is bound out here rather than reached
+    // The at-rest key is cloned here rather than reached
     // through `&state` inside the closure below (which `with_org_tx` has
     // already borrowed). Wave 43 lane 4 (A) needs it to seal a seeded
     // connector's signing secret.
-    let at_rest_key = state.config.secret_key;
+    let at_rest_key = state.config.secret_key.clone();
     // The store handle is cloned out here for the same reason: the closure
     // borrows `&state`, and pin verification happens inside the transaction.
     let store = state.store.clone();

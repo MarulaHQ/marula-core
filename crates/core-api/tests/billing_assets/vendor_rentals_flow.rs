@@ -46,7 +46,7 @@ async fn create_rental(app: &Router, token: &str, tag: &str) -> Value {
 #[tokio::test]
 async fn a_vendor_rental_names_its_unit_and_returns_with_a_condition() {
     let (_state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([29; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([29; 32])).await;
     let token = register_org_token(
         &app,
         "Borrowed Gear",
@@ -152,7 +152,7 @@ async fn a_vendor_rental_names_its_unit_and_returns_with_a_condition() {
 #[tokio::test]
 async fn a_lost_unit_records_the_loss_not_a_condition() {
     let (_state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([29; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([29; 32])).await;
     let token = register_org_token(
         &app,
         "Borrowed Gear",

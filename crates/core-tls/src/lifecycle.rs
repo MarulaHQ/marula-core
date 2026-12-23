@@ -371,7 +371,7 @@ pub fn status_at(dir: &Path, now: OffsetDateTime, within_days: i64) -> Status {
 
 /// Status while the caller already holds the generation lock (or accepts the
 /// best-effort snapshot when the directory is not usable).
-fn status_at_locked(dir: &Path, now: OffsetDateTime, within_days: i64) -> Status {
+pub(crate) fn status_at_locked(dir: &Path, now: OffsetDateTime, within_days: i64) -> Status {
     let read_root = active_generation_root(dir);
     let mut problems = Vec::new();
     let (ca, ca_certs) = ca_status(dir, &read_root, now, &mut problems);
