@@ -70,8 +70,10 @@ pub const STAGING_DIR: &str = "staging";
 
 /// World-readable copy of the public certificate material only (`ca.crt` and
 /// each service `<name>.crt`, no leaf or CA private key). The worker mounts
-/// this for certificate expiry/validity metrics; `staging` carries leaf keys
-/// and is only for the root copy one-shots.
+/// this directory for certificate expiry/validity metrics; it stays a stable
+/// directory and publishes generations beneath `generations/` with an atomic
+/// `current` link, so rotation and `sync` never detach the bind mount.
+/// `staging` carries leaf keys and is only for the root copy one-shots.
 pub const PUBLIC_DIR: &str = "public";
 
 /// The default window inside which [`crate::lifecycle::renew`] reissues leaves.
@@ -893,16 +895,25 @@ fn ensure_layout(dir: &Path) -> Result<Option<String>, Error> {
     {
         write_staging(&gen_dir)?;
     }
-    if gen_dir.join(CA_CERT_FILE).is_file() {
-        let prepared = prepare_public_generation(dir, &gen_dir, Some(&id))?;
-        let published = publish_public_prepared(dir, &prepared);
-        if let Err(error) = published {
-            let _ = fs::remove_dir_all(&prepared.dir);
-            return Err(error);
+    let prepared_public = if gen_dir.join(CA_CERT_FILE).is_file() {
+        Some(prepare_public_generation(dir, &gen_dir, Some(&id))?)
+    } else {
+        None
+    };
+    let publish = (|| -> Result<(), Error> {
+        replace_current_link(dir, &id)?;
+        ensure_links(dir, &gen_dir)?;
+        if let Some(prepared) = &prepared_public {
+            publish_public_prepared(dir, prepared)?;
         }
+        Ok(())
+    })();
+    if let Err(error) = publish {
+        if let Some(prepared) = prepared_public {
+            let _ = fs::remove_dir_all(&prepared.dir);
+        }
+        return Err(error);
     }
-    replace_current_link(dir, &id)?;
-    ensure_links(dir, &gen_dir)?;
     Ok(Some(id))
 }
 
