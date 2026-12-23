@@ -42,10 +42,13 @@ reviews:
 
   # CodeRabbit already skips dist/, node_modules/, .next/, lock files (except
   # Cargo.lock), *.min.*, generated/, binaries, images, *.log and *.tsbuildinfo.
-  # These two are the machine-owned paths it does not know about.
+  # These two are the machine-owned paths it does not know about. The *.pub
+  # entry lifts the default key-file exclusion so the release trust anchor
+  # (release-keys/mldsa65.pub) stays reviewable.
   path_filters:
     - "!.sqlx/**"
     - "!**/Cargo.lock"
+    - "**/*.pub"
 
   path_instructions:
     - path: "**/*.rs"

@@ -236,7 +236,7 @@ expect_refusal() {
   esac
 }
 expect_refusal "TLS without tls.secretName" "tls.secretName" \
-  --set tls.enabled=true
+  --set tls.enabled=true --set tls.secretName=
 expect_refusal "TLS with an invalid Secret name" "tls/secretName" \
   --set tls.enabled=true --set tls.secretName=Bad_Name
 expect_refusal "TLS with a blank required secret key" "tls.secretKeys.postgresKey" \

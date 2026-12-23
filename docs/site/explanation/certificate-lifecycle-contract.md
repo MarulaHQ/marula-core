@@ -137,7 +137,7 @@ A rotation builds a complete generation before any running process sees it:
 
 | Leaf | Action | Live proof |
 |---|---|---|
-| `postgres` | Reload with `select pg_reload_conf()` | Served fingerprint on `postgres:5432` with Postgres STARTTLS |
+| `postgres` | On a direct mount, reload with `select pg_reload_conf()`; Helm rolls the pod by `tls.revision` | Served fingerprint on `postgres:5432` with Postgres STARTTLS |
 | `pgbouncer` | Restart `pgbouncer` | Served fingerprint on `pgbouncer:6432` with Postgres STARTTLS |
 | `redis` | Restart `redis` | Served fingerprint on `redis:6380` |
 | `garage` | Restart the `s3-tls` terminator | Served fingerprint on `garage:3900` |
