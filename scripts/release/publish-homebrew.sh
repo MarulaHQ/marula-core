@@ -48,6 +48,59 @@ current_version() {
   sed -n 's/^[[:space:]]*version "\([^"]*\)".*$/\1/p' "$1" | head -n 1
 }
 
+# Return success when SemVer $1 has higher precedence than $2. Build metadata
+# is ignored; a stable version outranks its prereleases.
+semver_greater() {
+  local a=$1 b=$2
+  local a_core=${a%%+*} b_core=${b%%+*}
+  local a_pre="" b_pre=""
+  if [[ "$a_core" == *-* ]]; then
+    a_pre=${a_core#*-}
+    a_core=${a_core%%-*}
+  fi
+  if [[ "$b_core" == *-* ]]; then
+    b_pre=${b_core#*-}
+    b_core=${b_core%%-*}
+  fi
+  local a_major a_minor a_patch b_major b_minor b_patch
+  IFS=. read -r a_major a_minor a_patch <<<"$a_core"
+  IFS=. read -r b_major b_minor b_patch <<<"$b_core"
+  local pair x y
+  for pair in "$a_major:$b_major" "$a_minor:$b_minor" "$a_patch:$b_patch"; do
+    x=${pair%%:*}
+    y=${pair##*:}
+    if ((10#$x > 10#$y)); then return 0; fi
+    if ((10#$x < 10#$y)); then return 1; fi
+  done
+  if [ -z "$a_pre" ] && [ -z "$b_pre" ]; then return 1; fi
+  if [ -z "$a_pre" ]; then return 0; fi
+  if [ -z "$b_pre" ]; then return 1; fi
+  local -a a_ids b_ids
+  IFS=. read -r -a a_ids <<<"$a_pre"
+  IFS=. read -r -a b_ids <<<"$b_pre"
+  local i=0 a_id b_id
+  while [ "$i" -lt "${#a_ids[@]}" ] || [ "$i" -lt "${#b_ids[@]}" ]; do
+    if [ "$i" -ge "${#a_ids[@]}" ]; then return 1; fi
+    if [ "$i" -ge "${#b_ids[@]}" ]; then return 0; fi
+    a_id=${a_ids[$i]}
+    b_id=${b_ids[$i]}
+    if [ "$a_id" = "$b_id" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    if [[ "$a_id" =~ ^[0-9]+$ ]] && [[ "$b_id" =~ ^[0-9]+$ ]]; then
+      if ((10#$a_id > 10#$b_id)); then return 0; else return 1; fi
+    fi
+    if [[ "$a_id" =~ ^[0-9]+$ ]]; then return 1; fi
+    if [[ "$b_id" =~ ^[0-9]+$ ]]; then return 0; fi
+    if [ "$(printf '%s\n%s\n' "$a_id" "$b_id" | LC_ALL=C sort | head -n 1)" = "$b_id" ]; then
+      return 0
+    fi
+    return 1
+  done
+  return 1
+}
+
 clone_tap() {
   rm -rf "$WORK/tap"
   GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
@@ -67,7 +120,7 @@ while [ "$attempt" -le 5 ]; do
     current=""
     if [ -f "$target" ]; then current=$(current_version "$target"); fi
     if [ -n "$current" ] && [ "$current" != "$VERSION" ] &&
-      [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n 1)" = "$current" ]; then
+      semver_greater "$current" "$VERSION"; then
       say "$rel already holds newer $current; leaving it instead of replacing it with $VERSION"
       continue
     fi

@@ -403,32 +403,46 @@ tests on pull requests: a local Homebrew tap on macOS and Linux, signed apt and
 dnf repositories in the supported containers on amd64/arm64 with an ephemeral
 GPG key, the Windows NSIS installer, and `winget validate`. Release events build
 from the published release assets. Before packaging, the release jobs verify
-each core archive against its release-key-signed `SHA256SUMS-<os>-<arch>`. The
-release workflows create drafts only, so the `release: published` event is a
-human publish action rather than a re-trigger from `GITHUB_TOKEN`.
+each core archive against its release-key-signed `SHA256SUMS-<os>-<arch>` and
+require that list to name that archive. The release workflows create drafts
+only, so the `release: published` event is a human publish action rather than a
+re-trigger from `GITHUB_TOKEN`.
 
 Publication is skipped with a warning when a channel's credential is absent,
 and the generated files stay on the run as workflow artifacts. A core `v*`
 release owns the Homebrew formula, the CLI winget manifest and the `marula`
 packages; a `desktop-v*` release owns the cask, the desktop winget manifest and
-`marula-desktop`. The repository publisher runs once per release, fetches the
-previous apt/dnf state only after verifying its signatures with the package key,
-merges only the publishing product's packages, and preserves the other
-product's packages. A first publication is accepted only when no signed
-repository root metadata exists. The apt repository sets `Acquire-By-Hash` and
-uploads `InRelease` last, so a client can keep reading the previous generation
-while a publish is in flight; dnf uploads `repomd.xml` and its detached
-signature back to back, so a client with `repo_gpgcheck=1` may need one retry
-when a refresh lands in that window.
+`marula-desktop`. The Windows validation job tests the built installer bytes
+before the installer is attached to the public release; an existing asset with
+different bytes is refused rather than replaced. Desktop release attachment
+applies the same rule to every file it uploads.
+
+The repository publisher runs once per release. With R2 credentials present it
+reads the previous state directly from the bucket through authenticated
+`wrangler` calls, so a stale or unavailable public endpoint cannot hide an
+initialized channel or roll it back. It verifies the signed apt root, reads
+`Packages` through the signed `by-hash` path, verifies signed dnf roots, and
+merges only the publishing product's packages while preserving the other
+product's packages. A first publication is accepted only when the bucket has no
+signed root or keyring metadata. Existing package filenames stay in place:
+identical or rebuilt same-name packages reuse the published bytes so immutable
+cache entries do not change under clients. The apt repository sets
+`Acquire-By-Hash` and uploads `InRelease` last. Dnf stores the complete new
+signed generation under `repodata/recovery/` before replacing the live
+`repomd.xml` and its signature, and a publisher recovers from that signed
+generation when an interrupted upload leaves the live pair mismatched.
 
 Both repository publish jobs enter a durable publication queue held under
-`refs/heads/package-publish-queue/` in the repository. Each package-bearing
-release adds its own entry and starts publishing only once it is the oldest
-active run; the job removes its entry when it ends, and waiters remove entries
-whose workflow run has completed. This retains every overlapping release
-instead of relying on GitHub Actions concurrency, which keeps only one pending
-job per group. The queue needs a job token with `contents: write` and
-`actions: read`, and stale entries disappear as waiters observe completed runs.
+`refs/heads/package-publish-queue/` plus one owner tag in the repository. Each
+package-bearing release adds a waiting entry; only the first waiting entry may
+atomically claim the owner tag, and that claim alone grants a publication turn.
+An older run arriving after the turn is claimed waits for the current owner.
+The job releases both entries when it ends, and waiters remove entries and
+owner tags whose workflow run has completed. This retains every overlapping
+release instead of relying on GitHub Actions concurrency, which keeps only one
+pending job per group. Each publisher waits for up to 40 minutes inside a
+45-minute job, and the queue needs a job token with `contents: write` and
+`actions: read`.
 
 For release publishing the channels expect:
 
@@ -441,11 +455,11 @@ For release publishing the channels expect:
   `MarulaHQ/homebrew-tap`.
 - `WINGET_SUBMIT_TOKEN`: a GitHub token with `public_repo` that `wingetcreate
   submit` uses to open the manifest pull request on `microsoft/winget-pkgs`.
-- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`: the R2 buckets
-  `marula-apt` and `marula-rpm`, exposed at `apt.getmarula.com` and
-  `rpm.getmarula.com`. Before the first signed publish the domains must
-  resolve and answer 404 for missing indexes; a network failure aborts the
-  publish rather than replacing the repository with a one-version index.
+- `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`: read and write access to
+  the R2 buckets `marula-apt` and `marula-rpm`, exposed at `apt.getmarula.com`
+  and `rpm.getmarula.com`. The buckets must exist before the first signed
+  publish; an R2 read or write failure aborts the publish rather than replacing
+  the repository with a one-version index.
 
 The signing key is a different trust root from the SSH release key. The
 release key signs archives and `SHA256SUMS`; the package key signs repository
@@ -470,7 +484,7 @@ working tree, and a pull request from a fork cannot read them.
 | `MARULA_PACKAGE_GPG_PRIVATE_KEY`, `MARULA_PACKAGE_GPG_PASSPHRASE` | The GPG key that signs the apt/dnf repositories and RPM packages. |
 | `HOMEBREW_TAP_TOKEN` | Contents-write token for the `MarulaHQ/homebrew-tap` repository. |
 | `WINGET_SUBMIT_TOKEN` | Token used to submit the generated manifests to `microsoft/winget-pkgs`. |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | R2 upload credentials for the installer update channel and the `marula-apt`/`marula-rpm` buckets. |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | R2 read/write credentials for the installer update channel and the `marula-apt`/`marula-rpm` buckets. |
 
 ## Decisions worth knowing
 

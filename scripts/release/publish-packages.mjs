@@ -74,13 +74,50 @@ function sha256Hex(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function download(url, dest, expectedSha256) {
-  const bytes = await fetchOptional(url);
-  if (bytes === null) fail(`${url} is named by the index but returned 404`);
+function createObjectReader(base, r2Bucket) {
+  if (!r2Bucket) {
+    return {
+      label: base,
+      async get(rel) {
+        return fetchOptional(`${base}/${rel}`);
+      },
+      close() {},
+    };
+  }
+  const work = mkdtempSync(join(tmpdir(), "marula-r2-read-"));
+  let counter = 0;
+  return {
+    label: `r2://${r2Bucket}`,
+    async get(rel) {
+      counter += 1;
+      const dest = join(work, `object-${counter}`);
+      try {
+        execFileSync("wrangler", ["r2", "object", "get", `${r2Bucket}/${rel}`, "--remote", "--file", dest], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (error) {
+        const stderr = error.stderr?.toString() || "";
+        rmSync(dest, { force: true });
+        if (/specified key does not exist/i.test(stderr)) return null;
+        fail(`could not read ${r2Bucket}/${rel} through wrangler: ${stderr.trim() || error.message}`);
+      }
+      const bytes = readFileSync(dest);
+      rmSync(dest, { force: true });
+      return bytes;
+    },
+    close() {
+      rmSync(work, { recursive: true, force: true });
+    },
+  };
+}
+
+async function download(reader, rel, dest, expectedSha256) {
+  const bytes = await reader.get(rel);
+  if (bytes === null) fail(`${reader.label}/${rel} is named by the index but is missing`);
   if (expectedSha256) {
     const actual = sha256Hex(bytes);
     if (actual !== expectedSha256.toLowerCase()) {
-      fail(`${url} sha256 is ${actual}, index names ${expectedSha256}`);
+      fail(`${reader.label}/${rel} sha256 is ${actual}, index names ${expectedSha256}`);
     }
   }
   mkdirSync(dirname(dest), { recursive: true });
@@ -100,16 +137,13 @@ function createSignatureVerifier(publicKeyPath) {
     fail(`could not import the trusted package key ${publicKeyPath}: ${error.stderr?.toString().trim() || error.message}`);
   }
   let counter = 0;
-  const writeTemp = (bytes) => {
+  const nextPath = (prefix) => {
     counter += 1;
-    const path = join(home, `input-${counter}`);
-    writeFileSync(path, bytes);
-    return path;
+    return join(home, `${prefix}-${counter}`);
   };
   const run = (args, label) => {
     try {
-      return execFileSync("gpg", ["--batch", "--homedir", home, ...args], {
-        encoding: "utf8",
+      execFileSync("gpg", ["--batch", "--homedir", home, ...args], {
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
@@ -117,15 +151,48 @@ function createSignatureVerifier(publicKeyPath) {
       fail(`${label} did not verify with ${publicKeyPath}: ${detail}`);
     }
   };
+  const requireValidSig = (statusPath, label) => {
+    const status = readFileSync(statusPath, "utf8");
+    if (!/^\[GNUPG:\] VALIDSIG /m.test(status)) {
+      fail(`${label} did not produce a verified signature with ${publicKeyPath}`);
+    }
+  };
   return {
     verifyDetached(bytes, signature, label) {
-      const dataPath = writeTemp(bytes);
-      const signaturePath = writeTemp(signature);
-      run(["--verify", signaturePath, dataPath], label);
+      const dataPath = nextPath("data");
+      const signaturePath = nextPath("signature");
+      const statusPath = nextPath("status");
+      writeFileSync(dataPath, bytes);
+      writeFileSync(signaturePath, signature);
+      run(["--status-file", statusPath, "--verify", signaturePath, dataPath], label);
+      requireValidSig(statusPath, label);
     },
     verifyClearsigned(bytes, label) {
-      const signedPath = writeTemp(bytes);
-      return run(["--decrypt", signedPath], label);
+      const text = bytes.toString("utf8");
+      const begin = "-----BEGIN PGP SIGNED MESSAGE-----";
+      const signatureBegin = "-----BEGIN PGP SIGNATURE-----";
+      const signatureEnd = "-----END PGP SIGNATURE-----";
+      if (!text.startsWith(`${begin}\n`) && !text.startsWith(`${begin}\r\n`)) {
+        fail(`${label} is not a clearsigned message`);
+      }
+      const signatureBeginAt = text.indexOf(signatureBegin);
+      const signatureEndAt = text.indexOf(signatureEnd);
+      if (
+        signatureBeginAt < 0 ||
+        signatureEndAt < 0 ||
+        text.indexOf(signatureBegin, signatureBeginAt + 1) !== -1 ||
+        text.indexOf(signatureEnd, signatureEndAt + 1) !== -1 ||
+        text.slice(signatureEndAt + signatureEnd.length).trim() !== ""
+      ) {
+        fail(`${label} carries unsigned data outside its clearsigned message`);
+      }
+      const signedPath = nextPath("signed");
+      const statusPath = nextPath("status");
+      const outputPath = nextPath("plain");
+      writeFileSync(signedPath, bytes);
+      run(["--status-file", statusPath, "--output", outputPath, "--decrypt", signedPath], label);
+      requireValidSig(statusPath, label);
+      return readFileSync(outputPath, "utf8");
     },
     close() {
       rmSync(home, { recursive: true, force: true });
@@ -208,41 +275,49 @@ export function parseRepomdPrimary(xml) {
 async function fetchRepository(args) {
   const kind = requireValue(args, "kind");
   const base = requireValue(args, "base-url").replace(/\/+$/, "");
+  const r2Bucket = args["r2-bucket"] || null;
   const out = resolve(requireValue(args, "out"));
   const allowEmpty = Boolean(args["allow-empty"]);
-  const verifier = createSignatureVerifier(resolve(requireValue(args, "public-key")));
+  const reader = createObjectReader(base, r2Bucket);
+  let verifier = null;
   mkdirSync(out, { recursive: true });
   let packages = 0;
   try {
+    verifier = createSignatureVerifier(resolve(requireValue(args, "public-key")));
     if (kind === "apt") {
-      const distRoot = `${base}/dists/stable`;
+      const distRoot = "dists/stable";
       const [inRelease, release, releaseGpg, keyring] = await Promise.all([
-        fetchOptional(`${distRoot}/InRelease`),
-        fetchOptional(`${distRoot}/Release`),
-        fetchOptional(`${distRoot}/Release.gpg`),
-        fetchOptional(`${base}/marula-archive-keyring.asc`),
+        reader.get(`${distRoot}/InRelease`),
+        reader.get(`${distRoot}/Release`),
+        reader.get(`${distRoot}/Release.gpg`),
+        reader.get("marula-archive-keyring.asc"),
       ]);
       let releaseText = null;
       if (inRelease) {
-        releaseText = verifier.verifyClearsigned(inRelease, `${distRoot}/InRelease`);
+        releaseText = verifier.verifyClearsigned(inRelease, `${reader.label}/${distRoot}/InRelease`);
       } else if (release || releaseGpg || keyring) {
         fail(
-          `existing repository at ${base} has metadata but no signed InRelease; refusing to replace its indexes`,
+          `existing repository at ${reader.label} has metadata but no signed InRelease; refusing to replace its indexes`,
         );
       } else if (!allowEmpty) {
-        fail(`no published repository index at ${base}; pass --allow-empty only for a first publication`);
+        fail(`no published repository index at ${reader.label}; pass --allow-empty only for a first publication`);
       }
       if (releaseText !== null) {
         const hashes = parseReleaseHashes(releaseText, "SHA256");
         for (const arch of ["amd64", "arm64"]) {
           const indexPath = `main/binary-${arch}/Packages`;
           const expected = hashes[indexPath];
-          if (!expected) fail(`${distRoot}/InRelease names no SHA256 for ${indexPath}`);
-          const indexBytes = await fetchOptional(`${distRoot}/${indexPath}`);
-          if (!indexBytes) fail(`${distRoot}/${indexPath} is missing from an existing repository`);
+          if (!expected) fail(`${reader.label}/${distRoot}/InRelease names no SHA256 for ${indexPath}`);
+          const byHashRel = `${distRoot}/main/binary-${arch}/by-hash/SHA256/${expected}`;
+          const indexBytes = await reader.get(byHashRel);
+          if (!indexBytes) {
+            fail(
+              `${reader.label}/${byHashRel} is missing from an existing repository; the canonical Packages path cannot be trusted when it disagrees with the signed Release`,
+            );
+          }
           const actual = sha256Hex(indexBytes);
           if (actual !== expected) {
-            fail(`${distRoot}/${indexPath} sha256 is ${actual}, signed Release names ${expected}`);
+            fail(`${reader.label}/${byHashRel} sha256 is ${actual}, signed Release names ${expected}`);
           }
           const entries = parseAptPackages(indexBytes.toString("utf8"));
           for (const entry of entries) {
@@ -252,51 +327,81 @@ async function fetchRepository(args) {
             if (!entry.sha256 || !/^[0-9a-f]{64}$/i.test(entry.sha256)) {
               fail(`${indexPath} names ${entry.filename} without a SHA256 checksum`);
             }
-            await download(`${base}/${entry.filename}`, join(out, entry.filename), entry.sha256);
+            await download(reader, entry.filename, join(out, entry.filename), entry.sha256);
             packages += 1;
           }
         }
       }
     } else if (kind === "rpm") {
       const arches = ["x86_64", "aarch64"];
-      const rootKey = await fetchOptional(`${base}/marula-archive-keyring.asc`);
-      const repomds = [];
-      for (const arch of arches) {
-        repomds.push(await fetchOptional(`${base}/${arch}/repodata/repomd.xml`));
-      }
+      const rootKey = await reader.get("marula-archive-keyring.asc");
+      const repomds = await Promise.all(
+        arches.map((arch) => reader.get(`${arch}/repodata/repomd.xml`)),
+      );
       const present = repomds.filter(Boolean).length;
       if (present === 0) {
         if (rootKey) {
           fail(
-            `existing repository at ${base} has root metadata but no repomd.xml; refusing to replace its indexes`,
+            `existing repository at ${reader.label} has root metadata but no repomd.xml; refusing to replace its indexes`,
           );
         }
         if (!allowEmpty) {
-          fail(`no published repository index at ${base}; pass --allow-empty only for a first publication`);
+          fail(`no published repository index at ${reader.label}; pass --allow-empty only for a first publication`);
         }
       } else {
         for (let index = 0; index < arches.length; index += 1) {
           const arch = arches[index];
+          const liveRel = `${arch}/repodata/repomd.xml`;
           const repomd = repomds[index];
-          if (!repomd) fail(`${base}/${arch}/repodata/repomd.xml is missing from an existing repository`);
-          const repomdUrl = `${base}/${arch}/repodata/repomd.xml`;
-          const signature = await fetchOptional(`${repomdUrl}.asc`);
-          if (!signature) fail(`${repomdUrl}.asc is missing, so the existing repository cannot be trusted`);
-          verifier.verifyDetached(repomd, signature, repomdUrl);
-          const primary = parseRepomdPrimaryData(repomd.toString("utf8"));
-          if (!primary || !primary.href) fail(`${repomdUrl} names no primary metadata`);
-          if (!primary.sha256) fail(`${repomdUrl} names no SHA256 for its primary metadata`);
+          if (!repomd) fail(`${reader.label}/${liveRel} is missing from an existing repository`);
+          const liveSignature = await reader.get(`${liveRel}.asc`);
+          let chosen = null;
+          let chosenLabel = null;
+          if (liveSignature) {
+            try {
+              verifier.verifyDetached(repomd, liveSignature, `${reader.label}/${liveRel}`);
+              chosen = repomd;
+              chosenLabel = `${reader.label}/${liveRel}`;
+            } catch (error) {
+              console.log(`live rpm root did not verify (${error.message}); trying the recovery root`);
+            }
+          } else {
+            console.log(`live rpm signature ${reader.label}/${liveRel}.asc is missing; trying the recovery root`);
+          }
+          if (!chosen) {
+            const recoveryRel = `${arch}/repodata/recovery/repomd.xml`;
+            const [recovery, recoverySignature] = await Promise.all([
+              reader.get(recoveryRel),
+              reader.get(`${recoveryRel}.asc`),
+            ]);
+            if (!recovery || !recoverySignature) {
+              fail(
+                `${reader.label}/${liveRel} does not verify and no signed recovery root is available at ${reader.label}/${recoveryRel}`,
+              );
+            }
+            verifier.verifyDetached(
+              recovery,
+              recoverySignature,
+              `${reader.label}/${recoveryRel}`,
+            );
+            chosen = recovery;
+            chosenLabel = `${reader.label}/${recoveryRel}`;
+          }
+          const primary = parseRepomdPrimaryData(chosen.toString("utf8"));
+          if (!primary || !primary.href) fail(`${chosenLabel} names no primary metadata`);
+          if (!primary.sha256) fail(`${chosenLabel} names no SHA256 for its primary metadata`);
           if (primary.href.includes("..") || primary.href.startsWith("/")) {
-            fail(`unsafe primary metadata path in ${repomdUrl}: ${primary.href}`);
+            fail(`unsafe primary metadata path in ${chosenLabel}: ${primary.href}`);
           }
           if (!primary.href.endsWith(".gz")) {
             fail(`unsupported primary metadata compression: ${primary.href} (expected .gz)`);
           }
-          const primaryBytes = await fetchOptional(`${base}/${arch}/${primary.href}`);
-          if (!primaryBytes) fail(`${base}/${arch}/${primary.href} returned 404`);
+          const primaryRel = `${arch}/${primary.href}`;
+          const primaryBytes = await reader.get(primaryRel);
+          if (!primaryBytes) fail(`${reader.label}/${primaryRel} returned 404`);
           const actual = sha256Hex(primaryBytes);
           if (actual !== primary.sha256) {
-            fail(`${base}/${arch}/${primary.href} sha256 is ${actual}, repomd.xml names ${primary.sha256}`);
+            fail(`${reader.label}/${primaryRel} sha256 is ${actual}, repomd.xml names ${primary.sha256}`);
           }
           const xml = gunzipSync(primaryBytes).toString("utf8");
           for (const entry of parseRpmPrimary(xml)) {
@@ -306,7 +411,7 @@ async function fetchRepository(args) {
             if (!entry.sha256) {
               fail(`${arch} primary metadata names ${entry.href} without a sha256 checksum`);
             }
-            await download(`${base}/${arch}/${entry.href}`, join(out, arch, entry.href), entry.sha256);
+            await download(reader, `${arch}/${entry.href}`, join(out, arch, entry.href), entry.sha256);
             packages += 1;
           }
         }
@@ -314,9 +419,10 @@ async function fetchRepository(args) {
     } else {
       fail("--kind must be apt or rpm");
     }
-    console.log(`fetched ${packages} package(s) from ${base}`);
+    console.log(`fetched ${packages} package(s) from ${reader.label}`);
   } finally {
-    verifier.close();
+    if (verifier) verifier.close();
+    reader.close();
   }
 }
 
@@ -326,6 +432,7 @@ export function classifyUpload(rel) {
   if (/\.(deb|rpm)$/.test(clean) || clean.startsWith("pool/")) return 0;
   if (/marula-archive-keyring\./.test(clean)) return 1;
   if (clean.includes("/by-hash/")) return 2;
+  if (clean.includes("/repodata/recovery/")) return 3;
   if (base === "Packages" || base === "Packages.gz") return 3;
   if (base === "Release") return 4;
   if (base === "Release.gpg") return 5;
@@ -452,6 +559,14 @@ function selfTest() {
   if (classifyUpload("x86_64/repodata/repomd.xml") >= classifyUpload("x86_64/repodata/repomd.xml.asc")) {
     fail("self-test: repomd.xml must upload before its signature");
   }
+  if (
+    classifyUpload("x86_64/repodata/recovery/repomd.xml") >=
+      classifyUpload("x86_64/repodata/repomd.xml") ||
+    classifyUpload("x86_64/repodata/recovery/repomd.xml.asc") >=
+      classifyUpload("x86_64/repodata/repomd.xml")
+  ) {
+    fail("self-test: rpm recovery root must upload before the live root");
+  }
   if (classifyUpload("dists/stable/main/binary-amd64/Packages") >= classifyUpload("dists/stable/InRelease")) {
     fail("self-test: InRelease must upload after Packages");
   }
@@ -459,7 +574,7 @@ function selfTest() {
 }
 
 const USAGE = `Usage
-  node scripts/release/publish-packages.mjs fetch --kind apt|rpm --base-url URL --public-key FILE --out DIR [--allow-empty]
+  node scripts/release/publish-packages.mjs fetch --kind apt|rpm --base-url URL --public-key FILE --out DIR [--allow-empty] [--r2-bucket NAME]
   node scripts/release/publish-packages.mjs upload --bucket NAME --dir DIR [--prefix P] [--dry-run]
   node scripts/release/publish-packages.mjs --self-test`;
 
@@ -475,6 +590,7 @@ async function main() {
         kind: "value",
         "base-url": "value",
         "public-key": "value",
+        "r2-bucket": "value",
         out: "value",
         "allow-empty": "boolean",
       }),

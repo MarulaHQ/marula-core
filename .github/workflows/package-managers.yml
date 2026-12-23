@@ -521,6 +521,12 @@ jobs:
               -s "dist/release/SHA256SUMS-$spec.sig" \
               < "dist/release/SHA256SUMS-$spec"
             (cd dist/release && sha256sum -c "SHA256SUMS-$spec")
+            archive="marula-${TAG#v}-$spec.tar.gz"
+            awk -v f="$archive" '$2 == f { found = 1 } END { exit !found }' \
+              "dist/release/SHA256SUMS-$spec" || {
+              echo "::error::SHA256SUMS-$spec does not list $archive" >&2
+              exit 1
+            }
           done
       - name: Render the formula
         env:
@@ -595,6 +601,12 @@ jobs:
             -I releases@getmarula.com -n file \
             -s "dist/release/SHA256SUMS-linux-${ARCH}.sig" \
             < "dist/release/SHA256SUMS-linux-${ARCH}"
+          archive="marula-${version}-linux-${ARCH}.tar.gz"
+          awk -v f="$archive" '$2 == f { found = 1 } END { exit !found }' \
+            "dist/release/SHA256SUMS-linux-${ARCH}" || {
+            echo "::error::SHA256SUMS-linux-${ARCH} does not list $archive" >&2
+            exit 1
+          }
           (cd dist/release && sha256sum -c "SHA256SUMS-linux-${ARCH}")
           tar -xzf "dist/release/marula-${version}-linux-${ARCH}.tar.gz" -C dist/release
       - name: Build this architecture's packages
@@ -619,7 +631,7 @@ jobs:
     needs: release-linux-packages
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
       actions: read
@@ -637,7 +649,7 @@ jobs:
         with:
           node-version: 22
       - name: Wait for this release's publication turn
-        run: node scripts/release/publish-queue.mjs acquire --name package-repo-publish
+        run: node scripts/release/publish-queue.mjs acquire --name package-repo-publish --timeout 2400
       - name: Resolve the version and fetch both architecture artifacts
         id: version
         run: |
@@ -654,6 +666,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+      - name: Install wrangler when publishing to R2
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        run: npm install --global wrangler@4 >/dev/null
       - name: Sign and publish both architectures together
         if: env.GPG_PRIVATE_KEY != ''
         env:
@@ -666,16 +681,25 @@ jobs:
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
           KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
           gpg --armor --export "$KEY" > dist/fixture/public.asc
-          node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
-            --public-key dist/fixture/public.asc --out dist/apt --allow-empty
-          node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
-            --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
+          # When publication is possible, read the repository through
+          # authenticated R2 rather than the public HTTP endpoint: R2 holds the
+          # authoritative current signed generation and its recovery copy.
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
+              --r2-bucket marula-apt --public-key dist/fixture/public.asc --out dist/apt --allow-empty
+            node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
+              --r2-bucket marula-rpm --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
+          else
+            node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
+              --public-key dist/fixture/public.asc --out dist/apt --allow-empty
+            node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
+              --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
+          fi
           bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
             --gpg-key "$KEY" --public-key dist/fixture/public.asc
           bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
             --gpg-key "$KEY" --public-key dist/fixture/public.asc
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
-            npm install --global wrangler@4 >/dev/null
             node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
             node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
           else
@@ -698,12 +722,12 @@ jobs:
         run: node scripts/release/publish-queue.mjs release --name package-repo-publish
 
   release-winget:
-    name: Release — Windows installer and winget manifests
+    name: Release — Build Windows installer and winget manifests
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -734,30 +758,19 @@ jobs:
             -I releases@getmarula.com -n file \
             -s "dist/release/SHA256SUMS-windows-x64.sig" \
             < "dist/release/SHA256SUMS-windows-x64"
+          archive="marula-${version}-windows-x64.tar.gz"
+          awk -v f="$archive" '$2 == f { found = 1 } END { exit !found }' \
+            "dist/release/SHA256SUMS-windows-x64" || {
+            echo "::error::SHA256SUMS-windows-x64 does not list $archive" >&2
+            exit 1
+          }
           (cd dist/release && sha256sum -c "SHA256SUMS-windows-x64")
           tar -xzf "dist/release/marula-${version}-windows-x64.tar.gz" -C dist/release
           installer="dist/packages/marula-${version}-windows-x64-setup.exe"
           bash scripts/release/build-windows-package.sh --version "$version" \
             --release-dir "dist/release/marula-${version}-windows-x64" --out dist/packages
-          asset_name="$(basename "$installer")"
-          asset_exists=false
-          existing_assets=$(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name')
-          if printf '%s\n' "$existing_assets" | grep -Fxq "$asset_name"; then
-            asset_exists=true
-            mkdir -p dist/existing
-            gh release download "$TAG" --repo "$GH_REPO" --dir dist/existing --pattern "$asset_name"
-            if ! cmp -s "$installer" "dist/existing/$asset_name"; then
-              echo "::warning::the rebuilt $asset_name differs from the already-published asset; reusing the published bytes so the manifest URL stays immutable."
-            fi
-            cp "dist/existing/$asset_name" "$installer"
-          fi
           node scripts/release/packages.mjs winget \
             --version "$version" --installer "$installer" --out dist/packages
-          if [ "$asset_exists" = false ]; then
-            gh release upload "$TAG" "$installer" --repo "$GH_REPO"
-          else
-            echo "$asset_name is already on $TAG; left the published bytes in place"
-          fi
       - uses: actions/upload-artifact@v7
         with:
           name: winget-${{ github.event.release.tag_name }}
@@ -770,9 +783,9 @@ jobs:
     name: Release — winget validate, install and submit
     needs: release-winget
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
     env:
       WINGET_SUBMIT_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
       RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -783,7 +796,7 @@ jobs:
           name: winget-${{ github.event.release.tag_name }}
           path: pkg
       - uses: ./.github/actions/install-winget
-      - name: Validate and install the manifest with winget
+      - name: Validate the manifest and exercise the installer bytes
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -792,6 +805,45 @@ jobs:
           $manifest = "pkg/manifests/m/MarulaHQ/Marula/$version"
           winget settings --enable LocalManifestFiles
           winget validate --manifest $manifest
+          $installer = (Resolve-Path "pkg/marula-$version-windows-x64-setup.exe").Path
+          Start-Process -FilePath $installer -ArgumentList '/S' -Wait
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Marula'
+          if (-not (Test-Path (Join-Path $dir 'marula.exe'))) { throw 'installer did not put marula.exe on disk' }
+          if (-not (Test-Path (Join-Path $dir 'marula-installer.exe'))) { throw 'installer did not put marula-installer.exe on disk' }
+          if (Test-Path (Join-Path $HOME 'marula\marula.env')) { throw 'installer deployed a stack or wrote marula.env' }
+          Start-Process -FilePath (Join-Path $dir 'Uninstall.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $dir 'marula.exe')); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path (Join-Path $dir 'marula.exe')) { throw 'installer uninstall left marula.exe behind' }
+      - name: Publish the validated installer to the release
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          installer="pkg/marula-${version}-windows-x64-setup.exe"
+          asset_name="$(basename "$installer")"
+          existing_assets=$(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name')
+          if printf '%s\n' "$existing_assets" | grep -Fxq "$asset_name"; then
+            mkdir -p pkg/existing
+            gh release download "$TAG" --repo "$GH_REPO" --dir pkg/existing --pattern "$asset_name"
+            if cmp -s "$installer" "pkg/existing/$asset_name"; then
+              echo "$asset_name is already attached with identical bytes"
+              exit 0
+            fi
+            echo "::error::published $asset_name differs from the validated installer; refusing to replace an immutable release asset" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "$installer" --repo "$GH_REPO"
+      - name: Install, verify and remove through the manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:RELEASE_TAG -replace '^v',''
+          $manifest = "pkg/manifests/m/MarulaHQ/Marula/$version"
           winget install --manifest $manifest --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Marula'
           if (-not (Test-Path (Join-Path $dir 'marula.exe'))) { throw 'winget install did not put marula.exe on disk' }
@@ -935,7 +987,7 @@ jobs:
     needs: release-desktop-linux-packages
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-v')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
       actions: read
@@ -953,7 +1005,7 @@ jobs:
         with:
           node-version: 22
       - name: Wait for this release's publication turn
-        run: node scripts/release/publish-queue.mjs acquire --name package-repo-publish
+        run: node scripts/release/publish-queue.mjs acquire --name package-repo-publish --timeout 2400
       - name: Resolve the version
         id: version
         run: |
@@ -970,6 +1022,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends dpkg-dev rpm createrepo-c gnupg
+      - name: Install wrangler when publishing to R2
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        run: npm install --global wrangler@4 >/dev/null
       - name: Sign and publish both architectures together
         if: env.GPG_PRIVATE_KEY != ''
         env:
@@ -982,16 +1037,25 @@ jobs:
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
           KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
           gpg --armor --export "$KEY" > dist/fixture/public.asc
-          node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
-            --public-key dist/fixture/public.asc --out dist/apt --allow-empty
-          node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
-            --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
+          # When publication is possible, read the repository through
+          # authenticated R2 rather than the public HTTP endpoint: R2 holds the
+          # authoritative current signed generation and its recovery copy.
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
+              --r2-bucket marula-apt --public-key dist/fixture/public.asc --out dist/apt --allow-empty
+            node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
+              --r2-bucket marula-rpm --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
+          else
+            node scripts/release/publish-packages.mjs fetch --kind apt --base-url https://apt.getmarula.com \
+              --public-key dist/fixture/public.asc --out dist/apt --allow-empty
+            node scripts/release/publish-packages.mjs fetch --kind rpm --base-url https://rpm.getmarula.com \
+              --public-key dist/fixture/public.asc --out dist/rpm --allow-empty
+          fi
           bash scripts/release/repo-apt.sh --packages dist/packages/deb --out dist/apt \
             --gpg-key "$KEY" --public-key dist/fixture/public.asc
           bash scripts/release/repo-rpm.sh --packages dist/packages/rpm --out dist/rpm \
             --gpg-key "$KEY" --public-key dist/fixture/public.asc
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
-            npm install --global wrangler@4 >/dev/null
             node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
             node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
           else

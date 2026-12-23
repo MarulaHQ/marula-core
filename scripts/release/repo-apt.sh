@@ -39,7 +39,7 @@ done
 [ -d "$PACKAGES" ] || die "packages directory is missing: $PACKAGES"
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$GPG_KEY" ] || die "--gpg-key is required; an unsigned apt repository is not a release artifact"
-for tool in dpkg-deb dpkg-scanpackages gpg gzip md5sum sha1sum sha256sum sha512sum; do
+for tool in cmp dpkg-deb dpkg-scanpackages gpg gzip md5sum sha1sum sha256sum sha512sum; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
 done
 
@@ -59,7 +59,14 @@ for deb in "$PACKAGES"/*.deb; do
   esac
   dir="$OUT/pool/$COMPONENT/${pkg:0:1}/$pkg"
   mkdir -p "$dir"
-  cp -f "$deb" "$dir/$(basename "$deb")"
+  target="$dir/$(basename "$deb")"
+  if [ -e "$target" ]; then
+    if ! cmp -s "$deb" "$target"; then
+      say "keeping the already-published $(basename "$target"); rebuilt bytes differ under the same immutable filename"
+    fi
+  else
+    cp -f "$deb" "$target"
+  fi
   count=$((count + 1))
 done
 [ "$count" -gt 0 ] || die "no .deb files in $PACKAGES"

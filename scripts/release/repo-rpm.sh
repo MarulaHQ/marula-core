@@ -65,12 +65,18 @@ for package in "$PACKAGES"/*.rpm; do
     *) die "$package has an unsupported architecture: $arch" ;;
   esac
   mkdir -p "$OUT/$arch"
+  target="$OUT/$arch/$(basename "$package")"
+  if [ -e "$target" ]; then
+    say "keeping the already-published $(basename "$target") instead of rewriting an immutable RPM"
+    count=$((count + 1))
+    continue
+  fi
   rpm --addsign \
     --define "__gpg $GPG_BIN" \
     --define "_gpg_name $GPG_KEY" \
     --define "_gpg_sign_cmd_extra_args $RPM_SIGN_EXTRA" \
     "$package" >/dev/null
-  cp -f "$package" "$OUT/$arch/$(basename "$package")"
+  cp -f "$package" "$target"
   count=$((count + 1))
 done
 [ "$count" -gt 0 ] || die "no .rpm files in $PACKAGES"
@@ -81,6 +87,11 @@ for arch in "$OUT"/*/; do
   createrepo_c --quiet --database --general-compress-type gz "$arch"
   gpg "${RPM_SIGN_ARGS[@]}" --local-user "$GPG_KEY" \
     --detach-sign --armor --output "${arch%/}/repodata/repomd.xml.asc" "${arch%/}/repodata/repomd.xml"
+  # Upload this complete signed generation to the recovery path before the
+  # live root and signature are replaced one at a time.
+  mkdir -p "${arch%/}/repodata/recovery"
+  cp -f "${arch%/}/repodata/repomd.xml" "${arch%/}/repodata/recovery/repomd.xml"
+  cp -f "${arch%/}/repodata/repomd.xml.asc" "${arch%/}/repodata/recovery/repomd.xml.asc"
   say "signed repodata for $(basename "${arch%/}")"
 done
 

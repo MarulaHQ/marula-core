@@ -415,5 +415,23 @@ jobs:
           assets=()
           while IFS= read -r file; do assets+=("$file"); done < <(find dist -maxdepth 2 -type f | LC_ALL=C sort)
           [ "${#assets[@]}" -gt 0 ] || { echo "::error::no desktop files to attach"; exit 1; }
-          gh release upload "$TAG" "${assets[@]}" --clobber
-          echo "attached ${#assets[@]} desktop file(s) to $TAG"
+          existing_assets=$(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name')
+          upload=()
+          for file in "${assets[@]}"; do
+            name=$(basename "$file")
+            if printf '%s\n' "$existing_assets" | grep -Fxq "$name"; then
+              mkdir -p dist/existing
+              gh release download "$TAG" --repo "$GH_REPO" --dir dist/existing --pattern "$name"
+              if ! cmp -s "$file" "dist/existing/$name"; then
+                echo "::error::published $name differs from this build; refusing to replace an immutable release asset" >&2
+                exit 1
+              fi
+              echo "$name is already attached with identical bytes; leaving it in place"
+            else
+              upload+=("$file")
+            fi
+          done
+          if [ "${#upload[@]}" -gt 0 ]; then
+            gh release upload "$TAG" "${upload[@]}" --repo "$GH_REPO"
+          fi
+          echo "attached ${#upload[@]} new desktop file(s) to $TAG"
