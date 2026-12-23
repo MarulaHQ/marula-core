@@ -460,6 +460,96 @@ async fn document_file_get_still_reads_legacy_envelope() {
     assert_eq!(downloaded, plaintext);
 }
 
+async fn assert_streamed_download(app: &Router, bearer: &str, record_id: Uuid, expected: &[u8]) {
+    let get = send(
+        app,
+        axum::http::Method::GET,
+        &format!("/api/secrets/records/{record_id}/file"),
+        Some(bearer),
+        None,
+    )
+    .await;
+    assert_eq!(get.status(), 200);
+    let content_length: usize = get
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .expect("framed response has Content-Length")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let downloaded = axum::body::to_bytes(get.into_body(), usize::MAX)
+        .await
+        .expect("download body");
+    assert_eq!(
+        downloaded.len(),
+        content_length,
+        "downloaded byte count must equal Content-Length"
+    );
+    assert_eq!(content_length, expected.len());
+    assert_eq!(downloaded.as_ref(), expected);
+}
+
+/// A 4096-byte store read must not drop a plaintext chunk completed by a later
+/// read. A 4000-byte MRDV3 frame is 4101 bytes and completes on the second
+/// LocalFsStore chunk; the migrated legacy document covers the same boundary.
+#[tokio::test]
+async fn document_file_streams_frames_split_across_store_chunks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut state, _app, _memory) = boot_with_parts(|_| {}, None).await;
+    state.store = Arc::new(core_store::local::LocalFsStore::new(dir.path()));
+    let app = core_api::routes::build_router(state.clone());
+    let org = register_org(&app, format!("vaultchunk-{}", Uuid::now_v7().simple())).await;
+    let bearer = org["access_token"].as_str().unwrap().to_string();
+    let (folder_id, _restricted) = org_folder(&app, &bearer).await;
+
+    // 4000-byte plaintext: the MRDV3 frame crosses the 4096-byte store read.
+    let boundary_plain = vec![0x5a; 4000];
+    let (record_id, _org_id) = create_document(&app, &bearer, folder_id, "Boundary doc").await;
+    let put = put_bytes(&app, &bearer, record_id, &boundary_plain).await;
+    assert_eq!(put.status(), 200);
+    assert_streamed_download(&app, &bearer, record_id, &boundary_plain).await;
+
+    // A legacy single-envelope document migrated by rewrap_file to MRDV3.
+    let (migrated_id, org_id) = create_document(&app, &bearer, folder_id, "Migrated doc").await;
+    use sha2::Digest as _;
+    let migrated_plain: Vec<u8> = (0..5000).map(|index| (index % 251) as u8).collect();
+    let base_aad = core_api::routes::secrets::file_aad(org_id, migrated_id);
+    let legacy =
+        core_api::crypto::seal_with_aad(&state.config.secret_key, &migrated_plain, &base_aad)
+            .unwrap();
+    let migrated = match core_api::crypto::rewrap_file(&state.config.secret_key, &legacy, &base_aad)
+        .unwrap()
+    {
+        core_api::crypto::RewrapOutcome::Migrated(bytes) => bytes,
+        other => panic!("expected a migrated frame, got {other:?}"),
+    };
+    let ct_sha = hex::encode(sha2::Sha256::digest(&migrated));
+    let storage_key = core_api::routes::secrets::sealed_file_key(org_id, &ct_sha);
+    state
+        .store
+        .put(&storage_key, "application/octet-stream", migrated.into())
+        .await
+        .unwrap();
+    let file_bytes = i64::try_from(migrated_plain.len()).unwrap_or(i64::MAX);
+    let mut tx = state.pool.begin().await.unwrap();
+    core_db::set_org(&mut tx, org_id).await.unwrap();
+    sqlx::query(
+        "UPDATE secret_records SET object_key = $2, file_sha256 = $3, file_bytes = $4 \
+         WHERE id = $1 AND org_id = $5",
+    )
+    .bind(migrated_id)
+    .bind(&storage_key)
+    .bind(&ct_sha)
+    .bind(file_bytes)
+    .bind(org_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_streamed_download(&app, &bearer, migrated_id, &migrated_plain).await;
+}
+
 // ---------------------------------------------------------------------------
 // Wave 52 lane P6d — the vault file is scanned on its PLAINTEXT, and an
 // infected upload is refused with nothing stored (no object, no verdict row,

@@ -168,6 +168,8 @@ pub async fn run(
     args: &RewrapArgs,
 ) -> anyhow::Result<()> {
     let batch_size = args.batch_size.max(1);
+    core_db::transport_tls::require_postgres_tls([("DATABASE_URL", Some(database_url))])
+        .map_err(anyhow::Error::msg)?;
     let pool = core_db::connect(database_url)
         .await
         .context("connecting to the database")?;

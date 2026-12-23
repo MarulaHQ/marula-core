@@ -1568,11 +1568,13 @@ fn frame_stream(
                     continue;
                 }
                 match st.stream.next().await {
-                    Some(Ok(chunk)) => {
-                        if let Err(e) = st.decryptor.feed(&chunk) {
-                            return Some((Err(stream_io_err(&e)), st));
+                    Some(Ok(chunk)) => match st.decryptor.feed(&chunk) {
+                        Ok(None) => {}
+                        Ok(Some(plain)) => {
+                            return Some((Ok(axum::body::Bytes::from(plain)), st));
                         }
-                    }
+                        Err(e) => return Some((Err(stream_io_err(&e)), st)),
+                    },
                     Some(Err(e)) => {
                         return Some((Err(std::io::Error::other(e.to_string())), st));
                     }

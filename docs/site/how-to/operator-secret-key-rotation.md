@@ -38,31 +38,47 @@ material.
    database role, not the RLS application role, plus the same `OBJECT_STORE`
    or `S3_*` settings core-api uses so it can read vault files.
 
-## 2. Install the key pair
+## 2. Install the new read key, then switch the active key
 
-Set the new key as `MARULA_SECRET_KEY` and the old key as
-`MARULA_SECRET_KEY_PREVIOUS` for core-api and the worker (or the all-in-one
-process). If you are chaining rotations, list several previous keys separated
-by commas.
+Roll this out in two restarts. Every core-api instance and every worker must be
+able to read the new key before any process writes with it.
+
+### Stage 1: teach every process to read with the new key
+
+Keep the old key as `MARULA_SECRET_KEY` and add the new key to
+`MARULA_SECRET_KEY_PREVIOUS`, beside any earlier previous keys:
 
 ```sh
-MARULA_SECRET_KEY=<new-64-hex>
-MARULA_SECRET_KEY_PREVIOUS=<old-64-hex>
+MARULA_SECRET_KEY=<old-64-hex>
+MARULA_SECRET_KEY_PREVIOUS=<new-64-hex>,<older-64-hex>
 ```
 
 The shipped Compose file forwards the optional variable to both services. If
 your deployment writes an explicit environment list (for example a Helm
 override), add `MARULA_SECRET_KEY_PREVIOUS` there for core-api and the worker.
 
-Restart the processes. During this window:
+Restart every core-api instance and every worker process, and wait until each
+one is running this environment. During stage 1, writes still use the old key,
+so an un-restarted worker cannot be handed a write it cannot open. Reads try
+the active key, then each previous key.
 
-- new writes are sealed under the new key
-- reads try the active key, then each previous key
-- a malformed `MARULA_SECRET_KEY_PREVIOUS` stops core-api at boot and names the
-  variable.
+### Stage 2: make the new key active
 
-Confirm that existing vault entries, integrations and webhook deliveries still
-work before migrating anything.
+Once every process runs stage 1, swap the pair and restart every process again:
+
+```sh
+MARULA_SECRET_KEY=<new-64-hex>
+MARULA_SECRET_KEY_PREVIOUS=<old-64-hex>,<older-64-hex>
+```
+
+Keep any earlier previous keys in both stages. If you are chaining rotations,
+list several previous keys separated by commas; remove the new key from
+`MARULA_SECRET_KEY_PREVIOUS` now that it is active.
+
+A malformed `MARULA_SECRET_KEY_PREVIOUS` stops core-api at boot and names the
+variable; the worker logs and skips a malformed entry without dropping the
+active key. Confirm that existing vault entries, integrations and webhook
+deliveries still work before migrating anything.
 
 ## 3. Rewrap stored ciphertexts
 
@@ -92,11 +108,19 @@ together, and the old object is removed when no record references it.
 Run `--dry-run` again. When it reports zero objects to change and no failures,
 continue.
 
-## 4. Remove the previous key
+## 4. Replace API keys and remove the previous key
 
-Remove `MARULA_SECRET_KEY_PREVIOUS` (or delete the old value from the list) and
-restart core-api and the worker. Sign in and reveal a few vault entries to
-confirm reads work with the active key alone.
+API key hashes are keyed with HMAC under the active master key and the rewrap
+command cannot migrate them. Before you remove the previous key, issue
+replacement API keys and move every client off keys created under an older
+key; otherwise those clients receive `401` once the old key is no longer
+accepted. Signed export links expire on their own short TTL and verify under
+both keys during the window.
+
+After the plan reports nothing left to change and clients use replacement API
+keys, remove `MARULA_SECRET_KEY_PREVIOUS` (or delete the old value from the
+list) and restart core-api and the worker. Sign in and reveal a few vault
+entries to confirm reads work with the active key alone.
 
 ## Rollback
 
@@ -108,7 +132,8 @@ reversible:
    rewrapped under it.
 3. Restart the services and run `marula data rewrap-secrets --dry-run` followed
    by `--confirm <count>` to migrate the new writes back to the old key.
-4. Remove `MARULA_SECRET_KEY_PREVIOUS` once the plan is empty.
+4. Remove `MARULA_SECRET_KEY_PREVIOUS` once the plan is empty and API-key
+   clients use keys under the restored active key.
 
 After the previous key is removed, restored rows under that key refuse to
 open. Restore the PostgreSQL and object-store backup taken before the rotation

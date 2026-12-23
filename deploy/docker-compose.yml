@@ -1069,7 +1069,7 @@ services:
       MARULA_SECRET_KEY: "${MARULA_SECRET_KEY:?MARULA_SECRET_KEY is required - 64 hex chars, the at-rest key (openssl rand -hex 32)}"
       # Optional previous at-rest key(s) accepted for reads during a rotation.
       # Comma-separated 64-hex values; remove once `marula data rewrap-secrets`
-      # reports nothing left to migrate.
+      # reports nothing left to migrate and API-key clients use replacement keys.
       MARULA_SECRET_KEY_PREVIOUS: ${MARULA_SECRET_KEY_PREVIOUS:-}
       # The dev marker. Off unless the operator or dev.env sets it; core-api
       # mounts /api/dev/* and allows seed-demo only when it equals 1.

@@ -89,7 +89,7 @@ JWT_SECRET=$JWT_SECRET
 
 # Encrypts stored connector credentials, webhook signing keys and vault fields.
 # Back it up with the database. To rotate it, keep the old value in
-# MARULA_SECRET_KEY_PREVIOUS and run `marula data rewrap-secrets`; see
+# MARULA_SECRET_KEY_PREVIOUS and run \`marula data rewrap-secrets\`; see
 # docs/site/how-to/operator-secret-key-rotation.md.
 MARULA_SECRET_KEY=$MARULA_SECRET_KEY
 

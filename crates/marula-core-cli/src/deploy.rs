@@ -1202,7 +1202,7 @@ fn params() -> Vec<Param> {
             "secrets",
             Secret,
             None,
-            false,
+            true,
             "Optional comma-separated 64-hex previous at-rest keys accepted for reads during a rotation.",
         )
         .consequence("Lets existing ciphertexts wrapped by an older key stay readable while a rotation is in progress. Remove it only after `marula data rewrap-secrets` reports nothing left to migrate, or the objects still on the old key fail closed.")
