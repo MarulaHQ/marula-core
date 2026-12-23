@@ -12,8 +12,10 @@
 //! - `calendar_sync_flow`, `ci_feeder_gate`, `client_ip_flow`, `edge_flow`,
 //!   `kb_rich_flow`, `oidc_flow`.
 //!
-//! No test was renamed, so `cargo test --test runtime_flows [filter]` selects
-//! the same functions as the former targets.
+//! No test function was renamed. Ordinary substring filters still select the
+//! same tests; libtest's full test names now carry the module segment, so
+//! `--exact` callers use the qualified path — for example,
+//! `cargo test --test runtime_flows oidc_flow::oidc_explicit_link_then_sso_login_issues_tokens -- --exact`.
 
 mod calendar_sync_flow;
 mod ci_feeder_gate;

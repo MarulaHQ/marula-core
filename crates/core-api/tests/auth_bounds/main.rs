@@ -27,7 +27,10 @@
 //! The ignored burst/timing measurements remain ignored and serial; when run
 //! alone with `--ignored` they still install the configured shipped gate
 //! through their first hashing request. No test was renamed, so
-//! `cargo test --test auth_bounds [filter]` selects the same functions.
+//! No test function was renamed. Ordinary substring filters still select the
+//! same tests; libtest's full test names now carry the module segment, so
+//! `--exact` callers use the qualified path — for example,
+//! `cargo test --test auth_bounds auth_hash_bound_flow::login_answers_503_with_retry_after_when_the_hash_slots_are_taken -- --exact`.
 
 #[path = "../support/caller.rs"]
 mod caller;

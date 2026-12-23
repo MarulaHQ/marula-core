@@ -14,8 +14,10 @@
 //!   snapshots from the target and module path, its snapshots live in
 //!   `tests/contracts/snapshots/contracts__error_envelope_snapshots__*.snap`.
 //!
-//! No test was renamed, so `cargo test --test contracts [filter]` selects the
-//! same functions as the former targets.
+//! No test function was renamed. Ordinary substring filters still select the
+//! same tests; libtest's full test names now carry the module segment, so
+//! `--exact` callers use the qualified path — for example,
+//! `cargo test --test contracts billing_release_view_contract::the_release_ledger_view_publishes_nullable_money -- --exact`.
 
 mod authz_coverage;
 mod billing_release_view_contract;

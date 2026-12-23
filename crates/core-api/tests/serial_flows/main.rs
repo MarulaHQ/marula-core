@@ -9,10 +9,10 @@
 //! process-wide default serial lock, the sampler cannot overlap a sibling
 //! flow even though the two suites now share one binary.
 //!
-//! Neither module resets the schema, overrides the environment or relies on
-//! process-global state that another module writes. No test was renamed, so
-//! `cargo test --test serial_flows [filter]` selects the same functions as the
-//! former targets.
+//! No test function was renamed. Ordinary substring filters still select the
+//! same tests; libtest's full test names now carry the module segment, so
+//! `--exact` callers use the qualified path — for example,
+//! `cargo test --test serial_flows oidc_connection_hold_flow::anonymous_callback_holds_no_pooled_connection_across_provider_round_trips -- --exact`.
 
 mod oidc_connection_hold_flow;
 mod service_accounts_flow;

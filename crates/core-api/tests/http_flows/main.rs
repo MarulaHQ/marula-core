@@ -4,8 +4,10 @@
 //! Cargo treats `tests/<dir>/main.rs` as a single target named `<dir>`, so the
 //! `mod` lines below compile and link into one binary instead of many.
 //! Each module is one former `tests/<name>_flow.rs` target, moved unchanged
-//! apart from importing the harness from `common` — no test was renamed, so
-//! `cargo test --test http_flows <name>` still selects the same functions.
+//! apart from importing the harness from `common`; no test function was
+//! renamed. Ordinary substring filters select the same tests, while `--exact`
+//! callers use the module-qualified path (for example,
+//! `http_flows`' `authz_matrix::authorization_matrix`).
 //!
 //! What a merged binary shares that separate ones did not: one process, one
 //! tracing subscriber, one connection to the test database per `test_state()`
