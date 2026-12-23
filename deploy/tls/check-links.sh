@@ -11,7 +11,7 @@
 #
 # Usage:
 #   deploy/tls/check-links.sh [--env-file marula.env] [--compose-file deploy/docker-compose.yml]
-#                             [--project marula] [--link NAME] [--timeout SECS]
+#                             [--project marula] [--link NAME] [--timeout SECS] [--json]
 #
 # `--link` probes one inventory link (postgres, pgbouncer, valkey, garage,
 # core-api, worker, ollama, otel-collector, smtp); without it every link that
@@ -27,6 +27,7 @@ COMPOSE_FILE="${MARULA_COMPOSE_FILE:-deploy/docker-compose.yml}"
 PROJECT="${MARULA_COMPOSE_PROJECT:-marula}"
 TIMEOUT_SECS=5
 LINK=""
+JSON=0
 PROBE_ARGS=()
 
 usage() {
@@ -35,7 +36,7 @@ Probe every enabled internal transport TLS link with a verified handshake.
 
 Usage:
   deploy/tls/check-links.sh [--env-file marula.env] [--compose-file deploy/docker-compose.yml]
-                            [--project marula] [--link NAME] [--timeout SECS]
+                            [--project marula] [--link NAME] [--timeout SECS] [--json]
 
 --link probes one link: postgres, pgbouncer, valkey, garage, core-api, worker,
 ollama, otel-collector or smtp. Without it every link the install's switches
@@ -73,6 +74,10 @@ while [ "$#" -gt 0 ]; do
       TIMEOUT_SECS="$2"
       shift 2
       ;;
+    --json)
+      JSON=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -103,6 +108,9 @@ if [ -n "$LINK" ]; then
   PROBE_ARGS=(--link "$LINK")
 else
   PROBE_ARGS=(--all)
+fi
+if [ "$JSON" = 1 ]; then
+  PROBE_ARGS+=(--json)
 fi
 
 # Read one KEY=value from the env file without sourcing it: an env file is
