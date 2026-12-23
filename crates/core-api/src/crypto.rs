@@ -1003,7 +1003,7 @@ mod tests {
         // New writes always use the active (new) key.
         let fresh = seal(&ring, b"new-write").unwrap();
         assert_eq!(open(&keyring(new, &[]), &fresh).unwrap(), b"new-write");
-        assert!(matches!(open(&keyring(old, &[new]), &fresh).is_ok(), true));
+        assert!(open(&keyring(old, &[new]), &fresh).is_ok());
     }
 
     #[test]
