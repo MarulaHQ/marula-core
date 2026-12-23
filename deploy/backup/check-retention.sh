@@ -73,6 +73,13 @@ run_pass() {
 		DRILL_EVERY_DAYS=0 \
 		WALG_S3_PREFIX=s3://check/pg \
 		WALG_CALLS="$tmp/calls" \
+		WALG_LIBSODIUM_KEY= \
+		WALG_LIBSODIUM_KEY_TRANSFORM= \
+		WALG_LIBSODIUM_KEY_PATH= \
+		WALG_PGP_KEY= \
+		WALG_PGP_KEY_PATH= \
+		WALG_CSE_KMS_ID= \
+		WALG_S3_SSE=AES256 \
 		AWS_ACCESS_KEY_ID=check-access \
 		AWS_SECRET_ACCESS_KEY=check-secret \
 		"$@" sh "$BACKUP_SH" >"$tmp/$_label.log" 2>&1
