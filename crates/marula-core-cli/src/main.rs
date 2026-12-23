@@ -799,15 +799,17 @@ enum PluginKeyAction {
     #[command(name = "list")]
     List,
     /// Register a public key as ACTIVE (a new key in the trust set).
-    /// `--public-key` is the ed25519 PUBLIC key (64 hex chars) — private
-    /// keys never enter this surface.
+    /// `--public-key` is a 64-hex ed25519 PUBLIC key or an
+    /// `mldsa65:<3904 hex>` ML-DSA-65 public key — private keys never enter
+    /// this surface.
     #[command(name = "add")]
     Add {
         /// Stable trust identity; defaults to the first 16 hex chars of
-        /// the public key.
+        /// the public key material.
         #[arg(long)]
         key_id: Option<String>,
-        /// The ed25519 public key, 64 hex chars.
+        /// The ed25519 public key (64 hex chars) or ML-DSA-65 public key
+        /// (`mldsa65:<3904 hex>`).
         #[arg(long)]
         public_key: String,
         /// Free-label for the operator's runbook trail (e.g. "HSM slot
@@ -1202,7 +1204,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Artifact { action } => artifact_command(action),
+        Command::Artifact { action } => {
+            // Artifact verification and keygen read/write files and run the
+            // ML-DSA-65 verifier synchronously; keep them off the async workers
+            // like the TLS and lifecycle verbs.
+            Ok(tokio::task::spawn_blocking(move || artifact_command(action)).await??)
+        }
         Command::Reconfigure {
             dir,
             set,
@@ -1374,10 +1381,7 @@ fn verify_manifest_file(
     output: Output,
     json: bool,
 ) -> anyhow::Result<bool> {
-    let trusted_mldsa = mldsa_keys
-        .iter()
-        .map(|path| update::read_mldsa_public_key(path))
-        .collect::<Result<Vec<_>, _>>()?;
+    let trusted_mldsa = update::read_mldsa_public_key_files(mldsa_keys)?;
     let mut verified = false;
 
     // The Ed25519/OpenSSH leg. When an ML-DSA-only trust anchor is configured
@@ -1542,17 +1546,31 @@ async fn update_command(
             // common command is the verified one, and an explicit --signature
             // still wins.
             let signature = signature.or_else(|| signature_beside(manifest));
-            let verified = verify_manifest_file(
-                manifest,
-                &text,
-                signature.as_deref(),
-                &keys,
-                &mldsa_keys,
-                mldsa_signature.as_deref(),
-                &identity,
-                output,
-                json,
-            )?;
+            // Verification reads the manifest, detached signatures and key
+            // files and runs the ML-DSA-65 verifier synchronously; keep it off
+            // the async runtime.
+            let manifest_owned = manifest.clone();
+            let text_owned = text.clone();
+            let signature_owned = signature.clone();
+            let keys_owned = keys.clone();
+            let mldsa_keys_owned = mldsa_keys.clone();
+            let mldsa_signature_owned = mldsa_signature.clone();
+            let identity_owned = identity.clone();
+            let verified = tokio::task::spawn_blocking(move || {
+                verify_manifest_file(
+                    &manifest_owned,
+                    &text_owned,
+                    signature_owned.as_deref(),
+                    &keys_owned,
+                    &mldsa_keys_owned,
+                    mldsa_signature_owned.as_deref(),
+                    &identity_owned,
+                    output,
+                    json,
+                )
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("verifying the manifest failed: {error}"))??;
             (text, verified)
         }
         (None, Some(channel)) => {
@@ -1639,10 +1657,14 @@ async fn update_command(
                     ),
                 }
             }
-            let trusted_mldsa = mldsa_keys
-                .iter()
-                .map(|path| update::read_mldsa_public_key(path))
-                .collect::<Result<Vec<_>, _>>()?;
+            let trusted_mldsa = {
+                let paths = mldsa_keys.clone();
+                tokio::task::spawn_blocking(move || update::read_mldsa_public_key_files(&paths))
+                    .await
+                    .map_err(|error| {
+                        anyhow::anyhow!("reading the ML-DSA-65 trust anchors failed: {error}")
+                    })??
+            };
             if trusted_mldsa.is_empty() {
                 if fetched.mldsa_signature.is_some() && !json && output.progress() {
                     eprintln!(
@@ -1749,10 +1771,6 @@ async fn update_command(
                     parts.push(grammar::shell_arg(&key.display().to_string()));
                 }
             }
-            for key in &mldsa_keys_arg {
-                parts.push("--mldsa-key".to_string());
-                parts.push(grammar::shell_arg(&key.display().to_string()));
-            }
             if let Some(signature) = &mldsa_signature_arg {
                 parts.push("--mldsa-signature".to_string());
                 parts.push(grammar::shell_arg(&signature.display().to_string()));
@@ -1801,6 +1819,13 @@ async fn update_command(
                 "The channel {channel_label} check only reports what is published; download \
                  the signed release.json, unpack the archive, and replace the placeholders."
             ));
+        }
+        // ML-DSA-65 trust anchors apply to both a local manifest apply and the
+        // channel follow-up command. A detached --mldsa-signature is only for a
+        // local manifest (the channel answer carries its own).
+        for key in &mldsa_keys_arg {
+            parts.push("--mldsa-key".to_string());
+            parts.push(grammar::shell_arg(&key.display().to_string()));
         }
         let note = if notes.is_empty() {
             String::new()
@@ -2349,10 +2374,7 @@ fn artifact_command(action: ArtifactAction) -> anyhow::Result<()> {
                      proves the bytes arrived intact, not who published them."
                 ),
             }
-            let trusted_mldsa = mldsa_key
-                .iter()
-                .map(|key| update::read_mldsa_public_key(key))
-                .collect::<Result<Vec<_>, _>>()?;
+            let trusted_mldsa = update::read_mldsa_public_key_files(&mldsa_key)?;
             if trusted_mldsa.is_empty() {
                 if let Some(explicit) = mldsa_signature {
                     anyhow::bail!(
@@ -2472,10 +2494,7 @@ fn artifact_command(action: ArtifactAction) -> anyhow::Result<()> {
             input,
             signature,
         } => {
-            let trusted = key
-                .iter()
-                .map(|path| update::read_mldsa_public_key(path))
-                .collect::<Result<Vec<_>, _>>()?;
+            let trusted = update::read_mldsa_public_key_files(&key)?;
             let bytes =
                 std::fs::read(&input).with_context(|| format!("reading {}", input.display()))?;
             let detached = std::fs::read_to_string(&signature)
@@ -3520,6 +3539,8 @@ fn doctor_command(
 /// applies every pending migration via core-db.
 async fn migrate() -> anyhow::Result<()> {
     let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_string());
+    core_db::transport_tls::require_postgres_tls([("DATABASE_URL", Some(url.as_str()))])
+        .map_err(anyhow::Error::msg)?;
     tracing::info!("applying migrations");
     let pool = core_db::connect(&url).await.context(
         "connecting to Postgres — set DATABASE_URL and make sure the \

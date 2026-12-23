@@ -28,9 +28,9 @@ use crate::install::plan::Plan;
 use crate::install::target::{Applied, DeploymentTarget};
 
 pub use artifact::{
-    checksum_file, digest_hex, mldsa_signature_beside, parse_sums, read_mldsa_public_key,
-    read_public_key, verify_mldsa_signature, verify_signature, verify_signed_sums, verify_sums,
-    SumEntry,
+    checksum_file, digest_hex, mldsa_signature_beside, parse_sums, read_mldsa_public_key_files,
+    read_mldsa_public_keys, read_public_key, verify_mldsa_signature, verify_signature,
+    verify_signed_sums, verify_sums, SumEntry,
 };
 pub use manifest::{
     compare_versions, Advisory, Manifest, Release, Severity, RELEASE_SCHEMA, SCHEMA_VERSION,
