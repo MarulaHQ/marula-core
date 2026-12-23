@@ -16,7 +16,7 @@ use uuid::Uuid;
 async fn test_state(status_file: &std::path::Path) -> AppState {
     let status_file = status_file.to_path_buf();
     test_state_with(move |config| {
-        config.secret_key = core_api::config::SecretKey([47; 32]);
+        config.secret_key = core_api::config::SecretKey::new([47; 32]);
         config.tls_status_file = Some(status_file);
         config.tls_issuer_mode = TlsIssuerMode::Local;
     })
@@ -322,7 +322,7 @@ async fn external_issuer_refuses_actions_with_a_clear_conflict() {
     core_tls::snapshot::write_status_snapshot(tls_dir.path()).expect("write snapshot");
     let status_file = core_tls::snapshot::snapshot_path(tls_dir.path());
     let state = test_state_with(move |config| {
-        config.secret_key = core_api::config::SecretKey([48; 32]);
+        config.secret_key = core_api::config::SecretKey::new([48; 32]);
         config.tls_status_file = Some(status_file);
         config.tls_issuer_mode = TlsIssuerMode::External;
     })
