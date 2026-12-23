@@ -1872,8 +1872,8 @@ impl DeploymentTarget for ComposeTarget {
                     }
                     done.push(format!("wrote {}", path.display()));
                 }
-                StepKind::CreateDir { path } => {
-                    if let Err(error) = create_private_dir(path) {
+                StepKind::CreateDir { path, mode } => {
+                    if let Err(error) = create_dir_with_mode(path, *mode) {
                         return Applied {
                             done,
                             failed: Some(format!("create {}: {error}", path.display())),
@@ -2151,18 +2151,18 @@ pub(crate) fn secret_names(descriptor: &DeployDescriptor) -> Vec<String> {
     names
 }
 
-/// Creates a directory private to the installing user.
-///
-/// The caller only asks when the path is absent, so the mode is set on a
-/// directory this process just made; an existing directory keeps the mode its
-/// operator chose.
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
+/// Creates a directory owned by the installing user with the requested mode.
+/// `0700` is for private TLS material; `0755` is for the redacted status
+/// snapshot mount source that the API container must search.
+fn create_dir_with_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     Ok(())
 }
 
@@ -2759,6 +2759,7 @@ pub(crate) fn tls_steps(
         steps.push(Step {
             kind: StepKind::CreateDir {
                 path: compose_state.tls_dir.clone(),
+                mode: 0o700,
             },
             reason: "creates the TLS directory as the installing user and private, before a compose bind mount could create it owned by root"
                 .to_string(),
@@ -2897,6 +2898,7 @@ pub(crate) fn tls_steps(
             steps.push(Step {
                 kind: StepKind::CreateDir {
                     path: tls_status_dir,
+                    mode: 0o755,
                 },
                 reason: "creates the certificate status mount source as the installing user before Compose could create it owned by root"
                     .to_string(),
@@ -2906,7 +2908,10 @@ pub(crate) fn tls_steps(
         let staging = compose_state.tls_dir.join(core_tls::STAGING_DIR);
         if std::fs::symlink_metadata(&staging).is_err() {
             steps.push(Step {
-                kind: StepKind::CreateDir { path: staging },
+                kind: StepKind::CreateDir {
+                    path: staging,
+                    mode: 0o700,
+                },
                 reason: "creates the TLS staging directory the copy one-shots mount, so Compose cannot create it as root"
                     .to_string(),
                 source: "MARULA_TLS_DIR".to_string(),
@@ -3403,6 +3408,18 @@ mod tests {
                 .iter()
                 .any(|step| matches!(&step.kind, StepKind::CreateDir { .. })),
             "a TLS-off install still creates the directory as the operator"
+        );
+        let status_mode = plan
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::CreateDir { path, mode } if path.ends_with("status") => Some(*mode),
+                _ => None,
+            })
+            .expect("the TLS-off plan creates the status mount source");
+        assert_eq!(
+            status_mode, 0o755,
+            "the redacted status directory must be searchable by the API container"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

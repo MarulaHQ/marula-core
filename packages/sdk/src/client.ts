@@ -112,6 +112,10 @@ export class MarulaClient {
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
   private sessionId: string | null = null;
+  /// Bumped whenever the local session is replaced or cleared. A refresh
+  /// response that started under an older generation must not restore tokens
+  /// (for example after the user signed out while rotation was in flight).
+  private sessionGeneration = 0;
 
   constructor(options: MarulaClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
@@ -132,9 +136,30 @@ export class MarulaClient {
 
   /** Sets tokens from a TokenPair response (register/login/refresh). */
   setTokens(tokens: TokenPair): void {
+    this.sessionGeneration += 1;
+    this.applyTokens(tokens);
+  }
+
+  private applyTokens(tokens: TokenPair): void {
     this.accessToken = tokens.access_token;
     this.refreshToken = tokens.refresh_token;
     this.sessionId = tokens.session_id;
+  }
+
+  private wipeTokens(): void {
+    this.accessToken = null;
+    this.refreshToken = null;
+    this.sessionId = null;
+  }
+
+  /**
+   * Clears local credentials and invalidates any in-flight refresh response.
+   * Server-side sign-out/expiry calls this so a late rotation cannot repopulate
+   * the client after the session ended.
+   */
+  clearSession(): void {
+    this.sessionGeneration += 1;
+    this.wipeTokens();
   }
 
   get tokens(): { accessToken: string | null; sessionId: string | null } {
@@ -191,29 +216,38 @@ export class MarulaClient {
   }
 
   private async refreshInner(): Promise<TokenPair> {
+    const generation = this.sessionGeneration;
     if (this.refreshToken && this.sessionId) {
-      return this.authCall("/api/v1/auth/refresh", {
-        refresh_token: this.refreshToken,
-        session_id: this.sessionId,
-      });
+      return this.authCall(
+        "/api/v1/auth/refresh",
+        {
+          refresh_token: this.refreshToken,
+          session_id: this.sessionId,
+        },
+        generation,
+      );
     }
     // Cookie-only bootstrap (no ambient body credential) — requires the
     // double-submit csrf cookie value.
-    return this.authCall("/api/v1/auth/refresh", {});
+    return this.authCall("/api/v1/auth/refresh", {}, generation);
   }
 
-  /** POST /api/v1/auth/logout — revokes the stored refresh session. */
+  /** POST /api/v1/auth/logout — revokes the stored refresh session and clears
+   *  local credentials even while an in-flight refresh is still returning. */
   async logout(): Promise<void> {
     const had = this.refreshToken !== null || this.sessionId !== null;
-    await this.authCall("/api/v1/auth/logout", had
+    const body = had
       ? {
           refresh_token: this.refreshToken ?? "",
           session_id: this.sessionId,
         }
-      : {});
-    this.accessToken = null;
-    this.refreshToken = null;
-    this.sessionId = null;
+      : {};
+    this.clearSession();
+    try {
+      await this.authCall("/api/v1/auth/logout", body);
+    } finally {
+      this.wipeTokens();
+    }
   }
 
   private async authCall(
@@ -224,6 +258,7 @@ export class MarulaClient {
       | "/api/v1/auth/refresh"
       | "/api/v1/auth/logout",
     body: unknown,
+    expectedGeneration?: number,
   ): Promise<TokenPair> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -254,6 +289,9 @@ export class MarulaClient {
       throw await marulaError(path, response);
     }
     const tokens = (await response.json()) as TokenPair;
+    if (expectedGeneration !== undefined && expectedGeneration !== this.sessionGeneration) {
+      throw new Error("session ended before refresh completed");
+    }
     this.setTokens(tokens);
     return tokens;
   }

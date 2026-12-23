@@ -573,8 +573,12 @@ pub enum StepKind {
     /// Compose creates a missing bind-mount source as root, which a later
     /// certificate write by a non-root operator cannot use. Creating it as the
     /// operator, private, is the one thing that has to happen before `up`.
+    /// `mode` is the directory permission the step applies on creation: `0700`
+    /// for private TLS material, `0755` for the redacted status mount source
+    /// the API container must search.
     CreateDir {
         path: PathBuf,
+        mode: u32,
     },
 }
 
@@ -585,7 +589,7 @@ impl Step {
         match &self.kind {
             StepKind::WriteFile { path, .. } => format!("write {}", path.display()),
             StepKind::Run { program, args } => format!("run {program} {}", args.join(" ")),
-            StepKind::CreateDir { path } => format!("create {}", path.display()),
+            StepKind::CreateDir { path, .. } => format!("create {}", path.display()),
         }
     }
 }

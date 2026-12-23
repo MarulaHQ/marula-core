@@ -212,7 +212,48 @@ pub fn redact_status_text(text: &str, dir: &Path) -> String {
     if !raw.is_empty() {
         out = out.replace(&raw, "$TLS_DIR");
     }
+    let out = scrub_command_file_args(&out);
     strip_pem_material(&out)
+}
+
+/// The command-flag names whose following argument is a host file path.
+const COMMAND_FILE_FLAGS: [&str; 5] = [
+    "--env-file",
+    "-f",
+    "--file",
+    "--compose-file",
+    "--project-directory",
+];
+
+/// Replaces path arguments after Compose/docker file flags in operator-facing
+/// text with `$FILE`, so a failed discovery summary cannot leak host paths
+/// outside the TLS directory (the status snapshot is world-readable).
+fn scrub_command_file_args(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut scrub_next = false;
+    for token in text.split_inclusive(char::is_whitespace) {
+        let trimmed = token.trim_end();
+        let trailing = &token[trimmed.len()..];
+        if scrub_next && !trimmed.is_empty() {
+            scrub_next = false;
+            out.push_str("$FILE");
+            out.push_str(trailing);
+            continue;
+        }
+        if let Some((flag, _)) = trimmed.split_once('=') {
+            if COMMAND_FILE_FLAGS.contains(&flag) {
+                out.push_str(flag);
+                out.push_str("=$FILE");
+                out.push_str(trailing);
+                continue;
+            }
+        }
+        if COMMAND_FILE_FLAGS.contains(&trimmed) {
+            scrub_next = true;
+        }
+        out.push_str(token);
+    }
+    out
 }
 
 fn strip_pem_material(text: &str) -> String {
@@ -594,6 +635,24 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         assert!(!redacted.contains(&canonical.display().to_string()));
         assert!(redacted.contains("$TLS_DIR/leaf.crt"), "{redacted}");
+    }
+
+    #[test]
+    fn renewal_failure_summaries_redact_compose_file_arguments() {
+        let dir = fresh_dir();
+        let summary = format!(
+            "renewal discovery for {} failed: docker compose --project-name marula --env-file /srv/marula/marula.env -f /srv/marula/deploy/docker-compose.yml ps exited 1: permission denied",
+            dir.path().display()
+        );
+        crate::lifecycle::record_renewal_failure_now(dir.path(), &summary);
+        let snapshot = write_status_snapshot(dir.path()).expect("snapshot");
+        let stored = &snapshot.last_renewal.as_ref().expect("renewal").summary;
+        assert!(!stored.contains("/srv/marula/marula.env"), "{stored}");
+        assert!(!stored.contains("/srv/marula/deploy"), "{stored}");
+        assert!(stored.contains("--env-file $FILE"), "{stored}");
+        assert!(stored.contains("-f $FILE"), "{stored}");
+        assert!(stored.contains("permission denied"), "{stored}");
+        assert!(stored.contains("$TLS_DIR"), "{stored}");
     }
 
     #[test]

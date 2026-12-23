@@ -10,7 +10,7 @@
 // Non-purpose: no certificate parsing and no secret handling. The payload
 // never carries private key material.
 
-import { api, apiBaseUrl, authHeaders, saveTokens, type Me } from "./api";
+import { apiBaseUrl, authHeaders, refreshAccessTokens, type Me } from "./api";
 
 export type CertificateLifecycleState =
   | "healthy"
@@ -178,8 +178,7 @@ async function fetchWithAuthRetry(
   let response = await send();
   if (response.status !== 401) return response;
   try {
-    const tokens = await api.refresh();
-    saveTokens(tokens);
+    await refreshAccessTokens();
   } catch {
     return response;
   }

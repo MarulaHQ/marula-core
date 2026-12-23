@@ -34,7 +34,7 @@ declare global {
   }
 }
 
-interface StoredTokens {
+export interface StoredTokens {
   access_token: string;
   refresh_token: string;
   session_id: string;
@@ -49,6 +49,10 @@ interface StoredTokens {
  */
 let memoryTokens: StoredTokens | null = null;
 let memoryTokensExpAtMs = 0;
+/// Bumped when local credentials are cleared or replaced. A refresh response
+/// started under an older generation is discarded instead of repopulating
+/// memory tokens after sign-out.
+let sessionEpoch = 0;
 
 export function loadTokens(): StoredTokens | null {
   if (typeof window === "undefined") return null;
@@ -64,8 +68,10 @@ export function saveTokens(tokens: StoredTokens): void {
 }
 
 export function clearTokens(): void {
+  sessionEpoch += 1;
   memoryTokens = null;
   memoryTokensExpAtMs = 0;
+  api.clearSession();
 }
 
 // --- durable-state ownership -------------------------------------------------
@@ -165,6 +171,22 @@ function createClient(): MarulaClient {
 
 /** App-wide singleton; safe in the browser only (this app is fully client-rendered). */
 export const api = createClient();
+
+/**
+ * Rotates the refresh session and stores the new pair only when the local
+ * session generation did not change while the request was in flight. A logout
+ * or session clear during rotation wins: the late response is rejected instead
+ * of restoring client credentials.
+ */
+export async function refreshAccessTokens(): Promise<StoredTokens> {
+  const epoch = sessionEpoch;
+  const tokens = await api.refresh();
+  if (epoch !== sessionEpoch) {
+    throw new Error("session ended before refresh completed");
+  }
+  saveTokens(tokens);
+  return tokens;
+}
 
 export interface Me {
   user_id: string;
@@ -298,7 +320,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // cookie is the credential — one cookie-driven rotation bootstraps
         // the access token (the server answers the same TokenPair shape).
         try {
-          saveTokens(await api.refresh());
+          await refreshAccessTokens();
         } catch {
           if (cancelled) return;
           setSessionUser(null);
@@ -310,7 +332,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Proactive rotation keeps long-open tabs working without
         // waiting for a failed request.
         try {
-          saveTokens(await api.refresh());
+          await refreshAccessTokens();
         } catch {
           if (cancelled) return;
           clearTokens();
