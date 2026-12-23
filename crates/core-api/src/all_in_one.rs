@@ -56,7 +56,16 @@ pub fn worker_config_with(
     // parser wants. Handing it over explicitly keeps webhook delivery working
     // in all-in-one even when `MARULA_SECRET_KEY` is unset and the API
     // derived a dev key from `JWT_SECRET`.
-    let secret_hex = hex::encode(config.secret_key.0);
+    let secret_hex = hex::encode(config.secret_key.active_key());
+    let previous_secret_hex = (!config.secret_key.previous_keys().is_empty()).then(|| {
+        config
+            .secret_key
+            .previous_keys()
+            .iter()
+            .map(hex::encode)
+            .collect::<Vec<_>>()
+            .join(",")
+    });
     // The embedded worker's pools are this process's pools, so the two
     // answers must agree (Wave 52 lane P9): pass the API's resolved
     // statement-cache capacity and the direct LISTEN URL down rather than
@@ -74,6 +83,9 @@ pub fn worker_config_with(
             .clone()
             .or_else(|| Some(internal_api.clone())),
         "MARULA_SECRET_KEY" => env("MARULA_SECRET_KEY").or_else(|| Some(secret_hex.clone())),
+        "MARULA_SECRET_KEY_PREVIOUS" => {
+            env("MARULA_SECRET_KEY_PREVIOUS").or_else(|| previous_secret_hex.clone())
+        }
         "MARULA_DB_STATEMENT_CACHE" => Some(statement_cache.clone()),
         "MARULA_LISTEN_DATABASE_URL" => listen_url.clone(),
         _ => env(key),

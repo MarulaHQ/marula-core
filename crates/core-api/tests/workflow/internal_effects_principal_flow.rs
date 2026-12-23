@@ -38,7 +38,7 @@ const PASSWORD: &str = "correct-horse-battery";
 
 async fn test_state() -> AppState {
     state_with(|config| {
-        config.secret_key = core_api::config::SecretKey([57; 32]);
+        config.secret_key = core_api::config::SecretKey::new([57; 32]);
         config.internal_token = Some(INTERNAL_TOKEN.to_string());
     })
     .await

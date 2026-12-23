@@ -71,7 +71,7 @@ impl TxtResolver for SharedDns {
 }
 
 async fn test_state() -> AppState {
-    test_state_with(|config| config.secret_key = core_api::config::SecretKey([41; 32])).await
+    test_state_with(|config| config.secret_key = core_api::config::SecretKey::new([41; 32])).await
 }
 
 fn bearer(token: &str) -> Vec<(&'static str, String)> {

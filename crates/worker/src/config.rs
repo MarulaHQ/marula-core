@@ -18,42 +18,151 @@
 use core_domain::retry::RetryResolution;
 use core_mail::{SmtpCredentials, SmtpTlsConfig, SmtpTlsMode, TransportCredentials, TransportKind};
 
-/// The at-rest secret-encryption key (AES-256, same `MARULA_SECRET_KEY`
-/// env core-api uses). Needed ONLY by the webhook delivery loop to decrypt
-/// subscription secrets before signing; unset ⇒ webhook jobs dead-letter
-/// fail-closed (documented none mode) — nothing is delivered plaintext.
-#[derive(Debug, Clone, Copy)]
-pub struct AtRestKey(pub [u8; 32]);
+/// The at-rest secret-encryption keyring (same `MARULA_SECRET_KEY` and
+/// optional `MARULA_SECRET_KEY_PREVIOUS` env core-api uses). Needed ONLY by
+/// the webhook delivery loop to decrypt subscription secrets before signing
+/// (and by the per-org mail resolver for sealed mail credentials); unset ⇒
+/// webhook jobs dead-letter fail-closed (documented none mode) — nothing is
+/// delivered plaintext.
+#[derive(Debug, Clone)]
+pub struct AtRestKey {
+    active: [u8; 32],
+    previous: Vec<[u8; 32]>,
+}
+
+/// Wire-format constants shared with `crates/core-api/src/crypto.rs`.
+/// `MRSE1` is the envelope version; legacy ciphertexts are
+/// `nonce(12) || ciphertext`.
+const ENVELOPE_MAGIC: [u8; 5] = *b"MRSE1";
+const ENVELOPE_WRAP_AAD: &[u8] = b"MRSE1:wrap";
+const ENVELOPE_BODY_AAD_PREFIX: &[u8] = b"MRSE1:body:";
+const NONCE_LEN: usize = 12;
+const DEK_LEN: usize = 32;
+const GCM_TAG_LEN: usize = 16;
+const WRAPPED_DEK_LEN: usize = DEK_LEN + GCM_TAG_LEN;
+const ENVELOPE_MIN_LEN: usize =
+    ENVELOPE_MAGIC.len() + NONCE_LEN + WRAPPED_DEK_LEN + NONCE_LEN + GCM_TAG_LEN;
 
 impl AtRestKey {
-    /// Parses the 64-hex-char env value.
-    pub fn from_env_value(value: Option<&str>) -> Option<Self> {
-        let hex_key = value?;
-        if hex_key.len() != 64 {
+    fn parse_hex(value: &str) -> Option<[u8; 32]> {
+        if value.len() != 64 {
             return None;
         }
         let mut bytes = [0_u8; 32];
-        hex::decode_to_slice(hex_key, &mut bytes).ok()?;
-        Some(Self(bytes))
+        hex::decode_to_slice(value, &mut bytes).ok()?;
+        Some(bytes)
     }
 
-    /// Decrypts `nonce || ciphertext` produced by core-api's seal(). The
-    /// wire format contract lives in both modules' docs (§6 secrets rule).
+    /// Parses the active 64-hex-char env value without previous keys.
+    pub fn from_env_value(value: Option<&str>) -> Option<Self> {
+        Self::parse_hex(value?).map(Self::from_active)
+    }
+
+    /// Parses the active key and the comma-separated previous-key list.
+    /// Core-api refuses boot on a malformed previous list; the worker logs
+    /// and skips that entry rather than dropping the whole keyring, because
+    /// the active key is still usable for fresh envelopes.
+    pub fn from_env_values(active: Option<&str>, previous: Option<&str>) -> Option<Self> {
+        let active = Self::parse_hex(active?)?;
+        let mut keys = Vec::new();
+        if let Some(raw) = previous {
+            for entry in raw.split(',') {
+                let token = entry.trim();
+                if token.is_empty() {
+                    continue;
+                }
+                match Self::parse_hex(token) {
+                    Some(key) => keys.push(key),
+                    None => tracing::warn!(
+                        variable = "MARULA_SECRET_KEY_PREVIOUS",
+                        "ignoring malformed previous key entry in the worker"
+                    ),
+                }
+            }
+        }
+        Some(Self {
+            active,
+            previous: keys,
+        })
+    }
+
+    fn from_active(active: [u8; 32]) -> Self {
+        Self {
+            active,
+            previous: Vec::new(),
+        }
+    }
+
+    fn candidates(&self) -> impl Iterator<Item = &[u8; 32]> {
+        std::iter::once(&self.active).chain(self.previous.iter())
+    }
+
+    fn open_envelope(master: &[u8; 32], sealed: &[u8]) -> Option<Vec<u8>> {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        if sealed.len() < ENVELOPE_MIN_LEN || !sealed.starts_with(&ENVELOPE_MAGIC) {
+            return None;
+        }
+        let mut at = ENVELOPE_MAGIC.len();
+        let wrap_nonce = sealed.get(at..at + NONCE_LEN)?;
+        at += NONCE_LEN;
+        let wrapped_dek = sealed.get(at..at + WRAPPED_DEK_LEN)?;
+        at += WRAPPED_DEK_LEN;
+        let body_nonce = sealed.get(at..at + NONCE_LEN)?;
+        at += NONCE_LEN;
+        let body_ct = sealed.get(at..)?;
+        let wrap_cipher = Aes256Gcm::new_from_slice(master).ok()?;
+        let dek = wrap_cipher
+            .decrypt(
+                &Nonce::try_from(wrap_nonce).ok()?,
+                aes_gcm::aead::Payload {
+                    msg: wrapped_dek,
+                    aad: ENVELOPE_WRAP_AAD,
+                },
+            )
+            .ok()?;
+        let dek: [u8; DEK_LEN] = dek.as_slice().try_into().ok()?;
+        let body_cipher = Aes256Gcm::new_from_slice(&dek).ok()?;
+        let mut body_aad = Vec::with_capacity(ENVELOPE_BODY_AAD_PREFIX.len());
+        body_aad.extend_from_slice(ENVELOPE_BODY_AAD_PREFIX);
+        body_cipher
+            .decrypt(
+                &Nonce::try_from(body_nonce).ok()?,
+                aes_gcm::aead::Payload {
+                    msg: body_ct,
+                    aad: &body_aad,
+                },
+            )
+            .ok()
+    }
+
+    /// Decrypts an `MRSE1` envelope or a legacy `nonce || ciphertext`
+    /// produced by core-api's seal(). The wire format contract lives in both
+    /// modules' docs (§6 secrets rule).
     pub fn decrypt(&self, sealed: &[u8]) -> Result<Vec<u8>, String> {
         use aes_gcm::aead::{Aead, KeyInit};
         use aes_gcm::{Aes256Gcm, Nonce};
-        const NONCE_LEN: usize = 12;
         if sealed.len() <= NONCE_LEN {
             return Err("ciphertext too short".into());
         }
-        let cipher = Aes256Gcm::new_from_slice(&self.0).map_err(|e| e.to_string())?;
-        let (nonce, ct) = sealed.split_at(NONCE_LEN);
-        cipher
-            .decrypt(
+        if sealed.starts_with(&ENVELOPE_MAGIC) {
+            for master in self.candidates() {
+                if let Some(plain) = Self::open_envelope(master, sealed) {
+                    return Ok(plain);
+                }
+            }
+        }
+        for master in self.candidates() {
+            let cipher = Aes256Gcm::new_from_slice(master).map_err(|e| e.to_string())?;
+            let (nonce, ct) = sealed.split_at(NONCE_LEN);
+            if let Ok(plain) = cipher.decrypt(
                 &Nonce::try_from(nonce).map_err(|_| "at-rest nonce has the wrong length")?,
                 ct,
-            )
-            .map_err(|_| "ciphertext malformed or tampered".to_string())
+            ) {
+                return Ok(plain);
+            }
+        }
+        Err("ciphertext malformed or tampered".to_string())
     }
 }
 
@@ -515,7 +624,10 @@ impl WorkerConfig {
                     "MARULA_DB_STATEMENT_CACHE",
                 )),
             },
-            webhook_secret_key: AtRestKey::from_env_value(lookup("MARULA_SECRET_KEY").as_deref()),
+            webhook_secret_key: AtRestKey::from_env_values(
+                lookup("MARULA_SECRET_KEY").as_deref(),
+                lookup("MARULA_SECRET_KEY_PREVIOUS").as_deref(),
+            ),
             internal_api_url: lookup("INTERNAL_API_URL")
                 .unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
             internal_token: lookup("MARULA_INTERNAL_TOKEN"),
@@ -748,8 +860,8 @@ mod tests {
         use aes_gcm::aead::{Aead, KeyInit};
         use aes_gcm::Aes256Gcm;
         use rand::TryRng;
-        let key = AtRestKey([7_u8; 32]);
-        let cipher = Aes256Gcm::new_from_slice(&key.0).expect("key");
+        let key = AtRestKey::from_active([7_u8; 32]);
+        let cipher = Aes256Gcm::new_from_slice(&key.active).expect("key");
         let mut nonce_bytes = [0u8; 12];
         rand::rngs::SysRng
             .try_fill_bytes(&mut nonce_bytes)
@@ -763,8 +875,103 @@ mod tests {
         assert!(AtRestKey::from_env_value(Some("nothex")).is_none());
         assert!(AtRestKey::from_env_value(Some(&"z".repeat(64))).is_none());
         let valid = AtRestKey::from_env_value(Some(&"07".repeat(32))).expect("valid hex");
-        assert_eq!(valid.0, [7_u8; 32]);
+        assert_eq!(valid.active, [7_u8; 32]);
         assert_eq!(valid.decrypt(b"short").unwrap_err(), "ciphertext too short");
+    }
+
+    #[test]
+    fn at_rest_key_opens_envelopes_and_previous_generations() {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::Aes256Gcm;
+        let old = [3u8; 32];
+        let new = [4u8; 32];
+        let ring = AtRestKey {
+            active: new,
+            previous: vec![old],
+        };
+        let old_only = AtRestKey::from_active(old);
+
+        // Legacy nonce || ciphertext under the previous key.
+        let cipher = Aes256Gcm::new_from_slice(&old).expect("cipher");
+        let nonce = [9u8; 12];
+        let mut ct = cipher
+            .encrypt(&aes_gcm::Nonce::from(nonce), b"legacy".as_ref())
+            .expect("encrypt");
+        let mut legacy = nonce.to_vec();
+        legacy.append(&mut ct);
+        assert_eq!(ring.decrypt(&legacy).expect("legacy"), b"legacy");
+        assert!(AtRestKey::from_active(new).decrypt(&legacy).is_err());
+
+        // Build a real MRSE1 envelope under the old key with fixed bytes so
+        // the wire format is pinned independently of the random path.
+        let envelope = |master: &[u8; 32], plaintext: &[u8]| {
+            let dek = [5u8; 32];
+            let wrap_nonce = [6u8; 12];
+            let body_nonce = [7u8; 12];
+            let wrap_cipher = Aes256Gcm::new_from_slice(master).expect("wrap cipher");
+            let wrapped = wrap_cipher
+                .encrypt(
+                    &aes_gcm::Nonce::from(wrap_nonce),
+                    aes_gcm::aead::Payload {
+                        msg: dek.as_slice(),
+                        aad: ENVELOPE_WRAP_AAD,
+                    },
+                )
+                .expect("wrap");
+            let body_cipher = Aes256Gcm::new_from_slice(&dek).expect("body cipher");
+            let mut body_aad = Vec::new();
+            body_aad.extend_from_slice(ENVELOPE_BODY_AAD_PREFIX);
+            let body = body_cipher
+                .encrypt(
+                    &aes_gcm::Nonce::from(body_nonce),
+                    aes_gcm::aead::Payload {
+                        msg: plaintext,
+                        aad: &body_aad,
+                    },
+                )
+                .expect("body");
+            let mut out = Vec::new();
+            out.extend_from_slice(&ENVELOPE_MAGIC);
+            out.extend_from_slice(&wrap_nonce);
+            out.extend_from_slice(&wrapped);
+            out.extend_from_slice(&body_nonce);
+            out.extend_from_slice(&body);
+            out
+        };
+
+        let envelope_old = envelope(&old, b"envelope-secret");
+        assert_eq!(
+            ring.decrypt(&envelope_old).expect("previous envelope"),
+            b"envelope-secret"
+        );
+        assert_eq!(
+            old_only
+                .decrypt(&envelope_old)
+                .expect("active old envelope"),
+            b"envelope-secret"
+        );
+        assert!(AtRestKey::from_active(new).decrypt(&envelope_old).is_err());
+
+        let mut tampered = envelope_old.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        assert!(ring.decrypt(&tampered).is_err());
+        assert!(ring.decrypt(&envelope_old[..ENVELOPE_MIN_LEN - 1]).is_err());
+    }
+
+    #[test]
+    fn worker_config_reads_previous_key_from_lookup() {
+        let old = "03".repeat(32);
+        let new = "04".repeat(32);
+        let previous = format!("{old}, {new}");
+        let cfg = WorkerConfig::from_lookup(move |k| match k {
+            "MARULA_SECRET_KEY" => Some(new.clone()),
+            "MARULA_SECRET_KEY_PREVIOUS" => Some(previous.clone()),
+            _ => None,
+        });
+        let key = cfg.webhook_secret_key.expect("keyring present");
+        assert_eq!(key.active, [4u8; 32]);
+        assert_eq!(key.previous, vec![[3u8; 32], [4u8; 32]]);
     }
 
     #[tokio::test]

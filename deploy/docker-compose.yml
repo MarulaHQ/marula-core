@@ -1067,6 +1067,10 @@ services:
       # signing key is: a value that ships in this repository is a value
       # anyone who read it can decrypt sealed rows with.
       MARULA_SECRET_KEY: "${MARULA_SECRET_KEY:?MARULA_SECRET_KEY is required - 64 hex chars, the at-rest key (openssl rand -hex 32)}"
+      # Optional previous at-rest key(s) accepted for reads during a rotation.
+      # Comma-separated 64-hex values; remove once `marula data rewrap-secrets`
+      # reports nothing left to migrate and API-key clients use replacement keys.
+      MARULA_SECRET_KEY_PREVIOUS: ${MARULA_SECRET_KEY_PREVIOUS:-}
       # The dev marker. Off unless the operator or dev.env sets it; core-api
       # mounts /api/dev/* and allows seed-demo only when it equals 1.
       MARULA_DEV_TOOLS: ${MARULA_DEV_TOOLS:-}
@@ -1237,6 +1241,9 @@ services:
       # the same guard core-api carries, so the two cannot disagree by
       # accident.
       MARULA_SECRET_KEY: "${MARULA_SECRET_KEY:?MARULA_SECRET_KEY is required - 64 hex chars, the at-rest key (openssl rand -hex 32)}"
+      # Same rotation-read fallback as core-api: sealed webhook/mail secrets
+      # still wrapped by a previous key remain readable while it is listed.
+      MARULA_SECRET_KEY_PREVIOUS: ${MARULA_SECRET_KEY_PREVIOUS:-}
       RELAY_BATCH: "200"
       # Pool ceilings (Wave 49 lane R1); see docs/perf.md §5.
       MARULA_DB_POOL_MAX: ${MARULA_DB_POOL_MAX:-20}

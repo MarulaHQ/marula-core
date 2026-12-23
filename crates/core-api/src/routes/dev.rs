@@ -105,7 +105,7 @@ pub async fn seed(
     Query(params): Query<SeedQuery>,
 ) -> ApiResult<Json<core_db::demo::DemoSeedReport>> {
     let seal_opts = core_db::demo::DemoSeedOptions {
-        seal_key: state.config.secret_key.0,
+        seal_key: *state.config.secret_key.active_key(),
         object_store_dir: demo_object_store_dir(&state),
     };
     let force = params.force.unwrap_or(false);
@@ -148,7 +148,7 @@ pub async fn reset_org(
     State(state): State<AppState>,
 ) -> ApiResult<Json<core_db::demo::DemoSeedReport>> {
     let seal_opts = core_db::demo::DemoSeedOptions {
-        seal_key: state.config.secret_key.0,
+        seal_key: *state.config.secret_key.active_key(),
         object_store_dir: demo_object_store_dir(&state),
     };
     let report = core_db::demo::reset(&state.pool, &seal_opts)

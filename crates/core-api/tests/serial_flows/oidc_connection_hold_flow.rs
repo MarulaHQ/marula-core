@@ -699,11 +699,8 @@ async fn provider_edited_during_the_round_trip_redeems_nothing() {
     let provider = configure_provider(&app, owner, &provider_name, &issuer, true).await;
     let provider_id: Uuid = provider["id"].as_str().unwrap().parse().unwrap();
 
-    let sealed = core_api::crypto::seal(
-        &core_api::config::SecretKey(state.config.secret_key.0),
-        b"rotated-while-you-waited",
-    )
-    .expect("seal the new secret");
+    let sealed = core_api::crypto::seal(&state.config.secret_key, b"rotated-while-you-waited")
+        .expect("seal the new secret");
     *idp.rotate.lock().unwrap() = Some(RotateRequest {
         pool: state.pool.clone(),
         provider_id,

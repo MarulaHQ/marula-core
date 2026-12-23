@@ -267,7 +267,7 @@ MCowBQYDK2VwAyEACifTR92KS0nfpnia/3uCznrkBrmzfHxV+nqX3Xhxw0w=
             access_ttl_secs: 900,
             refresh_ttl_secs: 86_400,
             cors_origin: None,
-            secret_key: crate::config::SecretKey([3u8; 32]),
+            secret_key: crate::config::SecretKey::new([3u8; 32]),
             mfa_pending_ttl_secs: 300,
             dispatch_rate_limit_per_min: 600,
             scheduling_links_rate_limit_per_min: 60,

@@ -2439,7 +2439,7 @@ async fn require_credential_grant(
     Ok(())
 }
 
-fn totp_aad(org_id: Uuid, record_id: Uuid) -> Vec<u8> {
+pub fn totp_aad(org_id: Uuid, record_id: Uuid) -> Vec<u8> {
     format!("knowledge-totp:{org_id}:{record_id}").into_bytes()
 }
 
@@ -2582,7 +2582,7 @@ pub async fn attach_totp(
 
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    let secret_key = state.config.secret_key;
+    let secret_key = state.config.secret_key.clone();
     let digits = req.digits;
     let period = req.period_seconds;
     let algorithm = req.algorithm.clone();
@@ -2651,7 +2651,7 @@ pub async fn read_totp_code(
     require_permission(&authed.principal, secrets(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    let secret_key = state.config.secret_key;
+    let secret_key = state.config.secret_key.clone();
     let payload = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         let row = kh::get_secret_totp(&mut *ctx.tx, org_id, record_id)
             .await?

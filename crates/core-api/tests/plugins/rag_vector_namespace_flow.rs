@@ -29,7 +29,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 async fn test_state() -> AppState {
-    state_with(|config| config.secret_key = core_api::config::SecretKey([45; 32])).await
+    state_with(|config| config.secret_key = core_api::config::SecretKey::new([45; 32])).await
 }
 
 fn api_key_header(key: &str) -> (&'static str, String) {

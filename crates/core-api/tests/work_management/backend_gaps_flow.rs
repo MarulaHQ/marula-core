@@ -33,7 +33,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 async fn test_state() -> AppState {
-    test_state_with(|config| config.secret_key = core_api::config::SecretKey([17; 32]))
+    test_state_with(|config| config.secret_key = core_api::config::SecretKey::new([17; 32]))
         .await
         .0
 }

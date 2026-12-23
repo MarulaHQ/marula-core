@@ -55,7 +55,7 @@ async fn create_serialized(app: &Router, token: &str) -> (String, String) {
 #[tokio::test]
 async fn custody_answers_the_class_vocabulary_and_the_ledger() {
     let (_state, app) =
-        boot_with(|config| config.secret_key = core_api::config::SecretKey([31; 32])).await;
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([31; 32])).await;
     let slug = format!("custody-{}", Uuid::now_v7().simple());
     let _ = token_email(&slug);
     let token = register_org_token(&app, "Custody Co", &slug).await;
