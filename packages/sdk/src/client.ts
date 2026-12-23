@@ -137,6 +137,7 @@ export class MarulaClient {
   /** Sets tokens from a TokenPair response (register/login/refresh). */
   setTokens(tokens: TokenPair): void {
     this.sessionGeneration += 1;
+    this.refreshInFlight = null;
     this.applyTokens(tokens);
   }
 
@@ -159,6 +160,7 @@ export class MarulaClient {
    */
   clearSession(): void {
     this.sessionGeneration += 1;
+    this.refreshInFlight = null;
     this.wipeTokens();
   }
 
@@ -196,7 +198,7 @@ export class MarulaClient {
     return this.authCall("/api/v1/auth/mfa/verify", body);
   }
 
-  private refreshInFlight: Promise<TokenPair> | null = null;
+  private refreshInFlight: { generation: number; promise: Promise<TokenPair> } | null = null;
 
   /**
    * POST /api/v1/auth/refresh — rotates the stored refresh token in place.
@@ -208,11 +210,18 @@ export class MarulaClient {
    * replay detection, and burns the durable per-IP refresh gate.
    */
   async refresh(): Promise<TokenPair> {
-    if (this.refreshInFlight) return this.refreshInFlight;
-    this.refreshInFlight = this.refreshInner().finally(() => {
-      this.refreshInFlight = null;
+    const generation = this.sessionGeneration;
+    if (this.refreshInFlight && this.refreshInFlight.generation === generation) {
+      return this.refreshInFlight.promise;
+    }
+    let operation: Promise<TokenPair>;
+    operation = this.refreshInner().finally(() => {
+      if (this.refreshInFlight?.promise === operation) {
+        this.refreshInFlight = null;
+      }
     });
-    return this.refreshInFlight;
+    this.refreshInFlight = { generation, promise: operation };
+    return operation;
   }
 
   private async refreshInner(): Promise<TokenPair> {
@@ -289,8 +298,15 @@ export class MarulaClient {
       throw await marulaError(path, response);
     }
     const tokens = (await response.json()) as TokenPair;
-    if (expectedGeneration !== undefined && expectedGeneration !== this.sessionGeneration) {
-      throw new Error("session ended before refresh completed");
+    if (expectedGeneration !== undefined) {
+      if (expectedGeneration !== this.sessionGeneration) {
+        throw new Error("session ended before refresh completed");
+      }
+      // Commit the rotation without detaching its own in-flight slot: peers
+      // that joined this generation share the result until it resolves.
+      this.sessionGeneration += 1;
+      this.applyTokens(tokens);
+      return tokens;
     }
     this.setTokens(tokens);
     return tokens;
