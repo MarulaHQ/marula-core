@@ -213,6 +213,7 @@ pub fn redact_status_text(text: &str, dir: &Path) -> String {
         out = out.replace(&raw, "$TLS_DIR");
     }
     let out = scrub_command_file_args(&out);
+    let out = scrub_absolute_paths(&out);
     strip_pem_material(&out)
 }
 
@@ -252,6 +253,49 @@ fn scrub_command_file_args(text: &str) -> String {
             scrub_next = true;
         }
         out.push_str(token);
+    }
+    out
+}
+
+/// Replaces any remaining absolute host path in operator-facing text with
+/// `$FILE`. Command output from Docker or Compose often names a host path
+/// without a preceding flag (for example `open /srv/marula/marula.env:
+/// permission denied`), and the snapshot is world-readable.
+fn scrub_absolute_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for token in text.split_inclusive(char::is_whitespace) {
+        let trimmed = token.trim_end();
+        let trailing = &token[trimmed.len()..];
+        out.push_str(&scrub_paths_in_token(trimmed));
+        out.push_str(trailing);
+    }
+    out
+}
+
+fn scrub_paths_in_token(token: &str) -> String {
+    let chars: Vec<char> = token.chars().collect();
+    let mut out = String::with_capacity(token.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let starts_path = chars[i] == '/'
+            && i + 1 < chars.len()
+            && (i == 0 || matches!(chars[i - 1], '=' | '"' | '\'' | '`' | '(' | '[' | '<'));
+        if starts_path {
+            let mut end = i + 1;
+            while end < chars.len()
+                && !matches!(
+                    chars[end],
+                    '"' | '\'' | '`' | ')' | ']' | '>' | ',' | ':' | ';'
+                )
+            {
+                end += 1;
+            }
+            out.push_str("$FILE");
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
     }
     out
 }
@@ -652,6 +696,23 @@ mod tests {
         assert!(stored.contains("--env-file $FILE"), "{stored}");
         assert!(stored.contains("-f $FILE"), "{stored}");
         assert!(stored.contains("permission denied"), "{stored}");
+        assert!(stored.contains("$TLS_DIR"), "{stored}");
+    }
+
+    #[test]
+    fn renewal_failure_summaries_redact_unflagged_host_paths_in_stderr() {
+        let dir = fresh_dir();
+        let summary = format!(
+            "renewal for {} failed: open /srv/marula/marula.env: permission denied; stat \"/var/lib/docker/volumes/marula-certs\" refused",
+            dir.path().display()
+        );
+        crate::lifecycle::record_renewal_failure_now(dir.path(), &summary);
+        let snapshot = write_status_snapshot(dir.path()).expect("snapshot");
+        let stored = &snapshot.last_renewal.as_ref().expect("renewal").summary;
+        assert!(!stored.contains("/srv/marula"), "{stored}");
+        assert!(!stored.contains("/var/lib/docker"), "{stored}");
+        assert!(stored.contains("open $FILE: permission denied"), "{stored}");
+        assert!(stored.contains("\"$FILE\""), "{stored}");
         assert!(stored.contains("$TLS_DIR"), "{stored}");
     }
 
