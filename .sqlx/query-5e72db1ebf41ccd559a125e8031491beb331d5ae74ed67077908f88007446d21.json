@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ewaste_dispositions (id, org_id, intake_id, line_id, pathway, disposed_at, weight_g) VALUES ($1, $2, $3, $4, 'returned_to_client', current_date, 2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5e72db1ebf41ccd559a125e8031491beb331d5ae74ed67077908f88007446d21"
+}

@@ -25,6 +25,40 @@ fn legacy_grams_to_ng(grams: i64, field: &str) -> ApiResult<i64> {
     i64::try_from(ng).map_err(|_| ApiError::Validation(format!("{field}: weight is out of range")))
 }
 
+fn legacy_grams_to_ng_wide(grams: i64, field: &str) -> ApiResult<i128> {
+    if grams <= 0 {
+        return Err(ApiError::Validation(format!(
+            "{field}: weight_g must be a positive number of whole grams"
+        )));
+    }
+    Ok(i128::from(grams) * NANOGRAMS_PER_GRAM)
+}
+
+/// E-waste's write resolver keeps the legacy whole-gram range: its canonical
+/// column is `numeric(38,0)`, so a migrated weight above the i64 nanogram
+/// ceiling is still writable and disposible. Stock keeps the narrower i64 path.
+pub fn resolve_mass_input_wide(
+    weight: Option<&MassInput>,
+    legacy_weight_g: Option<i64>,
+    field: &str,
+) -> ApiResult<Option<i128>> {
+    if weight.is_some() && legacy_weight_g.is_some() {
+        return Err(ApiError::Validation(format!(
+            "{field}: send either weight or the deprecated weight_g, not both"
+        )));
+    }
+    if let Some(input) = weight {
+        return input
+            .parse_wide()
+            .map(Some)
+            .map_err(|error| ApiError::Validation(format!("{field}: {error}")));
+    }
+    match legacy_weight_g {
+        Some(grams) => legacy_grams_to_ng_wide(grams, field).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// Parses an optional write-shape weight plus the deprecated whole-gram alias.
 /// `None` means neither was sent. Sending both shapes in one request is refused.
 pub fn resolve_mass_input(

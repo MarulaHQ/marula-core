@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM purchase_bill_receipt_lines WHERE org_id = $1 AND bill_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "493d1927b1c088e4af2dd014b8541466dfe3f56e5dcab60edddabd1aace9953c"
+}

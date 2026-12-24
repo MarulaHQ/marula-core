@@ -358,10 +358,10 @@ fn rewritten_versions() -> Vec<(i64, String)> {
 /// digest of the file in this binary. A fresh installation has no
 /// `_sqlx_migrations` table yet — the migrator creates it — so this is a no-op
 /// there, and an installation already carrying the current digest is untouched.
-async fn normalise_comment_only_checksums(pool: &PgPool) -> DbResult<()> {
+async fn normalise_comment_only_checksums(conn: &mut sqlx::PgConnection) -> DbResult<()> {
     let table: Option<String> =
         sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations')::text")
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
     if table.is_none() {
         return Ok(());
@@ -382,7 +382,7 @@ async fn normalise_comment_only_checksums(pool: &PgPool) -> DbResult<()> {
         )
         .bind(migration.checksum.to_vec())
         .bind(migration.version)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
         if changed > 0 {
@@ -402,9 +402,41 @@ async fn normalise_comment_only_checksums(pool: &PgPool) -> DbResult<()> {
 
 /// Applies all pending migrations in filename order. Idempotent: applied
 /// migrations are checksum-verified and skipped.
+///
+/// Serializes runners with a polling session advisory lock instead of sqlx's
+/// built-in blocking `pg_advisory_lock`. A waiting runner's blocking
+/// `SELECT pg_advisory_lock` holds an open snapshot, which deadlocks against
+/// the holder's `CREATE INDEX CONCURRENTLY` migration (the concurrent build
+/// waits for every older snapshot while the waiter waits for the lock).
+/// `pg_try_advisory_lock` returns immediately and sleeps outside PostgreSQL, so
+/// no waiter holds a snapshot while the index is built.
 pub async fn run_migrations(pool: &PgPool) -> DbResult<()> {
-    normalise_comment_only_checksums(pool).await?;
-    sqlx::migrate!("./migrations").run(pool).await?;
+    let mut conn = pool.acquire().await?;
+    loop {
+        let locked: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock(hashtextextended('core-db::run_migrations', 42))",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if locked {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let migrated = async {
+        normalise_comment_only_checksums(&mut conn).await?;
+        let mut migrator = sqlx::migrate!("./migrations");
+        migrator.locking = false;
+        migrator.run_direct(&mut *conn).await?;
+        Ok::<(), DbError>(())
+    }
+    .await;
+    let _ =
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('core-db::run_migrations', 42))")
+            .execute(&mut *conn)
+            .await;
+    drop(conn);
+    migrated?;
     // Record the node catalogue release this build runs: a workflow
     // document can then say which release it was validated against, and
     // two builds claiming the same version with different declarations

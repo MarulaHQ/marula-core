@@ -5163,7 +5163,11 @@ pub async fn record_order_bill(
             assert_order_client_visible(&mut ctx.tx, org_id, &authed.principal, id).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
-        let order = core_db::purchasing::get_purchase_order(&mut *ctx.tx, org_id, id).await?;
+        // Lock the order before reading its received lines and freezing the
+        // bill amount. Receipts lock the same row, so every receipt included
+        // in the amount committed before this cutoff and every later receipt
+        // inserts after it.
+        let order = core_db::purchasing::lock_purchase_order(&mut ctx.tx, org_id, id).await?;
         assert_order_client_visible(&mut ctx.tx, org_id, &authed.principal, order.id).await?;
         if !matches!(
             order.status,

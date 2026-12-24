@@ -176,6 +176,26 @@ impl MassInput {
             )),
         }
     }
+
+    /// Parses the same accepted forms for e-waste's wider canonical range.
+    pub fn parse_wide(&self) -> Result<i128, DomainError> {
+        match (&self.value, self.unit, &self.weight_ng) {
+            (Some(value), Some(unit), None) => parse_mass_decimal_wide(value, unit),
+            (None, None, Some(weight_ng)) => parse_weight_ng_wide(weight_ng),
+            (Some(_), None, None) => Err(DomainError::Validation(
+                "weight value needs a unit (g, kg or lb)".into(),
+            )),
+            (None, Some(_), None) => {
+                Err(DomainError::Validation("weight unit needs a value".into()))
+            }
+            (None, None, None) => Err(DomainError::Validation(
+                "weight needs either value and unit, or weight_ng".into(),
+            )),
+            _ => Err(DomainError::Validation(
+                "weight accepts either value and unit, or weight_ng, not both".into(),
+            )),
+        }
+    }
 }
 
 /// Parses a positive decimal value in `unit` into canonical nanograms.
@@ -184,6 +204,17 @@ impl MassInput {
 /// values whose product is not a whole number of nanograms, and values outside
 /// the signed 64-bit nanogram range.
 pub fn parse_mass_decimal(value: &str, unit: WeightUnit) -> Result<i64, DomainError> {
+    positive_i64(parse_mass_decimal_scaled(value, unit)?)
+}
+
+/// Parses a positive decimal value in `unit` into canonical nanograms up to
+/// the `numeric(38,0)` e-waste storage ceiling. Used only by e-waste custody,
+/// whose legacy whole-gram range can exceed the signed 64-bit nanogram range.
+pub fn parse_mass_decimal_wide(value: &str, unit: WeightUnit) -> Result<i128, DomainError> {
+    positive_ewaste(parse_mass_decimal_scaled(value, unit)?)
+}
+
+fn parse_mass_decimal_scaled(value: &str, unit: WeightUnit) -> Result<i128, DomainError> {
     let text = value.trim();
     if text.is_empty() {
         return Err(DomainError::Validation("weight value is required".into()));
@@ -247,12 +278,37 @@ pub fn parse_mass_decimal(value: &str, unit: WeightUnit) -> Result<i64, DomainEr
             "weight is more precise than one nanogram".into(),
         ));
     }
-    let nanograms = numerator / denominator;
-    positive_i64(nanograms)
+    Ok(numerator / denominator)
+}
+
+/// The legacy whole-gram ceiling in nanograms. E-waste's canonical column is
+/// `numeric(38,0)`, but its not-null legacy `weight_g` mirror is a bigint, so
+/// keeping new writes inside this range keeps both representations exact.
+pub const MAX_EWASTE_WEIGHT_NG: i128 = i64::MAX as i128 * NANOGRAMS_PER_GRAM;
+
+fn positive_ewaste(nanograms: i128) -> Result<i128, DomainError> {
+    if nanograms <= 0 {
+        return Err(DomainError::Validation(
+            "weight must be greater than zero".into(),
+        ));
+    }
+    if nanograms > MAX_EWASTE_WEIGHT_NG {
+        return Err(DomainError::Validation("weight is out of range".into()));
+    }
+    Ok(nanograms)
 }
 
 /// Parses a canonical positive nanogram count given as a decimal integer string.
 pub fn parse_weight_ng(text: &str) -> Result<i64, DomainError> {
+    positive_i64(parse_weight_ng_scaled(text)?)
+}
+
+/// Parses a canonical positive nanogram count up to the e-waste ceiling.
+pub fn parse_weight_ng_wide(text: &str) -> Result<i128, DomainError> {
+    positive_ewaste(parse_weight_ng_scaled(text)?)
+}
+
+fn parse_weight_ng_scaled(text: &str) -> Result<i128, DomainError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(DomainError::Validation("weight_ng is required".into()));
@@ -275,7 +331,7 @@ pub fn parse_weight_ng(text: &str) -> Result<i64, DomainError> {
             "weight must be greater than zero".into(),
         ));
     }
-    positive_i64(parsed)
+    Ok(parsed)
 }
 
 fn positive_i64(nanograms: i128) -> Result<i64, DomainError> {
@@ -443,6 +499,29 @@ mod tests {
     }
 
     #[test]
+    fn wide_e_waste_range_preserves_the_legacy_gram_ceiling() {
+        // 10,000,000,000 g is above the i64 nanogram ceiling but valid in the
+        // legacy whole-gram range and in e-waste's numeric canonical column.
+        assert!(parse_mass_decimal("10000000000", WeightUnit::Gram).is_err());
+        assert_eq!(
+            parse_mass_decimal_wide("10000000000", WeightUnit::Gram).unwrap(),
+            10_000_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_weight_ng_wide("10000000000000000000").unwrap(),
+            10_000_000_000_000_000_000
+        );
+        assert!(parse_weight_ng("10000000000000000000").is_err());
+        assert_eq!(
+            parse_mass_decimal_wide("9223372036854775807", WeightUnit::Gram).unwrap(),
+            MAX_EWASTE_WEIGHT_NG
+        );
+        assert!(parse_mass_decimal_wide("9223372036854775808", WeightUnit::Gram).is_err());
+        assert!(parse_mass_decimal_wide("0", WeightUnit::Gram).is_err());
+        assert!(parse_weight_ng_wide("0").is_err());
+    }
+
+    #[test]
     fn write_shape_accepts_exactly_one_form() {
         let by_value = MassInput {
             value: Some("1.5".into()),
@@ -474,6 +553,13 @@ mod tests {
             weight_ng: None,
         };
         assert!(empty.parse().is_err());
+        let huge = MassInput {
+            value: Some("10000000000".into()),
+            unit: Some(WeightUnit::Gram),
+            weight_ng: None,
+        };
+        assert!(huge.parse().is_err());
+        assert_eq!(huge.parse_wide().unwrap(), 10_000_000_000_000_000_000);
     }
 
     #[test]

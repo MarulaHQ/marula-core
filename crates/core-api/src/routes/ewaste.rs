@@ -298,6 +298,92 @@ pub struct IntakeSummaryView {
     pub version: i64,
 }
 
+/// A pre-upgrade replay payload stored the gram-only v1 detail shape. Lift it
+/// to the additive mass shape before the typed response is decoded, so a
+/// same-key retry from a client that committed before the upgrade still
+/// decodes and returns the current required fields beside the legacy grams.
+fn legacy_mass_from_grams(grams: i64) -> Value {
+    let weight_ng = i128::from(grams) * 1_000_000_000;
+    serde_json::to_value(MassView::from_nanograms(weight_ng, WeightUnit::Gram))
+        .unwrap_or(Value::Null)
+}
+
+fn upgrade_replay_payload(mut stored: Value) -> Value {
+    let Some(detail) = stored.as_object_mut() else {
+        return stored;
+    };
+    if let Some(lines) = detail.get_mut("lines").and_then(Value::as_array_mut) {
+        for line in lines {
+            let Some(map) = line.as_object_mut() else {
+                continue;
+            };
+            if map.contains_key("weight") {
+                continue;
+            }
+            let Some(weight_g) = map.get("weight_g").and_then(Value::as_i64) else {
+                continue;
+            };
+            let disposed_g = map
+                .get("disposed_weight_g")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let remaining_g = weight_g.saturating_sub(disposed_g);
+            map.insert("weight".into(), legacy_mass_from_grams(weight_g));
+            map.insert("disposed_weight".into(), legacy_mass_from_grams(disposed_g));
+            map.insert(
+                "remaining_weight".into(),
+                legacy_mass_from_grams(remaining_g),
+            );
+        }
+    }
+    if let Some(dispositions) = detail.get_mut("dispositions").and_then(Value::as_array_mut) {
+        for disposition in dispositions {
+            let Some(map) = disposition.as_object_mut() else {
+                continue;
+            };
+            if map.contains_key("weight") {
+                continue;
+            }
+            if let Some(weight_g) = map.get("weight_g").and_then(Value::as_i64) {
+                map.insert("weight".into(), legacy_mass_from_grams(weight_g));
+            }
+        }
+    }
+    if let Some(balance) = detail.get_mut("balance").and_then(Value::as_object_mut) {
+        if !balance.contains_key("total_in") {
+            let total_in_g = balance
+                .get("total_in_g")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let total_out_g = balance
+                .get("total_out_g")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let remaining_g = balance
+                .get("remaining_g")
+                .and_then(Value::as_i64)
+                .unwrap_or(total_in_g.saturating_sub(total_out_g));
+            balance.insert("total_in".into(), legacy_mass_from_grams(total_in_g));
+            balance.insert("total_out".into(), legacy_mass_from_grams(total_out_g));
+            balance.insert("remaining".into(), legacy_mass_from_grams(remaining_g));
+        }
+        if let Some(pathways) = balance.get_mut("by_pathway").and_then(Value::as_array_mut) {
+            for pathway in pathways {
+                let Some(map) = pathway.as_object_mut() else {
+                    continue;
+                };
+                if map.contains_key("weight") {
+                    continue;
+                }
+                if let Some(weight_g) = map.get("weight_g").and_then(Value::as_i64) {
+                    map.insert("weight".into(), legacy_mass_from_grams(weight_g));
+                }
+            }
+        }
+    }
+    stored
+}
+
 fn line_view(line: EwasteIntakeLine, unit: WeightUnit) -> EwasteIntakeLineView {
     let remaining_ng = line.remaining_weight_ng();
     EwasteIntakeLineView {
@@ -687,7 +773,7 @@ fn validate_line(req: &IntakeLineRequest) -> ApiResult<NewIntakeLine> {
         ));
     }
     let weight_ng =
-        crate::weight::resolve_mass_input(req.weight.as_ref(), req.weight_g, "line weight")?
+        crate::weight::resolve_mass_input_wide(req.weight.as_ref(), req.weight_g, "line weight")?
             .ok_or_else(|| ApiError::Validation("line weight is required".into()))?;
     if req.quantity < 1 {
         return Err(ApiError::Validation("quantity must be at least 1".into()));
@@ -788,7 +874,7 @@ async fn require_site_and_ticket_match_client(
 
 /// The part of the guard a person can cause by typing: a certificate is
 /// required where a downstream custodian takes the goods.
-fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<i64> {
+fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<i128> {
     let pathway = req.pathway.trim();
     if !ewaste::is_valid_pathway(pathway) {
         return Err(ApiError::Validation(format!(
@@ -796,9 +882,12 @@ fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<i64> {
             ewaste::PATHWAYS.join(", ")
         )));
     }
-    let weight_ng =
-        crate::weight::resolve_mass_input(req.weight.as_ref(), req.weight_g, "disposition weight")?
-            .ok_or_else(|| ApiError::Validation("disposition weight is required".into()))?;
+    let weight_ng = crate::weight::resolve_mass_input_wide(
+        req.weight.as_ref(),
+        req.weight_g,
+        "disposition weight",
+    )?
+    .ok_or_else(|| ApiError::Validation("disposition weight is required".into()))?;
     if matches!(pathway, "recycled" | "transferred_to_partner")
         && req
             .partner_name
@@ -1004,6 +1093,7 @@ pub async fn create(
         )
         .await?
         {
+            let stored = upgrade_replay_payload(stored);
             require_replay_visible(&mut ctx.tx, org_id, &authed.principal, &stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
@@ -1111,6 +1201,7 @@ pub async fn add_line(
         )
         .await?
         {
+            let stored = upgrade_replay_payload(stored);
             require_replay_visible(&mut ctx.tx, org_id, &authed.principal, &stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
@@ -1139,7 +1230,7 @@ pub async fn add_line(
             &serde_json::json!({
                 "intake_id": id,
                 "line_kind": line.line_kind,
-                "weight_g": legacy_whole_grams(i128::from(line.weight_ng)),
+                "weight_g": legacy_whole_grams(line.weight_ng),
                 "weight_ng": line.weight_ng,
             }),
         )
@@ -1260,6 +1351,7 @@ pub async fn record_event(
         )
         .await?
         {
+            let stored = upgrade_replay_payload(stored);
             require_replay_visible(&mut ctx.tx, org_id, &authed.principal, &stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
@@ -1355,6 +1447,7 @@ pub async fn set_destruction(
         )
         .await?
         {
+            let stored = upgrade_replay_payload(stored);
             require_replay_visible(&mut ctx.tx, org_id, &authed.principal, &stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
@@ -1466,6 +1559,7 @@ pub async fn record_disposition(
         )
         .await?
         {
+            let stored = upgrade_replay_payload(stored);
             require_replay_visible(&mut ctx.tx, org_id, &authed.principal, &stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
@@ -1499,7 +1593,7 @@ pub async fn record_disposition(
                 "intake_id": id,
                 "disposition_id": disposition.id,
                 "pathway": input.pathway,
-                "weight_g": legacy_whole_grams(i128::from(input.weight_ng)),
+                "weight_g": legacy_whole_grams(input.weight_ng),
                 "weight_ng": input.weight_ng,
                 "certificate_reference": input.certificate_reference,
             }),
@@ -1568,6 +1662,7 @@ pub async fn close_intake(
         )
         .await?
         {
+            let stored = upgrade_replay_payload(stored);
             require_replay_visible(&mut ctx.tx, org_id, &authed.principal, &stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }

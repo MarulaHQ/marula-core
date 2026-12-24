@@ -726,6 +726,7 @@ pub async fn insert_allocations(
                 .unwrap_or_default()
         })
         .collect();
+    let legacy_basis: Vec<i64> = allocations.iter().map(|a| a.basis_value).collect();
     let basis_values: Vec<String> = allocations
         .iter()
         .map(|a| a.basis_value_exact.clone())
@@ -734,19 +735,20 @@ pub async fn insert_allocations(
     sqlx::query!(
         r#"INSERT INTO acquisition_cost_allocations
              (id, org_id, acquisition_cost_id, receipt_line_id, allocated_minor,
-              allocated_base_minor, basis_value_exact, basis_unit)
+              allocated_base_minor, basis_value, basis_value_exact, basis_unit)
            SELECT share.id, $2, $3, share.receipt_line_id, share.allocated_minor,
                   NULLIF(share.allocated_base_minor, '')::bigint,
-                  share.basis_value::numeric, share.basis_unit
-           FROM UNNEST($1::uuid[], $4::uuid[], $5::bigint[], $6::text[], $7::text[], $8::text[])
+                  share.legacy_basis, share.exact_basis::numeric, share.unit
+           FROM UNNEST($1::uuid[], $4::uuid[], $5::bigint[], $6::text[], $7::bigint[], $8::text[], $9::text[])
              AS share(id, receipt_line_id, allocated_minor, allocated_base_minor,
-                      basis_value, basis_unit)"#,
+                      legacy_basis, exact_basis, unit)"#,
         &ids,
         org_id,
         cost_id,
         &line_ids,
         &amounts,
         &bases,
+        &legacy_basis,
         &basis_values,
         &basis_units,
     )

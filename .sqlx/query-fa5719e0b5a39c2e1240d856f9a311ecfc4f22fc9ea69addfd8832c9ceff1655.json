@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO purchase_bill_receipt_lines (org_id, bill_id, receipt_line_id)\n           SELECT $1, $2, rl.id\n             FROM purchase_receipt_lines rl\n             JOIN purchase_receipts r\n               ON r.org_id = rl.org_id AND r.id = rl.receipt_id\n            WHERE rl.org_id = $1 AND r.purchase_order_id = $3\n           ON CONFLICT (bill_id, receipt_line_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa5719e0b5a39c2e1240d856f9a311ecfc4f22fc9ea69addfd8832c9ceff1655"
+}

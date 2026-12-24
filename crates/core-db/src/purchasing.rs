@@ -2092,8 +2092,7 @@ pub async fn upsert_bill(
              SET bill_number = EXCLUDED.bill_number,
                  amount_minor = EXCLUDED.amount_minor,
                  currency = EXCLUDED.currency,
-                 updated_at = now(),
-                 receipt_coverage_cutoff = now()
+                 updated_at = now()
              WHERE purchase_bills.posted_at IS NULL
            RETURNING {BILL_COLS}"#
     ))
@@ -2110,7 +2109,33 @@ pub async fn upsert_bill(
     .ok_or_else(|| {
         DbError::Conflict("the bill for this purchase order is posted and cannot be edited".into())
     })?;
-    Ok(bill_row(row))
+    let bill = bill_row(row);
+    // Snapshot exactly the receipt lines this amount covers. The caller holds
+    // the purchase-order row lock, so a concurrent receipt either committed
+    // before this snapshot or waits until after it; posting never changes the
+    // snapshot and a later receipt's recharge stays outside it.
+    sqlx::query!(
+        "DELETE FROM purchase_bill_receipt_lines WHERE org_id = $1 AND bill_id = $2",
+        org_id,
+        bill.id,
+    )
+    .execute(&mut *executor)
+    .await?;
+    sqlx::query!(
+        r#"INSERT INTO purchase_bill_receipt_lines (org_id, bill_id, receipt_line_id)
+           SELECT $1, $2, rl.id
+             FROM purchase_receipt_lines rl
+             JOIN purchase_receipts r
+               ON r.org_id = rl.org_id AND r.id = rl.receipt_id
+            WHERE rl.org_id = $1 AND r.purchase_order_id = $3
+           ON CONFLICT (bill_id, receipt_line_id) DO NOTHING"#,
+        org_id,
+        bill.id,
+        purchase_order_id,
+    )
+    .execute(&mut *executor)
+    .await?;
+    Ok(bill)
 }
 
 pub async fn get_bill(
@@ -2327,13 +2352,14 @@ pub async fn project_cost_rollup(
                       ON r.org_id = rl.org_id AND r.id = rl.receipt_id
                     JOIN purchase_orders po
                       ON po.org_id = r.org_id AND po.id = r.purchase_order_id
+                    JOIN purchase_bill_receipt_lines bl
+                      ON bl.org_id = rl.org_id AND bl.receipt_line_id = rl.id
                     JOIN purchase_bills b
-                      ON b.org_id = po.org_id AND b.purchase_order_id = po.id
+                      ON b.org_id = bl.org_id AND b.id = bl.bill_id
                    WHERE rl.org_id = c.org_id
                      AND rl.id = c.source_id
                      AND po.project_id = $2
                      AND b.posted_at IS NOT NULL
-                     AND rl.created_at <= b.receipt_coverage_cutoff
                 )
               )
             ORDER BY c.created_at, c.id"#,

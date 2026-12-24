@@ -11193,6 +11193,22 @@ async fn legacy_gram_writes_sync_canonical_mass_and_keep_huge_ewaste_values() {
             .expect("legacy weight");
     assert_eq!(legacy, Some(150));
 
+    // A canonical weight above the legacy integer-gram range writes with a
+    // NULL mirror instead of failing the cast to integer.
+    sqlx::query!(
+        "UPDATE stock_items SET weight_ng = 2147483648000000000 WHERE id = $1",
+        item,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("huge canonical stock update");
+    let legacy: Option<i32> =
+        sqlx::query_scalar!("SELECT weight_g FROM stock_items WHERE id = $1", item,)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("cleared legacy weight");
+    assert_eq!(legacy, None);
+
     let intake = fixed_uuid(9_773);
     let line = fixed_uuid(9_774);
     sqlx::query!(
@@ -11226,6 +11242,30 @@ async fn legacy_gram_writes_sync_canonical_mass_and_keep_huge_ewaste_values() {
     .expect("canonical huge weight");
     assert_eq!(canonical, "10000000000000000000");
 
+    // The previous binary can clear the migrated huge line at its displayed
+    // whole-gram balance.
+    let huge_clear = fixed_uuid(9_777);
+    sqlx::query!(
+        "INSERT INTO ewaste_dispositions \
+           (id, org_id, intake_id, line_id, pathway, disposed_at, weight_g) \
+         VALUES ($1, $2, $3, $4, 'returned_to_client', current_date, 10000000000)",
+        huge_clear,
+        org,
+        intake,
+        line,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("old-writer huge disposition");
+    let huge_ng: String = sqlx::query_scalar!(
+        r#"SELECT weight_ng::text AS "legacy!" FROM ewaste_dispositions WHERE id = $1"#,
+        huge_clear,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("huge disposition canonical");
+    assert_eq!(huge_ng, "10000000000000000000");
+
     let small = fixed_uuid(9_776);
     sqlx::query!(
         "INSERT INTO ewaste_intake_lines \
@@ -11246,6 +11286,116 @@ async fn legacy_gram_writes_sync_canonical_mass_and_keep_huge_ewaste_values() {
     .await
     .expect("legacy integer floor");
     assert_eq!(legacy_small, 1);
+
+    // A fractional sub-gram line is cleared by the old binary submitting its
+    // displayed one-gram balance; the canonical disposition still stores the
+    // exact half gram and the line keeps its positive mirror.
+    let small_clear = fixed_uuid(9_778);
+    sqlx::query!(
+        "INSERT INTO ewaste_dispositions \
+           (id, org_id, intake_id, line_id, pathway, disposed_at, weight_g) \
+         VALUES ($1, $2, $3, $4, 'returned_to_client', current_date, 1)",
+        small_clear,
+        org,
+        intake,
+        small,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("old-writer fractional disposition");
+    let small_ng: String = sqlx::query_scalar!(
+        r#"SELECT weight_ng::text AS "legacy!" FROM ewaste_dispositions WHERE id = $1"#,
+        small_clear,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("fractional disposition canonical");
+    assert_eq!(small_ng, "500000000");
+    let small_line_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_intake_lines WHERE id = $1",
+        small,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("fractional line mirror");
+    assert_eq!(small_line_g, 1);
+
+    // A larger fractional lot keeps its whole-gram balance legible across a
+    // canonical partial write and a final legacy clear.
+    let frac_line = fixed_uuid(9_779);
+    sqlx::query!(
+        "INSERT INTO ewaste_intake_lines \
+           (id, org_id, intake_id, line_kind, category, weight_ng) \
+         VALUES ($1, $2, $3, 'lot', 'Fractional lot', 1500000000)",
+        frac_line,
+        org,
+        intake,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("new-writer 1.5g line");
+    let frac_line_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_intake_lines WHERE id = $1",
+        frac_line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("fractional lot mirror");
+    assert_eq!(frac_line_g, 2);
+
+    let frac_part = fixed_uuid(9_780);
+    sqlx::query!(
+        "INSERT INTO ewaste_dispositions \
+           (id, org_id, intake_id, line_id, pathway, disposed_at, weight_ng) \
+         VALUES ($1, $2, $3, $4, 'returned_to_client', current_date, 200000000)",
+        frac_part,
+        org,
+        intake,
+        frac_line,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("canonical fractional partial");
+    let (frac_part_g, frac_line_g): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT weight_g FROM ewaste_dispositions WHERE id = $1), \
+                (SELECT weight_g FROM ewaste_intake_lines WHERE id = $2)",
+    )
+    .bind(frac_part)
+    .bind(frac_line)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("fractional balance mirrors");
+    assert_eq!((frac_part_g, frac_line_g), (1, 3));
+
+    let frac_clear = fixed_uuid(9_781);
+    sqlx::query!(
+        "INSERT INTO ewaste_dispositions \
+           (id, org_id, intake_id, line_id, pathway, disposed_at, weight_g) \
+         VALUES ($1, $2, $3, $4, 'returned_to_client', current_date, 2)",
+        frac_clear,
+        org,
+        intake,
+        frac_line,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy fractional remainder clear");
+    let frac_clear_ng: String = sqlx::query_scalar!(
+        r#"SELECT weight_ng::text AS "legacy!" FROM ewaste_dispositions WHERE id = $1"#,
+        frac_clear,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("exact fractional remainder");
+    assert_eq!(frac_clear_ng, "1300000000");
+    let frac_line_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_intake_lines WHERE id = $1",
+        frac_line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("final fractional line mirror");
+    assert_eq!(frac_line_g, 3);
 
     tx.commit().await.expect("commit compatibility checks");
 }

@@ -306,7 +306,7 @@ pub struct NewIntakeLine {
     pub device_asset_id: Option<Uuid>,
     pub lot_label: Option<String>,
     pub category: String,
-    pub weight_ng: i64,
+    pub weight_ng: i128,
     pub quantity: i32,
     pub data_bearing: bool,
 }
@@ -349,7 +349,7 @@ pub struct NewDisposition {
     pub pathway: String,
     pub partner_name: Option<String>,
     pub disposed_at: NaiveDate,
-    pub weight_ng: i64,
+    pub weight_ng: i128,
     pub certificate_reference: Option<String>,
     pub document_id: Option<Uuid>,
 }
@@ -622,7 +622,7 @@ async fn insert_line(
         r#"INSERT INTO ewaste_intake_lines (
              id, org_id, intake_id, line_kind, serial_id, device_asset_id,
              lot_label, category, weight_ng, quantity, data_bearing, created_by
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint::numeric, $10, $11, $12)"#,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::numeric, $10, $11, $12)"#,
         id,
         org_id,
         intake_id,
@@ -631,7 +631,7 @@ async fn insert_line(
         input.device_asset_id,
         input.lot_label.as_deref().map(str::trim),
         input.category.trim(),
-        input.weight_ng,
+        input.weight_ng.to_string(),
         input.quantity,
         input.data_bearing,
         user_id,
@@ -774,7 +774,7 @@ pub async fn record_disposition(
         r#"INSERT INTO ewaste_dispositions (
              id, org_id, intake_id, line_id, pathway, partner_name, disposed_at,
              weight_ng, certificate_reference, document_id, created_by
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint::numeric, $9, $10, $11)"#,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::numeric, $9, $10, $11)"#,
         id,
         org_id,
         intake_id,
@@ -782,7 +782,7 @@ pub async fn record_disposition(
         input.pathway.trim(),
         input.partner_name.as_deref().map(str::trim),
         input.disposed_at,
-        input.weight_ng,
+        input.weight_ng.to_string(),
         input.certificate_reference.as_deref().map(str::trim),
         input.document_id,
         user_id,

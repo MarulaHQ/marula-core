@@ -897,3 +897,226 @@ async fn ewaste_weight_conversion_org_unit_and_legacy_alias() {
     assert_eq!(list[0]["total_in_g"], json!(5000));
     assert_eq!(list[0]["remaining_g"], json!(0));
 }
+
+#[tokio::test]
+async fn ewaste_accepts_the_legacy_huge_gram_range_and_clears_it() {
+    let (_state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([47; 32])).await;
+    let slug = format!("mass-ewaste-wide-{}", Uuid::now_v7().simple());
+    let token = register_org_token(&app, "Mass Huge Ewaste Co", &slug).await;
+
+    let (status, client) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        "/api/v1/clients",
+        json!({ "name": "Heavy Client", "idempotency_key": key() }),
+    )
+    .await;
+    assert_eq!(status, 200, "client: {client}");
+    let client_id = id_of(&client, "/id");
+
+    let (status, intake) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        "/api/v1/ewaste/intakes",
+        json!({
+            "client_id": client_id,
+            "reference": "EW-HUGE",
+            "received_by_name": "Dana",
+            "idempotency_key": key(),
+            "lines": [{
+                "line_kind": "lot",
+                "category": "Batteries",
+                "weight_g": 10_000_000_000i64,
+                "quantity": 1,
+            }],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "huge intake: {intake}");
+    let intake_id = id_of(&intake, "/intake/id");
+    let first_line_id = id_of(&intake, "/lines/0/id");
+    assert_eq!(intake["lines"][0]["weight_g"], json!(10_000_000_000i64));
+    assert_eq!(
+        intake["lines"][0]["weight"]["weight_ng"],
+        json!("10000000000000000000")
+    );
+
+    let (status, second) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        &format!("/api/v1/ewaste/intakes/{intake_id}/lines"),
+        json!({
+            "line_kind": "lot",
+            "category": "Batteries",
+            "weight": { "weight_ng": "10000000000000000000" },
+            "quantity": 1,
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "second huge line: {second}");
+    let second_line_id = id_of(&second, "/lines/1/id");
+    assert_eq!(second["lines"][1]["weight_g"], json!(10_000_000_000i64));
+
+    let today = chrono::Utc::now().date_naive().to_string();
+    let (status, disposed) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        &format!("/api/v1/ewaste/intakes/{intake_id}/dispositions"),
+        json!({
+            "line_id": first_line_id,
+            "pathway": "returned_to_client",
+            "disposed_at": today,
+            "weight_g": 10_000_000_000i64,
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "legacy huge disposition: {disposed}");
+    assert_eq!(
+        disposed["dispositions"][0]["weight"]["weight_ng"],
+        json!("10000000000000000000")
+    );
+    assert_eq!(
+        disposed["dispositions"][0]["weight_g"],
+        json!(10_000_000_000i64)
+    );
+
+    let (status, disposed_new) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        &format!("/api/v1/ewaste/intakes/{intake_id}/dispositions"),
+        json!({
+            "line_id": second_line_id,
+            "pathway": "returned_to_client",
+            "disposed_at": today,
+            "weight": { "weight_ng": "10000000000000000000" },
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "canonical huge disposition: {disposed_new}");
+    assert_eq!(
+        disposed_new["balance"]["remaining"]["weight_ng"],
+        json!("0")
+    );
+
+    let (status, closed) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        &format!("/api/v1/ewaste/intakes/{intake_id}/close"),
+        json!({ "idempotency_key": key() }),
+    )
+    .await;
+    assert_eq!(status, 200, "close huge intake: {closed}");
+}
+
+#[tokio::test]
+async fn legacy_ewaste_replay_payload_upgrades_to_the_mass_shape() {
+    let (state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([48; 32])).await;
+    let slug = format!("mass-ewaste-replay-{}", Uuid::now_v7().simple());
+    let token = register_org_token(&app, "Mass Replay Co", &slug).await;
+
+    let (status, client) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        "/api/v1/clients",
+        json!({ "name": "Replay Client", "idempotency_key": key() }),
+    )
+    .await;
+    assert_eq!(status, 200, "client: {client}");
+    let client_id = id_of(&client, "/id");
+
+    let replay_key = key();
+    let request = json!({
+        "client_id": client_id,
+        "reference": "EW-REPLAY",
+        "received_by_name": "Dana",
+        "idempotency_key": replay_key,
+        "lines": [{
+            "line_kind": "lot",
+            "category": "Phones",
+            "weight_g": 5,
+            "quantity": 1,
+        }],
+    });
+    let (status, created) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        "/api/v1/ewaste/intakes",
+        request.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "created: {created}");
+
+    // Simulate a response stored by the previous binary: gram-only detail
+    // shape without the additive mass views.
+    let stored_text: String =
+        sqlx::query_scalar("SELECT response::text FROM idempotency_keys WHERE key = $1")
+            .bind(&replay_key)
+            .fetch_one(&state.pool)
+            .await
+            .expect("stored replay");
+    let mut stored: Value = serde_json::from_str(&stored_text).expect("stored json");
+    for line in stored["lines"].as_array_mut().expect("lines") {
+        let line = line.as_object_mut().expect("line object");
+        line.remove("weight");
+        line.remove("disposed_weight");
+        line.remove("remaining_weight");
+    }
+    for disposition in stored["dispositions"].as_array_mut().expect("dispositions") {
+        disposition
+            .as_object_mut()
+            .expect("disposition")
+            .remove("weight");
+    }
+    let balance = stored["balance"].as_object_mut().expect("balance");
+    balance.remove("total_in");
+    balance.remove("total_out");
+    balance.remove("remaining");
+    for pathway in balance["by_pathway"].as_array_mut().expect("by_pathway") {
+        pathway.as_object_mut().expect("pathway").remove("weight");
+    }
+    sqlx::query("UPDATE idempotency_keys SET response = $1::jsonb WHERE key = $2")
+        .bind(&stored)
+        .bind(&replay_key)
+        .execute(&state.pool)
+        .await
+        .expect("rewrite stored replay");
+
+    let (status, replayed) = mutate(
+        &app,
+        &token,
+        axum::http::Method::POST,
+        "/api/v1/ewaste/intakes",
+        request,
+    )
+    .await;
+    assert_eq!(status, 200, "legacy replay: {replayed}");
+    assert_eq!(replayed["lines"][0]["weight_g"], json!(5));
+    assert_eq!(
+        replayed["lines"][0]["weight"]["weight_ng"],
+        json!("5000000000")
+    );
+    assert_eq!(replayed["lines"][0]["weight"]["unit"], json!("g"));
+    assert_eq!(
+        replayed["lines"][0]["remaining_weight"]["weight_ng"],
+        json!("5000000000")
+    );
+    assert_eq!(
+        replayed["balance"]["total_in"]["weight_ng"],
+        json!("5000000000")
+    );
+    assert_eq!(replayed["balance"]["total_in_g"], json!(5));
+    assert_eq!(replayed["mutation"]["idempotency_key"], json!(replay_key));
+}

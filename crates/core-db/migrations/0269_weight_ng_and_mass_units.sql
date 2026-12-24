@@ -720,19 +720,30 @@ ALTER TABLE ewaste_dispositions ENABLE TRIGGER ewaste_dispositions_append_only_g
 
 -- --- compatibility triggers -------------------------------------------------
 
+-- Legacy `weight_g` mirrors are nullable on stock items, order lines and
+-- receipt lines. A canonical nanogram value above the legacy integer-gram
+-- range still writes; the mirror becomes NULL rather than failing the cast.
 CREATE FUNCTION weight_columns_compat() RETURNS trigger AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.weight_ng IS NULL AND NEW.weight_g IS NOT NULL THEN
       NEW.weight_ng := NEW.weight_g::bigint * 1000000000;
     ELSIF NEW.weight_ng IS NOT NULL AND NEW.weight_g IS NULL THEN
-      NEW.weight_g := NULLIF(NEW.weight_ng / 1000000000, 0)::integer;
+      NEW.weight_g := CASE
+        WHEN NEW.weight_ng / 1000000000 BETWEEN 1 AND 2147483647
+          THEN (NEW.weight_ng / 1000000000)::integer
+        ELSE NULL
+      END;
     END IF;
   ELSE
     IF NEW.weight_ng IS DISTINCT FROM OLD.weight_ng
        AND NEW.weight_g IS NOT DISTINCT FROM OLD.weight_g THEN
-      NEW.weight_g := CASE WHEN NEW.weight_ng IS NULL THEN NULL
-                           ELSE NULLIF(NEW.weight_ng / 1000000000, 0)::integer END;
+      NEW.weight_g := CASE
+        WHEN NEW.weight_ng IS NOT NULL
+         AND NEW.weight_ng / 1000000000 BETWEEN 1 AND 2147483647
+          THEN (NEW.weight_ng / 1000000000)::integer
+        ELSE NULL
+      END;
     ELSIF NEW.weight_g IS DISTINCT FROM OLD.weight_g
           AND NEW.weight_ng IS NOT DISTINCT FROM OLD.weight_ng THEN
       NEW.weight_ng := NEW.weight_g::bigint * 1000000000;
@@ -754,8 +765,21 @@ CREATE TRIGGER a_purchase_receipt_lines_weight_compat
   BEFORE INSERT OR UPDATE ON purchase_receipt_lines
   FOR EACH ROW EXECUTE FUNCTION weight_columns_compat();
 
-CREATE FUNCTION ewaste_weight_columns_compat() RETURNS trigger AS $$
+-- E-waste mirrors are NOT NULL bigint grams. The line mirror is the legible
+-- whole-gram ceiling the previous binary displays; the disposition trigger
+-- keeps `line.weight_g = sum(disposition.weight_g) + ceil(remaining_ng / 1e9)`
+-- so a rollback UI sees a positive whole-gram balance until the exact
+-- canonical balance reaches zero. Legacy whole-gram disposition writes equal
+-- to the displayed balance clear the exact nanogram remainder, while a
+-- partial whole-gram write converts at 1e9 ng/g. The exact weight_ng guards
+-- stay the authority for both.
+CREATE FUNCTION ewaste_intake_line_weight_compat() RETURNS trigger AS $$
 BEGIN
+  -- An internal balance-mirror update from the disposition trigger must not
+  -- be mistaken for a legacy weight write.
+  IF current_setting('marula.ewaste_balance', true) = 'on' THEN
+    RETURN NEW;
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.weight_ng IS NULL AND NEW.weight_g IS NOT NULL THEN
       NEW.weight_ng := NEW.weight_g::numeric * 1000000000;
@@ -775,13 +799,93 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+CREATE FUNCTION ewaste_disposition_weight_compat() RETURNS trigger AS $$
+DECLARE
+  v_is_legacy boolean := false;
+  v_line_weight numeric;
+  v_line_legacy bigint;
+  v_disposed numeric;
+  v_disposed_legacy bigint;
+  v_remaining numeric;
+  v_remaining_after numeric;
+  v_display_before bigint;
+  v_display_after bigint;
+  v_new_mirror bigint;
+  v_line_mirror bigint;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.weight_ng IS DISTINCT FROM OLD.weight_ng
+       AND NEW.weight_g IS NOT DISTINCT FROM OLD.weight_g THEN
+      NEW.weight_g := GREATEST(1, CEIL(NEW.weight_ng / 1000000000))::bigint;
+    ELSIF NEW.weight_g IS DISTINCT FROM OLD.weight_g
+          AND NEW.weight_ng IS NOT DISTINCT FROM OLD.weight_ng THEN
+      NEW.weight_ng := NEW.weight_g::numeric * 1000000000;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  v_is_legacy := NEW.weight_ng IS NULL AND NEW.weight_g IS NOT NULL;
+
+  SELECT l.weight_ng, l.weight_g,
+         COALESCE((SELECT sum(d.weight_ng) FROM ewaste_dispositions d
+                    WHERE d.line_id = l.id AND d.org_id = l.org_id), 0),
+         COALESCE((SELECT sum(d.weight_g) FROM ewaste_dispositions d
+                    WHERE d.line_id = l.id AND d.org_id = l.org_id), 0)
+    INTO v_line_weight, v_line_legacy, v_disposed, v_disposed_legacy
+    FROM ewaste_intake_lines l
+   WHERE l.id = NEW.line_id AND l.org_id = NEW.org_id
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    -- The guard raises the typed line-not-found refusal.
+    NEW.weight_ng := COALESCE(NEW.weight_ng, NEW.weight_g::numeric * 1000000000);
+    RETURN NEW;
+  END IF;
+
+  v_remaining := v_line_weight - v_disposed;
+  v_display_before := v_line_legacy - v_disposed_legacy;
+
+  IF v_is_legacy THEN
+    -- A rolled-back writer sends only the displayed whole-gram remainder.
+    -- Submitting exactly that balance clears the exact fractional remainder;
+    -- a smaller whole-gram draw converts at the legacy 1e9 ng/g factor.
+    IF v_remaining > 0 AND v_display_before > 0 AND NEW.weight_g = v_display_before THEN
+      NEW.weight_ng := v_remaining;
+    ELSE
+      NEW.weight_ng := NEW.weight_g::numeric * 1000000000;
+    END IF;
+  ELSE
+    v_display_after := CEIL(GREATEST(v_remaining - NEW.weight_ng, 0) / 1000000000);
+    v_new_mirror := GREATEST(1, CEIL(v_remaining / 1000000000) - v_display_after);
+    NEW.weight_g := v_new_mirror;
+  END IF;
+
+  IF NEW.weight_ng <= v_remaining THEN
+    v_remaining_after := v_remaining - NEW.weight_ng;
+    v_display_after := CEIL(v_remaining_after / 1000000000);
+    IF NOT v_is_legacy THEN
+      v_new_mirror := GREATEST(1, CEIL(v_remaining / 1000000000) - v_display_after);
+      NEW.weight_g := v_new_mirror;
+    END IF;
+    v_line_mirror := v_disposed_legacy + NEW.weight_g + v_display_after;
+    IF v_line_mirror <> v_line_legacy THEN
+      PERFORM set_config('marula.ewaste_balance', 'on', true);
+      UPDATE ewaste_intake_lines
+         SET weight_g = v_line_mirror
+       WHERE id = NEW.line_id AND org_id = NEW.org_id;
+      PERFORM set_config('marula.ewaste_balance', '', true);
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
 CREATE TRIGGER a_ewaste_intake_lines_weight_compat
   BEFORE INSERT OR UPDATE ON ewaste_intake_lines
-  FOR EACH ROW EXECUTE FUNCTION ewaste_weight_columns_compat();
+  FOR EACH ROW EXECUTE FUNCTION ewaste_intake_line_weight_compat();
 
 CREATE TRIGGER a_ewaste_dispositions_weight_compat
   BEFORE INSERT OR UPDATE ON ewaste_dispositions
-  FOR EACH ROW EXECUTE FUNCTION ewaste_weight_columns_compat();
+  FOR EACH ROW EXECUTE FUNCTION ewaste_disposition_weight_compat();
 
 CREATE FUNCTION acquisition_cost_allocations_compat() RETURNS trigger AS $$
 DECLARE
@@ -804,7 +908,7 @@ BEGIN
   END IF;
   IF NEW.basis_value IS NULL THEN
     NEW.basis_value := CASE WHEN NEW.basis_unit = 'weight_ng_milli'
-      THEN LEAST(NEW.basis_value_exact / 1000000000, 9223372036854775807)::bigint
+      THEN LEAST(TRUNC(NEW.basis_value_exact / 1000000000), 9223372036854775807)::bigint
       ELSE LEAST(NEW.basis_value_exact, 9223372036854775807)::bigint END;
   END IF;
   RETURN NEW;
