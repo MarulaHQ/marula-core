@@ -116,7 +116,7 @@ function parseThresholdValue(text: string): number | null | "invalid" {
 export default function StockItemDetailPage(): ReactNode {
   const { timeZone } = useTimeFormat();
   const auth = useRequireAuth();
-  const weightUnit = useOrgWeightUnit(auth.status === "authed");
+  const { unit: weightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const params = useParams<{ id: string }>();
   const itemId = params.id;
 
@@ -299,7 +299,10 @@ export default function StockItemDetailPage(): ReactNode {
     const sku = form.sku.trim() === "" ? null : form.sku;
     const partNumber = form.partNumber.trim() === "" ? null : form.partNumber;
     const unit = form.unit.trim() === "" ? before.unit : form.unit.trim();
-    const weightEdit = resolveMassEdit(before.weight, form.weight, weightUnit, editWeightDirty);
+    // A prefilled MassView is already in the unit it was rendered with; use
+    // that unit so an in-flight org-unit read can never parse kg/lb text as g.
+    const editWeightUnit = before.weight?.unit ?? weightUnit;
+    const weightEdit = resolveMassEdit(before.weight, form.weight, editWeightUnit, editWeightDirty);
     if (weightEdit.kind === "invalid") {
       setFormError(weightEdit.error);
       return;
@@ -1024,15 +1027,20 @@ export default function StockItemDetailPage(): ReactNode {
             <MassField
               id="stock-edit-weight"
               label="Per-unit weight"
-              unit={weightUnit}
+              unit={editBefore?.weight?.unit ?? weightUnit}
               value={form.weight}
               onChange={(value) => {
                 setForm({ ...form, weight: value });
                 setEditWeightDirty(true);
               }}
-              placeholder={weightUnit}
+              placeholder={editBefore?.weight?.unit ?? weightUnit}
+              disabled={editBefore?.weight == null && weightStatus === "loading"}
               testId="stock-edit-weight"
-              hint="Leave blank to clear the weight. An untouched field keeps the recorded value."
+              hint={
+                editBefore?.weight == null && weightStatus === "error"
+                  ? "Could not load the organisation weight unit; using g. Leave blank to keep no weight."
+                  : "Leave blank to clear the weight. An untouched field keeps the recorded value."
+              }
             />
             <label className="flex items-center gap-2 text-xs" style={{ color: "var(--m-text-secondary)" }}>
               <Checkbox

@@ -82,7 +82,7 @@ type IntakeLineDraft = {
 
 export default function EwastePage(): React.ReactNode {
   const auth = useRequireAuth();
-  const weightUnit = useOrgWeightUnit(auth.status === "authed");
+  const { unit: weightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const [intakes, setIntakes] = useState<Summary[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
@@ -173,6 +173,10 @@ export default function EwastePage(): React.ReactNode {
     }
     if (!Number.isInteger(qty) || qty < 1) {
       setCreateError("A line needs a whole quantity.");
+      return;
+    }
+    if (weightStatus === "loading") {
+      setCreateError("Wait for the weight unit to load before adding a line.");
       return;
     }
     const parsedWeight = parseWeightToNg(lineWeight, weightUnit);
@@ -304,24 +308,37 @@ export default function EwastePage(): React.ReactNode {
     const session = disposeSession.current;
     const owner = detailSeq.current;
     const remaining = BigInt(line.remaining_weight.weight_ng);
-    let weightInput: { weight_ng: string } | { value: string; unit: typeof weightUnit };
+    // The line's MassView carries the unit its remaining weight is displayed
+    // in; use it rather than the org hook so a pending settings read cannot
+    // reinterpret a kg/lb draft as grams.
+    const disposeUnit = line.remaining_weight.unit;
+    let weightInput: { weight_ng: string } | { value: string; unit: typeof disposeUnit };
     if (!disposeDirty) {
       if (remaining <= 0n) {
         setDisposeError("Nothing is left on this line.");
         return;
       }
       weightInput = { weight_ng: line.remaining_weight.weight_ng };
+    } else if (disposedWeight.trim() === line.remaining_weight.value) {
+      // Retyping or touching the prefilled display value without changing it
+      // keeps the canonical amount; a pound display can round beyond one
+      // nanogram and must not be reparsed.
+      if (remaining <= 0n) {
+        setDisposeError("Nothing is left on this line.");
+        return;
+      }
+      weightInput = { weight_ng: line.remaining_weight.weight_ng };
     } else {
-      const parsed = parseWeightToNg(disposedWeight, weightUnit);
+      const parsed = parseWeightToNg(disposedWeight, disposeUnit);
       if (!parsed.ok) {
-        setDisposeError(`Disposition weight in ${weightUnit}: ${parsed.error}`);
+        setDisposeError(`Disposition weight in ${disposeUnit}: ${parsed.error}`);
         return;
       }
       if (parsed.weightNg > remaining) {
         setDisposeError("That is more than this line has left.");
         return;
       }
-      weightInput = { value: disposedWeight.trim(), unit: weightUnit };
+      weightInput = { value: disposedWeight.trim(), unit: disposeUnit };
     }
     setDisposeBusy(true);
     const result = await runEnvelopeMutation({
@@ -650,7 +667,13 @@ export default function EwastePage(): React.ReactNode {
                       value={lineWeight}
                       onChange={setLineWeight}
                       placeholder={weightUnit}
+                      disabled={weightStatus === "loading"}
                       testId="ewaste-line-weight"
+                      hint={
+                        weightStatus === "error"
+                          ? "Could not load the organisation weight unit; using g."
+                          : undefined
+                      }
                     />
                   </div>
                   <label className="flex flex-1 items-center gap-2 text-xs">
@@ -819,7 +842,10 @@ export default function EwastePage(): React.ReactNode {
           if (!open) setDisposeLine(null);
         }}
       >
-        <DialogContent title="Record a disposition" description={`How this weight left the building, in ${weightUnit}.`}>
+        <DialogContent
+          title="Record a disposition"
+          description={`How this weight left the building, in ${disposeLine?.remaining_weight.unit ?? weightUnit}.`}
+        >
           <div className="grid gap-3 p-1">
             <div>
               <Label>Pathway</Label>
@@ -841,7 +867,7 @@ export default function EwastePage(): React.ReactNode {
                 <MassField
                   id="ew-weight"
                   label="Weight"
-                  unit={weightUnit}
+                  unit={disposeLine?.remaining_weight.unit ?? weightUnit}
                   value={disposedWeight}
                   onChange={(value) => {
                     setDisposedWeight(value);

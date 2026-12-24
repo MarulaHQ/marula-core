@@ -158,6 +158,10 @@ export function MovementDialog({
   const [projectIdState, setProjectIdState] = useState<string>("");
   const [projectFilter, setProjectFilter] = useState("");
   const [projectOptions, setProjectOptions] = useState<ProjectOption[]>([]);
+  const [projectStatus, setProjectStatus] = useState<"idle" | "loading" | "ready" | "error">(
+    "idle",
+  );
+  const [projectReloadKey, setProjectReloadKey] = useState(0);
   const [availableMilli, setAvailableMilli] = useState<number | null>(null);
   const [billable, setBillable] = useState(true);
   const [stockCostRefusal, setStockCostRefusal] = useState(false);
@@ -318,20 +322,35 @@ export function MovementDialog({
   // Project options for a direct project draw, read through the same list
   // endpoint and therefore the same client visibility the caller already has.
   useEffect(() => {
-    if (!open || kind !== "consume" || ticketId !== undefined) return;
+    if (!open || kind !== "consume" || ticketId !== undefined) {
+      setProjectOptions([]);
+      setProjectStatus("idle");
+      return;
+    }
     let cancelled = false;
+    setProjectStatus("loading");
+    setProjectOptions([]);
     void (async () => {
-      const { data } = await api.api.GET("/api/v1/projects", {
-        params: { query: { limit: 200 } },
-      });
-      if (cancelled) return;
-      const rows = Array.isArray(data) ? (data as { id: string; name: string }[]) : [];
-      setProjectOptions(rows.map((project) => ({ id: project.id, label: project.name })));
+      try {
+        const res = await api.api.GET("/api/v1/projects", {
+          params: { query: { limit: 200 } },
+        });
+        if (cancelled) return;
+        if (res.data === undefined) {
+          setProjectStatus("error");
+          return;
+        }
+        const rows = Array.isArray(res.data) ? (res.data as { id: string; name: string }[]) : [];
+        setProjectOptions(rows.map((project) => ({ id: project.id, label: project.name })));
+        setProjectStatus("ready");
+      } catch {
+        if (!cancelled) setProjectStatus("error");
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [open, kind, ticketId]);
+  }, [open, kind, ticketId, projectReloadKey]);
 
   // Availability read at the chosen location — the pre-write check.
   useEffect(() => {
@@ -689,7 +708,11 @@ export function MovementDialog({
               )}
               <Select
                 value={ticketIdState === "" ? NO_TICKET : ticketIdState}
+                disabled={busy}
                 onValueChange={(value) => {
+                  formRevisionRef.current += 1;
+                  setError(null);
+                  setStockCostRefusal(false);
                   const next = value === NO_TICKET ? "" : value;
                   setTicketIdState(next);
                   if (next !== "") setProjectIdState("");
@@ -725,14 +748,28 @@ export function MovementDialog({
               )}
               <Select
                 value={projectIdState === "" ? NO_PROJECT : projectIdState}
+                disabled={busy || projectStatus !== "ready"}
                 onValueChange={(value) => {
+                  formRevisionRef.current += 1;
+                  setError(null);
+                  setStockCostRefusal(false);
                   const next = value === NO_PROJECT ? "" : value;
                   setProjectIdState(next);
                   if (next !== "") setTicketIdState("");
                 }}
               >
                 <SelectTrigger id="movement-project" data-testid="movement-project">
-                  <SelectValue placeholder="No project — stock or ticket only" />
+                  <SelectValue
+                    placeholder={
+                      projectStatus === "loading"
+                        ? "Loading projects…"
+                        : projectStatus === "error"
+                          ? "Projects unavailable"
+                          : projectOptions.length === 0
+                            ? "No projects available"
+                            : "No project — stock or ticket only"
+                    }
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NO_PROJECT}>No project — stock or ticket only</SelectItem>
@@ -743,10 +780,31 @@ export function MovementDialog({
                   ))}
                 </SelectContent>
               </Select>
-              <FieldHint>
-                A direct project draw charges the project instead of a ticket and appears on the
-                project&apos;s money tab.
-              </FieldHint>
+              {projectStatus === "error" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <FieldError data-testid="movement-project-error">
+                    Could not load projects.
+                  </FieldError>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setProjectReloadKey((value) => value + 1)}
+                    data-testid="movement-project-retry"
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : projectStatus === "loading" ? (
+                <FieldHint>Loading projects…</FieldHint>
+              ) : projectStatus === "ready" && projectOptions.length === 0 ? (
+                <FieldHint>No visible projects to charge.</FieldHint>
+              ) : (
+                <FieldHint>
+                  A direct project draw charges the project instead of a ticket and appears on the
+                  project&apos;s money tab.
+                </FieldHint>
+              )}
             </div>
           )}
 

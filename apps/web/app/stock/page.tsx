@@ -165,7 +165,7 @@ const EMPTY_FORM: ItemForm = {
 
 export default function StockPage(): ReactNode {
   const auth = useRequireAuth();
-  const weightUnit = useOrgWeightUnit(auth.status === "authed");
+  const { unit: weightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const [items, setItems] = useState<StockItemView[] | null>(null);
   const [onHand, setOnHand] = useState<OnHandRow[]>([]);
   const [locations, setLocations] = useState<StockLocationView[]>([]);
@@ -322,6 +322,10 @@ export default function StockPage(): ReactNode {
     const name = form.name.trim();
     if (name === "") {
       setFormError("Name is required.");
+      return;
+    }
+    if (form.weight.trim() !== "" && weightStatus === "loading") {
+      setFormError("Wait for the weight unit to load before entering a weight.");
       return;
     }
     const kind = form.isTool ? "serialized" : form.kind;
@@ -731,8 +735,13 @@ export default function StockPage(): ReactNode {
               value={form.weight}
               onChange={(value) => setForm({ ...form, weight: value })}
               placeholder={weightUnit}
+              disabled={weightStatus === "loading"}
               testId="stock-weight"
-              hint="Leave blank when the item carries no weight."
+              hint={
+                weightStatus === "error"
+                  ? "Could not load the organisation weight unit; using g."
+                  : "Leave blank when the item carries no weight."
+              }
             />
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-1">

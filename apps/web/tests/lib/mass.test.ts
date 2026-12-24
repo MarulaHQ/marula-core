@@ -127,4 +127,13 @@ describe("mass — dirty-field behaviour", () => {
     });
     expect(parseMassDraft("0", "kg").ok).toBe(false);
   });
+
+  it("keeps an unchanged pound display value instead of failing as sub-nanogram", () => {
+    const pounds = massViewFromNg(500_000_000_000n, "lb");
+    expect(pounds.value).not.toBe("1");
+    const edited = resolveMassEdit(pounds, pounds.value, "lb", true);
+    expect(edited).toEqual({ kind: "unchanged" });
+    const grown = resolveMassEdit(massViewFromNg(1_000_000_000n, "lb"), "1", "lb", true);
+    expect(grown).toEqual({ kind: "set", input: { value: "1", unit: "lb" } });
+  });
 });

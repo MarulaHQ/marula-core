@@ -189,13 +189,15 @@ export function resolveMassEdit(
   dirty: boolean,
 ): MassEditResult {
   if (!dirty) return { kind: "unchanged" };
-  if (draft.trim() === "") return { kind: "clear" };
-  const parsed = parseWeightToNg(draft, unit);
-  if (!parsed.ok) return { kind: "invalid", error: parsed.error };
-  // Re-sending an identical display value is not a change, but when the user
-  // retyped the same text the canonical value is equivalent anyway.
-  if (previous != null && previous.value === draft.trim() && previous.unit === unit) {
+  const trimmed = draft.trim();
+  if (trimmed === "") return { kind: "clear" };
+  // Check equality before parsing: a pound display can carry twelve decimals
+  // that do not map back to a whole nanogram, so re-saving the untouched
+  // display text must not be refused as sub-nanogram input.
+  if (previous != null && previous.value === trimmed && previous.unit === unit) {
     return { kind: "unchanged" };
   }
-  return { kind: "set", input: { value: draft.trim(), unit } };
+  const parsed = parseWeightToNg(trimmed, unit);
+  if (!parsed.ok) return { kind: "invalid", error: parsed.error };
+  return { kind: "set", input: { value: trimmed, unit } };
 }

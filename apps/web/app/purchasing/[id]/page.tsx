@@ -124,7 +124,7 @@ function receiveFailureText(result: { message?: string; reason?: string }): stri
 
 export default function PurchaseOrderPage(): ReactNode {
   const auth = useRequireAuth();
-  const orgWeightUnit = useOrgWeightUnit(auth.status === "authed");
+  const { unit: orgWeightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const params = useParams<{ id: string }>();
   const orderId = params.id;
 
@@ -649,10 +649,11 @@ export default function PurchaseOrderPage(): ReactNode {
       setLineError("Unit cost must be zero or more.");
       return;
     }
+    const editWeightUnit = editingLine.weight?.unit ?? detail.effective_weight_unit;
     const weightEdit = resolveMassEdit(
       editingLine.weight,
       lineForm.weight,
-      detail.effective_weight_unit,
+      editWeightUnit,
       lineWeightDirty,
     );
     if (weightEdit.kind === "invalid") {
@@ -941,6 +942,7 @@ export default function PurchaseOrderPage(): ReactNode {
               <RecordRow label="Weight unit">
                 <Select
                   value={detail.weight_unit_override ?? "org"}
+                  disabled={order.status !== "draft"}
                   onValueChange={(value) => void saveWeightUnit(value)}
                 >
                   <SelectTrigger
@@ -951,7 +953,9 @@ export default function PurchaseOrderPage(): ReactNode {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="org">Follow organisation ({orgWeightUnit})</SelectItem>
+                    <SelectItem value="org">
+                      Follow organisation ({weightStatus === "loading" ? "…" : orgWeightUnit})
+                    </SelectItem>
                     {MASS_UNITS.map((unit) => (
                       <SelectItem key={unit} value={unit}>
                         {unit}
@@ -959,6 +963,16 @@ export default function PurchaseOrderPage(): ReactNode {
                     ))}
                   </SelectContent>
                 </Select>
+                {weightStatus === "error" && (
+                  <p className="text-xs" style={{ color: "var(--m-text-muted)" }}>
+                    Could not load the organisation weight unit; using g for the follow setting.
+                  </p>
+                )}
+                {order.status !== "draft" && (
+                  <p className="text-xs" style={{ color: "var(--m-text-muted)" }}>
+                    The weight unit locks once the order is sent.
+                  </p>
+                )}
               </RecordRow>
             </RecordSection>
           </>
@@ -1936,13 +1950,13 @@ export default function PurchaseOrderPage(): ReactNode {
             <MassField
               id="purchasing-line-form-weight"
               label="Per-unit weight"
-              unit={detail.effective_weight_unit}
+              unit={editingLine?.weight?.unit ?? detail.effective_weight_unit}
               value={lineForm.weight}
               onChange={(value) => {
                 setLineForm({ ...lineForm, weight: value });
                 setLineWeightDirty(true);
               }}
-              placeholder={detail.effective_weight_unit}
+              placeholder={editingLine?.weight?.unit ?? detail.effective_weight_unit}
               testId="purchasing-line-form-weight"
               hint="Leave blank to clear the line weight. An untouched field keeps the recorded value."
             />

@@ -428,4 +428,17 @@ describe("ProjectDetailPage", () => {
     expect(projectLink).toHaveTextContent("Direct stock draw");
     cleanup();
   });
+
+  it("reports spend unavailable when the cost rollup read fails", async () => {
+    const mock = setupApi();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
+      status: 403,
+      json: { error: { message: "financial:read required" } },
+    }));
+    mount();
+    await loaded();
+    expect(await screen.findByText("Spend unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing spent yet")).toBeNull();
+    cleanup();
+  });
 });

@@ -439,6 +439,9 @@ function pickProjectConsume() {
 }
 
 async function pickProject(name: string) {
+  await waitFor(() =>
+    expect(screen.getByTestId("movement-project")).not.toHaveAttribute("disabled"),
+  );
   fireEvent.click(screen.getByTestId("movement-project"));
   fireEvent.click(await screen.findByRole("option", { name }));
 }
@@ -515,5 +518,31 @@ describe("MovementDialog direct project draw", () => {
     );
     expect(body.ticket_id).toBe(TICKET_OPTIONS[0]?.id);
     expect(body.project_id).toBeNull();
+  });
+
+  it("surfaces a project load failure and retries", async () => {
+    const mock = mockBackend();
+    let attempts = 0;
+    mock.on("GET", "/api/v1/projects", () => {
+      attempts += 1;
+      return attempts === 1
+        ? { status: 500, json: { error: { message: "boom" } } }
+        : { json: PROJECT_OPTIONS };
+    });
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    renderDialog(pickProjectConsume());
+
+    const error = await screen.findByTestId("movement-project-error");
+    expect(error).toHaveTextContent("Could not load projects.");
+    expect(screen.getByTestId("movement-project")).toHaveAttribute("disabled");
+
+    fireEvent.click(screen.getByTestId("movement-project-retry"));
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/projects")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("movement-project-error")).toBeNull();
+    });
+    expect(screen.getByTestId("movement-project")).not.toHaveAttribute("disabled");
   });
 });

@@ -145,4 +145,34 @@ describe("weight-aware surfaces", () => {
     await user.click(screen.getByTestId("ewaste-new"));
     expect(await screen.findByLabelText("Weight (kg)")).toBeInTheDocument();
   });
+
+  it("surfaces a failed organisation weight-unit read instead of silently using grams", async () => {
+    const user = userEvent.setup();
+    const mock = new MockApi();
+    mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
+    mock.on("GET", "/api/v1/settings/org", () => ({
+      status: 500,
+      json: { error: { message: "boom" } },
+    }));
+    mock.on("GET", "/api/v1/clients", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/stock-items", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/stock-locations", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/stock-serials", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/catalog-items", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/tickets", () => ({ json: [] }));
+    mock.install();
+
+    render(
+      <AuthProvider>
+        <StockPage />
+      </AuthProvider>,
+    );
+
+    await user.click(await screen.findByTestId("stock-new-item"));
+    expect(await screen.findByLabelText("Per-unit weight (g)")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Could not load the organisation weight unit; using g."),
+    ).toBeInTheDocument();
+  });
 });

@@ -106,4 +106,27 @@ describe("landed-cost method availability", () => {
     expect(mixedUnits.weightReady).toBe(true);
     expect(mixedUnits.weightUnitLabel).toBe("mixed receipt units");
   });
+
+  it("names the missing line's snapshot unit even after the order unit changes", () => {
+    const state = costMethodState(
+      {
+        effective_weight_unit: "kg",
+        lines: [line("l1", "Cable"), line("l2", "Unweighed widget")],
+        receipts: [
+          {
+            id: "r1",
+            lines: [
+              { po_line_id: "l1", stock_unit: "each", weight: { unit: "kg" } },
+              { po_line_id: "l2", stock_unit: "each", weight: null, weight_unit: "lb" },
+            ],
+          },
+        ],
+      },
+      "r1",
+    );
+    expect(state.weightReady).toBe(false);
+    expect(state.weightReason).toContain("Unweighed widget");
+    expect(state.weightReason).toContain("lb");
+    expect(state.weightReason).not.toContain("kg");
+  });
 });

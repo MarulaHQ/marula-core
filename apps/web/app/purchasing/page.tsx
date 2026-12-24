@@ -215,7 +215,7 @@ function toMinor(major: string): number | null {
 
 export default function PurchasingPage(): ReactNode {
   const auth = useRequireAuth();
-  const orgWeightUnit = useOrgWeightUnit(auth.status === "authed");
+  const { unit: orgWeightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const router = useRouter();
   const [orders, setOrders] = useState<OrderRow[] | null>(null);
   const [clauses, setClauses] = useState<FilterClause[]>([]);
@@ -336,6 +336,10 @@ export default function PurchasingPage(): ReactNode {
     setFormError(null);
     if (form.vendorId === "") {
       setFormError("Choose a vendor.");
+      return;
+    }
+    if (weightStatus === "loading" && form.lines.some((line) => line.weight.trim() !== "")) {
+      setFormError("Wait for the weight unit to load before entering weights.");
       return;
     }
     const lines: OrderLineInput[] = [];
@@ -667,6 +671,7 @@ export default function PurchasingPage(): ReactNode {
                 <Label htmlFor="purchasing-order-weight-unit">Order weight unit</Label>
                 <Select
                   value={form.weightUnitOverride === "" ? "org" : form.weightUnitOverride}
+                  disabled={weightStatus === "loading"}
                   onValueChange={(value) =>
                     setForm({ ...form, weightUnitOverride: value === "org" ? "" : value })
                   }
@@ -683,7 +688,13 @@ export default function PurchasingPage(): ReactNode {
                     ))}
                   </SelectContent>
                 </Select>
-                <FieldHint>Overrides the organisation unit for this order and its receipt snapshots.</FieldHint>
+                <FieldHint>
+                  {weightStatus === "loading"
+                    ? "Loading the organisation weight unit…"
+                    : weightStatus === "error"
+                      ? "Could not load the organisation weight unit; using g."
+                      : "Overrides the organisation unit for this order and its receipt snapshots."}
+                </FieldHint>
               </div>
             </div>
 
@@ -772,6 +783,7 @@ export default function PurchasingPage(): ReactNode {
                         value={line.weight}
                         onChange={(value) => updateLine(line.key, { weight: value })}
                         placeholder={effectiveWeightUnit}
+                        disabled={weightStatus === "loading"}
                         testId={`purchasing-line-${index}-weight`}
                       />
                       <div className="grid gap-1 sm:col-span-2">

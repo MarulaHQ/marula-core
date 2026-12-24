@@ -7,6 +7,7 @@ export interface CostMethodLineInput {
   po_line_id: string;
   stock_unit?: string | null;
   weight?: { unit: string } | null;
+  weight_unit?: string | null;
 }
 
 export interface CostMethodReceiptInput {
@@ -70,9 +71,14 @@ export function costMethodState(
         ? "mixed receipt units"
         : detail.effective_weight_unit;
   const weightReady = missingWeight === undefined;
+  const missingWeightUnit = missingWeight?.weight_unit?.trim();
   const weightReason =
     missingWeight === undefined
       ? ""
-      : `line "${descriptionById.get(missingWeight.po_line_id) ?? "a receipt line"}" has no weight in ${detail.effective_weight_unit}`;
+      : `line "${descriptionById.get(missingWeight.po_line_id) ?? "a receipt line"}" has no weight in ${
+          missingWeightUnit && missingWeightUnit !== ""
+            ? missingWeightUnit
+            : detail.effective_weight_unit
+        }`;
   return { quantityReady, quantityReason, weightReady, weightReason, weightUnitLabel };
 }

@@ -148,6 +148,7 @@ export default function ProjectDetailPage() {
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [deps, setDeps] = useState<Record<string, ProjectTask[]>>({});
   const [rollup, setRollup] = useState<ProjectRollup | null>(null);
+  const [rollupReadFailed, setRollupReadFailed] = useState(false);
   // Wave 39 lane 4's billing reads: per-phase burn against the linked
   // contract's rate card, and the release ledger of what has been handed
   // to invoicing. Each answers 403 without financial:read, so the card
@@ -234,6 +235,7 @@ export default function ProjectDetailPage() {
       params: { path: { id: projectId } },
     });
     setRollup((cost.data as unknown as ProjectRollup | undefined) ?? null);
+    setRollupReadFailed(cost.data === undefined);
     const [burnResult, releaseResult, contractResult] = await Promise.all([
       api.api.GET("/api/v1/projects/{id}/phase-burn", { params: { path: { id: projectId } } }),
       api.api.GET("/api/v1/projects/{id}/billing-releases", { params: { path: { id: projectId } } }),
@@ -880,9 +882,11 @@ export default function ProjectDetailPage() {
                   : money(project.budget_minor ?? budgetCap ?? 0, project.currency ?? budgetCurrency)
               }
               sub={
-                budgetSpent === null
-                  ? "Nothing spent yet"
-                  : `${money(budgetSpent, budgetCurrency)} spent`
+                budgetSpent !== null
+                  ? `${money(budgetSpent, budgetCurrency)} spent`
+                  : rollupReadFailed
+                    ? "Spend unavailable"
+                    : "Loading spend…"
               }
             />
           </>
