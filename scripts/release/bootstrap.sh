@@ -171,8 +171,8 @@ fetch "$BASE_URL/release.json" "$WORK/release.json"
 VERSION=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK/release.json" | head -n 1)
 # Strict on purpose: this string becomes a file name below, so anything that
 # could climb out of the working directory is refused rather than slugged.
-if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
-  die "release.json does not name a plain version (got \"${VERSION:-}\")"
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+  die "release.json does not name a plain X.Y.Z version (got \"${VERSION:-}\")"
 fi
 say "this release is $VERSION"
 

@@ -39,7 +39,8 @@ import { basename, dirname, join, resolve } from "node:path";
 const RELEASE_REPO = "MarulaHQ/marula-core";
 const RELEASE_ROOT = `https://github.com/${RELEASE_REPO}/releases/download`;
 const WINGET_SCHEMA = "1.28.0";
-const HOMEBREW_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/;
+/** Plain X.Y.Z only: the release pipeline refuses prerelease and build suffixes. */
+const RELEASE_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 
 function fail(message) {
   throw new Error(message);
@@ -70,8 +71,8 @@ function requireFlag(args, name) {
 }
 
 function requireVersion(value, name = "version") {
-  if (!HOMEBREW_VERSION.test(value ?? "")) {
-    fail(`--${name} must be a semver without a leading v (got ${JSON.stringify(value)})`);
+  if (!RELEASE_VERSION.test(value ?? "")) {
+    fail(`--${name} must be a plain X.Y.Z semver without a leading v (got ${JSON.stringify(value)})`);
   }
   return value;
 }
@@ -740,6 +741,13 @@ function selfTest() {
       "https",
       "non-local HTTP desktop URL must be refused",
     );
+    for (const bad of ["0.9.0-rc.1", "0.9.0+build.7", "0.9.0garbage"]) {
+      expectFail(
+        () => requireVersion(bad),
+        "plain X.Y.Z",
+        `a release version with suffix ${bad} must be refused`,
+      );
+    }
 
     const fixtureRoot = writeFixture({
       version: "0.9.0",

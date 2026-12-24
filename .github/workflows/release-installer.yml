@@ -127,8 +127,8 @@ jobs:
             VERSION=$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' Cargo.toml | head -n 1)
             TAGGED=false
           fi
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then
-            echo "::error::could not resolve a semver version (got '$VERSION')"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::could not resolve a plain X.Y.Z release version (got '$VERSION'); prerelease and build suffixes are not supported"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -877,17 +877,18 @@ jobs:
         run: |
           set -euo pipefail
           # The pin is written into a sed script, so the value has to be a
-          # plain semver: no `|` delimiter, no `&`, no quote in it, and no
-          # newline, which grep would not catch because it matches per line
-          # and sed would read as a second command.
+          # plain X.Y.Z release: no prerelease or build suffix, no `|`
+          # delimiter, no `&`, no quote in it, and no newline, which grep
+          # would not catch because it matches per line and sed would read as
+          # a second command.
           case "$VERSION" in
             '' | *[!0-9A-Za-z.+-]*)
               echo "::error::release version '$VERSION' contains a character a release version does not use"
               exit 1
               ;;
           esac
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
-            echo "::error::release version is '$VERSION', which is not a plain semver, so the installers cannot be pinned to it"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::release version is '$VERSION', which is not a plain X.Y.Z release (prerelease and build suffixes are not supported), so the installers cannot be pinned to it"
             exit 1
           fi
 

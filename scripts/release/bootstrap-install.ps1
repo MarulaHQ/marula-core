@@ -243,6 +243,10 @@ the CLI knows.
         Say "newest release is $Version"
     }
 
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+        Fail "version '$Version' is not a plain X.Y.Z release; prerelease and build suffixes are not supported"
+    }
+
     $Base = "$ReleasesUrl/download/v$Version"
     $Asset = "marula-$Version-$Os-$Arch.tar.gz"
     $Sums = "SHA256SUMS-$Os-$Arch"
