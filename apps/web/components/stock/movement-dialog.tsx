@@ -332,16 +332,26 @@ export function MovementDialog({
     setProjectOptions([]);
     void (async () => {
       try {
-        const res = await api.api.GET("/api/v1/projects", {
-          params: { query: { limit: 200 } },
-        });
-        if (cancelled) return;
-        if (res.data === undefined) {
-          setProjectStatus("error");
-          return;
+        const collected: { id: string; name: string }[] = [];
+        let offset = 0;
+        for (;;) {
+          const res = await api.api.GET("/api/v1/projects", {
+            params: { query: { limit: 200, offset } },
+          });
+          if (cancelled) return;
+          if (res.data === undefined) {
+            setProjectStatus("error");
+            return;
+          }
+          const page = Array.isArray(res.data)
+            ? (res.data as { id: string; name: string }[])
+            : [];
+          collected.push(...page);
+          if (page.length < 200) break;
+          offset += page.length;
         }
-        const rows = Array.isArray(res.data) ? (res.data as { id: string; name: string }[]) : [];
-        setProjectOptions(rows.map((project) => ({ id: project.id, label: project.name })));
+        if (cancelled) return;
+        setProjectOptions(collected.map((project) => ({ id: project.id, label: project.name })));
         setProjectStatus("ready");
       } catch {
         if (!cancelled) setProjectStatus("error");

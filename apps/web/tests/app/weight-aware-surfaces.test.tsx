@@ -16,6 +16,14 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "item-1" }),
 }));
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 function mockOrg(unit: string): MockApi {
   const mock = new MockApi();
   mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
@@ -180,16 +188,14 @@ describe("weight-aware surfaces", () => {
     const user = userEvent.setup();
     const mock = new MockApi();
     let calls = 0;
-    let release: ((value: { json: unknown[] }) => void) | null = null;
+    const gate = deferred<{ json: unknown[] }>();
     mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
     mock.on("GET", "/api/v1/settings/org", () => {
       calls += 1;
       // The shell bootstrap asks first; the page hook asks second and stays
       // pending so the loading state is observable.
       if (calls === 1) return { json: [] };
-      return new Promise<{ json: unknown[] }>((resolve) => {
-        release = resolve;
-      });
+      return gate.promise;
     });
     mock.on("GET", "/api/v1/clients", () => ({ json: [] }));
     mock.on("GET", "/api/v1/stock-items", () => ({ json: [] }));
@@ -208,8 +214,7 @@ describe("weight-aware surfaces", () => {
 
     await user.click(await screen.findByTestId("stock-new-item"));
     expect(await screen.findByTestId("stock-weight")).toBeDisabled();
-    await waitFor(() => expect(release).not.toBeNull());
-    release?.({ json: [{ key: "inventory.weight_unit", value: "kg" }] });
+    gate.resolve({ json: [{ key: "inventory.weight_unit", value: "kg" }] });
     expect(await screen.findByLabelText("Per-unit weight (kg)")).toBeInTheDocument();
     expect(screen.getByTestId("stock-weight")).not.toBeDisabled();
   });
@@ -299,6 +304,9 @@ describe("weight-aware surfaces", () => {
     await user.click(await screen.findByRole("button", { name: /Dispose/ }));
     const input = await screen.findByTestId("ewaste-dispose-weight");
     expect(input).toHaveValue("1.102311310924");
+    // Move the controlled value away and back so React marks the field dirty
+    // with the original display text; a same-value change is suppressed.
+    fireEvent.change(input, { target: { value: "2" } });
     fireEvent.change(input, { target: { value: "1.102311310924" } });
     await user.click(screen.getByTestId("ewaste-dispose-save"));
     await waitFor(() => {

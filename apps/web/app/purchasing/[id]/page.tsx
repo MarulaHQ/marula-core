@@ -55,6 +55,7 @@ import { rejectionText } from "../../../lib/error-copy";
 import { money } from "../../../lib/format";
 import { formatQtyMilli, parseQtyToMilli } from "../../../lib/stock-format";
 import { MASS_UNITS, formatMassView, resolveMassEdit } from "../../../lib/mass";
+import type { WeightUnit } from "../../../lib/mass";
 import { costMethodState } from "../../../lib/landed-cost-methods";
 import { useOrgWeightUnit } from "../../../lib/use-org-weight-unit";
 import { getStockItems } from "../../../lib/directory-cache";
@@ -183,6 +184,7 @@ export default function PurchaseOrderPage(): ReactNode {
   const [editingLine, setEditingLine] = useState<PurchaseOrderLineView | null>(null);
   const [lineForm, setLineForm] = useState<LineForm>({ description: "", qty: "", unitCost: "", weight: "" });
   const [lineWeightDirty, setLineWeightDirty] = useState(false);
+  const [lineWeightUnit, setLineWeightUnit] = useState<WeightUnit | null>(null);
   const [lineError, setLineError] = useState<string | null>(null);
 
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -621,6 +623,9 @@ export default function PurchaseOrderPage(): ReactNode {
 
   function openLineEdit(line: PurchaseOrderLineView): void {
     setEditingLine(line);
+    // Capture the unit at open time so a concurrent order-unit refresh cannot
+    // reinterpret text already typed while the line editor is open.
+    setLineWeightUnit(line.weight?.unit ?? detail?.effective_weight_unit ?? orgWeightUnit);
     setLineForm({
       description: line.description,
       qty: formatQtyMilli(line.qty_ordered_milli, ""),
@@ -649,7 +654,8 @@ export default function PurchaseOrderPage(): ReactNode {
       setLineError("Unit cost must be zero or more.");
       return;
     }
-    const editWeightUnit = editingLine.weight?.unit ?? detail.effective_weight_unit;
+    const editWeightUnit =
+      lineWeightUnit ?? editingLine.weight?.unit ?? detail.effective_weight_unit;
     const weightEdit = resolveMassEdit(
       editingLine.weight,
       lineForm.weight,
@@ -1959,13 +1965,15 @@ export default function PurchaseOrderPage(): ReactNode {
             <MassField
               id="purchasing-line-form-weight"
               label="Per-unit weight"
-              unit={editingLine?.weight?.unit ?? detail.effective_weight_unit}
+              unit={lineWeightUnit ?? editingLine?.weight?.unit ?? detail.effective_weight_unit}
               value={lineForm.weight}
               onChange={(value) => {
                 setLineForm({ ...lineForm, weight: value });
                 setLineWeightDirty(true);
               }}
-              placeholder={editingLine?.weight?.unit ?? detail.effective_weight_unit}
+              placeholder={
+                lineWeightUnit ?? editingLine?.weight?.unit ?? detail.effective_weight_unit
+              }
               testId="purchasing-line-form-weight"
               hint="Leave blank to clear the line weight. An untouched field keeps the recorded value."
             />

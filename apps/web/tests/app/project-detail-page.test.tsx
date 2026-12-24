@@ -24,6 +24,14 @@ const TASK_BLOCKING = "00000000-0000-4000-8000-0000000000t2";
 const TASK_CALM = "00000000-0000-4000-8000-0000000000t3";
 const HOUR = 3_600_000;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 function task(over: Record<string, unknown>) {
   return {
     id: "t",
@@ -444,20 +452,12 @@ describe("ProjectDetailPage", () => {
 
   it("shows loading spend until the cost rollup resolves", async () => {
     const mock = setupApi();
-    let release: ((value: { json: unknown }) => void) | null = null;
-    mock.on(
-      "GET",
-      `/api/v1/projects/${PROJECT_ID}/cost-rollup`,
-      () =>
-        new Promise<{ json: unknown }>((resolve) => {
-          release = resolve;
-        }),
-    );
+    const gate = deferred<{ json: unknown }>();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => gate.promise);
     mount();
     await loaded();
     expect(screen.getByText("Loading spend…")).toBeInTheDocument();
-    await waitFor(() => expect(release).not.toBeNull());
-    release?.({
+    gate.resolve({
       json: {
         project_id: PROJECT_ID,
         budget_minor: 500_000,
