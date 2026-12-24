@@ -4,9 +4,10 @@
 # carries the `marula` CLI), so it reaches the Compose service names and the
 # shared postgres-tls volume that holds the internal CA.
 #
-# Each probe uses the real process TLS provider, trusts only /etc/marula/tls/ca.crt,
-# verifies the SNI name, runs the link's preamble (Postgres SSLRequest, SMTP
-# STARTTLS, or a bare handshake) and requires the hybrid X25519MLKEM768 group.
+# Each probe uses the real process TLS provider, verifies the SNI name,
+# runs the link's preamble (Postgres SSLRequest, SMTP STARTTLS, or a bare
+# handshake) and requires the hybrid X25519MLKEM768 group. Internal links trust
+# /etc/marula/tls/ca.crt; SMTP uses SMTP_TLS_CA when configured.
 # It sends no credentials: no database user, Redis AUTH, S3 key or SMTP login.
 #
 # Usage:
@@ -41,9 +42,9 @@ Usage:
 --link probes one link: postgres, pgbouncer, valkey, garage, core-api, worker,
 ollama, otel-collector or smtp. Without it every link the install's switches
 enable is probed; SMTP is included only when SMTP_TLS_MODE is starttls or
-implicit. Probes run in the migrate image on the Compose network, trust only
-/etc/marula/tls/ca.crt, verify the SNI name and require X25519MLKEM768. They
-send no credentials.
+implicit. Probes run in the migrate image on the Compose network, trust
+/etc/marula/tls/ca.crt for internal links (SMTP uses SMTP_TLS_CA when set),
+verify the SNI name and require X25519MLKEM768. They send no credentials.
 USAGE
 }
 
@@ -113,14 +114,20 @@ if [ "$JSON" = 1 ]; then
   PROBE_ARGS+=(--json)
 fi
 
-# Read one KEY=value from the env file without sourcing it: an env file is
-# data, and sourcing would execute a command substitution an operator pasted.
+# Ask Compose for the interpolated values it would give the containers, so
+# quoted values, inline comments and ${VAR} interpolation match the deployment.
+# The env file is never sourced: Compose parses it as data.
+RESOLVED_ENV="$(docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config --environment)" || {
+  echo "FAIL: could not resolve $ENV_FILE with $COMPOSE_FILE" >&2
+  exit 2
+}
+
 env_value() {
   key="$1"
-  sed -n "s/^[[:space:]]*${key}=//p" "$ENV_FILE" |
+  printf '%s\n' "$RESOLVED_ENV" |
+    sed -n "s/^[[:space:]]*${key}=//p" |
     tail -n 1 |
-    tr -d '\r' |
-    sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+    tr -d '\r'
 }
 
 # The compose file defaults each switch to off; pass the env file's value (or
@@ -161,6 +168,7 @@ docker compose \
   -e "SMTP_TLS_MODE=$(env_or SMTP_TLS_MODE none)" \
   -e "SMTP_HOST=$(env_or SMTP_HOST mailpit)" \
   -e "SMTP_PORT=$(env_or SMTP_PORT 1025)" \
+  -e "SMTP_TLS_CA=$(env_or SMTP_TLS_CA /etc/marula/tls/ca.crt)" \
   migrate tls probe \
   "${PROBE_ARGS[@]}" \
   --ca /etc/marula/tls/ca.crt \

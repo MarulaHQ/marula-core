@@ -3287,19 +3287,90 @@ fn read_env_file_into(
         if key.is_empty() {
             continue;
         }
-        let value = value.trim();
-        let value = value
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .or_else(|| {
-                value
-                    .strip_prefix('\'')
-                    .and_then(|rest| rest.strip_suffix('\''))
-            })
-            .unwrap_or(value);
-        env.insert(key.to_owned(), value.to_owned());
+        env.insert(key.to_owned(), parse_env_value(value));
     }
     Ok(())
+}
+
+/// Parse one env-file value the way Compose does for the cases the probe cares
+/// about: strip an unquoted `#` comment (outside quotes) and remove matching
+/// surrounding quotes while preserving literal `#` inside quoted values.
+fn parse_env_value(raw: &str) -> String {
+    let raw = raw.trim();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut end = raw.len();
+    let mut previous: Option<char> = None;
+    for (index, character) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            previous = Some(character);
+            continue;
+        }
+        match quote {
+            Some('"') => {
+                if character == '\\' {
+                    escaped = true;
+                } else if character == '"' {
+                    quote = None;
+                }
+            }
+            Some(open) => {
+                if character == open {
+                    quote = None;
+                }
+            }
+            None => {
+                if character == '"' || character == '\'' {
+                    quote = Some(character);
+                } else if character == '#'
+                    && (previous.is_none_or(|prior| prior.is_whitespace())
+                        || matches!(previous, Some('"') | Some('\'')))
+                {
+                    end = index;
+                    break;
+                }
+            }
+        }
+        previous = Some(character);
+    }
+    let value = raw[..end].trim();
+    if value.len() >= 2 {
+        let first = value.as_bytes()[0];
+        let last = value.as_bytes()[value.len() - 1];
+        if first == b'"' && last == b'"' {
+            return unescape_double_quoted(&value[1..value.len() - 1]);
+        }
+        if first == b'\'' && last == b'\'' {
+            return value[1..value.len() - 1].to_owned();
+        }
+    }
+    value.to_owned()
+}
+
+fn unescape_double_quoted(value: &str) -> String {
+    let mut unescaped = String::with_capacity(value.len());
+    let mut characters = value.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            unescaped.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('n') => unescaped.push('\n'),
+            Some('r') => unescaped.push('\r'),
+            Some('t') => unescaped.push('\t'),
+            Some('"') => unescaped.push('"'),
+            Some('\\') => unescaped.push('\\'),
+            Some('$') => unescaped.push('$'),
+            Some(other) => {
+                unescaped.push('\\');
+                unescaped.push(other);
+            }
+            None => unescaped.push('\\'),
+        }
+    }
+    unescaped
 }
 
 fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
@@ -3345,6 +3416,20 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
                 skipped.join("; ")
             );
         }
+        let smtp_bundle = if links.iter().any(|link| link.name == "smtp") {
+            env.get("SMTP_TLS_CA")
+                .map(|value| value.trim())
+                .filter(|value| !value.is_empty())
+                .map(std::path::PathBuf::from)
+                .filter(|path| path != &bundle_path)
+                .map(|path| {
+                    std::fs::read(&path)
+                        .with_context(|| format!("reading SMTP trust bundle {}", path.display()))
+                })
+                .transpose()?
+        } else {
+            None
+        };
         if !json {
             for skip in &inventory.skipped {
                 println!("skip  {:<16} {}", skip.name, skip.reason);
@@ -3358,7 +3443,12 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
         let mut outcomes = Vec::new();
         let mut failures = 0usize;
         for link in &links {
-            let result = core_tls::links::probe_link(link, &bundle, timeout);
+            let trust = if link.name == "smtp" {
+                smtp_bundle.as_deref().unwrap_or(&bundle)
+            } else {
+                &bundle
+            };
+            let result = core_tls::links::probe_link(link, trust, timeout);
             let ok = matches!(&result, Ok(report) if report.is_hybrid());
             if !ok {
                 failures += 1;
@@ -5304,14 +5394,29 @@ mod tests {
         let path = temp.path().join("marula.env");
         std::fs::write(
             &path,
-            "# comment\nMARULA_POSTGRES_SSL=on\nMARULA_REDIS_SSL=off\nSMTP_TLS_MODE=none\nMARULA_APP_DATABASE_URL='postgres://app:secret@pgbouncer:6432/marula'\n",
+            "# comment\nMARULA_POSTGRES_SSL=on # enabled\nMARULA_REDIS_SSL=off\nMARULA_HTTP_TLS=on # inline comment\nMARULA_S3_SSL=on\t# tab comment\nSMTP_TLS_MODE=none\nSMTP_HOST=\"relay #1\"#comment\nSMTP_PORT=2525\nMARULA_APP_DATABASE_URL='postgres://app:secret@pgbouncer:6432/marula'\n",
         )
         .expect("env file");
         let mut env = std::collections::BTreeMap::new();
         read_env_file_into(&path, &mut env).expect("env parses");
+        assert_eq!(env.get("MARULA_HTTP_TLS").map(String::as_str), Some("on"));
+        assert_eq!(env.get("MARULA_S3_SSL").map(String::as_str), Some("on"));
+        assert_eq!(env.get("SMTP_HOST").map(String::as_str), Some("relay #1"));
+        assert_eq!(env.get("SMTP_PORT").map(String::as_str), Some("2525"));
         let inventory = core_tls::links::link_inventory(&env).expect("inventory");
         let names: Vec<&str> = inventory.enabled.iter().map(|link| link.name).collect();
-        assert_eq!(names, vec!["postgres", "pgbouncer"]);
+        assert_eq!(
+            names,
+            vec![
+                "postgres",
+                "pgbouncer",
+                "garage",
+                "core-api",
+                "worker",
+                "ollama",
+                "otel-collector"
+            ]
+        );
         assert!(inventory.skipped.iter().any(|skip| skip.name == "smtp"));
         assert!(matches!(
             parse(&["tls", "probe", "--all", "--env-file", "marula.env"]),

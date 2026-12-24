@@ -797,6 +797,10 @@ pub fn embedding_count(org_id: &str, embeddings: u64) {
 /// including a missing one, so a deleted leaf becomes `0`. `san_drift*` carry
 /// only `service` because the CA has no SAN inventory.
 pub fn tls_snapshot(snapshot: &core_tls::metrics::CertificateSnapshot) {
+    // Register the observable instruments first: a worker that runs only the
+    // TLS sampler must emit series on its first snapshot without waiting for
+    // some unrelated helper to initialize the shared meter.
+    let _ = instruments();
     *TLS_SNAPSHOT
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(snapshot.clone());

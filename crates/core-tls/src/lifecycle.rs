@@ -20,9 +20,9 @@ use crate::cert::{
     current_generation_id, ensure_private_dir, generate_ca_at, is_generation_id, issue_all_into_at,
     leaf_cert_path, leaf_key_path, load_ca, lock_generations, pem_cert_blocks, prune_generations,
     public_root_count, rotate_generation_at_locked, stage_generation, to_generation,
-    write_certificate, write_private, write_staging, Error, Generation, Rotation, BUNDLE_FILE,
-    CA_CERT_FILE, CA_KEY_FILE, DEFAULT_RENEW_WITHIN_DAYS, GENERATIONS_DIR, PREVIOUS_CA_FILE,
-    RENEWAL_FILE, ROLLOVER_FILE, SCHEDULE_FILE, SERVICES,
+    write_certificate, write_private, write_staging, Error, Generation, LoadedCa, Rotation,
+    BUNDLE_FILE, CA_CERT_FILE, CA_KEY_FILE, DEFAULT_RENEW_WITHIN_DAYS, GENERATIONS_DIR,
+    PREVIOUS_CA_FILE, RENEWAL_FILE, ROLLOVER_FILE, SCHEDULE_FILE, SERVICES,
 };
 use rcgen::{Issuer, KeyPair};
 
@@ -1161,8 +1161,8 @@ pub fn renew_now(dir: &Path, within_days: i64) -> Result<RenewOutcome, Error> {
     match renew(dir, within_days, now) {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
-            let _ = record_renewal_failure(dir, now, &error.to_string());
-            Err(error)
+            let warning = record_renewal_failure(dir, now, &error.to_string());
+            Err(attach_audit_warning(error, warning))
         }
     }
 }
@@ -1174,9 +1174,19 @@ pub fn renew_now_locked(dir: &Path, within_days: i64) -> Result<RenewOutcome, Er
     match renew_locked(dir, within_days, now) {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
-            let _ = record_renewal_failure(dir, now, &error.to_string());
-            Err(error)
+            let warning = record_renewal_failure(dir, now, &error.to_string());
+            Err(attach_audit_warning(error, warning))
         }
+    }
+}
+
+fn attach_audit_warning(error: Error, warning: Option<String>) -> Error {
+    match warning {
+        Some(warning) => Error::AuditWarning {
+            source: Box::new(error),
+            warning,
+        },
+        None => error,
     }
 }
 
@@ -1561,7 +1571,12 @@ pub fn restore_ca(dir: &Path, cert_pem: &str, key_pem: &str) -> Result<Generatio
 /// Back up the active CA pair into an argon2id + AES-256-GCM envelope. The
 /// returned text never contains the key outside the ciphertext.
 pub fn backup_ca(dir: &Path, passphrase: &str) -> Result<String, Error> {
+    let _lock = lock_generations(dir)?;
     let ca = load_ca(dir)?;
+    backup_ca_envelope(&ca, dir, passphrase)
+}
+
+fn backup_ca_envelope(ca: &LoadedCa, dir: &Path, passphrase: &str) -> Result<String, Error> {
     let payload = serde_json::json!({
         "version": 1,
         "ca_cert": ca.active_cert_pem,
@@ -1629,10 +1644,15 @@ pub fn backup_ca(dir: &Path, passphrase: &str) -> Result<String, Error> {
 /// the audit warning when the output succeeded but its receipt could not be
 /// appended.
 pub fn write_ca_backup(dir: &Path, out: &Path, passphrase: &str) -> Result<Option<String>, Error> {
-    let fingerprint = std::fs::read_to_string(ca_cert_path(dir))
-        .ok()
-        .and_then(|text| certificate_fingerprint(&text));
-    let envelope = backup_ca(dir, passphrase)?;
+    // Read the pair and its fingerprint from the same generation under the
+    // publication lock, then release the lock before touching the output file.
+    let (fingerprint, envelope) = {
+        let _lock = lock_generations(dir)?;
+        let ca = load_ca(dir)?;
+        let fingerprint = certificate_fingerprint(&ca.active_cert_pem);
+        let envelope = backup_ca_envelope(&ca, dir, passphrase)?;
+        (fingerprint, envelope)
+    };
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|source| Error::Io {
@@ -2261,13 +2281,16 @@ mod tests {
         );
         assert!(out.is_file());
         let trail = crate::audit::read(&tls).expect("audit trail");
-        assert!(
-            trail
-                .records
-                .iter()
-                .any(|row| row.action == "backup" && row.outcome == "ok"),
-            "{:?}",
-            trail.records
+        let backup = trail
+            .records
+            .iter()
+            .find(|row| row.action == "backup" && row.outcome == "ok")
+            .expect("backup/ok row");
+        let active_fingerprint =
+            certificate_fingerprint(&fs::read_to_string(ca_cert_path(&tls)).expect("active CA"));
+        assert_eq!(
+            backup.root_fingerprint_sha256, active_fingerprint,
+            "the backup receipt names the same active root the envelope carries"
         );
     }
 
@@ -2681,6 +2704,35 @@ mod tests {
         );
         crate::cert::rollback_generation(dir.path(), &before_renewal)
             .expect("a failed apply can restore the pre-renewal generation");
+    }
+
+    #[test]
+    fn renewal_failure_keeps_the_audit_warning_when_its_receipt_is_unwritable() {
+        let dir = tempdir();
+        let tls = dir.path().join("tls");
+        fs::create_dir_all(tls.join(crate::audit::AUDIT_FILE)).expect("block audit path");
+        let error = renew_now(&tls, 30).expect_err("renewal needs a CA");
+        assert!(
+            matches!(error, Error::AuditWarning { .. }),
+            "the audit warning must be attached to the renewal error: {error:?}"
+        );
+        assert!(error.to_string().contains("no internal CA"), "{error}");
+        assert!(
+            error.to_string().contains("audit trail not updated"),
+            "{error}"
+        );
+
+        let locked = dir.path().join("locked");
+        fs::create_dir_all(locked.join(crate::audit::AUDIT_FILE)).expect("block locked audit");
+        {
+            let _lock = lock_generations(&locked).expect("lock");
+            let error = renew_now_locked(&locked, 30).expect_err("locked renewal needs a CA");
+            assert!(matches!(error, Error::AuditWarning { .. }), "{error:?}");
+            assert!(
+                error.to_string().contains("audit trail not updated"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

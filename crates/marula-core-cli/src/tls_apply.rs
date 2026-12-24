@@ -554,6 +554,24 @@ fn audit_target(dir: &Path) -> (Option<String>, Option<String>) {
     (generation, fingerprint)
 }
 
+fn record_apply_at(
+    dir: &Path,
+    outcome: &str,
+    generation: Option<&str>,
+    previous_generation: Option<&str>,
+    fingerprint: Option<&str>,
+    detail: &str,
+) -> Option<String> {
+    core_tls::audit::warning(core_tls::audit::record(
+        dir,
+        core_tls::audit::AuditFields::new("apply", outcome)
+            .generation(generation)
+            .previous_generation(previous_generation)
+            .root_fingerprint(fingerprint)
+            .detail(Some(detail)),
+    ))
+}
+
 fn record_apply_warning(
     dir: &Path,
     outcome: &str,
@@ -561,14 +579,14 @@ fn record_apply_warning(
     detail: &str,
 ) -> Option<String> {
     let (generation, fingerprint) = audit_target(dir);
-    core_tls::audit::warning(core_tls::audit::record(
+    record_apply_at(
         dir,
-        core_tls::audit::AuditFields::new("apply", outcome)
-            .generation(generation.as_deref())
-            .previous_generation(previous_generation)
-            .root_fingerprint(fingerprint.as_deref())
-            .detail(Some(detail)),
-    ))
+        outcome,
+        generation.as_deref(),
+        previous_generation,
+        fingerprint.as_deref(),
+        detail,
+    )
 }
 
 fn append_warning(message: &mut String, warning: Option<String>) {
@@ -657,20 +675,32 @@ pub fn perform_rotation(
         }
         Err(failure) => {
             let rollback_target = applied_before.as_deref().or(rotation.previous.as_deref());
-            // The generation that failed to apply is the one rollback moves
-            // away from; keep it for the audit row before the swap restores
-            // the rollback target.
-            let failed_generation = active_generation_id(dir);
+            // Capture the generation and its root fingerprint before the
+            // rollback restores the destination, so the failed-apply row names
+            // the generation whose application failed.
+            let (failed_generation, failed_fingerprint) = audit_target(dir);
             let (rollback, restored) =
                 rollback_services(runner, &options, dir, rollback_target, &active, switches);
             if restored {
                 let _ = record_services_applied(dir);
             }
             let detail = format!("{failure}; rollback: {rollback}");
-            let mut audit_warning =
-                record_apply_warning(dir, "failed", failed_generation.as_deref(), &detail);
+            let mut audit_warnings = Vec::new();
+            if let Some(warning) = rotation.generation.audit_warning.clone() {
+                audit_warnings.push(warning);
+            }
+            if let Some(warning) = record_apply_at(
+                dir,
+                "failed",
+                failed_generation.as_deref(),
+                rollback_target,
+                failed_fingerprint.as_deref(),
+                &detail,
+            ) {
+                audit_warnings.push(warning);
+            }
             let (generation, fingerprint) = audit_target(dir);
-            if let Some(warning) = core_tls::audit::record(
+            if let Some(warning) = core_tls::audit::warning(core_tls::audit::record(
                 dir,
                 core_tls::audit::AuditFields::new(
                     "rollback",
@@ -680,11 +710,8 @@ pub fn perform_rotation(
                 .previous_generation(failed_generation.as_deref())
                 .root_fingerprint(fingerprint.as_deref())
                 .detail(Some(&rollback)),
-            )
-            .err()
-            .map(|error| format!("audit trail not updated: {error}"))
-            {
-                audit_warning.get_or_insert(warning);
+            )) {
+                audit_warnings.push(warning);
             }
             drop(lock);
             let _ = core_tls::snapshot::write_status_snapshot(dir);
@@ -692,8 +719,8 @@ pub fn perform_rotation(
                 "rotation of {} failed: {failure}; rollback: {rollback}",
                 dir.display()
             );
-            if let Some(warning) = audit_warning {
-                message.push_str(&format!(" ({warning})"));
+            for warning in audit_warnings {
+                append_warning(&mut message, Some(warning));
             }
             Err(message)
         }
@@ -811,22 +838,33 @@ pub fn perform_renewal(
             let rollback_target = applied_before
                 .as_deref()
                 .or(outcome.previous_generation.as_deref());
-            let failed_generation = active_generation_id(dir);
+            let (failed_generation, failed_fingerprint) = audit_target(dir);
             let (rollback, restored) =
                 rollback_services(runner, &options, dir, rollback_target, &active, switches);
             let message = format!(
                 "renewal apply for {} failed: {failure}; rollback: {rollback}",
                 dir.display()
             );
-            let mut audit_warning = core_tls::lifecycle::record_renewal_failure_now(dir, &message);
+            let mut audit_warnings = Vec::new();
+            if let Some(warning) = outcome.audit_warning.clone() {
+                audit_warnings.push(warning);
+            }
+            if let Some(warning) = core_tls::lifecycle::record_renewal_failure_now(dir, &message) {
+                audit_warnings.push(warning);
+            }
             let detail = format!("{failure}; rollback: {rollback}");
-            if let Some(warning) =
-                record_apply_warning(dir, "failed", failed_generation.as_deref(), &detail)
-            {
-                audit_warning.get_or_insert(warning);
+            if let Some(warning) = record_apply_at(
+                dir,
+                "failed",
+                failed_generation.as_deref(),
+                rollback_target,
+                failed_fingerprint.as_deref(),
+                &detail,
+            ) {
+                audit_warnings.push(warning);
             }
             let (generation, fingerprint) = audit_target(dir);
-            if let Some(warning) = core_tls::audit::record(
+            if let Some(warning) = core_tls::audit::warning(core_tls::audit::record(
                 dir,
                 core_tls::audit::AuditFields::new(
                     "rollback",
@@ -836,11 +874,8 @@ pub fn perform_renewal(
                 .previous_generation(failed_generation.as_deref())
                 .root_fingerprint(fingerprint.as_deref())
                 .detail(Some(&rollback)),
-            )
-            .err()
-            .map(|error| format!("audit trail not updated: {error}"))
-            {
-                audit_warning.get_or_insert(warning);
+            )) {
+                audit_warnings.push(warning);
             }
             if restored {
                 let _ = record_services_applied(dir);
@@ -848,8 +883,8 @@ pub fn perform_renewal(
             drop(lock);
             let _ = core_tls::snapshot::write_status_snapshot(dir);
             let mut message = message;
-            if let Some(warning) = audit_warning {
-                message.push_str(&format!(" ({warning})"));
+            for warning in audit_warnings {
+                append_warning(&mut message, Some(warning));
             }
             Err(message)
         }
@@ -1503,6 +1538,20 @@ mod tests {
                 && rollback.previous_generation != rollback.generation,
             "the rollback row must name the failed generation it moved away from: {rollback:?}"
         );
+        let failed_apply = trail
+            .records
+            .iter()
+            .rev()
+            .find(|row| row.action == "apply" && row.outcome == "failed")
+            .expect("failed apply audit row");
+        assert_eq!(
+            failed_apply.generation, rollback.previous_generation,
+            "the failed apply row names the generation whose application failed"
+        );
+        assert_eq!(
+            failed_apply.previous_generation, rollback.generation,
+            "the failed apply row names the rollback target as its predecessor"
+        );
     }
 
     #[test]
@@ -1570,6 +1619,24 @@ mod tests {
             rollback.previous_generation.is_some()
                 && rollback.previous_generation != rollback.generation,
             "rotation rollback records the failed generation, not the destination: {rollback:?}"
+        );
+        let failed_apply = trail
+            .records
+            .iter()
+            .rev()
+            .find(|row| row.action == "apply" && row.outcome == "failed")
+            .expect("failed apply audit row");
+        assert_eq!(
+            failed_apply.generation, rollback.previous_generation,
+            "the failed apply row names the staged generation that failed to apply"
+        );
+        assert_eq!(
+            failed_apply.previous_generation, rollback.generation,
+            "the failed apply row names the restored generation as its predecessor"
+        );
+        assert_ne!(
+            failed_apply.root_fingerprint_sha256, rollback.root_fingerprint_sha256,
+            "the failed apply row keeps the staged root fingerprint rather than the restored one"
         );
     }
 

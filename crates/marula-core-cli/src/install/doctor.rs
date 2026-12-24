@@ -159,7 +159,17 @@ pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) 
     let dir = resolve_tls_dir(install_dir, env)?;
     let status = core_tls::lifecycle::status(&dir);
     let detail = tls_detail(&status, &dir);
-    let trail = core_tls::audit::read(&dir).ok();
+    let (trail, audit_read_warning) = match core_tls::audit::read(&dir) {
+        Ok(trail) => (Some(trail), None),
+        Err(error) => (
+            None,
+            Some(format!(
+                "the TLS audit trail {}/{} could not be read: {error}",
+                dir.display(),
+                core_tls::audit::AUDIT_FILE
+            )),
+        ),
+    };
     let last_audit = trail
         .as_ref()
         .and_then(|trail| trail.records.last().cloned());
@@ -201,6 +211,12 @@ pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) 
                 dir.display()
             ));
         }
+    }
+    if let Some(warning) = audit_read_warning {
+        warnings.push(format!(
+            "{warning}; inspect `marula tls audit --dir {}` and the file permissions",
+            dir.display()
+        ));
     }
     if let Some(record) = last_audit.as_ref().filter(|record| record.outcome != "ok") {
         warnings.push(format!(
@@ -629,6 +645,18 @@ mod tests {
         assert!(
             check.detail.contains("last audit issue ok"),
             "the doctor row carries the latest audit event: {}",
+            check.detail
+        );
+
+        let audit_path = tls_dir.join(core_tls::audit::AUDIT_FILE);
+        std::fs::remove_file(&audit_path).expect("remove audit trail");
+        std::fs::create_dir(&audit_path).expect("make audit trail unreadable");
+        let check = tls_check(install, &env).expect("tls row");
+        assert!(check.ok, "{}", check.detail);
+        assert!(check.warning, "{}", check.detail);
+        assert!(
+            check.detail.contains("could not be read"),
+            "an unreadable audit trail is an operator warning: {}",
             check.detail
         );
 

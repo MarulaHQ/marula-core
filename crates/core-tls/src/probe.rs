@@ -171,6 +171,10 @@ pub enum Error {
     #[error("the peer did not follow the protocol preamble: {0}")]
     Preamble(String),
 
+    /// The caller's timeout cannot be added to the monotonic clock.
+    #[error("the probe duration {deadline:?} is too large for the monotonic clock")]
+    DeadlineOutOfRange { deadline: Duration },
+
     /// The handshake succeeded with a non-hybrid group.
     #[error("negotiated {negotiated}, not {required}: this client path is classical")]
     ClassicalKeyExchange {
@@ -199,7 +203,9 @@ pub fn probe_with_deadline(
     trust_bundle: &[u8],
     deadline: Duration,
 ) -> Result<Report, Error> {
-    let deadline_at = Instant::now() + deadline;
+    let deadline_at = Instant::now()
+        .checked_add(deadline)
+        .ok_or(Error::DeadlineOutOfRange { deadline })?;
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .ok_or(Error::NoProvider)?;
@@ -653,6 +659,25 @@ fn read_line<R: Read>(stream: &mut R, stage: &'static str) -> Result<String, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unrepresentable_deadline_is_rejected_without_panicking() {
+        let error = probe_with_deadline(
+            Target {
+                host: "127.0.0.1",
+                port: 1,
+                servername: "postgres",
+                starttls: None,
+            },
+            b"",
+            Duration::MAX,
+        )
+        .expect_err("an overflowing deadline must be an error");
+        assert!(
+            matches!(error, Error::DeadlineOutOfRange { .. }),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn address_resolution_is_bounded_by_the_probe_deadline() {

@@ -194,7 +194,7 @@ fn measure(
         // staged rollover; a fleet chain carries its intermediate beside the
         // leaf).
         let intermediates = chain.map_or(&[][..], |blocks| &blocks[1..]);
-        verifies_via_chain(der, intermediates, ca_ders)
+        verifies_via_chain(der, intermediates, ca_ders, now)
     };
     if let Some(expected) = expected_sans {
         let actual = dns_names(&parsed);
@@ -209,13 +209,22 @@ fn measure(
 }
 
 /// Verify `leaf_der` through each intermediate in order to any trusted root.
-fn verifies_via_chain(leaf_der: &[u8], intermediates: &[Vec<u8>], roots: &[Vec<u8>]) -> bool {
+fn verifies_via_chain(
+    leaf_der: &[u8],
+    intermediates: &[Vec<u8>],
+    roots: &[Vec<u8>],
+    now: OffsetDateTime,
+) -> bool {
     let mut current_der = leaf_der;
     for intermediate_der in intermediates {
         let Ok((_, issuer)) = x509_parser::parse_x509_certificate(intermediate_der) else {
             return false;
         };
         if !issuer.is_ca() {
+            return false;
+        }
+        let (not_before, not_after) = validity(&issuer);
+        if now < not_before || now >= not_after {
             return false;
         }
         let Ok((_, subject)) = x509_parser::parse_x509_certificate(current_der) else {
@@ -409,6 +418,50 @@ mod tests {
         assert!(
             !postgres_metric.verified,
             "a leaf alone cannot verify directly against the root: {postgres_metric:?}"
+        );
+
+        let mut expired_inter_params = CertificateParams::default();
+        expired_inter_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        expired_inter_params.key_usages =
+            vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        expired_inter_params
+            .distinguished_name
+            .push(DnType::CommonName, "Expired Intermediate");
+        expired_inter_params.not_before = now - Duration::days(30);
+        expired_inter_params.not_after = now - Duration::days(1);
+        let expired_inter_key = KeyPair::generate().expect("expired intermediate key");
+        let expired_inter_cert = expired_inter_params
+            .signed_by(&expired_inter_key, &root_issuer)
+            .expect("expired intermediate cert");
+        let expired_inter_issuer = Issuer::from_params(&expired_inter_params, expired_inter_key);
+        let mut expired_leaf_params = CertificateParams::new(
+            postgres
+                .dns_names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .expect("expired-chain leaf params");
+        expired_leaf_params.not_before = now - Duration::hours(1);
+        expired_leaf_params.not_after = now + Duration::days(90);
+        let expired_leaf_key = KeyPair::generate().expect("expired-chain leaf key");
+        let expired_leaf_cert = expired_leaf_params
+            .signed_by(&expired_leaf_key, &expired_inter_issuer)
+            .expect("expired-chain leaf cert");
+        fs::write(
+            leaf_cert_path(dir, "postgres"),
+            format!("{}{}", expired_leaf_cert.pem(), expired_inter_cert.pem()),
+        )
+        .expect("write chain with expired intermediate");
+        let snapshot = snapshot_at(dir, now).expect("snapshot with expired intermediate");
+        let postgres_metric = snapshot
+            .certificates
+            .iter()
+            .find(|certificate| certificate.kind == KIND_LEAF && certificate.service == "postgres")
+            .expect("postgres metric");
+        assert!(
+            postgres_metric.valid && !postgres_metric.verified,
+            "an expired intermediate must fail chain verification: {postgres_metric:?}"
         );
     }
 }

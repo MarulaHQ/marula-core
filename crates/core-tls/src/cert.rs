@@ -322,6 +322,15 @@ pub enum Error {
     /// The requested previous generation is not retained.
     #[error("generation {id} is not present in {dir}")]
     MissingGeneration { dir: PathBuf, id: String },
+
+    /// The operation failed and its failure audit receipt also could not be
+    /// saved; keep the original error primary and append the audit warning.
+    #[error("{source} ({warning})")]
+    AuditWarning {
+        #[source]
+        source: Box<Error>,
+        warning: String,
+    },
 }
 
 /// What a staged leaf rotation changed and what it can roll back to.
