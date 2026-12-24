@@ -73,7 +73,7 @@ pub fn resolve_mass_patch(
     }
     match legacy_weight_g {
         Some(None) => Ok(Some(None)),
-        Some(Some(grams)) => legacy_grams_to_ng(grams, field).map(|ng| Some(Some(ng))),
+        Some(Some(grams)) => legacy_grams_to_ng(*grams, field).map(|ng| Some(Some(ng))),
         None => Ok(None),
     }
 }

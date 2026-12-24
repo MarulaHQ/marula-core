@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ticket_id, project_id, quantity::double precision AS \"quantity!\",\n                  billable\n             FROM ticket_cost_lines\n            WHERE org_id = $1 AND project_id = $2 AND source_id IN ($3, $4)\n            ORDER BY quantity",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ticket_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "quantity!",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 3,
+        "name": "billable",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "2b26f14f899aa6dace2e98c3437cc0c3112d304b3a666245e1b615e4448bcd7c"
+}

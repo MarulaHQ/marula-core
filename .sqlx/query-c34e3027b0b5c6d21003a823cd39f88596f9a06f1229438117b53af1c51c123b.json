@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id AS ticket_id, t.number AS ticket_number, t.title AS ticket_title,\n                  t.client_id, e.id AS line_id, e.description,\n                  e.amount_minor, e.currency\n           FROM ticket_expenses e JOIN tickets t ON t.org_id = e.org_id AND t.id = e.ticket_id\n           WHERE e.org_id = $1 AND e.billable AND e.invoice_line_id IS NULL\n             AND ($3::boolean\n                  OR t.client_id IS NULL\n                  OR NOT EXISTS (\n                    SELECT 1 FROM clients cl\n                     WHERE cl.org_id = t.org_id\n                       AND cl.id = t.client_id\n                       AND cl.restricted_to <> '[]'::jsonb\n                       AND NOT (cl.restricted_to ? $2)))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ticket_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "ticket_number",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "ticket_title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "currency",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c34e3027b0b5c6d21003a823cd39f88596f9a06f1229438117b53af1c51c123b"
+}

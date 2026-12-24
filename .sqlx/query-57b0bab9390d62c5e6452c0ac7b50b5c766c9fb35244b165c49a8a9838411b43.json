@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO purchase_receipt_lines (id, org_id, receipt_id, po_line_id, qty_milli,\n                                                movement_id, weight_ng, weight_unit, stock_unit)\n           VALUES ($1, $2, $3, $4, $5, $6,\n                   (SELECT COALESCE(pol.weight_ng, si.weight_ng)\n                      FROM purchase_order_lines pol\n                      LEFT JOIN stock_items si\n                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id\n                     WHERE pol.org_id = $2 AND pol.id = $4),\n                   $7,\n                   (SELECT si.unit\n                      FROM purchase_order_lines pol\n                      LEFT JOIN stock_items si\n                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id\n                     WHERE pol.org_id = $2 AND pol.id = $4))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "57b0bab9390d62c5e6452c0ac7b50b5c766c9fb35244b165c49a8a9838411b43"
+}

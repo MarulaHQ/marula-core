@@ -2283,8 +2283,8 @@ pub async fn project_cost_rollup(
     // a posted bill on this project: the bill already counts that purchase, so
     // including the recharge line too would count one spend twice.
     let ticket_rows = sqlx::query!(
-        r#"SELECT c.id AS line_id, c.ticket_id, t.number AS ticket_number,
-                  c.project_id, p.name AS project_name,
+        r#"SELECT c.id AS line_id, c.ticket_id, t.number AS "ticket_number?",
+                  c.project_id, p.name AS "project_name?",
                   c.description, c.kind,
                   round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!",
                   c.currency, c.base_amount_minor

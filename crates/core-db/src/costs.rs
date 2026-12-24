@@ -380,8 +380,8 @@ pub async fn list_invoice_candidates(
     // checker conservatively NULLs every UNION output column, and the
     // candidate contract keeps its parent columns nullable per row kind.
     let cost_rows = sqlx::query!(
-        r#"SELECT c.ticket_id, t.number AS ticket_number, t.title AS ticket_title,
-                  c.project_id, p.name AS project_name,
+        r#"SELECT c.ticket_id, t.number AS "ticket_number?", t.title AS "ticket_title?",
+                  c.project_id, p.name AS "project_name?",
                   COALESCE(t.client_id, p.client_id) AS client_id,
                   c.id AS line_id, c.description,
                   round(c.quantity * c.unit_cost_minor)::bigint AS amount_minor, c.currency
