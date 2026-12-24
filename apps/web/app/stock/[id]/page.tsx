@@ -44,6 +44,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { CheckInDialog } from "../../../components/stock/check-in-dialog";
+import { MassField } from "../../../components/stock/mass-field";
 import { MovementDialog, type MovementKind } from "../../../components/stock/movement-dialog";
 import {
   DueSoonMark,
@@ -72,6 +73,8 @@ import {
   serialStatusTone,
 } from "../../../lib/stock-format";
 import { useTimeFormat } from "../../../lib/use-time-format";
+import { formatMassView, resolveMassEdit } from "../../../lib/mass";
+import { useOrgWeightUnit } from "../../../lib/use-org-weight-unit";
 import {
   getClients,
   getOrgUsers,
@@ -92,6 +95,7 @@ interface EditForm {
   sku: string;
   partNumber: string;
   unit: string;
+  weight: string;
   isTool: boolean;
   active: boolean;
 }
@@ -110,6 +114,7 @@ function parseThresholdValue(text: string): number | null | "invalid" {
 export default function StockItemDetailPage(): ReactNode {
   const { timeZone } = useTimeFormat();
   const auth = useRequireAuth();
+  const weightUnit = useOrgWeightUnit(auth.status === "authed");
   const params = useParams<{ id: string }>();
   const itemId = params.id;
 
@@ -133,7 +138,8 @@ export default function StockItemDetailPage(): ReactNode {
 
   const [editOpen, setEditOpen] = useState(false);
   const [editBefore, setEditBefore] = useState<StockItemView | null>(null);
-  const [form, setForm] = useState<EditForm>({ name: "", sku: "", partNumber: "", unit: "", isTool: false, active: true });
+  const [form, setForm] = useState<EditForm>({ name: "", sku: "", partNumber: "", unit: "", weight: "", isTool: false, active: true });
+  const [editWeightDirty, setEditWeightDirty] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
 
@@ -270,9 +276,11 @@ export default function StockItemDetailPage(): ReactNode {
       sku: item.sku ?? "",
       partNumber: item.part_number ?? "",
       unit: item.unit,
+      weight: item.weight?.value ?? "",
       isTool: item.is_tool,
       active: item.active,
     });
+    setEditWeightDirty(false);
     setFormError(null);
     setEditOpen(true);
   }
@@ -289,6 +297,11 @@ export default function StockItemDetailPage(): ReactNode {
     const sku = form.sku.trim() === "" ? null : form.sku;
     const partNumber = form.partNumber.trim() === "" ? null : form.partNumber;
     const unit = form.unit.trim() === "" ? before.unit : form.unit.trim();
+    const weightEdit = resolveMassEdit(before.weight, form.weight, weightUnit, editWeightDirty);
+    if (weightEdit.kind === "invalid") {
+      setFormError(weightEdit.error);
+      return;
+    }
     setFormBusy(true);
     const result = await runEnvelopeMutation({
       describe: "Update stock item",
@@ -300,6 +313,8 @@ export default function StockItemDetailPage(): ReactNode {
         unit,
         active: form.active,
         ...(before.kind === "serialized" ? { is_tool: form.isTool } : {}),
+        ...(weightEdit.kind === "set" ? { weight: weightEdit.input } : {}),
+        ...(weightEdit.kind === "clear" ? { weight: null } : {}),
         ...base,
       }),
       optimistic: () =>
@@ -472,6 +487,7 @@ export default function StockItemDetailPage(): ReactNode {
             <RecordSection label="Details">
               <RecordRow label="SKU">{itemValue.sku ?? "—"}</RecordRow>
               <RecordRow label="Part number">{itemValue.part_number ?? "—"}</RecordRow>
+              <RecordRow label="Weight">{formatMassView(itemValue.weight)}</RecordRow>
               <RecordRow label="Last unit cost">
                 {itemValue.last_unit_cost_minor == null
                   ? "—"
@@ -992,6 +1008,19 @@ export default function StockItemDetailPage(): ReactNode {
                 />
               </div>
             </div>
+            <MassField
+              id="stock-edit-weight"
+              label="Per-unit weight"
+              unit={weightUnit}
+              value={form.weight}
+              onChange={(value) => {
+                setForm({ ...form, weight: value });
+                setEditWeightDirty(true);
+              }}
+              placeholder={weightUnit}
+              testId="stock-edit-weight"
+              hint="Leave blank to clear the weight. An untouched field keeps the recorded value."
+            />
             <label className="flex items-center gap-2 text-xs" style={{ color: "var(--m-text-secondary)" }}>
               <Checkbox
                 checked={form.active}

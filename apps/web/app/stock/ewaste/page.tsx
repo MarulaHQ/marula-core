@@ -39,15 +39,22 @@ import {
 import type { components } from "@marula-core/sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { MassField } from "../../../components/stock/mass-field";
 import { api, useRequireAuth } from "../../../lib/api";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText } from "../../../lib/error-copy";
 import { showsEmptyRegister } from "../../../lib/list-view";
 import { getClients } from "../../../lib/directory-cache";
+import {
+  formatCanonicalMass,
+  formatMassView,
+  parseWeightToNg,
+} from "../../../lib/mass";
+import { useOrgWeightUnit } from "../../../lib/use-org-weight-unit";
 
-type Summary = components["schemas"]["IntakeSummary"];
+type Summary = components["schemas"]["IntakeSummaryView"];
 type Detail = components["schemas"]["IntakeDetailResponse"];
-type Line = components["schemas"]["EwasteIntakeLine"];
+type Line = components["schemas"]["EwasteIntakeLineView"];
 type Client = components["schemas"]["Client"];
 
 const PATHWAYS = [
@@ -65,20 +72,17 @@ function todayIso(): string {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
-function grams(value: number): string {
-  return `${value.toLocaleString()} g`;
-}
-
 type IntakeLineDraft = {
   category: string;
   lot_label: string;
   quantity: number;
-  weight_g: number;
+  weightNg: bigint;
   data_bearing: boolean;
 };
 
 export default function EwastePage(): React.ReactNode {
   const auth = useRequireAuth();
+  const weightUnit = useOrgWeightUnit(auth.status === "authed");
   const [intakes, setIntakes] = useState<Summary[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(true);
@@ -110,6 +114,7 @@ export default function EwastePage(): React.ReactNode {
   const [disposeLine, setDisposeLine] = useState<Line | null>(null);
   const [pathway, setPathway] = useState("recycled");
   const [disposedWeight, setDisposedWeight] = useState("");
+  const [disposeDirty, setDisposeDirty] = useState(false);
   const [partner, setPartner] = useState("");
   const [certificate, setCertificate] = useState("");
   const [disposeBusy, setDisposeBusy] = useState(false);
@@ -154,12 +159,14 @@ export default function EwastePage(): React.ReactNode {
   }, [clients]);
 
   const openIntakes = intakes.filter((row) => row.intake.status === "open").length;
-  const weightHeld = intakes.reduce((sum, row) => sum + row.remaining_g, 0);
+  const weightHeld = intakes.reduce(
+    (sum, row) => sum + BigInt(row.remaining.weight_ng),
+    0n,
+  );
 
   const addLine = (): void => {
     setCreateError(null);
     const qty = Number(quantity);
-    const weight = Math.round(Number(lineWeight));
     if (category.trim() === "") {
       setCreateError("A line needs a category.");
       return;
@@ -168,8 +175,9 @@ export default function EwastePage(): React.ReactNode {
       setCreateError("A line needs a whole quantity.");
       return;
     }
-    if (!Number.isFinite(weight) || weight <= 0) {
-      setCreateError("A line needs a positive weight in grams.");
+    const parsedWeight = parseWeightToNg(lineWeight, weightUnit);
+    if (!parsedWeight.ok) {
+      setCreateError(`Line weight in ${weightUnit}: ${parsedWeight.error}`);
       return;
     }
     setLines((prev) => [
@@ -178,7 +186,7 @@ export default function EwastePage(): React.ReactNode {
         category: category.trim(),
         lot_label: lotLabel.trim(),
         quantity: qty,
-        weight_g: weight,
+        weightNg: parsedWeight.weightNg,
         data_bearing: lineDataBearing,
       },
     ]);
@@ -216,7 +224,7 @@ export default function EwastePage(): React.ReactNode {
           category: line.category,
           lot_label: line.lot_label === "" ? null : line.lot_label,
           quantity: line.quantity,
-          weight_g: line.weight_g,
+          weight: { weight_ng: line.weightNg.toString() },
           data_bearing: line.data_bearing,
         })),
         ...base,
@@ -282,7 +290,8 @@ export default function EwastePage(): React.ReactNode {
     disposeSession.current += 1;
     setDisposeLine(line);
     setPathway("recycled");
-    setDisposedWeight(String(line.weight_g - line.disposed_weight_g));
+    setDisposedWeight(line.remaining_weight.value);
+    setDisposeDirty(false);
     setPartner("");
     setCertificate("");
     setDisposeError(null);
@@ -294,14 +303,25 @@ export default function EwastePage(): React.ReactNode {
     if (line === null || current === null) return;
     const session = disposeSession.current;
     const owner = detailSeq.current;
-    const weight = Math.round(Number(disposedWeight));
-    if (!Number.isFinite(weight) || weight <= 0) {
-      setDisposeError("A disposition carries a positive weight.");
-      return;
-    }
-    if (weight > line.weight_g - line.disposed_weight_g) {
-      setDisposeError("That is more than this line has left.");
-      return;
+    const remaining = BigInt(line.remaining_weight.weight_ng);
+    let weightInput: { weight_ng: string } | { value: string; unit: typeof weightUnit };
+    if (!disposeDirty) {
+      if (remaining <= 0n) {
+        setDisposeError("Nothing is left on this line.");
+        return;
+      }
+      weightInput = { weight_ng: line.remaining_weight.weight_ng };
+    } else {
+      const parsed = parseWeightToNg(disposedWeight, weightUnit);
+      if (!parsed.ok) {
+        setDisposeError(`Disposition weight in ${weightUnit}: ${parsed.error}`);
+        return;
+      }
+      if (parsed.weightNg > remaining) {
+        setDisposeError("That is more than this line has left.");
+        return;
+      }
+      weightInput = { value: disposedWeight.trim(), unit: weightUnit };
     }
     setDisposeBusy(true);
     const result = await runEnvelopeMutation({
@@ -312,7 +332,7 @@ export default function EwastePage(): React.ReactNode {
         line_id: line.id,
         pathway,
         disposed_at: todayIso(),
-        weight_g: weight,
+        weight: weightInput,
         partner_name: partner.trim() === "" ? null : partner.trim(),
         certificate_reference: certificate.trim() === "" ? null : certificate.trim(),
         ...base,
@@ -412,7 +432,7 @@ export default function EwastePage(): React.ReactNode {
     <div className="grid gap-4">
       <SurfaceHeader
         title="E-waste custody"
-        description={`Client goods received and tracked to a way out: ${openIntakes} open in this view, ${grams(weightHeld)} held here.`}
+        description={`Client goods received and tracked to a way out: ${openIntakes} open in this view, ${formatCanonicalMass(weightHeld, weightUnit)} held here.`}
         actions={
           <Button
             onClick={() => {
@@ -482,9 +502,9 @@ export default function EwastePage(): React.ReactNode {
                     <Td className="text-sm">{row.intake.reference ?? "—"}</Td>
                     <Td className="text-sm">{formatDayKey(row.intake.received_at.slice(0, 10), "day")}</Td>
                     <Td className="text-right tabular-nums text-sm">{row.line_count}</Td>
-                    <Td className="text-right tabular-nums text-sm">{grams(row.total_in_g)}</Td>
-                    <Td className="text-right tabular-nums text-sm">{grams(row.total_out_g)}</Td>
-                    <Td className="text-right tabular-nums text-sm">{grams(row.remaining_g)}</Td>
+                    <Td className="text-right tabular-nums text-sm">{formatMassView(row.total_in)}</Td>
+                    <Td className="text-right tabular-nums text-sm">{formatMassView(row.total_out)}</Td>
+                    <Td className="text-right tabular-nums text-sm">{formatMassView(row.remaining)}</Td>
                     <Td>
                       <Badge tone={row.intake.status === "closed" ? "neutral" : "success"}>
                         {row.intake.status}
@@ -580,7 +600,7 @@ export default function EwastePage(): React.ReactNode {
                         {line.category}
                         {line.lot_label ? ` · ${line.lot_label}` : ""} · ×{line.quantity}
                       </span>
-                      <span className="tabular-nums">{grams(line.weight_g)}</span>
+                      <span className="tabular-nums">{formatCanonicalMass(line.weightNg, weightUnit)}</span>
                       <Button
                         variant="ghost"
                         onClick={() => setLines((prev) => prev.filter((_, i) => i !== index))}
@@ -622,15 +642,15 @@ export default function EwastePage(): React.ReactNode {
                       onChange={(e) => setQuantity(e.target.value)}
                     />
                   </div>
-                  <div className="w-32">
-                    <Input
-                      aria-label="Weight in grams"
-                      type="number"
-                      min="1"
-                      placeholder="grams"
+                  <div className="w-36">
+                    <MassField
+                      id="ew-line-weight"
+                      label="Weight"
+                      unit={weightUnit}
                       value={lineWeight}
-                      onChange={(e) => setLineWeight(e.target.value)}
-                      data-testid="ewaste-line-weight"
+                      onChange={setLineWeight}
+                      placeholder={weightUnit}
+                      testId="ewaste-line-weight"
                     />
                   </div>
                   <label className="flex flex-1 items-center gap-2 text-xs">
@@ -682,9 +702,9 @@ export default function EwastePage(): React.ReactNode {
                   <Badge tone={detail.intake.status === "closed" ? "neutral" : "success"}>
                     {detail.intake.status}
                   </Badge>
-                  <Badge tone="neutral">held {grams(detail.balance.remaining_g)}</Badge>
-                  <Badge tone="neutral">in {grams(detail.balance.total_in_g)}</Badge>
-                  <Badge tone="neutral">out {grams(detail.balance.total_out_g)}</Badge>
+                  <Badge tone="neutral">held {formatMassView(detail.balance.remaining)}</Badge>
+                  <Badge tone="neutral">in {formatMassView(detail.balance.total_in)}</Badge>
+                  <Badge tone="neutral">out {formatMassView(detail.balance.total_out)}</Badge>
                 </div>
                 <Table>
                   <thead>
@@ -698,15 +718,15 @@ export default function EwastePage(): React.ReactNode {
                   </thead>
                   <tbody>
                     {detail.lines.map((line) => {
-                      const left = line.weight_g - line.disposed_weight_g;
+                      const left = BigInt(line.remaining_weight.weight_ng);
                       return (
                         <Tr key={line.id}>
                           <Td className="text-sm">
                             {line.category}
                             {line.lot_label ? ` · ${line.lot_label}` : ""}
                           </Td>
-                          <Td className="text-right tabular-nums text-sm">{grams(line.weight_g)}</Td>
-                          <Td className="text-right tabular-nums text-sm">{grams(line.disposed_weight_g)}</Td>
+                          <Td className="text-right tabular-nums text-sm">{formatMassView(line.weight)}</Td>
+                          <Td className="text-right tabular-nums text-sm">{formatMassView(line.disposed_weight)}</Td>
                           <Td className="text-sm">
                             {line.data_bearing ? (
                               <span className="inline-flex items-center gap-1.5">
@@ -729,9 +749,9 @@ export default function EwastePage(): React.ReactNode {
                             )}
                           </Td>
                           <Td className="text-right">
-                            {left > 0 && detail.intake.status === "open" ? (
+                            {left > 0n && detail.intake.status === "open" ? (
                               <Button variant="secondary" onClick={() => openDispose(line)}>
-                                Dispose {grams(left)}
+                                Dispose {formatMassView(line.remaining_weight)}
                               </Button>
                             ) : null}
                           </Td>
@@ -765,7 +785,7 @@ export default function EwastePage(): React.ReactNode {
                             <Td className="text-sm">{d.pathway.replaceAll("_", " ")}</Td>
                             <Td className="text-sm">{d.partner_name ?? "—"}</Td>
                             <Td className="text-sm">{d.certificate_reference ?? "—"}</Td>
-                            <Td className="text-right tabular-nums text-sm">{grams(d.weight_g)}</Td>
+                            <Td className="text-right tabular-nums text-sm">{formatMassView(d.weight)}</Td>
                           </Tr>
                         ))}
                       </tbody>
@@ -799,7 +819,7 @@ export default function EwastePage(): React.ReactNode {
           if (!open) setDisposeLine(null);
         }}
       >
-        <DialogContent title="Record a disposition" description="How these grams left the building.">
+        <DialogContent title="Record a disposition" description={`How this weight left the building, in ${weightUnit}.`}>
           <div className="grid gap-3 p-1">
             <div>
               <Label>Pathway</Label>
@@ -818,14 +838,16 @@ export default function EwastePage(): React.ReactNode {
             </div>
             <div className="flex gap-2">
               <div className="w-36">
-                <Label htmlFor="ew-weight">Weight (g)</Label>
-                <Input
+                <MassField
                   id="ew-weight"
-                  type="number"
-                  min="1"
+                  label="Weight"
+                  unit={weightUnit}
                   value={disposedWeight}
-                  onChange={(e) => setDisposedWeight(e.target.value)}
-                  data-testid="ewaste-dispose-weight"
+                  onChange={(value) => {
+                    setDisposedWeight(value);
+                    setDisposeDirty(true);
+                  }}
+                  testId="ewaste-dispose-weight"
                 />
               </div>
               <div className="flex-1">

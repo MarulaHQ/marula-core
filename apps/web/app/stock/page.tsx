@@ -54,11 +54,19 @@ import {
   ReturnedMark,
 } from "../../components/assets-stock/ledger-marks";
 import { MovementDialog, type MovementKind } from "../../components/stock/movement-dialog";
+import { MassField } from "../../components/stock/mass-field";
 import { ScanBar, type ScanEvent } from "../../components/scan/scan-bar";
 import { api, useRequireAuth } from "../../lib/api";
 import { runEnvelopeMutation } from "../../lib/envelope-write";
 import { rejectionText, resultErrorText } from "../../lib/error-copy";
 import { formatQtyMilli } from "../../lib/stock-format";
+import {
+  formatMassView,
+  massViewFromNg,
+  parseMassDraft,
+  parseWeightToNg,
+} from "../../lib/mass";
+import { useOrgWeightUnit } from "../../lib/use-org-weight-unit";
 import type { FilterClause } from "@marula-core/ui";
 import { getClients, getStockItems } from "../../lib/directory-cache";
 
@@ -78,6 +86,7 @@ const STOCK_COLUMNS: LedgerColumn[] = [
   { key: "item", label: "Item", required: true },
   { key: "location", label: "Location", align: "right" },
   { key: "on-hand", label: "On hand", align: "right" },
+  { key: "weight", label: "Weight", align: "right" },
   { key: "reorder", label: "Reorder", align: "right" },
   { key: "state", label: "State" },
   { key: "kind", label: "Kind", hiddenByDefault: true },
@@ -136,6 +145,7 @@ interface ItemForm {
   partNumber: string;
   unit: string;
   currency: string;
+  weight: string;
   kind: "consumable" | "serialized";
   isTool: boolean;
   catalogItemId: string;
@@ -147,6 +157,7 @@ const EMPTY_FORM: ItemForm = {
   partNumber: "",
   unit: "each",
   currency: "USD",
+  weight: "",
   kind: "consumable",
   isTool: false,
   catalogItemId: "",
@@ -154,6 +165,7 @@ const EMPTY_FORM: ItemForm = {
 
 export default function StockPage(): ReactNode {
   const auth = useRequireAuth();
+  const weightUnit = useOrgWeightUnit(auth.status === "authed");
   const [items, setItems] = useState<StockItemView[] | null>(null);
   const [onHand, setOnHand] = useState<OnHandRow[]>([]);
   const [locations, setLocations] = useState<StockLocationView[]>([]);
@@ -313,6 +325,17 @@ export default function StockPage(): ReactNode {
       return;
     }
     const kind = form.isTool ? "serialized" : form.kind;
+    const parsedWeight = parseMassDraft(form.weight, weightUnit);
+    if (!parsedWeight.ok) {
+      setFormError(parsedWeight.error);
+      return;
+    }
+    const optimisticWeight = (() => {
+      const input = parsedWeight.input;
+      if (input == null || input.value == null || input.unit == null) return null;
+      const parsed = parseWeightToNg(input.value, input.unit);
+      return parsed.ok ? massViewFromNg(parsed.weightNg, input.unit) : null;
+    })();
     setFormBusy(true);
     const tempId = `pending-${Date.now()}`;
     const result = await runEnvelopeMutation({
@@ -326,6 +349,7 @@ export default function StockPage(): ReactNode {
         sku: form.sku.trim() === "" ? null : form.sku,
         part_number: form.partNumber.trim() === "" ? null : form.partNumber,
         catalog_item_id: form.catalogItemId === "" ? null : form.catalogItemId,
+        ...(parsedWeight.input != null ? { weight: parsedWeight.input } : {}),
         ...base,
       }),
       optimistic: () => {
@@ -342,6 +366,7 @@ export default function StockPage(): ReactNode {
             sku: form.sku.trim() === "" ? null : form.sku,
             part_number: form.partNumber.trim() === "" ? null : form.partNumber,
             catalog_item_id: form.catalogItemId === "" ? null : form.catalogItemId,
+            weight: optimisticWeight,
             active: true,
             last_unit_cost_minor: null,
             created_at: new Date().toISOString(),
@@ -494,6 +519,7 @@ export default function StockPage(): ReactNode {
               item: item.name,
               location: String(locationCount(item.id)),
               "on-hand": formatQtyMilli(total?.qty ?? 0, item.unit),
+              weight: item.weight == null ? "" : formatMassView(item.weight),
               reorder: reorderPointFor(item.id),
               kind: item.kind,
               state: itemState(item),
@@ -597,6 +623,11 @@ export default function StockPage(): ReactNode {
                     {formatQtyMilli(total?.qty ?? 0, item.unit)}
                   </span>
                 ),
+                weight: (
+                  <span className="tabular-nums" data-testid={`stock-weight-${item.id}`}>
+                    {formatMassView(item.weight)}
+                  </span>
+                ),
                 reorder: (
  <span className="tabular-nums" style={{ color: "var(--m-text-secondary)" }}>
                     {reorderPointFor(item.id)}
@@ -693,6 +724,16 @@ export default function StockPage(): ReactNode {
                 />
               </div>
             </div>
+            <MassField
+              id="stock-weight"
+              label="Per-unit weight"
+              unit={weightUnit}
+              value={form.weight}
+              onChange={(value) => setForm({ ...form, weight: value })}
+              placeholder={weightUnit}
+              testId="stock-weight"
+              hint="Leave blank when the item carries no weight."
+            />
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="grid gap-1">
                 <Label htmlFor="stock-kind">Tracking</Label>
