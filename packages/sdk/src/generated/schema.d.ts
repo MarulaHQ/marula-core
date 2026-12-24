@@ -16868,10 +16868,18 @@ export interface components {
             /** @description The basis vocabulary the layer's `allocation_method` produced. */
             basis_unit: string;
             /**
-             * @description The line's exact basis as a decimal string; `basis_unit` names its unit
-             *     (`order_currency_minor`, `quantity_milli` or `weight_ng`).
+             * Format: int64
+             * @description Legacy whole-unit basis kept for v1 clients. For `weight_ng_milli` it
+             *     is the exact basis divided by one billion (bounded to `i64`); new
+             *     readers should use `basis_value_exact`.
              */
-            basis_value: string;
+            basis_value: number;
+            /**
+             * @description The line's exact basis as a decimal string; `basis_unit` names its unit
+             *     (`order_currency_minor`, `quantity_milli` or `weight_ng_milli`, the last
+             *     being the scaled product `qty_milli * weight_ng`, not physical nanograms).
+             */
+            basis_value_exact: string;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -25120,6 +25128,11 @@ export interface components {
             partner_name?: string | null;
             pathway: string;
             weight: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirror of `weight` for v1 clients.
+             */
+            weight_g: number;
         };
         /** @description One append-only custody event. */
         EwasteEvent: {
@@ -25202,6 +25215,11 @@ export interface components {
             device_asset_id?: string | null;
             /** @description Sum of this line's dispositions. */
             disposed_weight: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirror of `disposed_weight` for v1 clients.
+             */
+            disposed_weight_g: number;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -25218,6 +25236,11 @@ export interface components {
             updated_at: string;
             /** @description The line's total weight. */
             weight: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirror of `weight` for v1 clients.
+             */
+            weight_g: number;
         };
         ExpenseMutationResponse: {
             expense: components["schemas"]["TicketExpense"];
@@ -27129,8 +27152,17 @@ export interface components {
             /** Format: int64 */
             line_count: number;
             remaining: components["schemas"]["MassView"];
+            /** Format: int64 */
+            remaining_g: number;
             total_in: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirrors for v1 clients.
+             */
+            total_in_g: number;
             total_out: components["schemas"]["MassView"];
+            /** Format: int64 */
+            total_out_g: number;
             /** Format: int64 */
             version: number;
         };
@@ -30163,6 +30195,11 @@ export interface components {
         PathwayWeightView: {
             pathway: string;
             weight: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirror of `weight` for v1 clients.
+             */
+            weight_g: number;
         };
         PauseTimerRequest: {
             /** @description Optional reason, preserved on the segment forever. */
@@ -32455,6 +32492,12 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             weight?: components["schemas"]["MassView"] | null;
+            /**
+             * Format: int32
+             * @description Legacy whole-gram mirror for v1 clients. Values below one gram have no
+             *     legacy equivalent and serialize as null.
+             */
+            weight_g?: number | null;
         };
         /**
          * @description The rolled-up money on a PO: ordered and received amounts in the PO
@@ -40276,8 +40319,17 @@ export interface components {
         WeightBalanceView: {
             by_pathway: components["schemas"]["PathwayWeightView"][];
             remaining: components["schemas"]["MassView"];
+            /** Format: int64 */
+            remaining_g: number;
             total_in: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirrors for v1 clients.
+             */
+            total_in_g: number;
             total_out: components["schemas"]["MassView"];
+            /** Format: int64 */
+            total_out_g: number;
         };
         /**
          * @description A mass unit. Serializes as its lowercase symbol (`g`, `kg`, `lb`).
