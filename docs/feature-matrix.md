@@ -99,6 +99,7 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Assets | Asset records and taxonomy with a client scope | Web, API | Shipped | `crates/core-api/src/routes/assets.rs` |
 | Stock | Items, locations, movements, consumables | Web, Native, API | Shipped | `crates/core-api/src/routes/stock.rs` |
 | Stock consumption costs | A part drawn from stock for a job writes the ticket's and project's costs in the same commit, billable or zero-rated, and reverses once | API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-db/migrations/0263_stock_movement_cost_line_links.sql` |
+| Unit-aware weight and landed costs | Stock, purchase order and e-waste weights in grams, kilograms or pounds stored as exact nanograms, receipt weight snapshots, and weight splits for landed costs | Web, API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-domain/src/mass.rs`, `crates/core-db/migrations/0269_weight_ng_and_mass_units--breaking.sql` |
 | Tools and kits | Tool catalog, kits, check-out and return | Web, Native, API | Shipped | `crates/core-api/src/routes/tools.rs` |
 | Client loans | Devices on loan to a client, with return tracking | Web, API | Shipped | `crates/core-api/src/routes/loans.rs` |
 | Purchasing | Vendors, purchase orders, receiving, billing, deeplinks | Web, API | Shipped | `crates/core-api/src/routes/purchasing.rs` |
@@ -320,7 +321,7 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 |---|---|---|
 | AI-drafted commercial documents | Draft a quote or contract from the catalogue, pricing and terms, as a proposal a person edits and approves | Later |
 | Reports and dashboards from a description | Build a report or dashboard from existing views and charts, run it against real data, then hand it over as an editable proposal | Later |
-| Localization | Interface, email and portal copy in the reader's language, with en-GB and en-US as separate locales and French, Spanish, Mandarin and Arabic next | Later |
+| Localization | Interface, email and portal copy in the reader's language, with en-GB and en-US as separate locales, then French and Spanish, with Mandarin and Arabic after them | Later |
 
 ## Keeping this current
 

@@ -94,8 +94,15 @@ quantity but no receipt cost at or before that date appears at zero, with the
 reason in its memo. It never borrows the cost of a later receipt.
 
 An e-waste disposition row has no amount because the disposition itself records
-no money. The memo carries the pathway, the weight, the partner and the
-certificate, so the accountant can tie the custody fact to the paperwork.
+no money. The memo carries the pathway, the weight in the organisation weight
+unit, the partner and the certificate, so the accountant can tie the custody
+fact to the paperwork.
+
+A capitalised landed-cost layer records its allocation method and each line's
+exact basis with its unit: extended value, quantity in milli-units or weight in
+nanograms. The allocated money is unchanged when an organisation switches its
+weight display unit, and a reversal copies the original basis instead of
+recomputing it.
 
 ## Troubleshooting
 

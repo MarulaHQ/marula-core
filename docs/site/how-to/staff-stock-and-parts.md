@@ -33,6 +33,14 @@ Set the unit (each, box, or meter) once and keep it consistent. Quantities
 are stored in thousandths of that unit, and every ledger row reports the
 same unit. A catalog link is optional and only supplies pricing context.
 
+Each item can also carry an optional per-unit weight. The organisation weight
+unit is set at **Settings → General → Weight unit** and accepts grams (`g`),
+kilograms (`kg`) or pounds (`lb`); it defaults to grams. Enter and read weights
+in that unit. Marula stores the exact weight in nanograms, so switching the
+unit changes the display and never changes a recorded weight. The stock board
+and the item page show weight in the organisation unit. Editing another item
+field leaves the stored weight alone; clear the weight field to remove it.
+
 Tick **This is a tool** for anything checked out to a person rather than
 consumed. Tool items are serialized by definition, and they appear on
 **Stock → Tools**.
@@ -140,3 +148,11 @@ to a van shelf. Van and truck locations can be assigned to a person. A
 location can nest inside another (a shelf inside a warehouse), so roll-ups
 stay readable. Archiving a location hides it from
 pick lists while its ledger history remains.
+
+## 8. Client e-waste weights
+
+**Stock → E-waste** records client consignments and their dispositions in the
+organisation weight unit. Every intake line and disposition holds an exact
+nanogram value, and an intake closes only when the full recorded weight has a
+disposition. Weight fields and balance totals follow the same unit setting as
+stock and purchasing.
