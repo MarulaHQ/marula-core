@@ -41,8 +41,8 @@ post ledger movements instead of a loose cost record.
 
 Order weights follow the organisation weight unit from **Settings → General →
 Weight unit**. Choose **Order weight unit** on the order to override it for
-that order alone. The order page can change or clear the override while the
-order is still a draft; once the order is sent the unit locks.
+that order alone. The order page can change or clear the override only while the order is still
+a draft; it locks once the order leaves draft.
 Each line can carry an optional per-unit weight, entered in the effective
 order unit and shown beside every weight field. The weight is stored exactly
 in nanograms, so a value entered in pounds and a value entered in kilograms
