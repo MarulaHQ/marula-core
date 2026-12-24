@@ -1112,7 +1112,7 @@ pub async fn list_dispositions_for_org(
 ///
 /// One statement, one snapshot: the outbound total and the per-pathway sums
 /// are aggregated together, so a disposition that commits during the read can
-/// never make `total_out_g` disagree with the sum of `by_pathway`.
+/// never make `total_out_ng` disagree with the sum of `by_pathway`.
 pub async fn weight_balance(
     conn: &mut PgConnection,
     org_id: Uuid,
