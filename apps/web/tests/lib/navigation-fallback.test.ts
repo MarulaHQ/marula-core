@@ -3,6 +3,7 @@ import {
   fallbackHrefForClick,
   installNavigationFallback,
   NAVIGATION_FALLBACK_MS,
+  NAVIGATION_FALLBACK_POLL_MS,
 } from "../../lib/navigation-fallback";
 
 function fakeLocation(initial: string) {
@@ -86,6 +87,9 @@ describe("navigation fallback", () => {
     const location = fakeLocation("https://tenant.example/clients?view=open");
     expect(inspect(makeAnchor("/clients?view=open"), location)).toBeNull();
     expect(inspect(makeAnchor("#top"), location)).toBeNull();
+    expect(inspect(makeAnchor(""), location)).toBeNull();
+    expect(inspect(makeAnchor("   "), location)).toBeNull();
+    expect(inspect(makeAnchor("http://["), location)).toBeNull();
     expect(inspect(makeAnchor("https://other.example/tickets"), location)).toBeNull();
     expect(inspect(makeAnchor("mailto:help@example.test"), location)).toBeNull();
     expect(inspect(makeAnchor("/tickets", { target: "_blank" }), location)).toBeNull();
@@ -140,6 +144,39 @@ describe("navigation fallback", () => {
       click(anchor, {}, true);
       vi.advanceTimersByTime(0);
       location.commit("https://tenant.example/today");
+      vi.advanceTimersByTime(NAVIGATION_FALLBACK_MS);
+      expect(location.assigned).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("invalidates a pending fallback when another route commits or history traverses", () => {
+    const location = fakeLocation("https://tenant.example/clients");
+    const cleanup = installNavigationFallback({
+      document,
+      location,
+      setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+      clearTimeout: (handle) => window.clearTimeout(handle),
+    });
+    try {
+      // Commit to another route, then return to the starting URL before the
+      // grace period ends: the poll saw the commit and dropped the pending op.
+      click(makeAnchor("/tickets"), {}, true);
+      vi.advanceTimersByTime(0);
+      vi.advanceTimersByTime(NAVIGATION_FALLBACK_POLL_MS);
+      location.commit("https://tenant.example/today");
+      vi.advanceTimersByTime(NAVIGATION_FALLBACK_POLL_MS);
+      location.commit("https://tenant.example/clients");
+      vi.advanceTimersByTime(NAVIGATION_FALLBACK_MS);
+      expect(location.assigned).toEqual([]);
+
+      // A popstate (Back/Forward) supersedes the pending click immediately.
+      click(makeAnchor("/tickets"), {}, true);
+      vi.advanceTimersByTime(0);
+      window.dispatchEvent(new Event("popstate"));
+      location.commit("https://tenant.example/today");
+      location.commit("https://tenant.example/clients");
       vi.advanceTimersByTime(NAVIGATION_FALLBACK_MS);
       expect(location.assigned).toEqual([]);
     } finally {

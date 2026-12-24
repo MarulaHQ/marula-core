@@ -19,6 +19,7 @@
 // never schedules a fallback.
 
 export const NAVIGATION_FALLBACK_MS = 4_000;
+export const NAVIGATION_FALLBACK_POLL_MS = 250;
 
 export interface FallbackLocation {
   readonly href: string;
@@ -32,6 +33,7 @@ export interface NavigationFallbackEnv {
   setTimeout(callback: () => void, delayMs: number): number;
   clearTimeout(handle: number): void;
   delayMs?: number;
+  pollMs?: number;
 }
 
 function anchorFor(event: MouseEvent): Element | null {
@@ -82,9 +84,10 @@ export function installNavigationFallback({
   setTimeout: schedule,
   clearTimeout: cancel,
   delayMs = NAVIGATION_FALLBACK_MS,
+  pollMs = NAVIGATION_FALLBACK_POLL_MS,
 }: NavigationFallbackEnv): () => void {
   let armed: number | null = null;
-  let pending: { handle: number; startHref: string } | null = null;
+  let pending: { handle: number; watch: number | null; startHref: string } | null = null;
 
   const clearArmed = () => {
     if (armed !== null) {
@@ -93,10 +96,26 @@ export function installNavigationFallback({
     }
   };
   const clearPending = () => {
-    if (pending !== null) {
-      cancel(pending.handle);
-      pending = null;
+    if (pending === null) return;
+    cancel(pending.handle);
+    if (pending.watch !== null) cancel(pending.watch);
+    pending = null;
+  };
+  const onHistory = () => {
+    clearArmed();
+    clearPending();
+  };
+
+  const watch = (startHref: string) => {
+    if (pending === null || pending.startHref !== startHref) return;
+    // Another route committed during the grace period: the original click is
+    // superseded, and a later history traversal back to startHref must not
+    // revive it.
+    if (location.href !== startHref) {
+      clearPending();
+      return;
     }
+    pending.watch = schedule(() => watch(startHref), pollMs);
   };
 
   const onClick = (event: MouseEvent) => {
@@ -113,22 +132,25 @@ export function installNavigationFallback({
       if (!event.defaultPrevented) return;
       // A route change already landed before we even armed the grace timer.
       if (location.href !== startHref) return;
-      pending = {
-        startHref,
-        handle: schedule(() => {
-          pending = null;
-          // A commit or redirect happened during the grace period: never
-          // override a navigation that actually moved the page.
-          if (location.href !== startHref) return;
-          location.assign(href);
-        }, delayMs),
-      };
+      const handle = schedule(() => {
+        if (pending === null || pending.startHref !== startHref) return;
+        if (pending.watch !== null) cancel(pending.watch);
+        pending = null;
+        // A commit or redirect happened during the grace period: never
+        // override a navigation that actually moved the page.
+        if (location.href !== startHref) return;
+        location.assign(href);
+      }, delayMs);
+      pending = { handle, watch: null, startHref };
+      pending.watch = schedule(() => watch(startHref), pollMs);
     }, 0);
   };
 
   document.addEventListener("click", onClick, true);
+  document.defaultView?.addEventListener("popstate", onHistory);
   return () => {
     document.removeEventListener("click", onClick, true);
+    document.defaultView?.removeEventListener("popstate", onHistory);
     clearArmed();
     clearPending();
   };
