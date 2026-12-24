@@ -738,7 +738,10 @@ function selfTest() {
     !isProductPath("crates/core-api/Cargo.toml"),
     "a crate manifest is not behaviour",
   );
-  assert(!isProductPath("Cargo.lock"), "the lockfile is not behaviour");
+  assert(
+    !isProductPath("crates/core-api/Cargo.lock"),
+    "a nested lockfile is not behaviour",
+  );
   assert(!isProductPath("native/app.json"), "a shell manifest is not behaviour");
   assert(
     !isProductPath("desktop/tauri.conf.json"),
