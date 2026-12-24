@@ -114,8 +114,8 @@ pick the split method:
 
 - **Value** splits the charge by each line's extended amount.
 - **Quantity** splits by milli-units. Every line must share one stock unit
-  (`each`, `box` or `meter`). A mixed or missing unit disables the method and
-  says why.
+  (`each`, `box` or `meter`), snapshotted at receipt time. A mixed or missing
+  unit disables the method and says why.
 - **Weight** splits by each line's receipt-time weight in exact nanograms. A
   line with no weight disables the method and names the line and its receipt
   snapshot unit.

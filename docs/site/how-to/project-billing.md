@@ -108,8 +108,10 @@ project. Both empty still moves stock with no cost line.
 A billable direct draw is priced from the item's stocked cost, the same
 check a ticket draw uses, and writes one parts cost line on the project.
 The project's money tab lists it with the ticket cost lines and purchase
-bills, and counts all of them in project spend. A zero-rated draw moves
-stock without a cost line.
+bills, and counts all of them in project spend. A receipt-backed recharge
+already represented by a posted purchase bill on the same project is left to
+that bill and not counted twice. A zero-rated draw moves stock without a cost
+line.
 
 The line is billable only through the project's linked contract. The
 invoice candidate card shows a project link instead of a ticket link for
