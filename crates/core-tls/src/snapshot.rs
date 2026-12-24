@@ -388,14 +388,14 @@ fn build_status_snapshot_locked(dir: &Path) -> StatusSnapshot {
             not_yet_valid: status.ca.not_yet_valid,
             key_matches_cert: status.ca.key_matches_cert,
             previous_fingerprints: status.ca.previous_fingerprints.clone(),
-            error: status.ca.error.as_deref().map(&scrub),
+            error: status.ca.error.as_deref().map(scrub),
         },
         bundle: BundleSnapshot {
             present: status.bundle.present,
             ok: status.bundle.ok,
             carries_ca: status.bundle.carries_ca,
             carries_previous_ca: status.bundle.carries_previous_ca,
-            error: status.bundle.error.as_deref().map(&scrub),
+            error: status.bundle.error.as_deref().map(scrub),
         },
         leaves: status
             .leaves
@@ -419,7 +419,7 @@ fn build_status_snapshot_locked(dir: &Path) -> StatusSnapshot {
                 verifies_against_ca: leaf.verifies_against_ca,
                 fingerprint_sha256: leaf.fingerprint_sha256.clone(),
                 severity: severity_word(leaf.severity).to_string(),
-                error: leaf.error.as_deref().map(&scrub),
+                error: leaf.error.as_deref().map(scrub),
             })
             .collect(),
         rollover: RolloverSnapshot {
