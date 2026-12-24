@@ -22,6 +22,9 @@
 --     with no weight snapshot are backfilled from the purchase-order line
 --     weight, then the stock item weight, in the same statement that adds the
 --     snapshot unit. Code stops reading the live item weight for allocation.
+--     `purchase_receipt_lines.stock_unit` snapshots the stock item's count
+--     unit at receipt time (NULL when the line names no stock item), so later
+--     item unit edits cannot relabel historical quantities.
 --   * E-waste intake lines and dispositions move from whole grams to
 --     `weight_ng` exactly, and the guard functions that compare weights are
 --     replaced to read the nanogram columns. Their triggers stay installed.
@@ -32,6 +35,11 @@
 --     reversal copies, are scaled by `1_000_000_000`; the append-only update
 --     guard is disabled only inside this transaction and re-enabled before
 --     commit. Allocated money is unchanged.
+--
+-- Stored idempotency replay payloads written before this migration are kept
+-- verbatim and are not rewritten into the new response shapes. The committed
+-- write is untouched; a same-key retry from a pre-upgrade client may not
+-- decode into the new view until the client retries with a new key.
 --
 -- No new user-data table is added. Indexes are unchanged.
 --
@@ -69,7 +77,8 @@ ALTER TABLE purchase_order_lines DROP COLUMN weight_g;
 ALTER TABLE purchase_receipt_lines
   ADD COLUMN weight_ng bigint CHECK (weight_ng IS NULL OR weight_ng > 0),
   ADD COLUMN weight_unit text NOT NULL DEFAULT 'g'
-    CHECK (weight_unit IN ('g', 'kg', 'lb'));
+    CHECK (weight_unit IN ('g', 'kg', 'lb')),
+  ADD COLUMN stock_unit text;
 
 UPDATE purchase_receipt_lines
    SET weight_ng = (weight_g::numeric * 1000000000)::bigint
@@ -86,6 +95,18 @@ UPDATE purchase_receipt_lines rl
  WHERE pol.org_id = rl.org_id
    AND pol.id = rl.po_line_id
    AND rl.weight_ng IS NULL;
+
+-- The count unit a receipt line was received in is snapshotted beside the
+-- weight so a later stock-item unit edit cannot make historical quantities
+-- look like a different count unit to quantity allocation.
+UPDATE purchase_receipt_lines rl
+   SET stock_unit = si.unit
+  FROM purchase_order_lines pol
+  JOIN stock_items si
+    ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+ WHERE pol.org_id = rl.org_id
+   AND pol.id = rl.po_line_id
+   AND rl.stock_unit IS NULL;
 
 ALTER TABLE purchase_receipt_lines DROP COLUMN weight_g;
 

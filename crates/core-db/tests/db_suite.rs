@@ -11103,6 +11103,16 @@ async fn mass_migration_retires_gram_columns_and_widens_the_allocation_basis() {
     let (.., order_unit_type, order_unit_nullable) = find("purchase_orders", "weight_unit");
     assert_eq!(order_unit_type, "text");
     assert_eq!(order_unit_nullable, "YES");
+    let (stock_unit_type, stock_unit_nullable): (String, String) = sqlx::query_as(
+        "SELECT data_type, is_nullable FROM information_schema.columns \
+          WHERE table_schema = 'public' AND table_name = 'purchase_receipt_lines' \
+            AND column_name = 'stock_unit'",
+    )
+    .fetch_one(&db.admin)
+    .await
+    .expect("receipt stock_unit column");
+    assert_eq!(stock_unit_type, "text");
+    assert_eq!(stock_unit_nullable, "YES");
 
     let (basis_type, basis_unit_type, basis_unit_nullable): (String, String, String) =
         sqlx::query_as(

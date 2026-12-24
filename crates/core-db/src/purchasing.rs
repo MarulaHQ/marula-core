@@ -1023,14 +1023,19 @@ where
 {
     sqlx::query!(
         r#"INSERT INTO purchase_receipt_lines (id, org_id, receipt_id, po_line_id, qty_milli,
-                                                movement_id, weight_ng, weight_unit)
+                                                movement_id, weight_ng, weight_unit, stock_unit)
            VALUES ($1, $2, $3, $4, $5, $6,
                    (SELECT COALESCE(pol.weight_ng, si.weight_ng)
                       FROM purchase_order_lines pol
                       LEFT JOIN stock_items si
                         ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
                      WHERE pol.org_id = $2 AND pol.id = $4),
-                   $7)"#,
+                   $7,
+                   (SELECT si.unit
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+                     WHERE pol.org_id = $2 AND pol.id = $4))"#,
         line.id,
         line.org_id,
         line.receipt_id,
@@ -1076,7 +1081,8 @@ pub struct ReceiptLine {
     pub weight_ng: Option<i64>,
     /// Effective order weight unit at receipt time.
     pub weight_unit: WeightUnit,
-    /// The stock item's count unit, used by quantity allocation.
+    /// The stock item's count unit snapshotted at receipt time, used by
+    /// quantity allocation; `None` when the line names no stock item.
     pub stock_unit: Option<String>,
 }
 
@@ -1096,14 +1102,19 @@ where
     sqlx::query!(
         r#"INSERT INTO purchase_receipt_lines
              (id, org_id, receipt_id, po_line_id, qty_milli, movement_id,
-              destination_class, device_asset_id, weight_ng, weight_unit)
+              destination_class, device_asset_id, weight_ng, weight_unit, stock_unit)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
                    (SELECT COALESCE(pol.weight_ng, si.weight_ng)
                       FROM purchase_order_lines pol
                       LEFT JOIN stock_items si
                         ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
                      WHERE pol.org_id = $2 AND pol.id = $4),
-                   $9)"#,
+                   $9,
+                   (SELECT si.unit
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+                     WHERE pol.org_id = $2 AND pol.id = $4))"#,
         line.id,
         line.org_id,
         line.receipt_id,
@@ -1147,14 +1158,10 @@ pub async fn list_receipt_lines_for_order(
         ReceiptLineRow,
         r#"SELECT rl.id, rl.org_id, rl.receipt_id, rl.po_line_id, rl.qty_milli, rl.movement_id,
                   rl.created_at, rl.destination_class, rl.device_asset_id,
-                  rl.weight_ng, rl.weight_unit, si.unit AS stock_unit
+                  rl.weight_ng, rl.weight_unit, rl.stock_unit
            FROM purchase_receipt_lines rl
            JOIN purchase_receipts r
              ON r.org_id = rl.org_id AND r.id = rl.receipt_id
-           JOIN purchase_order_lines pol
-             ON pol.org_id = rl.org_id AND pol.id = rl.po_line_id
-           LEFT JOIN stock_items si
-             ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
            WHERE rl.org_id = $1 AND r.purchase_order_id = $2
            ORDER BY rl.created_at"#,
         org_id,
@@ -2189,7 +2196,9 @@ pub struct RollupCostLine {
 
 /// The project material-cost read model: posted PO bills and the ticket and
 /// direct project cost lines, base-currency sums (ADR 0002 locked), plus the
-/// project's budget for comparison.
+/// project's budget for comparison. A receipt-backed recharge whose purchase
+/// order already has a posted bill on the project is left to that bill so the
+/// same spend is not counted twice.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProjectCostRollup {
     pub project_id: Uuid,
@@ -2270,7 +2279,9 @@ pub async fn project_cost_rollup(
     // The two parent paths are disjoint by the tickets-cost-line CHECK, so one
     // row can never be counted twice. The client-visibility rule is the one
     // the PO read applies: a hidden client's line cannot contribute on either
-    // path.
+    // path. A receipt-backed recharge is excluded once its purchase order has
+    // a posted bill on this project: the bill already counts that purchase, so
+    // including the recharge line too would count one spend twice.
     let ticket_rows = sqlx::query!(
         r#"SELECT c.id AS line_id, c.ticket_id, t.number AS ticket_number,
                   c.project_id, p.name AS project_name,
@@ -2301,6 +2312,23 @@ pub async fn project_cost_rollup(
                         AND cl.id = COALESCE(t.client_id, p.client_id)
                         AND cl.restricted_to <> '[]'::jsonb
                         AND NOT (cl.restricted_to ? $3)))
+              AND NOT (
+                c.source_kind = 'purchase_receipt_line'
+                AND EXISTS (
+                  SELECT 1
+                    FROM purchase_receipt_lines rl
+                    JOIN purchase_receipts r
+                      ON r.org_id = rl.org_id AND r.id = rl.receipt_id
+                    JOIN purchase_orders po
+                      ON po.org_id = r.org_id AND po.id = r.purchase_order_id
+                    JOIN purchase_bills b
+                      ON b.org_id = po.org_id AND b.purchase_order_id = po.id
+                   WHERE rl.org_id = c.org_id
+                     AND rl.id = c.source_id
+                     AND po.project_id = $2
+                     AND b.posted_at IS NOT NULL
+                )
+              )
             ORDER BY c.created_at, c.id"#,
         org_id,
         project_id,

@@ -178,7 +178,8 @@ pub struct ReceiptLineBasis {
     pub weight_ng: Option<i64>,
     /// The unit snapshot stored on the receipt line at receipt time.
     pub weight_unit: WeightUnit,
-    /// The stock item's count unit, used by quantity allocation.
+    /// The stock item's count unit snapshotted at receipt time, used by
+    /// quantity allocation.
     pub stock_unit: Option<String>,
     pub movement_id: Option<Uuid>,
     pub movement_cost_minor: Option<i64>,
@@ -226,7 +227,7 @@ pub async fn receipt_context(
         r#"SELECT rl.id AS receipt_line_id, rl.po_line_id, rl.qty_milli,
                   rl.destination_class,
                   pol.description, pol.unit_cost_minor,
-                  rl.weight_ng, rl.weight_unit, si.unit AS stock_unit,
+                  rl.weight_ng, rl.weight_unit, rl.stock_unit,
                   rl.movement_id, sm.cost_minor AS movement_cost_minor,
                   sm.base_cost_minor AS movement_base_cost_minor,
                   rl.device_asset_id, da.purchase_cost_minor,
@@ -234,8 +235,6 @@ pub async fn receipt_context(
            FROM purchase_receipt_lines rl
            JOIN purchase_order_lines pol
              ON pol.org_id = rl.org_id AND pol.id = rl.po_line_id
-           LEFT JOIN stock_items si
-             ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
            LEFT JOIN stock_movements sm
              ON sm.org_id = rl.org_id AND sm.id = rl.movement_id
            LEFT JOIN device_assets da

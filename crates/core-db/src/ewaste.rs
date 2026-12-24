@@ -953,7 +953,7 @@ pub async fn list_lines(
                   l.destruction_status, l.destruction_completed_at,
                   l.destruction_completed_by, l.destruction_document_id,
                   l.created_by, l.created_at, l.updated_at,
-                  coalesce(d.disposed_ng, 0)::text AS disposed_weight_ng_text
+                  coalesce(d.disposed_ng, 0)::text AS "disposed_weight_ng_text!"
              FROM ewaste_intake_lines l
              LEFT JOIN (
                SELECT line_id, sum(weight_ng) AS disposed_ng
@@ -1121,9 +1121,9 @@ pub async fn weight_balance(
     let row = sqlx::query!(
         r#"SELECT
              coalesce((SELECT sum(weight_ng) FROM ewaste_intake_lines
-                        WHERE org_id = $1 AND intake_id = $2), 0)::text AS total_in_ng,
+                        WHERE org_id = $1 AND intake_id = $2), 0)::text AS "total_in_ng!",
              coalesce((SELECT sum(weight_ng) FROM ewaste_dispositions
-                        WHERE org_id = $1 AND intake_id = $2), 0)::text AS total_out_ng,
+                        WHERE org_id = $1 AND intake_id = $2), 0)::text AS "total_out_ng!",
              coalesce((SELECT json_agg(json_build_object('pathway', p.pathway,
                                                          'weight_ng', p.weight_ng::text)
                                        ORDER BY p.pathway)

@@ -270,6 +270,7 @@ pub struct IntakeSummaryView {
 }
 
 fn line_view(line: EwasteIntakeLine, unit: WeightUnit) -> EwasteIntakeLineView {
+    let remaining_ng = line.remaining_weight_ng();
     EwasteIntakeLineView {
         id: line.id,
         intake_id: line.intake_id,
@@ -280,7 +281,7 @@ fn line_view(line: EwasteIntakeLine, unit: WeightUnit) -> EwasteIntakeLineView {
         category: line.category,
         weight: MassView::from_i64(line.weight_ng, unit),
         disposed_weight: MassView::from_nanograms(line.disposed_weight_ng, unit),
-        remaining_weight: MassView::from_nanograms(line.remaining_weight_ng(), unit),
+        remaining_weight: MassView::from_nanograms(remaining_ng, unit),
         quantity: line.quantity,
         data_bearing: line.data_bearing,
         destruction_status: line.destruction_status,

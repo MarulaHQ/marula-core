@@ -345,6 +345,7 @@ async fn purchasing_lifecycle_partial_over_under_receipt_rollup_and_deeplinks() 
         receipt_lines.iter().all(|l| l["movement_id"].is_string()),
         "every receipt line stamps its ledger movement"
     );
+    let first_receipt_line_id = id_of(&receipt_lines[0], "/id");
 
     // The ledger knows: on-hand at the warehouse = 4000 of item A.
     let response = send(
@@ -471,6 +472,66 @@ async fn purchasing_lifecycle_partial_over_under_receipt_rollup_and_deeplinks() 
     assert_eq!(rollup["budget_minor"], 500_000);
     assert_eq!(rollup["bills"].as_array().unwrap().len(), 1);
 
+    // A receipt-backed recharge on the same project must not be counted a
+    // second time while its order's posted bill already carries the purchase.
+    sqlx::query(
+        "INSERT INTO ticket_cost_lines \
+           (id, org_id, project_id, kind, description, quantity, unit_cost_minor, \
+            currency, billable, reporting_class, source_kind, source_id) \
+         SELECT $1, o.org_id, $2, 'parts', 'Receipt recharge', 1, 100, 'USD', \
+                false, 'inventory', 'purchase_receipt_line', $3 \
+           FROM purchase_orders o WHERE o.id = $4",
+    )
+    .bind(Uuid::now_v7())
+    .bind(project_id)
+    .bind(first_receipt_line_id)
+    .bind(order_id)
+    .execute(&state.pool)
+    .await
+    .expect("recharge-backed ticket cost line");
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+        &[auth(&token)],
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "cost rollup after recharge");
+    let rollup = body_json(response).await;
+    assert_eq!(rollup["po_bill_base_minor"], 23_200);
+    assert_eq!(rollup["ticket_cost_base_minor"], 0);
+    assert!(rollup["ticket_cost_lines"].as_array().unwrap().is_empty());
+
+    // An ordinary cost line on the project still contributes.
+    sqlx::query(
+        "INSERT INTO ticket_cost_lines \
+           (id, org_id, project_id, kind, description, quantity, unit_cost_minor, \
+            currency, billable, reporting_class, source_kind, source_id) \
+         SELECT $1, o.org_id, $2, 'parts', 'Direct project cost', 1, 50, 'USD', \
+                false, 'inventory', 'stock_movement', $3 \
+           FROM purchase_orders o WHERE o.id = $4",
+    )
+    .bind(Uuid::now_v7())
+    .bind(project_id)
+    .bind(Uuid::now_v7())
+    .bind(order_id)
+    .execute(&state.pool)
+    .await
+    .expect("ordinary project cost line");
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+        &[auth(&token)],
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "cost rollup with direct cost");
+    let rollup = body_json(response).await;
+    assert_eq!(rollup["ticket_cost_base_minor"], 50);
+    assert_eq!(rollup["ticket_cost_lines"].as_array().unwrap().len(), 1);
+
     // Under-receipt: close with unreceived quantity → close_kind = short.
     let (order2, _) = create_order(
         &app,
@@ -561,6 +622,41 @@ async fn purchasing_lifecycle_partial_over_under_receipt_rollup_and_deeplinks() 
     )
     .await;
     assert_eq!(response.status(), 409, "cancelled is terminal");
+
+    // Changing the stock item's count unit later must not relabel the receipt
+    // lines already received in `each`; the snapshot keeps allocation units
+    // stable for historical receipts.
+    let response = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/stock-items/{item_a}"),
+        &[auth(&token)],
+        Some(json!({ "unit": "box", "idempotency_key": key() })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "change item count unit");
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        &[auth(&token)],
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "order detail after unit change");
+    let detail = body_json(response).await;
+    let snapshot_units: Vec<&str> = detail["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|receipt| receipt["lines"].as_array().unwrap())
+        .map(|line| line["stock_unit"].as_str().unwrap_or(""))
+        .collect();
+    assert!(!snapshot_units.is_empty());
+    assert!(
+        snapshot_units.iter().all(|unit| *unit == "each"),
+        "receipt stock units stay what they were received in: {snapshot_units:?}"
+    );
 
     // Cross-org isolation: a second org sees none of this.
     let slug2 = format!("purch2-{}", &Uuid::now_v7().simple().to_string()[..12]);

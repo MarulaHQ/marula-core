@@ -432,7 +432,8 @@ pub struct ReceiptLineView {
     /// The effective order unit snapshotted at receipt time.
     #[serde(default)]
     pub weight_unit: WeightUnit,
-    /// The stock item's count unit, used by quantity allocation.
+    /// The stock item's count unit snapshotted at receipt time, used by
+    /// quantity allocation.
     #[serde(default)]
     pub stock_unit: Option<String>,
 }
