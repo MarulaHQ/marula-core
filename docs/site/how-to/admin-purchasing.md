@@ -41,7 +41,8 @@ post ledger movements instead of a loose cost record.
 
 Order weights follow the organisation weight unit from **Settings → General →
 Weight unit**. Choose **Order weight unit** on the order to override it for
-that order alone. The order page can change or clear the override later.
+that order alone. The order page can change or clear the override while the
+order is still a draft; once the order is sent the unit locks.
 Each line can carry an optional per-unit weight, entered in the effective
 order unit and shown beside every weight field. The weight is stored exactly
 in nanograms, so a value entered in pounds and a value entered in kilograms
@@ -79,10 +80,11 @@ line gets a **Dispatch** button. That opens the movement dialog with the
 item staged and the ticket picker ready, so goods that arrived for a
 specific job reach that ticket in the same sitting.
 
-Each receipt line snapshots the line's weight and the order's effective weight
-unit at receipt time. The receipt history shows that snapshot in the unit it
-was received with. Later edits to the stock item or order unit do not rewrite
-what the receipt weighed.
+Each receipt line snapshots the line's weight, or its stock item's weight when
+the line carries none, and the order's effective weight unit at receipt time.
+The receipt history shows that snapshot in the unit it was received with.
+Later edits to the stock item or order unit do not rewrite what the receipt
+weighed.
 
 ## 4. Close or cancel an order
 
@@ -115,9 +117,10 @@ pick the split method:
   (`each`, `box` or `meter`). A mixed or missing unit disables the method and
   says why.
 - **Weight** splits by each line's receipt-time weight in exact nanograms. A
-  line with no weight disables the method and names the line and its effective
-  unit.
+  line with no weight disables the method and names the line and its receipt
+  snapshot unit.
 
 The dialog labels each method with its basis and shows the unit used for a
-weight split. A recorded layer is never edited. Reverse it and record a
-correcting layer instead.
+weight split. A recorded layer is never edited. Reverse it through
+`POST /api/acquisition-costs/{id}/reverse` and record a correcting layer
+instead.

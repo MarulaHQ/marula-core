@@ -98,11 +98,12 @@ no money. The memo carries the pathway, the weight in the organisation weight
 unit, the partner and the certificate, so the accountant can tie the custody
 fact to the paperwork.
 
-A capitalised landed-cost layer records its allocation method and each line's
-exact basis with its unit: extended value, quantity in milli-units or weight in
-nanograms. The allocated money is unchanged when an organisation switches its
-weight display unit, and a reversal copies the original basis instead of
-recomputing it.
+The package carries each capitalised landed-cost layer as its total and stable
+reference. Its allocation method, and each line's exact basis with its unit
+(extended value, quantity in milli-units or weight in nanograms), are on the
+layer detail at `GET /api/acquisition-costs/{id}`. The allocated money does not
+change when an organisation switches its weight display unit, and a reversal
+copies the original basis instead of recomputing it.
 
 ## Troubleshooting
 

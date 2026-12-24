@@ -114,10 +114,11 @@ stock without a cost line.
 The line is billable only through the project's linked contract. The
 invoice candidate card shows a project link instead of a ticket link for
 these rows, and the candidate feed honors client visibility for both
-parent paths. Billing a direct line under a different contract is refused,
-and a project with no linked contract stays in the rollup and never enters
-billing. Each draw reverses once through the stock reversal API; once a
-line is on an invoice, reverse it with a credit note instead.
+parent paths. Billing a direct line under a different contract is refused.
+A project with no linked contract keeps the draw in the rollup and the
+candidate list; billing refuses it until a contract is linked. Each draw
+reverses once through the stock reversal API; once a line is on an
+invoice, reverse it with a credit note instead.
 
 ## What this does not do
 

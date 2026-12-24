@@ -125,8 +125,9 @@ A billable direct project use is priced the same way as a ticket use: the
 item must have a stocked cost, and the cost line is written on the project,
 not on a ticket. It appears in the project's material costs and counts
 toward the project's spend alongside purchase bills. It invoices only under
-the project's linked contract; a project with no linked contract keeps the
-cost in the rollup and never puts it on a candidate invoice. Clear
+the project's linked contract. A project with no linked contract keeps the
+cost in the rollup, and the candidate list still shows the row with its
+project link; billing refuses it until a contract is linked. Clear
 **Charge this part to the project** to make the draw zero-rated, or use
 `billable: false` in the API. A direct draw reverses once through
 `stock_consume_reverse`, and an already invoiced draw is corrected with a
