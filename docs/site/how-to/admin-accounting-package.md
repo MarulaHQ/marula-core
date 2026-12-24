@@ -99,11 +99,14 @@ unit, the partner and the certificate, so the accountant can tie the custody
 fact to the paperwork.
 
 The package carries each capitalised landed-cost layer as its total and stable
-reference. Its allocation method, and each line's exact basis with its unit
-(extended value, quantity in milli-units or weight in nanograms), are on the
-layer detail at `GET /api/acquisition-costs/{id}`. The allocated money does not
-change when an organisation switches its weight display unit, and a reversal
-copies the original basis instead of recomputing it.
+reference. Its allocation method, and each line's exact basis (`basis_value_exact`) with
+its unit (`basis_unit`), are on the layer detail at
+`GET /api/acquisition-costs/{id}`: extended value,
+quantity in milli-units, or weight as the scaled product `qty_milli × weight_ng`
+in `weight_ng_milli`. For example, two units weighing 1,000 ng each have a
+weight basis of 2,000,000, not 2,000 ng. The allocated money does not change
+when an organisation switches its weight display unit, and a reversal copies
+the original basis instead of recomputing it.
 
 ## Troubleshooting
 
