@@ -968,8 +968,18 @@ pub struct RollupBillView {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RollupCostLineView {
     pub line_id: Uuid,
-    pub ticket_id: Uuid,
-    pub ticket_number: String,
+    /// The ticket a ticket line belongs to; absent for a direct project draw.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub ticket_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket_number: Option<String>,
+    /// The project a direct stock draw belongs to; absent for a ticket line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub project_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     pub description: String,
     pub kind: String,
     pub amount_minor: i64,
@@ -1024,6 +1034,8 @@ impl From<ProjectCostRollup> for ProjectCostRollupView {
                     line_id: l.line_id,
                     ticket_id: l.ticket_id,
                     ticket_number: l.ticket_number,
+                    project_id: l.project_id,
+                    project_name: l.project_name,
                     description: l.description,
                     kind: l.kind,
                     amount_minor: l.amount_minor,
@@ -4720,6 +4732,7 @@ pub async fn receive_order(
                             serial_id: None,
                             client_id: None,
                             ticket_id: None,
+                            project_id: None,
                             carrier: req.carrier.clone(),
                             tracking_ref: req.tracking_ref.clone(),
                             note: None,
@@ -5368,8 +5381,10 @@ pub async fn post_order_bill(
     Ok(Json(outcome.into_response()?))
 }
 
-/// GET /api/projects/{id}/cost-rollup — posted PO bills in base currency
-/// (ADR 0002 locked) plus the project budget for comparison.
+/// GET /api/projects/{id}/cost-rollup — posted PO bills and material cost
+/// lines (ticket draws plus direct project stock draws) in base currency
+/// (ADR 0002 locked) plus the project budget for comparison. Hidden clients
+/// contribute neither bills nor cost lines.
 #[utoipa::path(operation_id = "projects_cost_rollup", get, path = "/api/projects/{id}/cost-rollup", tag = "purchasing", security(("bearer" = [])),
     params(("id" = Uuid, Path)),
     responses((status = 200, body = ProjectCostRollupView),

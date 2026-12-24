@@ -298,7 +298,8 @@ fn sample_cost_line() -> TicketCostLine {
     TicketCostLine {
         id: su(45),
         org_id: su(2),
-        ticket_id: su(1),
+        ticket_id: Some(su(1)),
+        project_id: None,
         kind: CostLineKind::Parts,
         description: "Replacement PSU".into(),
         quantity: 1.0,
@@ -4921,6 +4922,7 @@ fn sample_stock_movement() -> core_domain::entities::StockMovement {
         serial_id: None,
         client_id: None,
         ticket_id: None,
+        project_id: None,
         carrier: None,
         tracking_ref: None,
         note: None,

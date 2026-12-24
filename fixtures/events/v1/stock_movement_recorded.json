@@ -21,6 +21,7 @@
       "kind": "receive",
       "note": null,
       "org_id": "00000000-0000-0000-0000-000000000002",
+      "project_id": null,
       "qty_milli": 3000,
       "serial_id": null,
       "stock_item_id": "00000000-0000-0000-0000-00000000003c",

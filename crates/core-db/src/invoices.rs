@@ -1111,10 +1111,14 @@ pub async fn bill_candidates(
         let row = sqlx::query!(
             r#"SELECT c.description, c.currency,
                       round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!",
-                      t.client_id,
+                      c.ticket_id, c.project_id,
+                      t.client_id AS ticket_client_id,
+                      p.client_id AS project_client_id,
+                      p.billing_contract_id AS project_billing_contract_id,
                       (c.invoice_line_id IS NOT NULL) AS "billed!"
                  FROM ticket_cost_lines c
-                 JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
+                 LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
+                 LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
                 WHERE c.org_id = $1 AND c.id = $2 AND c.billable
                 FOR UPDATE OF c"#,
             org_id,
@@ -1123,10 +1127,33 @@ pub async fn bill_candidates(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)?;
-        if row.client_id != Some(client_id) {
-            return Err(DbError::Conflict(
-                "a cost line belongs to another client than the contract".into(),
-            ));
+        match (row.ticket_id, row.project_id) {
+            (Some(_), None) => {
+                if row.ticket_client_id != Some(client_id) {
+                    return Err(DbError::Conflict(
+                        "a cost line belongs to another client than the contract".into(),
+                    ));
+                }
+            }
+            (None, Some(_)) => {
+                // A direct project line bills only through the project's own
+                // linked contract; no contract keeps it rollup-only.
+                if row.project_billing_contract_id != Some(req.contract_id) {
+                    return Err(DbError::Conflict(
+                        "a project cost line bills only under the project's linked contract".into(),
+                    ));
+                }
+                if row.project_client_id != Some(client_id) {
+                    return Err(DbError::Conflict(
+                        "a project cost line belongs to another client than the contract".into(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(DbError::Conflict(
+                    "a cost line must name exactly one parent".into(),
+                ))
+            }
         }
         if row.billed {
             return Err(DbError::Conflict(format!(

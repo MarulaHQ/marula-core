@@ -45,7 +45,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use core_domain::entities::{Actor, AuditEvent, StockItem, StockLocation};
 use core_domain::mass::{MassInput, MassView, WeightUnit};
-use core_domain::policy::{check, Action, BoardOp, Permission};
+use core_domain::policy::{check, Action, BoardOp, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -446,6 +446,11 @@ pub struct ConsumeRequest {
     /// The on-site job consuming the parts (traceability anchor).
     #[schema(value_type = Option<uuid::Uuid>)]
     pub ticket_id: Option<Uuid>,
+    /// The project a direct stock draw belongs to. Send at most one of
+    /// `ticket_id` and `project_id`; both is a validation error, and neither
+    /// keeps the stock-only, no-cost-line behaviour.
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub project_id: Option<Uuid>,
     /// Serialized consumption moves ONE unit.
     #[schema(value_type = Option<uuid::Uuid>)]
     pub serial_id: Option<Uuid>,
@@ -550,6 +555,8 @@ pub struct StockMovementView {
     pub client_id: Option<Uuid>,
     #[schema(value_type = Option<uuid::Uuid>)]
     pub ticket_id: Option<Uuid>,
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub project_id: Option<Uuid>,
     #[schema(nullable = true)]
     pub carrier: Option<String>,
     #[schema(nullable = true)]
@@ -579,6 +586,7 @@ fn mv_view(m: core_domain::entities::StockMovement, financial: bool) -> StockMov
         serial_id: m.serial_id,
         client_id: m.client_id,
         ticket_id: m.ticket_id,
+        project_id: m.project_id,
         carrier: m.carrier,
         tracking_ref: m.tracking_ref,
         note: m.note,
@@ -1528,15 +1536,61 @@ pub async fn archive_item(
 
 // --- the ledger legs -----------------------------------------------------------
 
-/// Shared leg body: claim → item load → ledger append + consequence →
-/// low-stock notification + events + audit → instant record. One commit
-/// per call; the traceability row is written exactly once.
-#[allow(clippy::too_many_arguments)]
-/// What a consumption charges to its ticket, resolved before the movement is
+/// Resolves a project a direct stock draw names in this org and applies the
+/// caller's project/client visibility gate, the same restriction the project
+/// reads apply. A foreign or restricted project is invisible, not a leak.
+async fn project_for_stock_draw(
+    conn: &mut sqlx::PgConnection,
+    principal: &core_domain::entities::Principal,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> ApiResult<core_domain::entities::Project> {
+    require_permission(
+        principal,
+        Permission::Matrix {
+            module: Module::Projects,
+            action: Action::View,
+        },
+    )?;
+    let project = core_db::projects::get_project(&mut *conn, org_id, project_id).await?;
+    if let Some(client_id) = project.client_id {
+        crate::routes::clients::require_client_visible(&mut *conn, org_id, client_id, principal)
+            .await?;
+    }
+    Ok(project)
+}
+
+/// The single parent a consumption charges, resolved before the movement is
 /// written so the ledger row and the cost line land in one transaction.
+#[derive(Debug, Clone, Copy)]
+enum ConsumeParent {
+    Ticket(Uuid),
+    Project(Uuid),
+}
+
+/// What a consumption charges to its ticket or project, resolved before the
+/// movement is written so the ledger row and the cost line land in one
+/// transaction.
+#[derive(Debug, Clone, Copy)]
 struct ConsumeBill {
-    ticket_id: Uuid,
+    parent: ConsumeParent,
     billable: bool,
+}
+
+impl ConsumeBill {
+    fn ticket_id(self) -> Option<Uuid> {
+        match self.parent {
+            ConsumeParent::Ticket(id) => Some(id),
+            ConsumeParent::Project(_) => None,
+        }
+    }
+
+    fn project_id(self) -> Option<Uuid> {
+        match self.parent {
+            ConsumeParent::Ticket(_) => None,
+            ConsumeParent::Project(id) => Some(id),
+        }
+    }
 }
 
 /// The leg-specific extras an append can carry: the serial a receive tracks,
@@ -1548,6 +1602,10 @@ struct LedgerExtras {
     bill: Option<ConsumeBill>,
 }
 
+/// Shared leg body: claim → item load → ledger append + consequence →
+/// low-stock notification + events + audit → instant record. One commit
+/// per call; the traceability row is written exactly once.
+#[allow(clippy::too_many_arguments)]
 async fn ledger_apply(
     state: AppState,
     extensions: Extensions,
@@ -1559,8 +1617,8 @@ async fn ledger_apply(
     // withdrawal takes out, when there is one: the custody recheck runs in this
     // transaction, against a locked row, so a commission that lands between a
     // preflight read and the write cannot be missed. Pool issue and the other
-    // legs pass None. `bill` is a consumption that puts money on a ticket;
-    // every other leg passes None.
+    // legs pass None. `bill` is a consumption that puts money on a ticket or a
+    // project; every other leg passes None.
     extras: LedgerExtras,
 ) -> ApiResult<Json<MovementMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
@@ -1653,17 +1711,26 @@ async fn ledger_apply(
         }
 
         // A consumption names a ticket in this org, on a board the caller can
-        // see. The same check the manual cost routes make, inside the writing
-        // transaction, so a foreign ticket id cannot anchor a cost line.
+        // see, or a project in this org the caller can see. The same checks
+        // the manual cost and project reads make, inside the writing
+        // transaction, so a foreign parent id cannot anchor a cost line.
         if let Some(bill) = &extras.bill {
-            crate::routes::costs::ticket_for_board_check(
-                &mut ctx.tx,
-                &authed.principal,
-                org_id,
-                bill.ticket_id,
-                BoardOp::View,
-            )
-            .await?;
+            match bill.parent {
+                ConsumeParent::Ticket(ticket_id) => {
+                    crate::routes::costs::ticket_for_board_check(
+                        &mut ctx.tx,
+                        &authed.principal,
+                        org_id,
+                        ticket_id,
+                        BoardOp::View,
+                    )
+                    .await?;
+                }
+                ConsumeParent::Project(project_id) => {
+                    project_for_stock_draw(&mut ctx.tx, &authed.principal, org_id, project_id)
+                        .await?;
+                }
+            }
         }
 
         // Price a consumption from the stocked cost. `cost_minor` is a unit
@@ -1725,7 +1792,8 @@ async fn ledger_apply(
                 &core_domain::entities::TicketCostLine {
                     id: line_id,
                     org_id,
-                    ticket_id: bill.ticket_id,
+                    ticket_id: bill.ticket_id(),
+                    project_id: bill.project_id(),
                     kind: core_domain::entities::CostLineKind::Parts,
                     description: format!(
                         "Consumed {}{} × {}",
@@ -1962,6 +2030,7 @@ pub async fn receive(
         serial_id: None,
         client_id: None,
         ticket_id: req.ticket_id,
+        project_id: None,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -2014,7 +2083,9 @@ fn authed_principal(extensions: &Extensions) -> ApiResult<(core_domain::ids::Org
     ))
 }
 
-/// POST /api/stock/consume — the OUT leg charging a ticket's job.
+/// POST /api/stock/consume — the OUT leg charging a ticket's job or a
+/// project directly. Send at most one of `ticket_id` and `project_id`;
+/// neither keeps the stock-only, no-cost-line behaviour.
 #[utoipa::path(
     operation_id = "stock_consume",
     post,
@@ -2024,8 +2095,9 @@ fn authed_principal(extensions: &Extensions) -> ApiResult<(core_domain::ids::Org
     request_body = ConsumeRequest,
     responses(
         (status = 200, body = MovementMutationResponse),
+        (status = 404, description = "item, location, ticket or project not visible in scope"),
         (status = 409, description = "insufficient stock or invalid movement"),
-        (status = 422, description = "validation failure (qty_milli must be positive)")
+        (status = 422, description = "validation failure (qty_milli must be positive, or both ticket_id and project_id set)")
     )
 )]
 pub async fn consume(
@@ -2034,6 +2106,11 @@ pub async fn consume(
     axum::extract::Json(req): axum::extract::Json<ConsumeRequest>,
 ) -> ApiResult<Json<MovementMutationResponse>> {
     require_pos(req.qty_milli, "consume quantity")?;
+    if req.ticket_id.is_some() && req.project_id.is_some() {
+        return Err(ApiError::Validation(
+            "a consumption charges a ticket or a project, not both".into(),
+        ));
+    }
     let (org_id, _user_id, _financial) = authed_principal(&extensions)?;
     let (kind, _currency) = item_kind(&state, &extensions, req.item_id).await?;
     let serialized = kind == "serialized";
@@ -2043,10 +2120,17 @@ pub async fn consume(
     // priced by the shelf, not typed. Reading it still needs the financial
     // permission, so the cost stays invisible to them and the response masks
     // it in both `movement` and `mutation.after`.
-    let bill = req.ticket_id.map(|ticket_id| ConsumeBill {
-        ticket_id,
-        billable: req.billable.unwrap_or(true),
-    });
+    let billable = req.billable.unwrap_or(true);
+    let bill = match req.ticket_id {
+        Some(ticket_id) => Some(ConsumeBill {
+            parent: ConsumeParent::Ticket(ticket_id),
+            billable,
+        }),
+        None => req.project_id.map(|project_id| ConsumeBill {
+            parent: ConsumeParent::Project(project_id),
+            billable,
+        }),
+    };
 
     let movement = core_domain::entities::StockMovement {
         id: Uuid::now_v7(),
@@ -2065,6 +2149,7 @@ pub async fn consume(
         serial_id: req.serial_id,
         client_id: None,
         ticket_id: req.ticket_id,
+        project_id: req.project_id,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -2145,6 +2230,7 @@ pub async fn adjust(
         serial_id: None,
         client_id: None,
         ticket_id: None,
+        project_id: None,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -2208,6 +2294,7 @@ pub async fn transfer(
         serial_id: req.serial_id,
         client_id: None,
         ticket_id: None,
+        project_id: None,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -2280,6 +2367,7 @@ pub async fn ship_out(
         serial_id: req.serial_id,
         client_id: req.client_id,
         ticket_id: req.ticket_id,
+        project_id: None,
         carrier: req.carrier,
         tracking_ref: req.tracking_ref,
         note: req.note.clone(),
@@ -3238,7 +3326,7 @@ pub async fn reverse_consume(
 
         let original = sqlx::query!(
             r#"SELECT id, stock_item_id, kind, from_location_id, qty_milli, cost_minor,
-                      currency, ticket_id, ticket_cost_line_id, serial_id
+                      currency, ticket_id, project_id, ticket_cost_line_id, serial_id
                  FROM stock_movements
                 WHERE org_id = $1 AND id = $2
                 FOR UPDATE"#,
@@ -3271,8 +3359,9 @@ pub async fn reverse_consume(
             });
         }
 
-        // A reversal changes the original ticket's money, so it passes the same
-        // board gate the cost routes do, not just org + financial scope.
+        // A reversal changes the original job's or project's money, so it
+        // passes the same board or project gate the cost routes do, not just
+        // org + financial scope.
         if let Some(ticket_id) = original.ticket_id {
             crate::routes::costs::ticket_for_board_check(
                 &mut ctx.tx,
@@ -3282,6 +3371,9 @@ pub async fn reverse_consume(
                 BoardOp::View,
             )
             .await?;
+        }
+        if let Some(project_id) = original.project_id {
+            project_for_stock_draw(&mut ctx.tx, &authed.principal, org_id, project_id).await?;
         }
         let item =
             core_db::stock::get_stock_item(&mut *ctx.tx, org_id, original.stock_item_id).await?;
@@ -3304,6 +3396,7 @@ pub async fn reverse_consume(
             serial_id: original.serial_id,
             client_id: None,
             ticket_id: original.ticket_id,
+            project_id: original.project_id,
             carrier: None,
             tracking_ref: None,
             note: Some(format!("reversal of movement {movement_id}")),
@@ -3315,8 +3408,8 @@ pub async fn reverse_consume(
         // INSERT along with the movement it reverses.
         let original_line = if let Some(line_id) = original.ticket_cost_line_id {
             sqlx::query!(
-                r#"SELECT id, quantity::double precision AS "quantity!", unit_cost_minor,
-                          currency, billable, description, invoice_line_id
+                r#"SELECT id, ticket_id, project_id, quantity::double precision AS "quantity!",
+                          unit_cost_minor, currency, billable, description, invoice_line_id
                      FROM ticket_cost_lines WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
                 org_id,
                 line_id,
@@ -3354,14 +3447,20 @@ pub async fn reverse_consume(
                         .into(),
                 ));
             }
+            let (line_ticket_id, line_project_id) = match (line.ticket_id, line.project_id) {
+                (Some(ticket_id), None) => (Some(ticket_id), None),
+                (None, Some(project_id)) => (None, Some(project_id)),
+                _ => {
+                    return Err(ApiError::Internal(anyhow::anyhow!(
+                        "a consumed line must name exactly one parent"
+                    )))
+                }
+            };
             let negated = core_domain::entities::TicketCostLine {
                 id: new_line_id,
                 org_id,
-                ticket_id: original.ticket_id.ok_or_else(|| {
-                    ApiError::Internal(anyhow::anyhow!(
-                        "a consumed line names a ticket, but its movement does not"
-                    ))
-                })?,
+                ticket_id: line_ticket_id,
+                project_id: line_project_id,
                 kind: core_domain::entities::CostLineKind::Parts,
                 description: format!("Reversal of {}", line.description),
                 quantity: -line.quantity,

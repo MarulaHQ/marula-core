@@ -2168,14 +2168,18 @@ pub struct RollupBill {
     pub posted_at: Option<DateTime<Utc>>,
 }
 
-/// One ticket cost line that belongs to the project, as the rollup reports it.
-/// A consumption writes one of these; its reversal writes the negative twin, so
-/// the project total returns to where it was.
+/// One cost line that belongs to the project, as the rollup reports it. A
+/// ticket line reaches the project through `project_ticket_links`; a direct
+/// project draw carries `project_id` and no ticket. A consumption writes one
+/// of these; its reversal writes the negative twin, so the project total
+/// returns to where it was.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RollupCostLine {
     pub line_id: Uuid,
-    pub ticket_id: Uuid,
-    pub ticket_number: String,
+    pub ticket_id: Option<Uuid>,
+    pub ticket_number: Option<String>,
+    pub project_id: Option<Uuid>,
+    pub project_name: Option<String>,
     pub description: String,
     pub kind: String,
     pub amount_minor: i64,
@@ -2259,25 +2263,43 @@ pub async fn project_cost_rollup(
             posted_at: row.posted_at,
         });
     }
-    // The project's material cost also includes what its tickets used, which is
-    // where a part drawn from stock lands. The client-visibility rule is the
-    // one the PO read applies: a hidden client's ticket cannot contribute.
+    // The project's material cost also includes what its tickets used and what
+    // was drawn directly to the project. A ticket line reaches the project
+    // through `project_ticket_links`; a direct line carries `project_id`.
+    // The two parent paths are disjoint by the tickets-cost-line CHECK, so one
+    // row can never be counted twice. The client-visibility rule is the one
+    // the PO read applies: a hidden client's line cannot contribute on either
+    // path.
     let ticket_rows = sqlx::query!(
         r#"SELECT c.id AS line_id, c.ticket_id, t.number AS ticket_number,
+                  c.project_id, p.name AS project_name,
                   c.description, c.kind,
                   round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!",
                   c.currency, c.base_amount_minor
              FROM ticket_cost_lines c
-             JOIN project_ticket_links l
-               ON l.org_id = c.org_id AND l.ticket_id = c.ticket_id
-             JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
-            WHERE c.org_id = $1 AND l.project_id = $2
-              AND ($4::boolean OR t.client_id IS NULL OR NOT EXISTS (
-                    SELECT 1 FROM clients cl
-                     WHERE cl.org_id = t.org_id
-                       AND cl.id = t.client_id
-                       AND cl.restricted_to <> '[]'::jsonb
-                       AND NOT (cl.restricted_to ? $3)))
+             LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
+             LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
+            WHERE c.org_id = $1
+              AND (
+                c.project_id = $2
+                OR (
+                  c.ticket_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM project_ticket_links l
+                     WHERE l.org_id = c.org_id
+                       AND l.ticket_id = c.ticket_id
+                       AND l.project_id = $2
+                  )
+                )
+              )
+              AND ($4::boolean
+                   OR COALESCE(t.client_id, p.client_id) IS NULL
+                   OR NOT EXISTS (
+                     SELECT 1 FROM clients cl
+                      WHERE cl.org_id = c.org_id
+                        AND cl.id = COALESCE(t.client_id, p.client_id)
+                        AND cl.restricted_to <> '[]'::jsonb
+                        AND NOT (cl.restricted_to ? $3)))
             ORDER BY c.created_at, c.id"#,
         org_id,
         project_id,
@@ -2303,6 +2325,8 @@ pub async fn project_cost_rollup(
             line_id: row.line_id,
             ticket_id: row.ticket_id,
             ticket_number: row.ticket_number,
+            project_id: row.project_id,
+            project_name: row.project_name,
             description: row.description,
             kind: row.kind,
             amount_minor: row.amount_minor,

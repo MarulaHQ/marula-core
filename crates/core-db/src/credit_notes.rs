@@ -315,8 +315,9 @@ where
 
 /// Whether the row a credit line names exists in this organisation AND
 /// belongs to the client the credit is raised for. The source vocabulary is
-/// polymorphic, so each kind names its own table; a ticket line belongs to its
-/// ticket's client, and a contract line or rental charge to its contract's.
+/// polymorphic, so each kind names its own table; a ticket cost line belongs
+/// to its ticket's client, a direct project cost line to its project's
+/// client, and a contract line or rental charge to its contract's.
 pub async fn source_for_client_in_org(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -329,8 +330,10 @@ pub async fn source_for_client_in_org(
             sqlx::query_scalar!(
                 r#"SELECT EXISTS(
                  SELECT 1 FROM ticket_cost_lines c
-                   JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
-                  WHERE c.org_id = $1 AND c.id = $2 AND t.client_id = $3)"#,
+                   LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
+                   LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
+                  WHERE c.org_id = $1 AND c.id = $2
+                    AND COALESCE(t.client_id, p.client_id) = $3)"#,
                 org_id,
                 source_id,
                 client_id,

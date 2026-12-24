@@ -19,7 +19,7 @@ use uuid::Uuid;
 // explicit cast keeps the decode honest, same as the `fx_rate_used` alias
 // below. Without it every list read panics on ColumnDecode (mismatched
 // NUMERIC → FLOAT8).
-const COST_COLS: &str = "id, org_id, ticket_id, kind, description, quantity::double precision AS quantity, unit_cost_minor, currency, billable, fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source, base_amount_minor, invoice_line_id, created_by, created_at, updated_at";
+const COST_COLS: &str = "id, org_id, ticket_id, project_id, kind, description, quantity::double precision AS quantity, unit_cost_minor, currency, billable, fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source, base_amount_minor, invoice_line_id, created_by, created_at, updated_at";
 const EXPENSE_COLS: &str = "id, org_id, ticket_id, description, amount_minor, currency, billable, fx_rate_used::text AS fx_rate_used, fx_rate_date, fx_source, base_amount_minor, invoice_line_id, incurred_by, incurred_at, created_at, updated_at";
 
 fn cost_line_from(row: sqlx::postgres::PgRow) -> DbResult<TicketCostLine> {
@@ -29,6 +29,7 @@ fn cost_line_from(row: sqlx::postgres::PgRow) -> DbResult<TicketCostLine> {
         id: row.get("id"),
         org_id: row.get("org_id"),
         ticket_id: row.get("ticket_id"),
+        project_id: row.get("project_id"),
         kind: CostLineKind::parse(&kind).ok_or(DbError::NotFound)?,
         description: row.get("description"),
         quantity: row.get("quantity"),
@@ -92,15 +93,18 @@ pub async fn insert_cost_line<'e, E>(executor: E, line: &TicketCostLine) -> DbRe
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
+    line.validate_parent()
+        .map_err(|e| DbError::Conflict(e.to_string()))?;
     sqlx::query!(
         r#"INSERT INTO ticket_cost_lines
-             (id, org_id, ticket_id, kind, description, quantity, unit_cost_minor,
+             (id, org_id, ticket_id, project_id, kind, description, quantity, unit_cost_minor,
               currency, billable, fx_rate_used, fx_rate_date, fx_source,
               base_amount_minor, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6::double precision, $7, $8, $9, $10::text::numeric, $11, $12, $13, $14)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7::double precision, $8, $9, $10, $11::text::numeric, $12, $13, $14, $15)"#,
         line.id,
         line.org_id,
         line.ticket_id,
+        line.project_id,
         line.kind.as_str(),
         line.description,
         line.quantity,
@@ -134,7 +138,7 @@ pub async fn update_cost_line(
 ) -> DbResult<()> {
     let billed = sqlx::query_scalar!(
         r#"SELECT (invoice_line_id IS NOT NULL) AS billed FROM ticket_cost_lines
-           WHERE org_id = $1 AND id = $2"#,
+           WHERE org_id = $1 AND id = $2 AND ticket_id IS NOT NULL"#,
         org_id,
         id
     )
@@ -151,7 +155,7 @@ pub async fn update_cost_line(
              unit_cost_minor = COALESCE($5, unit_cost_minor),
              billable = COALESCE($6, billable),
              updated_at = now()
-           WHERE org_id = $1 AND id = $2"#,
+           WHERE org_id = $1 AND id = $2 AND ticket_id IS NOT NULL"#,
         org_id,
         id,
         description,
@@ -174,7 +178,7 @@ pub async fn remove_cost_line(
 ) -> DbResult<bool> {
     let billed = sqlx::query_scalar!(
         r#"SELECT (invoice_line_id IS NOT NULL) AS billed FROM ticket_cost_lines
-           WHERE org_id = $1 AND id = $2"#,
+           WHERE org_id = $1 AND id = $2 AND ticket_id IS NOT NULL"#,
         org_id,
         id
     )
@@ -185,7 +189,7 @@ pub async fn remove_cost_line(
         return Err(DbError::Conflict("cost line already billed".into()));
     }
     let res = sqlx::query!(
-        "DELETE FROM ticket_cost_lines WHERE org_id = $1 AND id = $2",
+        "DELETE FROM ticket_cost_lines WHERE org_id = $1 AND id = $2 AND ticket_id IS NOT NULL",
         org_id,
         id
     )
@@ -342,12 +346,18 @@ pub async fn remove_expense(
 /// sweep. `source` distinguishes the construct that produced it.
 #[derive(Debug, Clone)]
 pub struct InvoiceCandidateLine {
-    pub ticket_id: Uuid,
+    /// The ticket a ticket line or expense belongs to; `None` for a direct
+    /// project cost line.
+    pub ticket_id: Option<Uuid>,
     /// The ticket's human number and title, so a ledger can name the ticket a
     /// candidate belongs to instead of printing an id prefix. A person reads
     /// `#18402`; they do not read `6d657269…`.
-    pub ticket_number: String,
-    pub ticket_title: String,
+    pub ticket_number: Option<String>,
+    pub ticket_title: Option<String>,
+    /// The project a direct project cost line belongs to; `None` for a
+    /// ticket line or expense.
+    pub project_id: Option<Uuid>,
+    pub project_name: Option<String>,
     pub client_id: Option<Uuid>,
     pub source: &'static str,
     pub line_id: Uuid,
@@ -356,23 +366,40 @@ pub struct InvoiceCandidateLine {
     pub currency: String,
 }
 
-/// Every billable, not-yet-billed cost line + expense in the org,
-/// oldest first — the invoicing candidate feed. Consumption writes
-/// `invoice_line_id` via [`mark_candidates_billed`].
+/// Every billable, not-yet-billed cost line + expense in the org the caller
+/// may see, oldest first — the invoicing candidate feed. Consumption writes
+/// `invoice_line_id` via [`mark_candidates_billed`]. Client visibility is
+/// the same rule the purchasing reads apply: a restricted client hidden from
+/// this viewer contributes no candidate on either parent path.
 pub async fn list_invoice_candidates(
     executor: &mut sqlx::PgConnection,
     org_id: Uuid,
+    scope: crate::purchasing::ClientScope,
 ) -> DbResult<Vec<InvoiceCandidateLine>> {
     // Two straight selects instead of one UNION ALL: sqlx's compile-time
     // checker conservatively NULLs every UNION output column, and the
-    // candidate contract is non-nullable by construction.
+    // candidate contract keeps its parent columns nullable per row kind.
     let cost_rows = sqlx::query!(
-        r#"SELECT t.id AS ticket_id, t.number AS ticket_number, t.title AS ticket_title,
-                  t.client_id, c.id AS line_id, c.description,
+        r#"SELECT c.ticket_id, t.number AS ticket_number, t.title AS ticket_title,
+                  c.project_id, p.name AS project_name,
+                  COALESCE(t.client_id, p.client_id) AS client_id,
+                  c.id AS line_id, c.description,
                   round(c.quantity * c.unit_cost_minor)::bigint AS amount_minor, c.currency
-           FROM ticket_cost_lines c JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
-           WHERE c.org_id = $1 AND c.billable AND c.invoice_line_id IS NULL"#,
-        org_id
+           FROM ticket_cost_lines c
+           LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
+           LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
+           WHERE c.org_id = $1 AND c.billable AND c.invoice_line_id IS NULL
+             AND ($3::boolean
+                  OR COALESCE(t.client_id, p.client_id) IS NULL
+                  OR NOT EXISTS (
+                    SELECT 1 FROM clients cl
+                     WHERE cl.org_id = c.org_id
+                       AND cl.id = COALESCE(t.client_id, p.client_id)
+                       AND cl.restricted_to <> '[]'::jsonb
+                       AND NOT (cl.restricted_to ? $2)))"#,
+        org_id,
+        scope.viewer_id.to_string(),
+        scope.sees_every_client,
     )
     .fetch_all(&mut *executor)
     .await?;
@@ -381,8 +408,18 @@ pub async fn list_invoice_candidates(
                   t.client_id, e.id AS line_id, e.description,
                   e.amount_minor, e.currency
            FROM ticket_expenses e JOIN tickets t ON t.org_id = e.org_id AND t.id = e.ticket_id
-           WHERE e.org_id = $1 AND e.billable AND e.invoice_line_id IS NULL"#,
-        org_id
+           WHERE e.org_id = $1 AND e.billable AND e.invoice_line_id IS NULL
+             AND ($3::boolean
+                  OR t.client_id IS NULL
+                  OR NOT EXISTS (
+                    SELECT 1 FROM clients cl
+                     WHERE cl.org_id = t.org_id
+                       AND cl.id = t.client_id
+                       AND cl.restricted_to <> '[]'::jsonb
+                       AND NOT (cl.restricted_to ? $2)))"#,
+        org_id,
+        scope.viewer_id.to_string(),
+        scope.sees_every_client,
     )
     .fetch_all(&mut *executor)
     .await?;
@@ -392,6 +429,8 @@ pub async fn list_invoice_candidates(
             ticket_id: r.ticket_id,
             ticket_number: r.ticket_number,
             ticket_title: r.ticket_title,
+            project_id: r.project_id,
+            project_name: r.project_name,
             client_id: r.client_id,
             source: "cost",
             line_id: r.line_id,
@@ -401,9 +440,11 @@ pub async fn list_invoice_candidates(
         })
         .collect();
     out.extend(expense_rows.into_iter().map(|r| InvoiceCandidateLine {
-        ticket_id: r.ticket_id,
-        ticket_number: r.ticket_number,
-        ticket_title: r.ticket_title,
+        ticket_id: Some(r.ticket_id),
+        ticket_number: Some(r.ticket_number),
+        ticket_title: Some(r.ticket_title),
+        project_id: None,
+        project_name: None,
         client_id: r.client_id,
         source: "expense",
         line_id: r.line_id,
@@ -459,17 +500,20 @@ pub async fn insert_sourced_cost_line(
     source_id: Uuid,
     reporting_class: Option<&str>,
 ) -> DbResult<()> {
+    line.validate_parent()
+        .map_err(|e| DbError::Conflict(e.to_string()))?;
     sqlx::query!(
         r#"INSERT INTO ticket_cost_lines
-             (id, org_id, ticket_id, kind, description, quantity, unit_cost_minor,
+             (id, org_id, ticket_id, project_id, kind, description, quantity, unit_cost_minor,
               currency, billable, fx_rate_used, fx_rate_date, fx_source,
               base_amount_minor, invoice_line_id, created_by, created_at, updated_at,
               reporting_class, source_kind, source_id)
-           VALUES ($1, $2, $3, $4, $5, $6::double precision, $7, $8, $9, $10::text::numeric, $11, $12,
-                   $13, $14, $15, $16, $17, $18, $19, $20)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7::double precision, $8, $9, $10, $11::text::numeric, $12, $13,
+                   $14, $15, $16, $17, $18, $19, $20, $21)"#,
         line.id,
         line.org_id,
         line.ticket_id,
+        line.project_id,
         line.kind.as_str(),
         line.description,
         line.quantity,

@@ -594,10 +594,10 @@ async fn run_ledger_step(
         r#"INSERT INTO stock_movements
              (id, org_id, stock_item_id, kind, from_location_id, to_location_id, qty_milli,
               cost_minor, currency, fx_rate_used, fx_rate_date, fx_source, base_cost_minor,
-              serial_id, client_id, ticket_id, carrier, tracking_ref, note, created_by,
+              serial_id, client_id, ticket_id, project_id, carrier, tracking_ref, note, created_by,
               ticket_cost_line_id, reverses_movement_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   $15, $16, $17, $18, $19, $20, $21, $22)"#,
+                   $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
         m.id,
         m.org_id,
         m.stock_item_id,
@@ -614,6 +614,7 @@ async fn run_ledger_step(
         m.serial_id,
         m.client_id,
         m.ticket_id,
+        m.project_id,
         m.carrier,
         m.tracking_ref,
         m.note,
@@ -811,6 +812,7 @@ struct MovementRow {
     serial_id: Option<Uuid>,
     client_id: Option<Uuid>,
     ticket_id: Option<Uuid>,
+    project_id: Option<Uuid>,
     carrier: Option<String>,
     tracking_ref: Option<String>,
     note: Option<String>,
@@ -836,6 +838,7 @@ fn mv(r: MovementRow) -> StockMovement {
         serial_id: r.serial_id,
         client_id: r.client_id,
         ticket_id: r.ticket_id,
+        project_id: r.project_id,
         carrier: r.carrier,
         tracking_ref: r.tracking_ref,
         note: r.note,
@@ -855,11 +858,12 @@ pub async fn movement_rows(
         MovementRow,
         r#"SELECT id, org_id, stock_item_id, kind, from_location_id, to_location_id, qty_milli,
                   cost_minor, currency, fx_rate_used, fx_rate_date, fx_source, base_cost_minor,
-                  serial_id, client_id, ticket_id, carrier, tracking_ref, note, created_by, created_at
+                  serial_id, client_id, ticket_id, project_id, carrier, tracking_ref, note,
+                  created_by, created_at
            FROM stock_movements
            WHERE org_id = $1
              AND ($2::uuid IS NULL OR stock_item_id = $2)
-             AND ($3::uuid IS NULL OR ticket_id = $3)
+             AND ($3::uuid IS NULL OR ticket_id IS NOT NULL AND ticket_id = $3)
            ORDER BY created_at DESC
            LIMIT $4"#,
         org_id,
