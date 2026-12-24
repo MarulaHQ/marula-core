@@ -326,6 +326,24 @@ jobs:
       - run: ./scripts/check-sdk-types.sh
       - run: pnpm turbo run lint typecheck test
 
+  # Two dependency pull requests that each rewrite pnpm-lock.yaml can merge
+  # cleanly and leave the union unable to install. The lockfile check runs on
+  # pull requests and on pushes to main so the merged result is named directly
+  # instead of failing in unrelated web or container jobs.
+  lockfile:
+    name: Lockfile — frozen install matches manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Validate the lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
   # The sweep, split across runners. `core-api` declares 32 grouped integration
   # targets after #323 (down from 45 before it, and 115 before the rollout), the
   # rest of the workspace its own set, and every binary statically links the
