@@ -12,7 +12,8 @@
 // Non-purpose: no interception of its own. Plain links are left to the browser,
 // same-page/hash links are ignored, and modifiers, downloads, other targets and
 // external origins are skipped. A link that deliberately prevents default for
-// custom behaviour can opt out with `data-navigation-fallback="off"`.
+// custom behaviour can opt out with `data-navigation-fallback="off"`. Any newer
+// click, key press or history traversal cancels an older pending fallback.
 //
 // The timer is deliberately short and only starts after `defaultPrevented` is
 // observed after the click dispatch completes, so a normal native navigation
@@ -101,7 +102,7 @@ export function installNavigationFallback({
     if (pending.watch !== null) cancel(pending.watch);
     pending = null;
   };
-  const onHistory = () => {
+  const clearAll = () => {
     clearArmed();
     clearPending();
   };
@@ -120,11 +121,15 @@ export function installNavigationFallback({
 
   const onClick = (event: MouseEvent) => {
     const href = fallbackHrefForClick(event, location);
-    if (href === null) return;
+    if (href === null) {
+      // A newer click — the current-route rail link, another control, or an
+      // opted-out/same-page link — supersedes any older pending fallback.
+      clearAll();
+      return;
+    }
     const startHref = location.href;
     // The latest click wins; an earlier pending fallback must not override it.
-    clearArmed();
-    clearPending();
+    clearAll();
     armed = schedule(() => {
       armed = null;
       // A click the router or an app handler did not intercept is already a
@@ -147,11 +152,12 @@ export function installNavigationFallback({
   };
 
   document.addEventListener("click", onClick, true);
-  document.defaultView?.addEventListener("popstate", onHistory);
+  document.addEventListener("keydown", clearAll, true);
+  document.defaultView?.addEventListener("popstate", clearAll);
   return () => {
     document.removeEventListener("click", onClick, true);
-    document.defaultView?.removeEventListener("popstate", onHistory);
-    clearArmed();
-    clearPending();
+    document.removeEventListener("keydown", clearAll, true);
+    document.defaultView?.removeEventListener("popstate", clearAll);
+    clearAll();
   };
 }

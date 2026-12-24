@@ -33,22 +33,22 @@ function makeAnchor(href: string, attrs: Record<string, string> = {}): HTMLAncho
 }
 
 function click(
-  anchor: HTMLAnchorElement,
+  target: HTMLElement,
   init: MouseEventInit = {},
   preventDefault = false,
 ): MouseEvent {
   const listener = (event: MouseEvent) => {
     if (preventDefault) event.preventDefault();
   };
-  anchor.addEventListener("click", listener);
+  target.addEventListener("click", listener);
   const event = new MouseEvent("click", {
     bubbles: true,
     cancelable: true,
     button: 0,
     ...init,
   });
-  anchor.dispatchEvent(event);
-  anchor.removeEventListener("click", listener);
+  target.dispatchEvent(event);
+  target.removeEventListener("click", listener);
   return event;
 }
 
@@ -177,6 +177,44 @@ describe("navigation fallback", () => {
       window.dispatchEvent(new Event("popstate"));
       location.commit("https://tenant.example/today");
       location.commit("https://tenant.example/clients");
+      vi.advanceTimersByTime(NAVIGATION_FALLBACK_MS);
+      expect(location.assigned).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("cancels an earlier fallback on a current-route link, another control, or a key press", () => {
+    const location = fakeLocation("https://tenant.example/today");
+    const cleanup = installNavigationFallback({
+      document,
+      location,
+      setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+      clearTimeout: (handle) => window.clearTimeout(handle),
+    });
+    try {
+      // Stalled /tickets click, then the user selects the current /today route.
+      click(makeAnchor("/tickets"), {}, true);
+      vi.advanceTimersByTime(0);
+      click(makeAnchor("/today"), {}, true);
+      vi.advanceTimersByTime(NAVIGATION_FALLBACK_MS);
+      expect(location.assigned).toEqual([]);
+
+      // Stalled /tickets click, then a programmatic-route button (e.g. Switch
+      // ticket) is clicked before the grace timer expires.
+      const button = document.createElement("button");
+      button.type = "button";
+      document.body.appendChild(button);
+      click(makeAnchor("/tickets"), {}, true);
+      vi.advanceTimersByTime(0);
+      click(button);
+      vi.advanceTimersByTime(NAVIGATION_FALLBACK_MS);
+      expect(location.assigned).toEqual([]);
+
+      // Stalled /tickets click, then a keyboard shortcut is pressed.
+      click(makeAnchor("/tickets"), {}, true);
+      vi.advanceTimersByTime(0);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }));
       vi.advanceTimersByTime(NAVIGATION_FALLBACK_MS);
       expect(location.assigned).toEqual([]);
     } finally {
