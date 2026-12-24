@@ -151,6 +151,19 @@ fn can_stream(client: &Option<core_domain::entities::Client>) -> bool {
         .is_some_and(|client| client.restricted_to.is_empty())
 }
 
+/// Legacy whole-gram value kept beside the exact nanogram field in streamed
+/// e-waste events for one generation, per the additive-only event contract.
+fn legacy_whole_grams(weight_ng: i128) -> i64 {
+    i64::try_from(weight_ng / 1_000_000_000).unwrap_or(i64::MAX)
+}
+
+fn legacy_grams_from_text(weight_ng: &str) -> i64 {
+    weight_ng
+        .parse::<i128>()
+        .map(legacy_whole_grams)
+        .unwrap_or(0)
+}
+
 /// Emits a domain event only when its intake may be streamed.
 async fn emit_if_streamable(
     ctx: &mut org_tx::OrgTx<'_>,
@@ -438,7 +451,7 @@ pub struct IntakeLineRequest {
     pub lot_label: Option<String>,
     pub category: String,
     /// The line's total weight: exactly one of `{value, unit}` or `{weight_ng}`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<MassInput>,
     /// Deprecated whole-gram input alias; send `weight` instead.
     #[serde(default)]
@@ -551,7 +564,7 @@ pub struct RecordDispositionRequest {
     pub disposed_at: NaiveDate,
     /// The disposition weight: exactly one of `{value, unit}` or `{weight_ng}`.
     /// A unit line must carry its full weight.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<MassInput>,
     /// Deprecated whole-gram input alias; send `weight` instead.
     #[serde(default)]
@@ -1010,6 +1023,7 @@ pub async fn create(
                 "intake_id": id,
                 "client_id": input.client_id,
                 "lines": detail.lines.len(),
+                "total_in_g": legacy_grams_from_text(&detail.balance.total_in.weight_ng),
                 "total_in_ng": &detail.balance.total_in.weight_ng,
             }),
         )
@@ -1099,6 +1113,7 @@ pub async fn add_line(
             &serde_json::json!({
                 "intake_id": id,
                 "line_kind": line.line_kind,
+                "weight_g": legacy_whole_grams(i128::from(line.weight_ng)),
                 "weight_ng": line.weight_ng,
             }),
         )
@@ -1458,6 +1473,7 @@ pub async fn record_disposition(
                 "intake_id": id,
                 "disposition_id": disposition.id,
                 "pathway": input.pathway,
+                "weight_g": legacy_whole_grams(i128::from(input.weight_ng)),
                 "weight_ng": input.weight_ng,
                 "certificate_reference": input.certificate_reference,
             }),
@@ -1556,6 +1572,8 @@ pub async fn close_intake(
             id,
             &serde_json::json!({
                 "intake_id": id,
+                "total_in_g": legacy_grams_from_text(&detail.balance.total_in.weight_ng),
+                "total_out_g": legacy_grams_from_text(&detail.balance.total_out.weight_ng),
                 "total_in_ng": &detail.balance.total_in.weight_ng,
                 "total_out_ng": &detail.balance.total_out.weight_ng,
             }),

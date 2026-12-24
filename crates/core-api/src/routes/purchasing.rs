@@ -561,7 +561,7 @@ pub struct OrderLineInput {
     #[serde(default)]
     pub serial_expected: Option<bool>,
     /// Per-unit mass: exactly one of `{value, unit}` or `{weight_ng}`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<MassInput>,
     /// Deprecated whole-gram input alias; send `weight` instead. Refused when
     /// `weight` is also present.
@@ -618,7 +618,7 @@ pub struct CreateOrderRequest {
     pub delivery_mode: Option<DeliveryMode>,
     /// Order-wide weight unit override. Absent/null follows the organisation
     /// setting (`inventory.weight_unit`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight_unit: Option<WeightUnit>,
     /// The rule this purchase resolves to when it is received. Absent → the
     /// ticket or project, then the client, then the organisation default.

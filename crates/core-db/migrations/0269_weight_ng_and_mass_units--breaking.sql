@@ -39,7 +39,8 @@
 -- Stored idempotency replay payloads written before this migration are kept
 -- verbatim and are not rewritten into the new response shapes. The committed
 -- write is untouched; a same-key retry from a pre-upgrade client may not
--- decode into the new view until the client retries with a new key.
+-- decode into the new view. Read the committed resource rather than
+-- resubmitting the mutation with a fresh key, which could apply it twice.
 --
 -- No new user-data table is added. Indexes are unchanged.
 --

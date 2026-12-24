@@ -191,7 +191,7 @@ pub struct CreateStockItemRequest {
     pub currency: String,
     /// Optional per-unit mass: exactly one of `{value, unit}` or `{weight_ng}`.
     /// Absent or null means the item carries no weight.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<MassInput>,
     /// Optional opening cost reference at create (display only; locked
     /// costs land with receive legs).
@@ -1320,6 +1320,16 @@ pub async fn update_item(
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
         let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
+        // Lock the row before reading it so a PATCH that omits a field cannot
+        // write back a stale copy of another concurrent PATCH's change.
+        sqlx::query_scalar!(
+            r#"SELECT id FROM stock_items WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+            org_id,
+            id,
+        )
+        .fetch_optional(&mut *ctx.tx)
+        .await?
+        .ok_or_else(|| instant::mutation_scope_err(ApiError::from(core_db::DbError::NotFound)))?;
         let before = core_db::stock::get_stock_item(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
