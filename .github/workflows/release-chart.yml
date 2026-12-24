@@ -74,6 +74,10 @@ jobs:
               exit 1
               ;;
           esac
+          if ! printf '%s' "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "not a plain X.Y.Z release version: ${version} (prerelease and build suffixes are not supported)" >&2
+            exit 1
+          fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: The tag, the workspace and the chart name one version

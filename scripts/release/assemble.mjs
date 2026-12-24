@@ -98,6 +98,11 @@ const ARCH_NAMES = ["arm64", "x64"];
  * into accepting a tag some other step rejects. */
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 
+/** The revocation cutoff is not a release tag: update clients compare it
+ * against candidates that can carry prerelease and build suffixes, so keep the
+ * wider grammar for --revoked-below independently of the tag rule. */
+const REVOCATION_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
 /** Which Tauri bundle directories each platform's config can produce. */
 const BUNDLE_DIRS = {
   linux: ["deb", "rpm", "appimage"],
@@ -458,9 +463,9 @@ export function writeManifest(options) {
   const advisories = options.advisories ? readAdvisories(options.advisories) : [];
   const revokedBelow =
     options.revokedBelow === undefined ? undefined : String(options.revokedBelow).trim();
-  if (revokedBelow !== undefined && !RELEASE_VERSION.test(revokedBelow)) {
+  if (revokedBelow !== undefined && !REVOCATION_VERSION.test(revokedBelow)) {
     throw new Error(
-      `--revoked-below must be a plain X.Y.Z version (got ${JSON.stringify(options.revokedBelow)})`,
+      `--revoked-below must be a version (got ${JSON.stringify(options.revokedBelow)})`,
     );
   }
   // The address a downloader fetches, the same one the bootstrap builds. A
@@ -714,10 +719,6 @@ function selfTest() {  const assert = (condition, message) => {
     refusesVersion(() => assemble({ ...base, version: bad }), `assemble refuses ${bad}`);
     refusesVersion(() => writeManifest({ version: bad, out: fake }), `writeManifest refuses ${bad}`);
   }
-  refusesVersion(
-    () => writeManifest({ version: "9.9.9", out: fake, revokedBelow: "9.9.8-rc.1" }),
-    "revokedBelow refuses suffixes",
-  );
 
   try {
     // A missing input is refused by name, and the name is a real path.
@@ -974,6 +975,11 @@ function selfTest() {  const assert = (condition, message) => {
       "the manifest carries the advisories it was given",
     );
     assert(merged.revoked_below === "9.9.0", "the manifest carries the revocation floor");
+    writeManifest({ version: "9.9.9", out, revokedBelow: "9.9.0-rc.1" });
+    assert(
+      JSON.parse(readFileSync(join(out, "release.json"), "utf8")).revoked_below === "9.9.0-rc.1",
+      "the revocation floor keeps the prerelease grammar update clients understand",
+    );
     writeFileSync(
       join(out, "bad-advisories.json"),
       JSON.stringify([{ id: "M-10", severity: "urgent", summary: "x", fixed_in: "9.9.9" }]),
