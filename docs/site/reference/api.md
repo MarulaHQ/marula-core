@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.8.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**807 paths · 1068 operations · 1714 schemas.**
+**807 paths · 1068 operations · 1717 schemas.**
 
 ## accounting
 
@@ -672,8 +672,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
-| `GET` | `/api/v1/invoice-candidates` <a id="invoice_candidates_list"></a> | GET /api/invoice-candidates — every billable, not-yet-billed cost line and expense in the org, oldest first. The invoicing run consumes rows by writing `invoice_line_id` through the costs module's marker. | `200`, `401` | — |
-| `POST` | `/api/v1/invoice-candidates/bill` <a id="invoice_candidates_bill"></a> | POST /api/invoice-candidates/bill — issue one invoice for the named candidates, under one contract. The lines keep their source, the candidates are marked billed in the same transaction, and an already-billed candidate refuses the request. Totals move only by this issued document. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [BillCandidatesRequest](#schema-billcandidatesrequest) |
+| `GET` | `/api/v1/invoice-candidates` <a id="invoice_candidates_list"></a> | GET /api/invoice-candidates — every billable, not-yet-billed cost line and expense the caller can see, oldest first. Restricted clients hidden from the caller contribute no candidate, on either a ticket or a direct project line. The invoicing run consumes rows by writing `invoice_line_id` through the costs module's marker. | `200`, `401` | — |
+| `POST` | `/api/v1/invoice-candidates/bill` <a id="invoice_candidates_bill"></a> | POST /api/invoice-candidates/bill — issue one invoice for the named candidates, under one contract. Ticket lines and expenses bill to their ticket's client; a direct project line bills only under the project's linked contract and for the project's client, and a project with no linked contract is refused. The lines keep their source, the candidates are marked billed in the same transaction, and an already-billed candidate refuses the request. Totals move only by this issued document. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [BillCandidatesRequest](#schema-billcandidatesrequest) |
 
 ## invoices
 
@@ -1124,7 +1124,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/projects/{id}/client-updates/{update_id}/approve` <a id="project_client_updates_approve"></a> | POST .../approve | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/projects/{id}/client-updates/{update_id}/send` <a id="project_client_updates_send"></a> | POST .../send — the send is the person's act. It is recorded here as the state change; the delivery channel consumes the sent row, so no model can put words in front of a client. | `200`, `400`, `401`, `404`, `409`, `422` | — |
 | `POST` | `/api/v1/projects/{id}/client-updates/{update_id}/withhold` <a id="project_client_updates_withhold"></a> | POST .../withhold — records the honest refusal and why. | `200`, `400`, `401`, `404`, `415`, `422` | [WithholdUpdateRequest](#schema-withholdupdaterequest) |
-| `GET` | `/api/v1/projects/{id}/cost-rollup` <a id="projects_cost_rollup"></a> | GET /api/projects/{id}/cost-rollup — posted PO bills in base currency (ADR 0002 locked) plus the project budget for comparison. | `200`, `400`, `401`, `404`, `422` | — |
+| `GET` | `/api/v1/projects/{id}/cost-rollup` <a id="projects_cost_rollup"></a> | GET /api/projects/{id}/cost-rollup — posted PO bills and material cost lines (ticket draws plus direct project stock draws) in base currency (ADR 0002 locked) plus the project budget for comparison. Hidden clients contribute neither bills nor cost lines. | `200`, `400`, `401`, `404`, `422` | — |
 | `GET` | `/api/v1/projects/{id}/gantt` <a id="projects_gantt"></a> | GET /api/projects/{id}/gantt — the dated timeline plus its undated remainder, each phase carrying its budget burn. | `200`, `400`, `401`, `404`, `422` | — |
 | `PUT` | `/api/v1/projects/{id}/order` <a id="projects_reorder"></a> | PUT /api/projects/{id}/order — the plan's order, written in one transaction. | `200`, `400`, `401`, `404`, `415`, `422` | [ReorderRequest](#schema-reorderrequest) |
 | `GET` | `/api/v1/projects/{id}/phase-burn` <a id="projects_phase_burn"></a> | GET /api/projects/{id}/phase-burn — the burn read model: consumed approved billable minutes and card-priced value per phase against the phase's budget, with a typed alert state: `none`, then `warn` from 80 percent, then `over` from 100 percent. Without `financial:read` the amounts and the alert are redacted (RB2). | `200`, `400`, `401`, `404`, `422` | — |
@@ -1439,7 +1439,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
 | `POST` | `/api/v1/stock/adjust` <a id="stock_adjust"></a> | POST /api/stock/adjust — the signed counter-fix (NO serialized items; move the unit instead). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [AdjustRequest](#schema-adjustrequest) |
-| `POST` | `/api/v1/stock/consume` <a id="stock_consume"></a> | POST /api/stock/consume — the OUT leg charging a ticket's job. | `200`, `400`, `401`, `409`, `415`, `422` | [ConsumeRequest](#schema-consumerequest) |
+| `POST` | `/api/v1/stock/consume` <a id="stock_consume"></a> | POST /api/stock/consume — the OUT leg charging a ticket's job or a project directly. Send at most one of `ticket_id` and `project_id`; neither keeps the stock-only, no-cost-line behaviour. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ConsumeRequest](#schema-consumerequest) |
 | `POST` | `/api/v1/stock/consume/{id}/reverse` <a id="stock_consume_reverse"></a> | POST /api/stock/consume/{id}/reverse — undo a consumption on both sides. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ReverseConsumeRequest](#schema-reverseconsumerequest) |
 | `GET` | `/api/v1/stock/consumption-velocity` <a id="stock_consumption_velocity"></a> | GET /api/stock/consumption-velocity — the outbound-rate read model. | `200`, `400`, `401`, `422` | — |
 | `POST` | `/api/v1/stock/levels/thresholds` <a id="stock_thresholds_set"></a> | POST /api/stock/levels/thresholds — min/max/reorder per (item, location); NULL clears. Creates the level row on first touch, without moving stock. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ThresholdsRequest](#schema-thresholdsrequest) |
@@ -2331,10 +2331,10 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-eventregistryview"></a>`EventRegistryView` | object | The registry as one read. |
 | <a id="schema-eventslistresponse"></a>`EventsListResponse` | object |  |
 | <a id="schema-eventtypeentryview"></a>`EventTypeEntryView` | object | One catalogue type. |
-| <a id="schema-ewastedisposition"></a>`EwasteDisposition` | object | A recorded way out of custody. |
+| <a id="schema-ewastedispositionview"></a>`EwasteDispositionView` | object | One disposition with its weight rendered in the organisation unit. |
 | <a id="schema-ewasteevent"></a>`EwasteEvent` | object | One append-only custody event. |
 | <a id="schema-ewasteintake"></a>`EwasteIntake` | object | A receipt of custody. The client owns the goods; the organisation holds them. |
-| <a id="schema-ewasteintakeline"></a>`EwasteIntakeLine` | object | One line: a serialized unit or a lot, with its weight in integer grams. |
+| <a id="schema-ewasteintakelineview"></a>`EwasteIntakeLineView` | object | One intake line with its weights rendered in the organisation unit and its canonical nanogram values alongside. |
 | <a id="schema-expensemutationresponse"></a>`ExpenseMutationResponse` | object |  |
 | <a id="schema-expiryrow"></a>`ExpiryRow` | object | One expiring thing, with its date and who owns it. |
 | <a id="schema-exportarchiveupdate"></a>`ExportArchiveUpdate` | object |  |
@@ -2438,7 +2438,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-intakedetailresponse"></a>`IntakeDetailResponse` | object | One intake with everything that answers "where did it go". |
 | <a id="schema-intakelinerequest"></a>`IntakeLineRequest` | object | One line of a received consignment. |
 | <a id="schema-intakemutationresponse"></a>`IntakeMutationResponse` | composite | The intake response plus the instant-first envelope metadata (IF2). |
-| <a id="schema-intakesummary"></a>`IntakeSummary` | object | An intake as the list view sees it, with its weights aggregated in one query rather than one query per row. |
+| <a id="schema-intakesummaryview"></a>`IntakeSummaryView` | object | One intake summary row with its totals in the organisation unit. |
 | <a id="schema-integrationlinkstatus"></a>`IntegrationLinkStatus` | object | Per-connector link state as data (linked/unlinked + last touch). |
 | <a id="schema-integrityfindingpage"></a>`IntegrityFindingPage` | object | One page of the ledger, with the two open counts beside it. |
 | <a id="schema-integrityfindingview"></a>`IntegrityFindingView` | object | One finding as the operator surface reads it. |
@@ -2544,6 +2544,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-manifestwebhook"></a>`ManifestWebhook` | object | One webhook subscription. The HMAC signing secret is structurally absent: it exists only at creation time and in the sealed column. |
 | <a id="schema-markreadbulkrequest"></a>`MarkReadBulkRequest` | object |  |
 | <a id="schema-markreadresult"></a>`MarkReadResult` | object |  |
+| <a id="schema-massinput"></a>`MassInput` | object | The write shape of a mass: exactly one of `{value, unit}` or `{weight_ng}`. |
+| <a id="schema-massview"></a>`MassView` | object | The read shape of a mass on the wire: the display value in its unit and the canonical nanogram value as a decimal string. |
 | <a id="schema-matchcandidate"></a>`MatchCandidate` | object | One technician candidate for one ticket: the skills this candidate is missing (an empty list = fully qualified right now). |
 | <a id="schema-matchedfact"></a>`MatchedFact` | object | One fact the draft matched, before the person checks it. |
 | <a id="schema-matchquery"></a>`MatchQuery` | object | GET /api/dispatch/match query: how many unassigned tickets to match. |
@@ -2656,7 +2658,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-patchtraveldraftrequest"></a>`PatchTravelDraftRequest` | composite | PATCH /api/dispatch/travel-drafts/{id} body — every member optional; absent members are left untouched. |
 | <a id="schema-patchusercostraterequest"></a>`PatchUserCostRateRequest` | object |  |
 | <a id="schema-patchviewrequest"></a>`PatchViewRequest` | object |  |
-| <a id="schema-pathwayweight"></a>`PathwayWeight` | object | Weight moved by one pathway. |
+| <a id="schema-pathwayweightview"></a>`PathwayWeightView` | object | Weight moved by one pathway, in the organisation unit. |
 | <a id="schema-pausetimerrequest"></a>`PauseTimerRequest` | object |  |
 | <a id="schema-paymentmutationresponse"></a>`PaymentMutationResponse` | object | Payment receipt response. The invoice is nested (not flattened) so the stored replay payload — `{payment, invoice}` plus the merged mutation metadata — deserializes into this shape byte-identically. |
 | <a id="schema-phaseallocationlistview"></a>`PhaseAllocationListView` | object | Every allocation in the org, or in one project. |
@@ -3412,7 +3414,8 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-webhooklist"></a>`WebhookList` | object |  |
 | <a id="schema-webhooksecretresponse"></a>`WebhookSecretResponse` | object | Returned by create ONLY — carries the signing secret in plaintext one final time. There is deliberately no read-back path. |
 | <a id="schema-webhookview"></a>`WebhookView` | object |  |
-| <a id="schema-weightbalance"></a>`WeightBalance` | object | The intake's weight accounting: everything received, everything that has a pathway, and what is left. `remaining_g` must reach zero before the intake closes. |
+| <a id="schema-weightbalanceview"></a>`WeightBalanceView` | object | The intake's weight accounting in the organisation unit. |
+| <a id="schema-weightunit"></a>`WeightUnit` | string | A mass unit. Serializes as its lowercase symbol (`g`, `kg`, `lb`). |
 | <a id="schema-wiplimitupdate"></a>`WipLimitUpdate` | object | WIP-cap patch input (0089): `Default` (field absent) = unchanged; JSON null = clear; a number = set. serde's `Option<Option>` mapping makes a present-but-null field UNREPRESENTABLE from JSON (null folds to the outer None), so the three states ride an explicit enum. |
 | <a id="schema-withholdupdaterequest"></a>`WithholdUpdateRequest` | object |  |
 | <a id="schema-workbenchdecision"></a>`WorkbenchDecision` | object | The suggestion-grade `decision_record_dedupe` judgment for this candidate, read from the append-only decision store. `None` (and therefore silent in the UI) whenever the decision model is unconfigured — ADR 0010's degrade-quiet posture, never a 5xx. |
@@ -3441,4 +3444,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 35 operation groups; schema count 1714 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 35 operation groups; schema count 1717 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
