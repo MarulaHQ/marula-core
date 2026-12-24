@@ -516,32 +516,35 @@ fn rollback_services(
     previous: Option<&str>,
     active: &BTreeSet<String>,
     switches: TlsSwitches,
-) -> (String, bool) {
+) -> (String, bool, Option<String>) {
     let mut notes: Vec<String> = Vec::new();
     let Some(previous) = previous else {
         notes.push("no previous generation was retained".to_string());
-        return (notes.join("; "), false);
+        return (notes.join("; "), false, None);
     };
-    match rollback_generation_locked(dir, previous) {
-        Ok(()) => notes.push(format!("restored generation {previous}")),
+    let public_warning = match rollback_generation_locked(dir, previous) {
+        Ok(warning) => {
+            notes.push(format!("restored generation {previous}"));
+            warning
+        }
         Err(error) => {
             notes.push(format!("could not restore generation {previous}: {error}"));
             // Do not copy/reload services against a host tree that is still the
             // new generation while calling it a rollback.
-            return (notes.join("; "), false);
+            return (notes.join("; "), false, None);
         }
-    }
+    };
     match apply_active(runner, options, dir, active, switches) {
         Ok(done) => {
             notes.push(format!(
                 "services reloaded and verified the previous generation: {}",
                 done.join(", ")
             ));
-            (notes.join("; "), true)
+            (notes.join("; "), true, public_warning)
         }
         Err(failure) => {
             notes.push(format!("services may still hold the new leaf: {failure}"));
-            (notes.join("; "), false)
+            (notes.join("; "), false, public_warning)
         }
     }
 }
@@ -655,6 +658,20 @@ pub fn perform_rotation(
     }
     match apply_active(runner, &options, dir, &active, switches) {
         Ok(done) => {
+            if done.is_empty() {
+                // Running services matched discovery but none had a TLS action,
+                // so no service accepted this generation: do not write a
+                // deployment receipt or advance the applied marker.
+                let mut message = format!(
+                    "rotated every leaf in {}; no running compose service matched a TLS action, so nothing was reloaded",
+                    dir.display()
+                );
+                append_warning(&mut message, rotation.generation.audit_warning.clone());
+                append_warning(&mut message, rotation.generation.public_warning.clone());
+                drop(lock);
+                let _ = core_tls::snapshot::write_status_snapshot(dir);
+                return Ok(message);
+            }
             let recorded = record_services_applied(dir);
             let mut message = format!(
                 "rotated every leaf in {}; {}",
@@ -681,8 +698,12 @@ pub fn perform_rotation(
             // rollback restores the destination, so the failed-apply row names
             // the generation whose application failed.
             let (failed_generation, failed_fingerprint) = audit_target(dir);
-            let (rollback, restored) =
+            let (rollback, restored, rollback_public_warning) =
                 rollback_services(runner, &options, dir, rollback_target, &active, switches);
+            let rollback = match rollback_public_warning {
+                Some(warning) => format!("{warning}; {rollback}"),
+                None => rollback,
+            };
             if restored {
                 let _ = record_services_applied(dir);
             }
@@ -821,6 +842,17 @@ pub fn perform_renewal(
     }
     match apply_active(runner, &options, dir, &active, switches) {
         Ok(done) => {
+            if done.is_empty() {
+                let mut message = format!(
+                    "{}; no running compose service matched a TLS action, so nothing was reloaded",
+                    outcome.summary
+                );
+                append_warning(&mut message, outcome.audit_warning);
+                append_warning(&mut message, outcome.public_warning);
+                drop(lock);
+                let _ = core_tls::snapshot::write_status_snapshot(dir);
+                return Ok(message);
+            }
             let recorded = record_services_applied(dir);
             let summary = if outcome.renewed || outcome.ca_committed {
                 outcome.summary.clone()
@@ -847,8 +879,12 @@ pub fn perform_renewal(
                 .as_deref()
                 .or(outcome.previous_generation.as_deref());
             let (failed_generation, failed_fingerprint) = audit_target(dir);
-            let (rollback, restored) =
+            let (rollback, restored, rollback_public_warning) =
                 rollback_services(runner, &options, dir, rollback_target, &active, switches);
+            let rollback = match rollback_public_warning {
+                Some(warning) => format!("{warning}; {rollback}"),
+                None => rollback,
+            };
             let message = format!(
                 "renewal apply for {} failed: {failure}; rollback: {rollback}",
                 dir.display()
@@ -914,6 +950,7 @@ mod tests {
         env_calls: Vec<Vec<(String, String)>>,
         fail_on: Option<String>,
         failed_once: bool,
+        break_public_on_fail: bool,
     }
 
     impl FakeRunner {
@@ -924,6 +961,7 @@ mod tests {
                 env_calls: Vec::new(),
                 fail_on: None,
                 failed_once: false,
+                break_public_on_fail: false,
             }
         }
     }
@@ -948,6 +986,9 @@ mod tests {
             if let Some(fail_on) = &self.fail_on {
                 if !self.failed_once && line.contains(fail_on) {
                     self.failed_once = true;
+                    if self.break_public_on_fail {
+                        block_public_generations(&self.dir);
+                    }
                     return Err(format!("simulated failure on {fail_on}"));
                 }
             }
@@ -1531,6 +1572,141 @@ mod tests {
     }
 
     #[test]
+    fn failed_renewal_reports_rollback_public_copy_warning() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        std::fs::remove_file(leaf_cert_path(&dir, "redis")).expect("remove leaf");
+        let mut runner = FakeRunner::new(&dir);
+        runner.fail_on = Some("restart pgbouncer".to_string());
+        runner.break_public_on_fail = true;
+        let error = perform_renewal(&dir, &mut runner, &options(), Some(active()), false, 30)
+            .expect_err("pgbouncer rejects the renewed leaf");
+        assert!(
+            error.contains("public TLS certificate copy"),
+            "the rollback warning reaches the operator: {error}"
+        );
+        assert_eq!(
+            error.matches("public TLS certificate copy").count(),
+            1,
+            "the rollback warning is reported once: {error}"
+        );
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        let rollback = trail
+            .records
+            .iter()
+            .rev()
+            .find(|row| row.action == "rollback")
+            .expect("rollback audit row");
+        assert!(
+            rollback
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("public TLS certificate copy")),
+            "the rollback audit detail names the monitoring copy warning: {:?}",
+            rollback.detail
+        );
+    }
+
+    #[test]
+    fn rotation_with_no_tls_action_writes_no_apply_receipt_or_marker() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let env_path = temp.path().join("marula.env");
+        fs::write(
+            &env_path,
+            "MARULA_POSTGRES_SSL=off\nMARULA_REDIS_SSL=off\nMARULA_S3_SSL=off\nMARULA_HTTP_TLS=off\n",
+        )
+        .expect("env");
+        let options = env_options(&env_path);
+        let running: BTreeSet<String> = ["core-api"].into_iter().map(str::to_string).collect();
+        let mut runner = FakeRunner::new(&dir);
+        let result = perform_rotation(&dir, &mut runner, &options, Some(running), false)
+            .expect("rotation completes without a TLS action");
+        assert!(result.contains("matched a TLS action"), "{result}");
+        assert!(runner.calls.is_empty(), "{:?}", runner.calls);
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        assert!(
+            trail.records.iter().all(|row| row.action != "apply"),
+            "no deployment receipt is written without a service action: {:?}",
+            trail.records
+        );
+        assert!(
+            core_tls::lifecycle::services_applied_generation(&dir).is_none(),
+            "the applied marker must not advance without a service acceptance"
+        );
+    }
+
+    #[test]
+    fn renewal_with_no_tls_action_writes_no_apply_receipt_or_marker() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        std::fs::remove_file(leaf_cert_path(&dir, "redis")).expect("remove leaf");
+        let env_path = temp.path().join("marula.env");
+        fs::write(
+            &env_path,
+            "MARULA_POSTGRES_SSL=off\nMARULA_REDIS_SSL=off\nMARULA_S3_SSL=off\nMARULA_HTTP_TLS=off\n",
+        )
+        .expect("env");
+        let options = env_options(&env_path);
+        let running: BTreeSet<String> = ["core-api"].into_iter().map(str::to_string).collect();
+        let mut runner = FakeRunner::new(&dir);
+        let result = perform_renewal(&dir, &mut runner, &options, Some(running), false, 30)
+            .expect("renewal completes without a TLS action");
+        assert!(result.contains("matched a TLS action"), "{result}");
+        assert!(runner.calls.is_empty(), "{:?}", runner.calls);
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        assert!(
+            trail.records.iter().all(|row| row.action != "apply"),
+            "no deployment receipt is written without a service action: {:?}",
+            trail.records
+        );
+        assert!(
+            core_tls::lifecycle::services_applied_generation(&dir).is_none(),
+            "the applied marker must not advance without a service acceptance"
+        );
+    }
+
+    #[test]
+    fn failed_apply_reports_rollback_public_copy_warning() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        let mut runner = FakeRunner::new(&dir);
+        runner.fail_on = Some("restart pgbouncer".to_string());
+        runner.break_public_on_fail = true;
+        let error = perform_rotation(&dir, &mut runner, &options(), Some(active()), false)
+            .expect_err("pgbouncer rejects the new leaf");
+        assert!(error.contains("rollback:"), "{error}");
+        assert!(
+            error.contains("public TLS certificate copy"),
+            "the rollback warning reaches the operator: {error}"
+        );
+        assert_eq!(
+            error.matches("public TLS certificate copy").count(),
+            1,
+            "the rollback warning is reported once: {error}"
+        );
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        let rollback = trail
+            .records
+            .iter()
+            .rev()
+            .find(|row| row.action == "rollback")
+            .expect("rollback audit row");
+        assert!(
+            rollback
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("public TLS certificate copy")),
+            "the rollback audit detail names the monitoring copy warning: {:?}",
+            rollback.detail
+        );
+    }
+
+    #[test]
     fn renewal_reconciles_a_host_generation_services_never_accepted() {
         let temp = tempfile::tempdir().expect("tempdir");
         let dir = temp.path().join("tls");
@@ -1713,7 +1889,7 @@ mod tests {
             s3: false,
             http: false,
         };
-        let (notes, restored) = rollback_services(
+        let (notes, restored, _) = rollback_services(
             &mut runner,
             &options(),
             &dir,

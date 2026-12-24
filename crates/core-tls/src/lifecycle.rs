@@ -1170,7 +1170,7 @@ pub fn renew_now(dir: &Path, within_days: i64) -> Result<RenewOutcome, Error> {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             let warning = record_renewal_failure(dir, now, &error.to_string());
-            Err(attach_audit_warning(error, warning))
+            Err(crate::cert::attach_warning(error, warning))
         }
     }
 }
@@ -1183,18 +1183,8 @@ pub fn renew_now_locked(dir: &Path, within_days: i64) -> Result<RenewOutcome, Er
         Ok(outcome) => Ok(outcome),
         Err(error) => {
             let warning = record_renewal_failure(dir, now, &error.to_string());
-            Err(attach_audit_warning(error, warning))
+            Err(crate::cert::attach_warning(error, warning))
         }
-    }
-}
-
-fn attach_audit_warning(error: Error, warning: Option<String>) -> Error {
-    match warning {
-        Some(warning) => Error::AuditWarning {
-            source: Box::new(error),
-            warning,
-        },
-        None => error,
     }
 }
 
@@ -2176,7 +2166,8 @@ mod tests {
         let after = leaf_paths(dir.path());
         assert_ne!(before, after);
         let previous = rotation.previous.expect("previous generation");
-        crate::cert::rollback_generation(dir.path(), &previous).expect("rollback");
+        let warning = crate::cert::rollback_generation(dir.path(), &previous).expect("rollback");
+        assert!(warning.is_none(), "{warning:?}");
         assert_eq!(leaf_paths(dir.path()), before);
         assert!(status_at(dir.path(), now(), DEFAULT_RENEW_WITHIN_DAYS).ok);
     }
@@ -2185,7 +2176,8 @@ mod tests {
     fn staging_carries_leaves_and_ca_but_never_the_ca_key() {
         let dir = tempdir();
         init(dir.path(), false).expect("init");
-        sync_staging(dir.path()).expect("sync staging");
+        let warning = sync_staging(dir.path()).expect("sync staging");
+        assert!(warning.is_none(), "{warning:?}");
         let staging = dir.path().join("staging");
         assert!(staging.join("ca.crt").is_file());
         assert!(staging.join("bundle.crt").is_file());
@@ -2244,7 +2236,8 @@ mod tests {
             );
         }
 
-        crate::cert::sync_staging(dir.path()).expect("sync");
+        let warning = crate::cert::sync_staging(dir.path()).expect("sync");
+        assert!(warning.is_none(), "{warning:?}");
         let synced_leaf = fs::read(public.join("postgres.crt")).expect("synced leaf");
         assert_eq!(
             synced_leaf, rotated_leaf,
@@ -2282,15 +2275,77 @@ mod tests {
             "the operator must be told the monitoring copy was not refreshed: {:?}",
             rotation.generation.public_warning
         );
+        let sync_warning = crate::cert::sync_staging(dir.path())
+            .expect("staging sync succeeds without the monitoring copy");
         assert!(
-            crate::cert::sync_staging(dir.path()).is_err(),
-            "the explicit sync command still reports the monitoring copy failure"
+            sync_warning
+                .as_deref()
+                .is_some_and(|warning| warning.contains("public TLS certificate copy")),
+            "sync reports the monitoring copy warning instead of failing: {sync_warning:?}"
         );
 
         let previous = rotation.previous.expect("previous generation");
-        crate::cert::rollback_generation(dir.path(), &previous)
+        let rollback_warning = crate::cert::rollback_generation(dir.path(), &previous)
             .expect("private rollback succeeds without the monitoring copy");
+        assert!(
+            rollback_warning
+                .as_deref()
+                .is_some_and(|warning| warning.contains("public TLS certificate copy")),
+            "rollback returns the monitoring copy warning: {rollback_warning:?}"
+        );
         assert_eq!(leaf_paths(dir.path()), before);
+    }
+
+    #[test]
+    fn legacy_migration_public_warning_survives_a_later_rotation_failure() {
+        let source = tempdir();
+        init(source.path(), false).expect("init source");
+        let legacy = tempdir();
+        for (from, to) in [
+            (ca_cert_path(source.path()), ca_cert_path(legacy.path())),
+            (ca_key_path(source.path()), ca_key_path(legacy.path())),
+            (
+                crate::cert::bundle_path(source.path()),
+                crate::cert::bundle_path(legacy.path()),
+            ),
+        ] {
+            fs::write(to, fs::read(from).expect("read source")).expect("copy flat legacy file");
+        }
+        for service in SERVICES {
+            for (from, to) in [
+                (
+                    leaf_cert_path(source.path(), service.name),
+                    leaf_cert_path(legacy.path(), service.name),
+                ),
+                (
+                    leaf_key_path(source.path(), service.name),
+                    leaf_key_path(legacy.path(), service.name),
+                ),
+            ] {
+                fs::write(to, fs::read(from).expect("read source leaf"))
+                    .expect("copy flat legacy leaf");
+            }
+        }
+        fs::write(ca_key_path(legacy.path()), "not a private key").expect("corrupt legacy key");
+        fs::create_dir_all(legacy.path().join(crate::cert::PUBLIC_DIR)).expect("public root");
+        fs::write(
+            legacy
+                .path()
+                .join(crate::cert::PUBLIC_DIR)
+                .join("generations"),
+            b"blocked",
+        )
+        .expect("block public generations");
+
+        let error = crate::cert::rotate_generation(legacy.path())
+            .expect_err("the migrated layout carries an unusable key");
+        assert!(
+            matches!(error, Error::WithWarning { .. }),
+            "the migration warning must accompany the later failure: {error:?}"
+        );
+        let text = error.to_string();
+        assert!(text.contains("public TLS certificate copy"), "{text}");
+        assert!(text.contains("CA key"), "{text}");
     }
 
     #[test]
@@ -2700,7 +2755,9 @@ mod tests {
 
         // Rolling back to the retained staged generation restores its staged
         // record too, so a retry can commit without being told it is not staged.
-        crate::cert::rollback_generation(dir.path(), &staged_generation).expect("rollback");
+        let warning =
+            crate::cert::rollback_generation(dir.path(), &staged_generation).expect("rollback");
+        assert!(warning.is_none(), "{warning:?}");
         let status = status_at(dir.path(), staged_at, DEFAULT_RENEW_WITHIN_DAYS);
         assert_eq!(status.rollover.state, "staged");
         commit_ca_rollover(dir.path(), staged_at, true).expect("retry commit");
@@ -2742,8 +2799,9 @@ mod tests {
                 .is_dir(),
             "the pre-renewal generation survives both publications until application succeeds"
         );
-        crate::cert::rollback_generation(dir.path(), &before_renewal)
+        let warning = crate::cert::rollback_generation(dir.path(), &before_renewal)
             .expect("a failed apply can restore the pre-renewal generation");
+        assert!(warning.is_none(), "{warning:?}");
     }
 
     #[test]
@@ -2753,7 +2811,7 @@ mod tests {
         fs::create_dir_all(tls.join(crate::audit::AUDIT_FILE)).expect("block audit path");
         let error = renew_now(&tls, 30).expect_err("renewal needs a CA");
         assert!(
-            matches!(error, Error::AuditWarning { .. }),
+            matches!(error, Error::WithWarning { .. }),
             "the audit warning must be attached to the renewal error: {error:?}"
         );
         assert!(error.to_string().contains("no internal CA"), "{error}");
@@ -2767,7 +2825,7 @@ mod tests {
         {
             let _lock = lock_generations(&locked).expect("lock");
             let error = renew_now_locked(&locked, 30).expect_err("locked renewal needs a CA");
-            assert!(matches!(error, Error::AuditWarning { .. }), "{error:?}");
+            assert!(matches!(error, Error::WithWarning { .. }), "{error:?}");
             assert!(
                 error.to_string().contains("audit trail not updated"),
                 "{error}"

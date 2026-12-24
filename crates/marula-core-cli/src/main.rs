@@ -2917,11 +2917,12 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
             }
         }
         TlsAction::Sync { dir } => {
-            core_tls::cert::sync_staging(&dir)?;
+            let warning = core_tls::cert::sync_staging(&dir)?;
             println!(
                 "refreshed the public TLS staging directory {} (ca.crt and leaves, no ca.key)",
                 dir.join(core_tls::STAGING_DIR).display()
             );
+            print_warning(warning);
             Ok(())
         }
         TlsAction::Ca { action } => match action {
@@ -3379,6 +3380,23 @@ fn unescape_double_quoted(value: &str) -> String {
     unescaped
 }
 
+fn resolve_smtp_trust_bundle(
+    env: &std::collections::BTreeMap<String, String>,
+    ca: Option<&std::path::Path>,
+) -> Result<(std::path::PathBuf, Vec<u8>), String> {
+    if let Some(path) = env
+        .get("SMTP_TLS_CA")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+    {
+        return std::fs::read(&path)
+            .map(|bytes| (path.clone(), bytes))
+            .map_err(|error| format!("reading SMTP trust bundle {}: {error}", path.display()));
+    }
+    resolve_trust_bundle(ca).map_err(|error| format!("{error:#}"))
+}
+
 fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
     let ProbeRequest {
         target,
@@ -3391,7 +3409,6 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
         timeout_secs,
         json,
     } = request;
-    let (bundle_path, bundle) = resolve_trust_bundle(ca.as_deref())?;
     let timeout = std::time::Duration::from_secs(timeout_secs.max(1));
     if all || link.is_some() {
         let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
@@ -3422,17 +3439,16 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
                 skipped.join("; ")
             );
         }
+        // Resolve each trust source into a per-link Result so an unreadable
+        // relay bundle cannot abort the internal probes, and an SMTP-only
+        // probe never requires the internal CA it does not use.
+        let internal_bundle = if links.iter().any(|link| link.name != "smtp") {
+            Some(resolve_trust_bundle(ca.as_deref()).map_err(|error| format!("{error:#}")))
+        } else {
+            None
+        };
         let smtp_bundle = if links.iter().any(|link| link.name == "smtp") {
-            env.get("SMTP_TLS_CA")
-                .map(|value| value.trim())
-                .filter(|value| !value.is_empty())
-                .map(std::path::PathBuf::from)
-                .filter(|path| path != &bundle_path)
-                .map(|path| {
-                    std::fs::read(&path)
-                        .with_context(|| format!("reading SMTP trust bundle {}", path.display()))
-                })
-                .transpose()?
+            Some(resolve_smtp_trust_bundle(&env, ca.as_deref()))
         } else {
             None
         };
@@ -3440,21 +3456,38 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
             for skip in &inventory.skipped {
                 println!("skip  {:<16} {}", skip.name, skip.reason);
             }
-            println!(
-                "probing {} internal link(s) with trust {}",
-                links.len(),
-                bundle_path.display()
-            );
+            if links.iter().all(|link| link.name != "smtp") {
+                if let Some(Ok((path, _))) = &internal_bundle {
+                    println!(
+                        "probing {} internal link(s) with trust {}",
+                        links.len(),
+                        path.display()
+                    );
+                } else {
+                    println!("probing {} internal link(s)", links.len());
+                }
+            } else {
+                println!("probing {} internal link(s)", links.len());
+            }
         }
         let mut outcomes = Vec::new();
         let mut failures = 0usize;
         for link in &links {
-            let trust = if link.name == "smtp" {
-                smtp_bundle.as_deref().unwrap_or(&bundle)
+            let result: Result<core_tls::probe::Report, String> = if link.name == "smtp" {
+                match smtp_bundle.as_ref() {
+                    Some(Ok((_, bundle))) => core_tls::links::probe_link(link, bundle, timeout)
+                        .map_err(|e| e.to_string()),
+                    Some(Err(error)) => Err(error.clone()),
+                    None => Err("SMTP trust bundle was not resolved".to_string()),
+                }
             } else {
-                &bundle
+                match internal_bundle.as_ref() {
+                    Some(Ok((_, bundle))) => core_tls::links::probe_link(link, bundle, timeout)
+                        .map_err(|e| e.to_string()),
+                    Some(Err(error)) => Err(error.clone()),
+                    None => Err("internal trust bundle was not resolved".to_string()),
+                }
             };
-            let result = core_tls::links::probe_link(link, trust, timeout);
             let ok = matches!(&result, Ok(report) if report.is_hybrid());
             if !ok {
                 failures += 1;
@@ -3571,6 +3604,7 @@ fn tls_probe(request: ProbeRequest) -> anyhow::Result<()> {
             anyhow::bail!("--starttls takes `postgres` or `smtp`, not {other:?}")
         }
     };
+    let (bundle_path, bundle) = resolve_trust_bundle(ca.as_deref())?;
 
     if !json {
         println!(
@@ -5434,6 +5468,39 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn smtp_trust_bundle_is_resolved_without_the_internal_ca() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let relay_bundle = temp.path().join("relay.pem");
+        std::fs::write(&relay_bundle, b"relay roots").expect("write relay bundle");
+        let missing_internal = temp.path().join("missing-internal-ca.crt");
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(
+            "SMTP_TLS_CA".to_string(),
+            relay_bundle.display().to_string(),
+        );
+        let (path, bytes) = resolve_smtp_trust_bundle(&env, Some(&missing_internal))
+            .expect("the configured relay bundle is independent of the internal CA");
+        assert_eq!(path, relay_bundle);
+        assert_eq!(bytes, b"relay roots");
+
+        env.insert(
+            "SMTP_TLS_CA".to_string(),
+            temp.path().join("missing-relay.pem").display().to_string(),
+        );
+        let error = resolve_smtp_trust_bundle(&env, Some(&missing_internal))
+            .expect_err("a missing relay bundle is a per-link error");
+        assert!(error.contains("reading SMTP trust bundle"), "{error}");
+
+        env.remove("SMTP_TLS_CA");
+        let internal_bundle = temp.path().join("internal-ca.crt");
+        std::fs::write(&internal_bundle, b"internal root").expect("write internal bundle");
+        let (path, bytes) = resolve_smtp_trust_bundle(&env, Some(&internal_bundle))
+            .expect("unset SMTP_TLS_CA falls back to the provided internal bundle");
+        assert_eq!(path, internal_bundle);
+        assert_eq!(bytes, b"internal root");
     }
 
     #[test]

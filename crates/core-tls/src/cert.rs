@@ -326,14 +326,25 @@ pub enum Error {
     #[error("generation {id} is not present in {dir}")]
     MissingGeneration { dir: PathBuf, id: String },
 
-    /// The operation failed and its failure audit receipt also could not be
-    /// saved; keep the original error primary and append the audit warning.
+    /// A non-fatal warning accompanied an error; keep the original error
+    /// primary and append the warning so neither detail is lost.
     #[error("{source} ({warning})")]
-    AuditWarning {
+    WithWarning {
         #[source]
         source: Box<Error>,
         warning: String,
     },
+}
+
+/// Attach an optional non-fatal warning to an error.
+pub(crate) fn attach_warning(error: Error, warning: Option<String>) -> Error {
+    match warning {
+        Some(warning) => Error::WithWarning {
+            source: Box::new(error),
+            warning,
+        },
+        None => error,
+    }
 }
 
 /// What a staged leaf rotation changed and what it can roll back to.
@@ -390,37 +401,42 @@ pub fn init(dir: &Path, force: bool) -> Result<Generation, Error> {
     }
     ensure_private_dir(dir)?;
     let _lock = lock_generations(dir)?;
+    let mut migration_warning = None;
     if force && dir_has_tls_files(dir) {
-        let _ = ensure_layout(dir)?;
+        let (_, warning) = ensure_layout(dir)?;
+        migration_warning = warning;
     }
 
-    let (params, key) = generate_ca()?;
-    let certificate = params.self_signed(&key)?;
-    let cert_pem = certificate.pem();
-    let key_pem = key.serialize_pem();
-    let issuer = Issuer::from_params(&params, key);
-    let root_fingerprint = pem_cert_blocks(&cert_pem)
-        .ok()
-        .and_then(|blocks| blocks.into_iter().next())
-        .map(|(_, der)| crate::lifecycle::sha256_hex(&der));
+    let result = (|| -> Result<Generation, Error> {
+        let (params, key) = generate_ca()?;
+        let certificate = params.self_signed(&key)?;
+        let cert_pem = certificate.pem();
+        let key_pem = key.serialize_pem();
+        let issuer = Issuer::from_params(&params, key);
+        let root_fingerprint = pem_cert_blocks(&cert_pem)
+            .ok()
+            .and_then(|blocks| blocks.into_iter().next())
+            .map(|(_, der)| crate::lifecycle::sha256_hex(&der));
 
-    let staged = stage_generation(dir, |gen_dir| {
-        write_private(&gen_dir.join(CA_KEY_FILE), key_pem.as_bytes())?;
-        write_certificate(&gen_dir.join(CA_CERT_FILE), &cert_pem)?;
-        write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&cert_pem))?;
-        issue_all_into_at(gen_dir, &issuer, time::OffsetDateTime::now_utc())?;
-        write_staging(gen_dir)?;
-        Ok(())
-    })?;
-    let mut generation = to_generation(dir, &staged);
-    generation.audit_warning = crate::audit::warning(crate::audit::record(
-        dir,
-        crate::audit::AuditFields::new("issue", "ok")
-            .generation(Some(&staged.id))
-            .root_fingerprint(root_fingerprint.as_deref())
-            .detail(Some("generated the internal CA and service leaves")),
-    ));
-    Ok(generation)
+        let staged = stage_generation(dir, |gen_dir| {
+            write_private(&gen_dir.join(CA_KEY_FILE), key_pem.as_bytes())?;
+            write_certificate(&gen_dir.join(CA_CERT_FILE), &cert_pem)?;
+            write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&cert_pem))?;
+            issue_all_into_at(gen_dir, &issuer, time::OffsetDateTime::now_utc())?;
+            write_staging(gen_dir)?;
+            Ok(())
+        })?;
+        let mut generation = to_generation(dir, &staged);
+        generation.audit_warning = crate::audit::warning(crate::audit::record(
+            dir,
+            crate::audit::AuditFields::new("issue", "ok")
+                .generation(Some(&staged.id))
+                .root_fingerprint(root_fingerprint.as_deref())
+                .detail(Some("generated the internal CA and service leaves")),
+        ));
+        Ok(generation)
+    })();
+    result.map_err(|error| attach_warning(error, migration_warning))
 }
 
 /// Reissue every leaf from the CA already in `dir`, leaving the root and its
@@ -475,65 +491,68 @@ pub(crate) fn rotate_generation_at_locked(
         }
     }
 
-    let migrated_or_current = ensure_layout(dir)?;
-    let previous = migrated_or_current.or_else(|| current_generation_id(dir));
-    let ca = load_ca(dir)?;
-    let key = KeyPair::from_pem(&ca.key_pem).map_err(|source| Error::CaKey {
-        path: ca_key.clone(),
-        source,
-    })?;
-    let issuer =
-        Issuer::from_ca_cert_pem(&ca.active_cert_pem, key).map_err(|source| Error::CaCert {
-            path: ca_cert.clone(),
+    let (migrated_or_current, migration_warning) = ensure_layout(dir)?;
+    let result = (|| -> Result<Rotation, Error> {
+        let previous = migrated_or_current.or_else(|| current_generation_id(dir));
+        let ca = load_ca(dir)?;
+        let key = KeyPair::from_pem(&ca.key_pem).map_err(|source| Error::CaKey {
+            path: ca_key.clone(),
             source,
         })?;
+        let issuer =
+            Issuer::from_ca_cert_pem(&ca.active_cert_pem, key).map_err(|source| Error::CaCert {
+                path: ca_cert.clone(),
+                source,
+            })?;
 
-    // Rollover metadata belongs to the generation whose root it describes, so
-    // a leaf rotation carries the record into its own generation in the same
-    // publication step.
-    let rollover = fs::read(active_generation_root(dir).join(ROLLOVER_FILE)).ok();
-    let staged = stage_generation(dir, |gen_dir| {
-        write_private(&gen_dir.join(CA_KEY_FILE), ca.key_pem.as_bytes())?;
-        write_certificate(&gen_dir.join(CA_CERT_FILE), &ca.all_cert_pem)?;
-        write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&ca.all_cert_pem))?;
-        if let Some(previous) = &ca.previous_cert_pem {
-            write_certificate(&gen_dir.join(PREVIOUS_CA_FILE), previous)?;
+        // Rollover metadata belongs to the generation whose root it describes, so
+        // a leaf rotation carries the record into its own generation in the same
+        // publication step.
+        let rollover = fs::read(active_generation_root(dir).join(ROLLOVER_FILE)).ok();
+        let staged = stage_generation(dir, |gen_dir| {
+            write_private(&gen_dir.join(CA_KEY_FILE), ca.key_pem.as_bytes())?;
+            write_certificate(&gen_dir.join(CA_CERT_FILE), &ca.all_cert_pem)?;
+            write_certificate(&gen_dir.join(BUNDLE_FILE), &bundle_pem(&ca.all_cert_pem))?;
+            if let Some(previous) = &ca.previous_cert_pem {
+                write_certificate(&gen_dir.join(PREVIOUS_CA_FILE), previous)?;
+            }
+            if let Some(rollover) = &rollover {
+                write_certificate(
+                    &gen_dir.join(ROLLOVER_FILE),
+                    &String::from_utf8_lossy(rollover),
+                )?;
+            }
+            issue_all_into_at(gen_dir, &issuer, now)?;
+            write_staging(gen_dir)?;
+            Ok(())
+        })?;
+        let mut keep: Vec<&str> = vec![&staged.id];
+        if let Some(previous) = &previous {
+            keep.push(previous);
         }
-        if let Some(rollover) = &rollover {
-            write_certificate(
-                &gen_dir.join(ROLLOVER_FILE),
-                &String::from_utf8_lossy(rollover),
-            )?;
+        for id in retain {
+            if is_generation_id(id) && !keep.contains(id) {
+                keep.push(id);
+            }
         }
-        issue_all_into_at(gen_dir, &issuer, now)?;
-        write_staging(gen_dir)?;
-        Ok(())
-    })?;
-    let mut keep: Vec<&str> = vec![&staged.id];
-    if let Some(previous) = &previous {
-        keep.push(previous);
-    }
-    for id in retain {
-        if is_generation_id(id) && !keep.contains(id) {
-            keep.push(id);
-        }
-    }
-    prune_generations(dir, &keep);
-    let root_fingerprint = crate::lifecycle::certificate_fingerprint(&ca.active_cert_pem);
-    let mut generation = to_generation(dir, &staged);
-    generation.audit_warning = crate::audit::warning(crate::audit::record(
-        dir,
-        crate::audit::AuditFields::new("rotate", "ok")
-            .generation(Some(&staged.id))
-            .previous_generation(previous.as_deref())
-            .root_fingerprint(root_fingerprint.as_deref())
-            .detail(Some("reissued every leaf from the active root")),
-    ));
-    Ok(Rotation {
-        generation,
-        previous,
-        current: staged.id,
-    })
+        prune_generations(dir, &keep);
+        let root_fingerprint = crate::lifecycle::certificate_fingerprint(&ca.active_cert_pem);
+        let mut generation = to_generation(dir, &staged);
+        generation.audit_warning = crate::audit::warning(crate::audit::record(
+            dir,
+            crate::audit::AuditFields::new("rotate", "ok")
+                .generation(Some(&staged.id))
+                .previous_generation(previous.as_deref())
+                .root_fingerprint(root_fingerprint.as_deref())
+                .detail(Some("reissued every leaf from the active root")),
+        ));
+        Ok(Rotation {
+            generation,
+            previous,
+            current: staged.id,
+        })
+    })();
+    result.map_err(|error| attach_warning(error, migration_warning))
 }
 
 /// Rotate while the caller already holds [`TlsLock`] for `dir`.
@@ -547,14 +566,15 @@ pub fn rotate_generation_keeping_locked(dir: &Path, retain: &[&str]) -> Result<R
 }
 
 /// Restore the active symlink to a retained generation. Used when a reload or
-/// health check rejects the new leaves.
-pub fn rollback_generation(dir: &Path, previous_id: &str) -> Result<(), Error> {
+/// health check rejects the new leaves. Returns a warning when the private
+/// rollback succeeded but the public monitoring copy could not be refreshed.
+pub fn rollback_generation(dir: &Path, previous_id: &str) -> Result<Option<String>, Error> {
     let _lock = lock_generations(dir)?;
     rollback_generation_locked(dir, previous_id)
 }
 
 /// The rollback body for a caller that already holds [`TlsLock`] for `dir`.
-pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), Error> {
+pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<Option<String>, Error> {
     let gen_dir = dir.join(GENERATIONS_DIR).join(previous_id);
     if !gen_dir.is_dir() {
         return Err(Error::MissingGeneration {
@@ -584,9 +604,9 @@ pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), E
     }
     // Restore the monitoring copy after the private rollback succeeds; a
     // stale or unavailable monitoring mount must not keep a failed generation
-    // active for the services.
-    let _ = refresh_public_best_effort(dir, &gen_dir, None);
-    Ok(())
+    // active for the services. Return its warning so the caller can report it.
+    let public_warning = refresh_public_best_effort(dir, &gen_dir, None);
+    Ok(public_warning)
 }
 
 /// Build the bundle body: Mozilla's roots followed by the deployment's CA.
@@ -872,12 +892,12 @@ fn copy_entry(source_path: &Path, target: &Path, private: bool) -> Result<(), Er
     }
 }
 
-fn ensure_layout(dir: &Path) -> Result<Option<String>, Error> {
+fn ensure_layout(dir: &Path) -> Result<(Option<String>, Option<String>), Error> {
     if fs::symlink_metadata(dir.join(CURRENT_LINK)).is_ok() {
-        return Ok(current_generation_id(dir));
+        return Ok((current_generation_id(dir), None));
     }
     if !dir_has_tls_files(dir) {
-        return Ok(None);
+        return Ok((None, None));
     }
     let id = fresh_generation_id(dir)?;
     let gens = generations_dir(dir);
@@ -915,10 +935,12 @@ fn ensure_layout(dir: &Path) -> Result<Option<String>, Error> {
         Ok(())
     })();
     publish?;
-    if gen_dir.join(CA_CERT_FILE).is_file() {
-        let _ = refresh_public_best_effort(dir, &gen_dir, Some(&id));
-    }
-    Ok(Some(id))
+    let public_warning = if gen_dir.join(CA_CERT_FILE).is_file() {
+        refresh_public_best_effort(dir, &gen_dir, Some(&id))
+    } else {
+        None
+    };
+    Ok((Some(id), public_warning))
 }
 
 pub(crate) fn stage_generation(
@@ -1488,28 +1510,24 @@ fn replace_public_link(dir: &Path, name: &str) -> Result<(), Error> {
 /// an install created before the staging directory existed can provide it
 /// without reissuing leaves. The worker's public mount is a stable directory
 /// whose `current` link is swapped atomically, so `sync` never detaches it.
-pub fn sync_staging(dir: &Path) -> Result<(), Error> {
+/// Returns a warning when staging was refreshed but the monitoring copy could
+/// not be.
+pub fn sync_staging(dir: &Path) -> Result<Option<String>, Error> {
     ensure_private_dir(dir)?;
     let _lock = lock_generations(dir)?;
-    let _ = ensure_layout(dir)?;
-    if current_generation_id(dir).is_some() {
-        let live = dir.join(CURRENT_LINK);
-        write_staging(&live)?;
-        replace_public_link(dir, STAGING_DIR)?;
-        let prepared = prepare_public_generation(dir, &live, None)?;
-        if let Err(error) = publish_public_prepared(dir, &prepared) {
-            let _ = fs::remove_dir_all(&prepared.dir);
-            return Err(error);
+    let (_, migration_warning) = ensure_layout(dir)?;
+    let result = (|| -> Result<Option<String>, Error> {
+        if current_generation_id(dir).is_some() {
+            let live = dir.join(CURRENT_LINK);
+            write_staging(&live)?;
+            replace_public_link(dir, STAGING_DIR)?;
+            Ok(refresh_public_best_effort(dir, &live, None))
+        } else {
+            write_staging(dir)?;
+            Ok(refresh_public_best_effort(dir, dir, None))
         }
-    } else {
-        write_staging(dir)?;
-        let prepared = prepare_public_generation(dir, dir, None)?;
-        if let Err(error) = publish_public_prepared(dir, &prepared) {
-            let _ = fs::remove_dir_all(&prepared.dir);
-            return Err(error);
-        }
-    }
-    Ok(())
+    })();
+    result.map_err(|error| attach_warning(error, migration_warning))
 }
 
 fn leaf_params_at(
