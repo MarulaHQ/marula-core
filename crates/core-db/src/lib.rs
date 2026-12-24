@@ -400,6 +400,60 @@ async fn normalise_comment_only_checksums(conn: &mut sqlx::PgConnection) -> DbRe
     Ok(())
 }
 
+/// Concurrent indexes built by `-- no-transaction` migrations. If a failed
+/// concurrent build left one invalid, the migration that would create it is
+/// still pending (or was already recorded applied), and `IF NOT EXISTS` alone
+/// would skip the invalid leftover on retry. Repair those leftovers before
+/// sqlx runs its migration list, using concurrent drop and rebuild so valid
+/// existing indexes are untouched and neither step blocks table traffic.
+struct ConcurrentIndex {
+    name: &'static str,
+    table: &'static str,
+    definition: &'static str,
+}
+
+const CONCURRENT_INDEXES: &[ConcurrentIndex] = &[
+    ConcurrentIndex {
+        name: "idx_ticket_cost_lines_project",
+        table: "ticket_cost_lines",
+        definition: "ON ticket_cost_lines (org_id, project_id) WHERE project_id IS NOT NULL",
+    },
+    ConcurrentIndex {
+        name: "idx_stock_movements_project",
+        table: "stock_movements",
+        definition: "ON stock_movements (org_id, project_id) WHERE project_id IS NOT NULL",
+    },
+];
+
+async fn repair_invalid_concurrent_indexes(conn: &mut sqlx::PgConnection) -> DbResult<()> {
+    for index in CONCURRENT_INDEXES {
+        let found: Option<(bool, String)> = sqlx::query_as(
+            "SELECT i.indisvalid, t.relname \
+               FROM pg_index i \
+               JOIN pg_class c ON c.oid = i.indexrelid \
+               JOIN pg_class t ON t.oid = i.indrelid \
+               JOIN pg_namespace n ON n.oid = c.relnamespace \
+              WHERE n.nspname = current_schema() AND c.relname = $1",
+        )
+        .bind(index.name)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if !matches!(found, Some((false, ref table)) if table == index.table) {
+            continue;
+        }
+        sqlx::query(&format!("DROP INDEX CONCURRENTLY IF EXISTS {}", index.name))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(&format!(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS {} {}",
+            index.name, index.definition
+        ))
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Applies all pending migrations in filename order. Idempotent: applied
 /// migrations are checksum-verified and skipped.
 ///
@@ -424,6 +478,7 @@ pub async fn run_migrations(pool: &PgPool) -> DbResult<()> {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let migrated = async {
+        repair_invalid_concurrent_indexes(&mut conn).await?;
         normalise_comment_only_checksums(&mut conn).await?;
         let mut migrator = sqlx::migrate!("./migrations");
         migrator.locking = false;

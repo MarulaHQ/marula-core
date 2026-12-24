@@ -51,4 +51,72 @@ async fn rls_coverage_gate_passes_on_migrations_and_detects_policy_less_tables()
     core_db::assert_rls_coverage(&db.admin)
         .await
         .expect("gate must recover after probe cleanup");
+
+    // 4. Interrupted concurrent index builds leave invalid indexes while the
+    //    create migration may still be pending. run_migrations must drop and
+    //    rebuild both project indexes while preserving an already-valid one.
+    let index_names = [
+        "idx_ticket_cost_lines_project",
+        "idx_stock_movements_project",
+    ];
+    for name in index_names {
+        sqlx::query(
+            "UPDATE pg_index SET indisvalid = false, indisready = false \
+              WHERE indexrelid = $1::regclass",
+        )
+        .bind(name)
+        .execute(&db.admin)
+        .await
+        .expect("mark index invalid");
+    }
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version IN (272, 273)")
+        .execute(&db.admin)
+        .await
+        .expect("reopen index migrations");
+    core_db::run_migrations(&db.admin)
+        .await
+        .expect("retry repairs invalid concurrent indexes");
+    for name in index_names {
+        let (valid, ready): (bool, bool) = sqlx::query_as(
+            "SELECT i.indisvalid, i.indisready FROM pg_index i \
+              WHERE i.indexrelid = $1::regclass",
+        )
+        .bind(name)
+        .fetch_one(&db.admin)
+        .await
+        .expect("repaired index state");
+        assert!(valid && ready, "{name} must be valid after retry");
+    }
+    let applied: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE version IN (272, 273)")
+            .fetch_one(&db.admin)
+            .await
+            .expect("index migrations recorded");
+    assert_eq!(applied, 2);
+
+    let mut oids_before = Vec::new();
+    for name in index_names {
+        let oid: i64 = sqlx::query_scalar("SELECT $1::regclass::oid::bigint")
+            .bind(name)
+            .fetch_one(&db.admin)
+            .await
+            .expect("index oid before");
+        oids_before.push(oid);
+    }
+    core_db::run_migrations(&db.admin)
+        .await
+        .expect("second run skips valid indexes");
+    let mut oids_after = Vec::new();
+    for name in index_names {
+        let oid: i64 = sqlx::query_scalar("SELECT $1::regclass::oid::bigint")
+            .bind(name)
+            .fetch_one(&db.admin)
+            .await
+            .expect("index oid after");
+        oids_after.push(oid);
+    }
+    assert_eq!(
+        oids_before, oids_after,
+        "valid existing indexes must be preserved, not rebuilt"
+    );
 }

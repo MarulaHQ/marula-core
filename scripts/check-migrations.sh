@@ -88,13 +88,6 @@ for f in "$migrations_dir"/*.sql; do
     # admit mldsa65:<3904 hex> beside the existing 64-hex Ed25519 keys. Every
     # existing key stays admitted; no rows touched.
     '0268_plugin_signing_keys_mldsa.sql:DROP CONSTRAINT IF EXISTS plugin_signing_keys_public_key_check;'
-
-    # 0272/0274: clear a same-name partial index before the next file recreates
-    # it concurrently. The drop handles an invalid leftover from an
-    # interrupted concurrent build, which IF NOT EXISTS would otherwise skip;
-    # no rows or constraints are touched.
-    '0272_drop_ticket_cost_lines_project_index.sql:DROP INDEX CONCURRENTLY IF EXISTS idx_ticket_cost_lines_project;'
-    '0274_drop_stock_movements_project_index.sql:DROP INDEX CONCURRENTLY IF EXISTS idx_stock_movements_project;'
   )
   filtered="$hits"
   for entry in "${migration_backfill_allowlist[@]}"; do
