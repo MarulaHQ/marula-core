@@ -1498,7 +1498,7 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
     assert_eq!(rows.len(), 2, "the draw and its negated twin");
     assert!(rows.iter().all(|row| row.ticket_id.is_none()));
     assert_eq!(rows[0].quantity, -10.0);
-    assert_eq!(rows[0].billable, false);
+    assert!(!rows[0].billable);
     let rollup = get(
         &app,
         &token,
