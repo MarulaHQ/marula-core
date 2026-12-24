@@ -61,6 +61,7 @@ use core_domain::entities::{
     PurchaseOrderStatus, PurchaseReceipt, PurchaseReceiptLine, ReceiptState, RechargeRule,
     RechargeRuleKind, Vendor, VendorContact,
 };
+use core_domain::mass::{MassInput, MassView, WeightUnit};
 use core_domain::policy::{check, Action, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -425,6 +426,15 @@ pub struct ReceiptLineView {
     pub destination_class: CustodyClass,
     #[schema(value_type = Option<Uuid>)]
     pub device_asset_id: Option<Uuid>,
+    /// Receipt-time weight snapshot, rendered in its snapshot unit.
+    #[serde(default)]
+    pub weight: Option<MassView>,
+    /// The effective order unit snapshotted at receipt time.
+    #[serde(default)]
+    pub weight_unit: WeightUnit,
+    /// The stock item's count unit, used by quantity allocation.
+    #[serde(default)]
+    pub stock_unit: Option<String>,
 }
 
 /// One issued recharge. The resolved rule, the basis it was applied to, both
@@ -549,8 +559,13 @@ pub struct OrderLineInput {
     /// Absent → true for a `serialized_unit` line, false otherwise.
     #[serde(default)]
     pub serial_expected: Option<bool>,
+    /// Per-unit mass: exactly one of `{value, unit}` or `{weight_ng}`.
     #[serde(default)]
-    pub weight_g: Option<i32>,
+    pub weight: Option<MassInput>,
+    /// Deprecated whole-gram input alias; send `weight` instead. Refused when
+    /// `weight` is also present.
+    #[serde(default)]
+    pub weight_g: Option<i64>,
     #[serde(default)]
     pub sell_price_minor: Option<i64>,
     /// Absent → true when the line lands in client custody.
@@ -600,6 +615,10 @@ pub struct CreateOrderRequest {
     pub ownership: Option<Ownership>,
     #[serde(default)]
     pub delivery_mode: Option<DeliveryMode>,
+    /// Order-wide weight unit override. Absent/null follows the organisation
+    /// setting (`inventory.weight_unit`).
+    #[serde(default)]
+    pub weight_unit: Option<WeightUnit>,
     /// The rule this purchase resolves to when it is received. Absent → the
     /// ticket or project, then the client, then the organisation default.
     #[serde(default)]
@@ -671,6 +690,15 @@ pub struct UpdateOrderRequest {
     pub ownership: Option<Option<Ownership>>,
     #[serde(default)]
     pub delivery_mode: Option<DeliveryMode>,
+    /// Tri-state order weight unit override: absent keeps the stored override,
+    /// `null` clears it back to the organisation setting, a value overrides it.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Option<WeightUnit>>)]
+    pub weight_unit: Option<Option<WeightUnit>>,
     #[serde(
         default,
         deserialize_with = "double_option",
@@ -710,7 +738,9 @@ pub struct PurchaseOrderLineView {
     /// existed either; both default to the value the old code implied.
     #[serde(default)]
     pub serial_expected: bool,
-    pub weight_g: Option<i32>,
+    /// Per-unit mass rendered in the effective order weight unit, with the
+    /// canonical nanogram value alongside.
+    pub weight: Option<MassView>,
     #[serde(default)]
     pub billable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -732,6 +762,7 @@ impl PurchaseOrderLineView {
         intent: &core_db::purchasing::LineIntent,
         header: &OrderIntent,
         financial: bool,
+        effective_weight_unit: WeightUnit,
     ) -> Self {
         let destination = resolve_destination(intent, header);
         Self {
@@ -747,7 +778,7 @@ impl PurchaseOrderLineView {
             destination_class: destination,
             asset_layout_id: intent.asset_layout_id,
             serial_expected: intent.serial_expected,
-            weight_g: intent.weight_g,
+            weight: MassView::optional(intent.weight_ng, effective_weight_unit),
             billable: effective_billable(intent.billable, destination),
             sell_price_minor: financial.then_some(intent.sell_price_minor).flatten(),
             unit_cost_minor: financial.then_some(line.unit_cost_minor),
@@ -780,6 +811,12 @@ pub struct PurchaseOrderDetail {
     /// replay from before it defaults to the legacy header words.
     #[serde(default)]
     pub intent: PurchaseOrderIntentView,
+    /// The order's own weight unit override (`None` follows the organisation).
+    #[serde(default)]
+    pub weight_unit_override: Option<WeightUnit>,
+    /// The unit the order's weight fields are displayed and entered in.
+    #[serde(default)]
+    pub effective_weight_unit: WeightUnit,
     pub lines: Vec<PurchaseOrderLineView>,
     pub receipts: Vec<PurchaseReceiptView>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1253,10 +1290,21 @@ async fn validate_line_references(
     Ok(())
 }
 
-/// One line's intent, validated against the header it belongs to.
+/// One line's intent, validated against the header it belongs to. Weight is
+/// resolved once from the new shape or the deprecated whole-gram alias.
 fn line_intent_from_input(
     input: &OrderLineInput,
     header: &OrderIntent,
+) -> ApiResult<core_db::purchasing::LineIntent> {
+    let weight_ng =
+        crate::weight::resolve_mass_input(input.weight.as_ref(), input.weight_g, "line weight")?;
+    line_intent_with_weight(input, header, weight_ng)
+}
+
+fn line_intent_with_weight(
+    input: &OrderLineInput,
+    header: &OrderIntent,
+    weight_ng: Option<i64>,
 ) -> ApiResult<core_db::purchasing::LineIntent> {
     let line_kind = input.line_kind.unwrap_or(LineKind::Stock);
     let destination = input
@@ -1270,7 +1318,7 @@ fn line_intent_from_input(
         destination_class: destination,
         asset_layout_id: input.asset_layout_id,
         serial_expected,
-        weight_g: input.weight_g,
+        weight_ng,
         sell_price_minor: input.sell_price_minor,
         // Validation needs the effective value; the stored one stays the
         // caller's explicit choice so a header edit can still move the default.
@@ -1288,7 +1336,7 @@ fn line_intent_from_input(
         destination_class: input.destination_class,
         asset_layout_id: input.asset_layout_id,
         serial_expected,
-        weight_g: input.weight_g,
+        weight_ng,
         sell_price_minor: input.sell_price_minor,
         billable: input.billable,
     })
@@ -1323,6 +1371,7 @@ fn header_intent_from_create(req: &CreateOrderRequest) -> ApiResult<OrderIntent>
         ownership: req.ownership,
         delivery_mode: req.delivery_mode.unwrap_or(DeliveryMode::ToStock),
         recharge_rule: req.recharge_rule.clone(),
+        weight_unit: req.weight_unit,
     };
     header_domain_intent(&intent)
         .validate()
@@ -1402,7 +1451,7 @@ async fn validate_existing_lines(
             destination_class: destination,
             asset_layout_id: intent.asset_layout_id,
             serial_expected: intent.serial_expected,
-            weight_g: intent.weight_g,
+            weight_ng: intent.weight_ng,
             sell_price_minor: intent.sell_price_minor,
             billable: effective_billable(intent.billable, destination),
         };
@@ -1709,25 +1758,42 @@ async fn load_detail(
     order: PurchaseOrder,
     financial: bool,
 ) -> ApiResult<PurchaseOrderDetail> {
+    let org_unit = crate::weight::org_weight_unit(&mut *conn, org_id).await?;
+    load_detail_with_unit(conn, org_id, order, financial, org_unit).await
+}
+
+async fn load_detail_with_unit(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    order: PurchaseOrder,
+    financial: bool,
+    org_unit: WeightUnit,
+) -> ApiResult<PurchaseOrderDetail> {
     let lines = core_db::purchasing::list_po_lines(&mut *conn, org_id, order.id).await?;
     let intent = core_db::purchasing::get_order_intent(&mut *conn, org_id, order.id).await?;
     let line_intents = core_db::purchasing::list_line_intents(&mut *conn, org_id, order.id).await?;
     let receipts = core_db::purchasing::list_receipts(&mut *conn, org_id, order.id).await?;
     let receipt_lines =
         core_db::purchasing::list_receipt_lines_for_order(&mut *conn, org_id, order.id).await?;
+    let effective_weight_unit =
+        core_domain::mass::effective_weight_unit(org_unit, intent.weight_unit);
     // Group the lines once, so a receipt with many lines does not rescan the
     // whole list for each receipt.
     let mut lines_by_receipt: HashMap<Uuid, Vec<ReceiptLineView>> = HashMap::new();
-    for line in receipt_lines {
+    for receipt_line in receipt_lines {
+        let destination_class = receipt_line
+            .destination_class
+            .unwrap_or_else(|| intent.acquired_for.destination_class());
         lines_by_receipt
-            .entry(line.line.receipt_id)
+            .entry(receipt_line.line.receipt_id)
             .or_default()
             .push(ReceiptLineView {
-                destination_class: line
-                    .destination_class
-                    .unwrap_or(intent.acquired_for.destination_class()),
-                device_asset_id: line.device_asset_id,
-                line: line.line,
+                destination_class,
+                device_asset_id: receipt_line.device_asset_id,
+                weight: MassView::optional(receipt_line.weight_ng, receipt_line.weight_unit),
+                weight_unit: receipt_line.weight_unit,
+                stock_unit: receipt_line.stock_unit,
+                line: receipt_line.line,
             });
     }
     let receipt_views = receipts
@@ -1761,6 +1827,8 @@ async fn load_detail(
     Ok(PurchaseOrderDetail {
         order,
         intent: PurchaseOrderIntentView::from_intent(&intent, financial),
+        weight_unit_override: intent.weight_unit,
+        effective_weight_unit,
         lines: lines
             .iter()
             .map(|l| {
@@ -1768,7 +1836,13 @@ async fn load_detail(
                     .get(&l.id)
                     .cloned()
                     .unwrap_or_else(core_db::purchasing::LineIntent::stock);
-                PurchaseOrderLineView::view(l, &line_intent, &intent, financial)
+                PurchaseOrderLineView::view(
+                    l,
+                    &line_intent,
+                    &intent,
+                    financial,
+                    effective_weight_unit,
+                )
             })
             .collect(),
         receipts: receipt_views,
@@ -2946,6 +3020,9 @@ pub async fn update_order(
         if let Some(recharge_rule) = &req.recharge_rule {
             intent.recharge_rule = recharge_rule.clone();
         }
+        if let Some(weight_unit) = &req.weight_unit {
+            intent.weight_unit = *weight_unit;
+        }
         intent.project_id = order.project_id;
         // A ticket names its own client, and the header derives the client from
         // it, so clearing the field while the ticket stays would be undone a
@@ -3193,13 +3270,24 @@ pub struct OrderLinePatch {
     pub asset_layout_id: Option<Option<Uuid>>,
     #[serde(default)]
     pub serial_expected: Option<bool>,
+    /// Tri-state weight: absent keeps the stored canonical value, `null`
+    /// clears it, `{value, unit}` or `{weight_ng}` sets it.
     #[serde(
         default,
         deserialize_with = "double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    #[schema(value_type = Option<Option<i32>>)]
-    pub weight_g: Option<Option<i32>>,
+    #[schema(value_type = Option<Option<MassInput>>)]
+    pub weight: Option<Option<MassInput>>,
+    /// Deprecated whole-gram alias, tri-state like `weight`. Refused when
+    /// `weight` is also present.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Option<i64>>)]
+    pub weight_g: Option<Option<i64>>,
     #[serde(
         default,
         deserialize_with = "double_option",
@@ -3311,9 +3399,11 @@ pub async fn update_order_line(
         let serial_expected = patch
             .serial_expected
             .unwrap_or(before_intent.serial_expected);
-        let weight_g = match &patch.weight_g {
-            None => before_intent.weight_g,
-            Some(cleared) => *cleared,
+        let weight_ng =
+            crate::weight::resolve_mass_patch(&patch.weight, &patch.weight_g, "line weight")?;
+        let weight_ng = match weight_ng {
+            None => before_intent.weight_ng,
+            Some(cleared) => cleared,
         };
         let sell_price_minor = match &patch.sell_price_minor {
             None => before_intent.sell_price_minor,
@@ -3345,11 +3435,12 @@ pub async fn update_order_line(
             destination_class,
             asset_layout_id,
             serial_expected: Some(serial_expected),
-            weight_g,
+            weight: None,
+            weight_g: None,
             sell_price_minor,
             billable,
         };
-        let line_intent = line_intent_from_input(&merged, &header)?;
+        let line_intent = line_intent_with_weight(&merged, &header, weight_ng)?;
         validate_line_references(&mut ctx.tx, org_id, &merged, &line_intent).await?;
         core_db::purchasing::update_po_line(&mut *ctx.tx, &line).await?;
         core_db::purchasing::set_line_intent(&mut *ctx.tx, org_id, line_id, &line_intent).await?;
@@ -4223,10 +4314,13 @@ pub async fn receive_order(
                 MutationOutcome::Replayed(prepare_replay(stored, financial)),
             ));
         }
+        let org_unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         // Row lock: concurrent receipts against this PO serialize, so the
         // line states the over-receipt gate reads cannot go stale.
         let order = core_db::purchasing::lock_purchase_order(&mut ctx.tx, org_id, id).await?;
         let header = core_db::purchasing::get_order_intent(&mut *ctx.tx, org_id, id).await?;
+        let effective_weight_unit =
+            core_domain::mass::effective_weight_unit(org_unit, header.weight_unit);
         // Visibility comes before any decision that names the order. A refusal
         // that quotes the number or status would tell a caller the order exists,
         // which is the one thing a restricted client's order must not disclose.
@@ -4712,6 +4806,7 @@ pub async fn receive_order(
                     &receipt_line,
                     plan.destination,
                     device_asset_id,
+                    effective_weight_unit,
                 )
                 .await?;
                 if plan.destination == CustodyClass::ClientCustody {
@@ -4735,10 +4830,18 @@ pub async fn receive_order(
                     }
                 }
                 receipt_lines.push(receipt_line.clone());
+                let snapshot_weight_ng = plan
+                    .intent
+                    .weight_ng
+                    .or_else(|| plan.item.as_ref().and_then(|item| item.weight_ng));
+                let stock_unit = plan.item.as_ref().map(|item| item.unit.clone());
                 receipt_line_views.push(ReceiptLineView {
                     line: receipt_line,
                     destination_class: plan.destination,
                     device_asset_id,
+                    weight: MassView::optional(snapshot_weight_ng, effective_weight_unit),
+                    weight_unit: effective_weight_unit,
+                    stock_unit,
                 });
             }
             core_db::purchasing::bump_line_received(
@@ -4796,7 +4899,9 @@ pub async fn receive_order(
             },
         )
         .await?;
-        let detail = load_detail(&mut ctx.tx, org_id, order.clone(), financial).await?;
+        let detail =
+            load_detail_with_unit(&mut ctx.tx, org_id, order.clone(), financial, org_unit)
+                .await?;
         let receipt_view = PurchaseReceiptView {
             receipt: receipt.clone(),
             lines: receipt_line_views.clone(),
@@ -5316,6 +5421,7 @@ mod tests {
             ownership: None,
             delivery_mode: DeliveryMode::ToStock,
             recharge_rule: None,
+            weight_unit: None,
         }
     }
 
@@ -5334,6 +5440,7 @@ mod tests {
             destination_class,
             asset_layout_id: None,
             serial_expected: None,
+            weight: None,
             weight_g: None,
             sell_price_minor: None,
             billable: None,
@@ -5346,7 +5453,7 @@ mod tests {
             destination_class,
             asset_layout_id: None,
             serial_expected: false,
-            weight_g: None,
+            weight_ng: None,
             sell_price_minor: None,
             billable: None,
         }

@@ -44,6 +44,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use core_domain::entities::{Actor, AuditEvent, StockItem, StockLocation};
+use core_domain::mass::{MassInput, MassView, WeightUnit};
 use core_domain::policy::{check, Action, BoardOp, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -188,6 +189,10 @@ pub struct CreateStockItemRequest {
     /// ISO 4217: three ASCII letters.
     #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: String,
+    /// Optional per-unit mass: exactly one of `{value, unit}` or `{weight_ng}`.
+    /// Absent or null means the item carries no weight.
+    #[serde(default)]
+    pub weight: Option<MassInput>,
     /// Optional opening cost reference at create (display only; locked
     /// costs land with receive legs).
     #[serde(default)]
@@ -219,6 +224,15 @@ pub struct UpdateStockItemRequest {
     /// Flag/unflag the item as a tool (it must be serialized to flag).
     pub is_tool: Option<bool>,
     pub unit: Option<String>,
+    /// Tri-state weight edit: absent keeps the stored canonical value, `null`
+    /// clears it, `{value, unit}` or `{weight_ng}` sets it.
+    #[serde(
+        default,
+        deserialize_with = "crate::routes::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Option<MassInput>>)]
+    pub weight: Option<Option<MassInput>>,
     /// Reactivating an archived item is a plain update.
     pub active: Option<bool>,
     #[serde(flatten, default)]
@@ -263,6 +277,9 @@ pub struct StockItemView {
     /// `null` without `financial:read` (RB2).
     #[schema(nullable = true)]
     pub last_unit_cost_minor: Option<i64>,
+    /// Per-unit mass displayed in the organisation unit, with the canonical
+    /// nanogram value alongside. `null` when the item carries no weight.
+    pub weight: Option<MassView>,
     pub active: bool,
     #[schema(value_type = Option<uuid::Uuid>)]
     pub created_by: Option<Uuid>,
@@ -273,7 +290,7 @@ pub struct StockItemView {
 }
 
 impl StockItemView {
-    fn view(item: StockItem, financial: bool) -> Self {
+    fn view(item: StockItem, financial: bool, unit: WeightUnit) -> Self {
         Self {
             id: item.id,
             org_id: item.org_id,
@@ -286,6 +303,7 @@ impl StockItemView {
             unit: item.unit,
             currency: item.currency,
             last_unit_cost_minor: financial.then_some(item.last_unit_cost_minor).flatten(),
+            weight: MassView::optional(item.weight_ng, unit),
             active: item.active,
             created_by: item.created_by,
             created_at: item.created_at,
@@ -1058,6 +1076,7 @@ pub async fn list_items(
     .await
     .map_err(ApiError::from)?;
 
+    let unit = crate::weight::org_weight_unit(&mut tx, authed.principal.user.org_id).await?;
     let items = core_db::stock::list_stock_items(
         &mut tx,
         authed.principal.user.org_id,
@@ -1069,7 +1088,7 @@ pub async fn list_items(
     let financial = financial_read(&authed);
     let views: Vec<StockItemView> = items
         .into_iter()
-        .map(|item| StockItemView::view(item, financial))
+        .map(|item| StockItemView::view(item, financial, unit))
         .collect();
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(views))
@@ -1105,8 +1124,13 @@ pub async fn get_item(
     .await
     .map_err(ApiError::from)?;
     let item = core_db::stock::get_stock_item(&mut *tx, authed.principal.user.org_id, id).await?;
+    let unit = crate::weight::org_weight_unit(&mut tx, authed.principal.user.org_id).await?;
     tx.commit().await.map_err(ApiError::from)?;
-    Ok(Json(StockItemView::view(item, financial_read(&authed))))
+    Ok(Json(StockItemView::view(
+        item,
+        financial_read(&authed),
+        unit,
+    )))
 }
 
 /// POST /api/stock-items — create through the instant-first write path.
@@ -1133,6 +1157,7 @@ pub async fn create_item(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let financial = financial_read(&authed);
+    let weight_ng = crate::weight::resolve_mass_input(req.weight.as_ref(), None, "weight")?;
     let item = StockItem {
         id: Uuid::now_v7(),
         org_id,
@@ -1145,6 +1170,7 @@ pub async fn create_item(
         unit: req.unit.clone(),
         currency: req.currency.clone(),
         last_unit_cost_minor: None,
+        weight_ng,
         active: true,
         created_by: Some(user_id),
         created_at: Utc::now(),
@@ -1169,6 +1195,7 @@ pub async fn create_item(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         core_db::stock::insert_stock_item(&mut *ctx.tx, &item)
             .await
             .map_err(sku_conflict)?;
@@ -1228,7 +1255,7 @@ pub async fn create_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(item, financial),
+                item: StockItemView::view(item, financial, unit),
                 mutation,
             }),
         ))
@@ -1267,6 +1294,8 @@ pub async fn update_item(
     let financial = financial_read(&authed);
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
+    let no_legacy: Option<Option<i64>> = None;
+    let weight_change = crate::weight::resolve_mass_patch(&req.weight, &no_legacy, "weight")?;
 
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
@@ -1282,6 +1311,7 @@ pub async fn update_item(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         let before = core_db::stock::get_stock_item(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1306,6 +1336,9 @@ pub async fn update_item(
         }
         if let Some(unit) = &req.unit {
             item.unit = unit.clone();
+        }
+        if let Some(change) = weight_change {
+            item.weight_ng = change;
         }
         if let Some(active) = req.active {
             item.active = active;
@@ -1369,7 +1402,7 @@ pub async fn update_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(item, financial),
+                item: StockItemView::view(item, financial, unit),
                 mutation,
             }),
         ))
@@ -1421,6 +1454,7 @@ pub async fn archive_item(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         let before = core_db::stock::get_stock_item(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1482,7 +1516,7 @@ pub async fn archive_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(after, financial),
+                item: StockItemView::view(after, financial, unit),
                 mutation,
             }),
         ))

@@ -420,13 +420,20 @@ async fn a_package_carries_bills_valuation_and_ewaste_and_holds_on_an_unmapped_c
         json!({
             "line_kind": "lot",
             "category": "Laptops",
-            "weight_g": 2_500,
+            "weight": { "value": "2.5", "unit": "kg" },
             "quantity": 2,
             "idempotency_key": key(),
         }),
     )
     .await;
     assert_eq!(status, 200, "add line: {lined}");
+    assert_eq!(
+        lined["lines"][0]["weight"]["weight_ng"],
+        json!("2500000000000"),
+        "canonical nanograms are returned alongside the display value"
+    );
+    assert_eq!(lined["lines"][0]["weight"]["unit"], json!("g"));
+    assert_eq!(lined["lines"][0]["weight"]["value"], json!("2500"));
     let line_id = lined["lines"][0]["id"]
         .as_str()
         .expect("intake line id")
@@ -441,7 +448,7 @@ async fn a_package_carries_bills_valuation_and_ewaste_and_holds_on_an_unmapped_c
             "pathway": "recycled",
             "partner_name": "Recycle Co",
             "disposed_at": today,
-            "weight_g": 2_500,
+            "weight": { "weight_ng": "2500000000000" },
             "certificate_reference": "CERT-126",
             "idempotency_key": key(),
         }),

@@ -32,6 +32,7 @@
 use crate::{DbError, DbResult};
 use chrono::{DateTime, NaiveDate, Utc};
 use core_domain::entities::TicketExpense;
+use core_domain::mass::{MassView, WeightUnit};
 use sqlx::{PgConnection, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -137,9 +138,11 @@ pub struct AcquisitionCostAllocation {
     pub receipt_line_id: Uuid,
     pub allocated_minor: i64,
     pub allocated_base_minor: Option<i64>,
-    /// Extended value (order currency), quantity (milli-units) or weight
-    /// (grams), depending on the layer's `allocation_method`.
-    pub basis_value: i64,
+    /// The line's exact basis as a decimal string; `basis_unit` names its unit
+    /// (`order_currency_minor`, `quantity_milli` or `weight_ng`).
+    pub basis_value: String,
+    /// The basis vocabulary the layer's `allocation_method` produced.
+    pub basis_unit: String,
 }
 
 impl AcquisitionCostAllocation {
@@ -170,9 +173,13 @@ pub struct ReceiptLineBasis {
     pub destination_class: Option<String>,
     /// The PO line's unit cost, in the order currency.
     pub unit_cost_minor: i64,
-    /// Per-unit weight in grams: the receipt line's own value, falling back to
-    /// the stock item's. `None` means weight allocation cannot use this line.
-    pub weight_g: Option<i32>,
+    /// Per-unit weight snapshot taken at receipt time, in integer nanograms.
+    /// `None` means weight allocation cannot use this line.
+    pub weight_ng: Option<i64>,
+    /// The unit snapshot stored on the receipt line at receipt time.
+    pub weight_unit: WeightUnit,
+    /// The stock item's count unit, used by quantity allocation.
+    pub stock_unit: Option<String>,
     pub movement_id: Option<Uuid>,
     pub movement_cost_minor: Option<i64>,
     pub movement_base_cost_minor: Option<i64>,
@@ -219,7 +226,7 @@ pub async fn receipt_context(
         r#"SELECT rl.id AS receipt_line_id, rl.po_line_id, rl.qty_milli,
                   rl.destination_class,
                   pol.description, pol.unit_cost_minor,
-                  COALESCE(rl.weight_g, si.weight_g) AS weight_g,
+                  rl.weight_ng, rl.weight_unit, si.unit AS stock_unit,
                   rl.movement_id, sm.cost_minor AS movement_cost_minor,
                   sm.base_cost_minor AS movement_base_cost_minor,
                   rl.device_asset_id, da.purchase_cost_minor,
@@ -243,22 +250,28 @@ pub async fn receipt_context(
 
     let lines = rows
         .into_iter()
-        .map(|row| ReceiptLineBasis {
-            receipt_line_id: row.get("receipt_line_id"),
-            po_line_id: row.get("po_line_id"),
-            description: row.get("description"),
-            qty_milli: row.get("qty_milli"),
-            destination_class: row.get("destination_class"),
-            unit_cost_minor: row.get("unit_cost_minor"),
-            weight_g: row.get("weight_g"),
-            movement_id: row.get("movement_id"),
-            movement_cost_minor: row.get("movement_cost_minor"),
-            movement_base_cost_minor: row.get("movement_base_cost_minor"),
-            device_asset_id: row.get("device_asset_id"),
-            purchase_cost_minor: row.get("purchase_cost_minor"),
-            purchase_base_cost_minor: row.get("base_purchase_cost_minor"),
+        .map(|row| -> DbResult<ReceiptLineBasis> {
+            let weight_unit: String = row.get("weight_unit");
+            Ok(ReceiptLineBasis {
+                receipt_line_id: row.get("receipt_line_id"),
+                po_line_id: row.get("po_line_id"),
+                description: row.get("description"),
+                qty_milli: row.get("qty_milli"),
+                destination_class: row.get("destination_class"),
+                unit_cost_minor: row.get("unit_cost_minor"),
+                weight_ng: row.get("weight_ng"),
+                weight_unit: WeightUnit::parse(&weight_unit)
+                    .map_err(|e| DbError::Corrupt(format!("receipt weight unit: {e}")))?,
+                stock_unit: row.get("stock_unit"),
+                movement_id: row.get("movement_id"),
+                movement_cost_minor: row.get("movement_cost_minor"),
+                movement_base_cost_minor: row.get("movement_base_cost_minor"),
+                device_asset_id: row.get("device_asset_id"),
+                purchase_cost_minor: row.get("purchase_cost_minor"),
+                purchase_base_cost_minor: row.get("base_purchase_cost_minor"),
+            })
         })
-        .collect();
+        .collect::<DbResult<Vec<_>>>()?;
 
     Ok(ReceiptContext {
         receipt_id,
@@ -279,10 +292,25 @@ pub async fn receipt_context(
 pub enum SplitError {
     /// No line carries a positive basis under the method.
     EmptyBasis(&'static str),
-    /// Weight was chosen and this line has no per-unit weight.
+    /// Weight was chosen and this line has no per-unit weight in the receipt
+    /// line's snapshot unit.
     MissingWeight {
         receipt_line_id: Uuid,
         description: String,
+        unit: WeightUnit,
+    },
+    /// Quantity allocation needs a stock item unit and this line has none.
+    MissingStockUnit {
+        receipt_line_id: Uuid,
+        description: String,
+    },
+    /// Quantity allocation refuses to sum lines counted in different stock
+    /// units (`each`, `box`, `meter`).
+    MixedStockUnits {
+        receipt_line_id: Uuid,
+        description: String,
+        unit: String,
+        expected: String,
     },
     /// The receipt has no lines at all, so there is nothing to split over.
     NoLines,
@@ -302,9 +330,26 @@ impl std::fmt::Display for SplitError {
             SplitError::MissingWeight {
                 receipt_line_id,
                 description,
+                unit,
             } => write!(
                 f,
-                "line \"{description}\" ({receipt_line_id}) has no weight_g, and weight allocation needs one"
+                "line \"{description}\" ({receipt_line_id}) has no weight in {unit}, and weight allocation needs one"
+            ),
+            SplitError::MissingStockUnit {
+                receipt_line_id,
+                description,
+            } => write!(
+                f,
+                "line \"{description}\" ({receipt_line_id}) has no stock item unit, and quantity allocation needs one on every line"
+            ),
+            SplitError::MixedStockUnits {
+                receipt_line_id,
+                description,
+                unit,
+                expected,
+            } => write!(
+                f,
+                "line \"{description}\" ({receipt_line_id}) is counted in {unit}, but this receipt mixes {expected} and {unit}; quantity allocation needs one stock unit"
             ),
             SplitError::NoLines => write!(f, "the receipt has no lines to allocate over"),
             SplitError::Unbalanced => write!(f, "the allocation did not sum to its total"),
@@ -329,8 +374,19 @@ pub fn receipt_unit_cost(line: &ReceiptLineBasis) -> i64 {
         .unwrap_or(line.unit_cost_minor)
 }
 
+/// The basis unit name for an allocation method: order-currency minor units,
+/// milli-units, or canonical weight nanograms.
+pub fn basis_unit_for_method(method: &str) -> &'static str {
+    match method {
+        "quantity" => "quantity_milli",
+        "weight" => "weight_ng",
+        _ => "order_currency_minor",
+    }
+}
+
 /// The basis each line carries under the chosen method, in the method's own
-/// unit: order-currency minor units, milli-units, or grams.
+/// unit: order-currency minor units, milli-units, or nanograms. Weight and
+/// quantity products stay exact in `i128` and never pass through a float.
 pub fn allocation_basis(
     lines: &[ReceiptLineBasis],
     method: &str,
@@ -339,20 +395,50 @@ pub fn allocation_basis(
         return Err(SplitError::NoLines);
     }
     let mut out = Vec::with_capacity(lines.len());
+    let mut expected_stock_unit: Option<String> = None;
     for line in lines {
         let basis = match method {
             "extended_value" => i128::from(
                 core_domain::entities::line_amount_minor(line.qty_milli, receipt_unit_cost(line))
                     .map_err(|_| SplitError::EmptyBasis("extended value"))?,
             ),
-            "quantity" => i128::from(line.qty_milli),
+            "quantity" => {
+                let unit = line
+                    .stock_unit
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|unit| !unit.is_empty())
+                    .ok_or_else(|| SplitError::MissingStockUnit {
+                        receipt_line_id: line.receipt_line_id,
+                        description: line.description.clone(),
+                    })?;
+                if let Some(expected) = &expected_stock_unit {
+                    if expected != unit {
+                        return Err(SplitError::MixedStockUnits {
+                            receipt_line_id: line.receipt_line_id,
+                            description: line.description.clone(),
+                            unit: unit.to_string(),
+                            expected: expected.clone(),
+                        });
+                    }
+                } else {
+                    expected_stock_unit = Some(unit.to_string());
+                }
+                i128::from(line.qty_milli)
+            }
             "weight" => {
-                let weight = line.weight_g.ok_or_else(|| SplitError::MissingWeight {
-                    receipt_line_id: line.receipt_line_id,
-                    description: line.description.clone(),
-                })?;
-                // Grams times milli-units, kept exact: rounding each line to a
-                // whole unit first would move the ratio between two light
+                let weight = match line.weight_ng {
+                    Some(weight) if weight > 0 => weight,
+                    _ => {
+                        return Err(SplitError::MissingWeight {
+                            receipt_line_id: line.receipt_line_id,
+                            description: line.description.clone(),
+                            unit: line.weight_unit,
+                        });
+                    }
+                };
+                // Nanograms times milli-units, kept exact: rounding each line
+                // to a whole unit first would move the ratio between two light
                 // lines, and the freight would land on the wrong one.
                 i128::from(line.qty_milli) * i128::from(weight)
             }
@@ -451,10 +537,8 @@ pub fn split_layer(
             receipt_line_id: line.receipt_line_id,
             allocated_minor: amounts[index],
             allocated_base_minor: if in_base { None } else { Some(bases[index]) },
-            // Every basis comes from an i64 (a line amount, a quantity or a
-            // weight), so the cast cannot lose a unit; the refusal keeps that a
-            // fact rather than a silent saturation.
-            basis_value: i64::try_from(shares[index].1).map_err(|_| SplitError::Unbalanced)?,
+            basis_value: shares[index].1.to_string(),
+            basis_unit: basis_unit_for_method(method).to_string(),
         });
     }
     Ok(allocations)
@@ -570,16 +654,17 @@ pub async fn insert_allocations(
     let line_ids: Vec<Uuid> = allocations.iter().map(|a| a.receipt_line_id).collect();
     let amounts: Vec<i64> = allocations.iter().map(|a| a.allocated_minor).collect();
     let bases: Vec<Option<i64>> = allocations.iter().map(|a| a.allocated_base_minor).collect();
-    let basis_values: Vec<i64> = allocations.iter().map(|a| a.basis_value).collect();
+    let basis_values: Vec<String> = allocations.iter().map(|a| a.basis_value.clone()).collect();
+    let basis_units: Vec<String> = allocations.iter().map(|a| a.basis_unit.clone()).collect();
     sqlx::query(
         r#"INSERT INTO acquisition_cost_allocations
              (id, org_id, acquisition_cost_id, receipt_line_id, allocated_minor,
-              allocated_base_minor, basis_value)
+              allocated_base_minor, basis_value, basis_unit)
            SELECT share.id, $2, $3, share.receipt_line_id, share.allocated_minor,
-                  share.allocated_base_minor, share.basis_value
-           FROM UNNEST($1::uuid[], $4::uuid[], $5::bigint[], $6::bigint[], $7::bigint[])
+                  share.allocated_base_minor, share.basis_value::numeric, share.basis_unit
+           FROM UNNEST($1::uuid[], $4::uuid[], $5::bigint[], $6::bigint[], $7::text[], $8::text[])
              AS share(id, receipt_line_id, allocated_minor, allocated_base_minor,
-                      basis_value)"#,
+                      basis_value, basis_unit)"#,
     )
     .bind(&ids)
     .bind(org_id)
@@ -588,6 +673,7 @@ pub async fn insert_allocations(
     .bind(&amounts)
     .bind(&bases)
     .bind(&basis_values)
+    .bind(&basis_units)
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?;
@@ -691,7 +777,7 @@ pub async fn list_allocations(
 ) -> DbResult<Vec<AcquisitionCostAllocation>> {
     let rows = sqlx::query(
         r#"SELECT id, acquisition_cost_id, receipt_line_id, allocated_minor,
-                  allocated_base_minor, basis_value
+                  allocated_base_minor, basis_value::text AS basis_value, basis_unit
            FROM acquisition_cost_allocations
            WHERE org_id = $1 AND acquisition_cost_id = $2
            ORDER BY allocated_minor DESC, receipt_line_id"#,
@@ -709,6 +795,7 @@ pub async fn list_allocations(
             allocated_minor: row.get("allocated_minor"),
             allocated_base_minor: row.get("allocated_base_minor"),
             basis_value: row.get("basis_value"),
+            basis_unit: row.get("basis_unit"),
         })
         .collect())
 }
@@ -736,7 +823,7 @@ pub async fn details_for_receipt(
     }
     let rows = sqlx::query(
         r#"SELECT a.id, a.acquisition_cost_id, a.receipt_line_id, a.allocated_minor,
-                  a.allocated_base_minor, a.basis_value
+                  a.allocated_base_minor, a.basis_value::text AS basis_value, a.basis_unit
            FROM acquisition_cost_allocations a
            JOIN acquisition_costs c
              ON c.org_id = a.org_id AND c.id = a.acquisition_cost_id
@@ -759,6 +846,7 @@ pub async fn details_for_receipt(
                 allocated_minor: row.get("allocated_minor"),
                 allocated_base_minor: row.get("allocated_base_minor"),
                 basis_value: row.get("basis_value"),
+                basis_unit: row.get("basis_unit"),
             });
     }
     Ok(costs
@@ -814,6 +902,12 @@ pub struct ReceiptLineValuation {
     pub description: String,
     pub qty_milli: i64,
     pub destination_class: Option<String>,
+    /// The receipt-time weight snapshot, displayed in its snapshot unit.
+    pub weight: Option<MassView>,
+    /// The effective order unit snapshotted on the receipt line.
+    pub weight_unit: WeightUnit,
+    /// The stock item's count unit, when the line names one.
+    pub stock_unit: Option<String>,
     /// The receipt cost in the currency it was recorded in.
     pub receipt_unit_cost_minor: i64,
     pub currency: String,
@@ -978,6 +1072,9 @@ pub async fn receipt_valuation(
             description: line.description.clone(),
             qty_milli: line.qty_milli,
             destination_class: line.destination_class.clone(),
+            weight: MassView::optional(line.weight_ng, line.weight_unit),
+            weight_unit: line.weight_unit,
+            stock_unit: line.stock_unit.clone(),
             receipt_unit_cost_minor: receipt_unit_cost(line),
             currency,
             receipt_cost_base_minor: receipt_cost_base,
@@ -1107,7 +1204,7 @@ mod tests {
         id: Uuid,
         qty_milli: i64,
         unit_cost_minor: i64,
-        weight_g: Option<i32>,
+        weight_ng: Option<i64>,
     ) -> ReceiptLineBasis {
         ReceiptLineBasis {
             receipt_line_id: id,
@@ -1116,13 +1213,30 @@ mod tests {
             qty_milli,
             destination_class: Some("sale_stock".into()),
             unit_cost_minor,
-            weight_g,
+            weight_ng,
+            weight_unit: WeightUnit::Gram,
+            stock_unit: Some("each".into()),
             movement_id: Some(Uuid::now_v7()),
             movement_cost_minor: Some(unit_cost_minor),
             movement_base_cost_minor: None,
             device_asset_id: None,
             purchase_cost_minor: None,
             purchase_base_cost_minor: None,
+        }
+    }
+
+    fn line_in(
+        id: Uuid,
+        qty_milli: i64,
+        unit_cost_minor: i64,
+        weight_ng: Option<i64>,
+        weight_unit: WeightUnit,
+        stock_unit: Option<&str>,
+    ) -> ReceiptLineBasis {
+        ReceiptLineBasis {
+            weight_unit,
+            stock_unit: stock_unit.map(str::to_string),
+            ..line(id, qty_milli, unit_cost_minor, weight_ng)
         }
     }
 
@@ -1159,18 +1273,27 @@ mod tests {
     }
 
     #[test]
-    fn weight_allocation_multiplies_grams_by_quantity() {
+    fn weight_allocation_multiplies_nanograms_by_quantity() {
         let a = Uuid::from_u128(1);
         let b = Uuid::from_u128(2);
-        // 1 unit at 900g vs 3 units at 100g: the basis is milli-units times
-        // grams (900 000 vs 300 000), and the ratio is what splits 750/250.
-        let lines = vec![line(a, 1000, 100, Some(900)), line(b, 3000, 100, Some(100))];
+        // 1 unit at 900 g vs 3 units at 100 g: the basis is milli-units times
+        // nanograms (900_000_000_000_000 vs 300_000_000_000_000), exact in i128,
+        // and the ratio splits 750/250.
+        let lines = vec![
+            line(a, 1000, 100, Some(900_000_000_000)),
+            line(b, 3000, 100, Some(100_000_000_000)),
+        ];
         let shares = allocation_basis(&lines, "weight").expect("basis");
-        assert_eq!(shares, vec![(a, 900_000), (b, 300_000)]);
+        assert_eq!(
+            shares,
+            vec![(a, 900_000_000_000_000), (b, 300_000_000_000_000),]
+        );
         let split =
             split_layer(Uuid::now_v7(), "USD", 1000, 1000, "USD", &lines, "weight").expect("split");
         assert_eq!(split[0].allocated_minor, 750);
         assert_eq!(split[1].allocated_minor, 250);
+        assert_eq!(split[0].basis_value, "900000000000000");
+        assert_eq!(split[0].basis_unit, "weight_ng");
     }
 
     #[test]
@@ -1180,9 +1303,12 @@ mod tests {
         // A quarter unit of a 1 g part against a quarter unit of a 3 g part.
         // Rounding each line to a whole unit first would give 0 and 1, putting
         // the whole charge on the second line.
-        let lines = vec![line(a, 250, 100, Some(1)), line(b, 250, 100, Some(3))];
+        let lines = vec![
+            line(a, 250, 100, Some(1_000_000_000)),
+            line(b, 250, 100, Some(3_000_000_000)),
+        ];
         let shares = allocation_basis(&lines, "weight").expect("basis");
-        assert_eq!(shares, vec![(a, 250), (b, 750)]);
+        assert_eq!(shares, vec![(a, 250_000_000_000), (b, 750_000_000_000)]);
         let split =
             split_layer(Uuid::now_v7(), "USD", 100, 100, "USD", &lines, "weight").expect("split");
         assert_eq!(split[0].allocated_minor, 25);
@@ -1190,18 +1316,122 @@ mod tests {
     }
 
     #[test]
-    fn weight_allocation_names_the_line_without_weight() {
+    fn weight_allocation_is_unit_agnostic_one_pound_equals_its_kilograms() {
         let a = Uuid::from_u128(1);
         let b = Uuid::from_u128(2);
-        let lines = vec![line(a, 1000, 100, Some(900)), line(b, 1000, 100, None)];
+        // The same canonical mass entered as 1 lb and as 0.45359237 kg must
+        // split evenly: the display unit never changes the ratio.
+        let pound = core_domain::mass::parse_mass_decimal("1", WeightUnit::Pound).expect("1 lb");
+        let kg = core_domain::mass::parse_mass_decimal("0.45359237", WeightUnit::Kilogram)
+            .expect("0.45359237 kg");
+        assert_eq!(pound, kg);
+        let lines = vec![
+            line_in(a, 1000, 100, Some(pound), WeightUnit::Pound, Some("each")),
+            line_in(b, 1000, 100, Some(kg), WeightUnit::Kilogram, Some("each")),
+        ];
+        let shares = allocation_basis(&lines, "weight").expect("basis");
+        assert_eq!(shares[0].1, shares[1].1);
+        let split =
+            split_layer(Uuid::now_v7(), "USD", 100, 100, "USD", &lines, "weight").expect("split");
+        assert_eq!(split[0].allocated_minor, 50);
+        assert_eq!(split[1].allocated_minor, 50);
+    }
+
+    #[test]
+    fn weight_basis_stays_exact_beyond_the_i64_range() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        // 10 units of a 1e15 ng item is 1e19 ng-milli, past i64::MAX
+        // (9.22e18). The wider numeric(38,0) basis and the decimal string keep
+        // it exact; the split ratio is still even.
+        let weight = 1_000_000_000_000_000i64;
+        let lines = vec![
+            line(a, 10_000, 100, Some(weight)),
+            line(b, 10_000, 100, Some(weight)),
+        ];
+        let shares = allocation_basis(&lines, "weight").expect("basis");
+        assert_eq!(
+            shares,
+            vec![
+                (a, 10_000_000_000_000_000_000),
+                (b, 10_000_000_000_000_000_000)
+            ]
+        );
+        let split =
+            split_layer(Uuid::now_v7(), "USD", 100, 100, "USD", &lines, "weight").expect("split");
+        assert_eq!(split[0].allocated_minor, 50);
+        assert_eq!(split[1].allocated_minor, 50);
+        assert_eq!(split[0].basis_value, "10000000000000000000");
+        assert_eq!(split[0].basis_unit, "weight_ng");
+    }
+
+    #[test]
+    fn weight_allocation_names_the_line_and_its_unit_without_weight() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let lines = vec![
+            line(a, 1000, 100, Some(900_000_000_000)),
+            line_in(b, 1000, 100, None, WeightUnit::Kilogram, Some("each")),
+        ];
         match allocation_basis(&lines, "weight") {
             Err(SplitError::MissingWeight {
+                receipt_line_id,
+                unit,
+                ..
+            }) => {
+                assert_eq!(receipt_line_id, b);
+                assert_eq!(unit, WeightUnit::Kilogram);
+            }
+            other => panic!("expected MissingWeight, got {other:?}"),
+        }
+        let error = allocation_basis(&lines, "weight").unwrap_err();
+        assert!(error.to_string().contains("kg"), "{error}");
+        assert!(error.to_string().contains("part"), "{error}");
+    }
+
+    #[test]
+    fn quantity_allocation_refuses_mixed_and_missing_stock_units() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let mixed = vec![
+            line_in(a, 1000, 100, None, WeightUnit::Gram, Some("each")),
+            line_in(b, 1000, 100, None, WeightUnit::Gram, Some("box")),
+        ];
+        match allocation_basis(&mixed, "quantity") {
+            Err(SplitError::MixedStockUnits {
+                receipt_line_id,
+                unit,
+                expected,
+                ..
+            }) => {
+                assert_eq!(receipt_line_id, b);
+                assert_eq!(unit, "box");
+                assert_eq!(expected, "each");
+            }
+            other => panic!("expected MixedStockUnits, got {other:?}"),
+        }
+        let missing = vec![
+            line_in(a, 1000, 100, None, WeightUnit::Gram, Some("each")),
+            line_in(b, 1000, 100, None, WeightUnit::Gram, None),
+        ];
+        match allocation_basis(&missing, "quantity") {
+            Err(SplitError::MissingStockUnit {
                 receipt_line_id, ..
             }) => {
                 assert_eq!(receipt_line_id, b)
             }
-            other => panic!("expected MissingWeight, got {other:?}"),
+            other => panic!("expected MissingStockUnit, got {other:?}"),
         }
+        let same = vec![
+            line_in(a, 1000, 100, None, WeightUnit::Gram, Some("each")),
+            line_in(b, 2000, 100, None, WeightUnit::Gram, Some("each")),
+        ];
+        let split =
+            split_layer(Uuid::now_v7(), "USD", 100, 100, "USD", &same, "quantity").expect("split");
+        assert_eq!(split[0].allocated_minor, 33);
+        assert_eq!(split[1].allocated_minor, 67);
+        assert_eq!(split[0].basis_value, "1000");
+        assert_eq!(split[0].basis_unit, "quantity_milli");
     }
 
     #[test]
@@ -1224,6 +1454,8 @@ mod tests {
         assert_eq!(split[0].allocated_minor, 301);
         assert_eq!(split[1].allocated_minor, 100);
         assert_eq!(split.iter().map(|s| s.allocated_minor).sum::<i64>(), 401);
+        assert_eq!(split[0].basis_value, "3000");
+        assert_eq!(split[0].basis_unit, "order_currency_minor");
     }
 
     #[test]

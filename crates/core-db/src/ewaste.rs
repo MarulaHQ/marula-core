@@ -3,10 +3,10 @@
 //! Client e-waste is held, moved and disposed of; it is never stock. This
 //! module writes four tables and reads their balance:
 //!
-//!   * `ewaste_intakes` — the receipt of custody, open until every gram has a
+//!   * `ewaste_intakes` — the receipt of custody, open until every weight has a
 //!     pathway.
 //!   * `ewaste_intake_lines` — a serialized unit or a lot, with its weight in
-//!     integer grams and its destruction state.
+//!     canonical nanograms and its destruction state.
 //!   * `ewaste_dispositions` — the way out, one pathway per disposition, with
 //!     the partner, date, weight, certificate and attached document.
 //!   * `ewaste_events` — the append-only custody ledger.
@@ -58,7 +58,7 @@ pub const LINE_KINDS: [&str; 2] = ["serial", "lot"];
 /// disposition.
 pub const DESTRUCTION_STATES: [&str; 3] = ["not_required", "pending", "completed"];
 
-/// Every way a gram can leave custody.
+/// Every way a weight can leave custody.
 pub const PATHWAYS: [&str; 5] = [
     "recycled",
     "destroyed",
@@ -153,6 +153,14 @@ fn row_date(row: &sqlx::postgres::PgRow, column: &str) -> DbResult<NaiveDate> {
     row.try_get::<NaiveDate, _>(column).map_err(DbError::Sql)
 }
 
+/// Sums are read as numeric text and parsed to i128 so a large aggregate
+/// never narrows through i64.
+fn parse_sum_i128(text: &str, what: &str) -> DbResult<i128> {
+    text.trim()
+        .parse::<i128>()
+        .map_err(|error| DbError::Corrupt(format!("e-waste {what}: {error}")))
+}
+
 // Row shapes -----------------------------------------------------------------
 
 /// A receipt of custody. The client owns the goods; the organisation holds
@@ -187,9 +195,9 @@ impl EwasteIntake {
     }
 }
 
-/// One line: a serialized unit or a lot, with its weight in integer grams.
+/// One line: a serialized unit or a lot, with its total weight in canonical
+/// nanograms.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EwasteIntakeLine {
     pub id: Uuid,
     pub intake_id: Uuid,
@@ -198,7 +206,7 @@ pub struct EwasteIntakeLine {
     pub device_asset_id: Option<Uuid>,
     pub lot_label: Option<String>,
     pub category: String,
-    pub weight_g: i64,
+    pub weight_ng: i64,
     pub quantity: i32,
     pub data_bearing: bool,
     pub destruction_status: String,
@@ -208,14 +216,14 @@ pub struct EwasteIntakeLine {
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    /// Sum of this line's dispositions. Derived on read, never stored.
-    pub disposed_weight_g: i64,
+    /// Sum of this line's dispositions, derived on read, never stored.
+    pub disposed_weight_ng: i128,
 }
 
 impl EwasteIntakeLine {
     /// Weight still in custody on this line.
-    pub fn remaining_weight_g(&self) -> i64 {
-        self.weight_g.saturating_sub(self.disposed_weight_g)
+    pub fn remaining_weight_ng(&self) -> i128 {
+        i128::from(self.weight_ng).saturating_sub(self.disposed_weight_ng)
     }
 
     pub fn destruction_pending(&self) -> bool {
@@ -225,7 +233,6 @@ impl EwasteIntakeLine {
 
 /// A recorded way out of custody.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EwasteDisposition {
     pub id: Uuid,
     pub intake_id: Uuid,
@@ -233,7 +240,7 @@ pub struct EwasteDisposition {
     pub pathway: String,
     pub partner_name: Option<String>,
     pub disposed_at: NaiveDate,
-    pub weight_g: i64,
+    pub weight_ng: i64,
     pub certificate_reference: Option<String>,
     pub document_id: Option<Uuid>,
     pub created_by: Option<Uuid>,
@@ -260,34 +267,31 @@ pub struct EwasteEvent {
 
 /// Weight moved by one pathway.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PathwayWeight {
     pub pathway: String,
-    pub weight_g: i64,
+    pub weight_ng: i128,
 }
 
 /// The intake's weight accounting: everything received, everything that has a
-/// pathway, and what is left. `remaining_g` must reach zero before the intake
-/// closes.
+/// pathway, and what is left, all in integer nanograms. `remaining_ng` must
+/// reach zero before the intake closes.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WeightBalance {
-    pub total_in_g: i64,
-    pub total_out_g: i64,
-    pub remaining_g: i64,
+    pub total_in_ng: i128,
+    pub total_out_ng: i128,
+    pub remaining_ng: i128,
     pub by_pathway: Vec<PathwayWeight>,
 }
 
 /// An intake as the list view sees it, with its weights aggregated in one
 /// query rather than one query per row.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct IntakeSummary {
     pub intake: EwasteIntake,
     pub line_count: i64,
-    pub total_in_g: i64,
-    pub total_out_g: i64,
-    pub remaining_g: i64,
+    pub total_in_ng: i128,
+    pub total_out_ng: i128,
+    pub remaining_ng: i128,
     /// The intake's write-sequence version, for a conditional close.
     pub version: i64,
 }
@@ -302,7 +306,7 @@ pub struct NewIntakeLine {
     pub device_asset_id: Option<Uuid>,
     pub lot_label: Option<String>,
     pub category: String,
-    pub weight_g: i64,
+    pub weight_ng: i64,
     pub quantity: i32,
     pub data_bearing: bool,
 }
@@ -345,7 +349,7 @@ pub struct NewDisposition {
     pub pathway: String,
     pub partner_name: Option<String>,
     pub disposed_at: NaiveDate,
-    pub weight_g: i64,
+    pub weight_ng: i64,
     pub certificate_reference: Option<String>,
     pub document_id: Option<Uuid>,
 }
@@ -441,7 +445,7 @@ fn disposition_from_row(row: &sqlx::postgres::PgRow) -> DbResult<EwasteDispositi
         pathway: row.try_get("pathway").map_err(DbError::Sql)?,
         partner_name: row.try_get("partner_name").map_err(DbError::Sql)?,
         disposed_at: row_date(row, "disposed_at")?,
-        weight_g: row.try_get("weight_g").map_err(DbError::Sql)?,
+        weight_ng: row.try_get("weight_ng").map_err(DbError::Sql)?,
         certificate_reference: row.try_get("certificate_reference").map_err(DbError::Sql)?,
         document_id: row.try_get("document_id").map_err(DbError::Sql)?,
         created_by: row.try_get("created_by").map_err(DbError::Sql)?,
@@ -613,7 +617,7 @@ async fn insert_line(
     sqlx::query(
         r#"INSERT INTO ewaste_intake_lines (
              id, org_id, intake_id, line_kind, serial_id, device_asset_id,
-             lot_label, category, weight_g, quantity, data_bearing, created_by
+             lot_label, category, weight_ng, quantity, data_bearing, created_by
            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
     )
     .bind(id)
@@ -624,7 +628,7 @@ async fn insert_line(
     .bind(input.device_asset_id)
     .bind(input.lot_label.as_deref().map(str::trim))
     .bind(input.category.trim())
-    .bind(input.weight_g)
+    .bind(input.weight_ng)
     .bind(input.quantity)
     .bind(input.data_bearing)
     .bind(user_id)
@@ -765,7 +769,7 @@ pub async fn record_disposition(
     sqlx::query(
         r#"INSERT INTO ewaste_dispositions (
              id, org_id, intake_id, line_id, pathway, partner_name, disposed_at,
-             weight_g, certificate_reference, document_id, created_by
+             weight_ng, certificate_reference, document_id, created_by
            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
     )
     .bind(id)
@@ -775,7 +779,7 @@ pub async fn record_disposition(
     .bind(input.pathway.trim())
     .bind(input.partner_name.as_deref().map(str::trim))
     .bind(input.disposed_at)
-    .bind(input.weight_g)
+    .bind(input.weight_ng)
     .bind(input.certificate_reference.as_deref().map(str::trim))
     .bind(input.document_id)
     .bind(user_id)
@@ -874,20 +878,20 @@ pub async fn list_intakes(
     let rows = sqlx::query(&format!(
         r#"SELECT {columns},
                   coalesce(l.line_count, 0)::bigint AS line_count,
-                  coalesce(l.total_in_g, 0)::bigint  AS total_in_g,
-                  coalesce(d.total_out_g, 0)::bigint AS total_out_g,
+                  coalesce(l.total_in_ng, 0)::text  AS total_in_ng,
+                  coalesce(d.total_out_ng, 0)::text AS total_out_ng,
                   coalesce(w.seq, 0)::bigint        AS version
              FROM ewaste_intakes i
              LEFT JOIN entity_write_seqs w
                ON w.org_id = i.org_id AND w.entity = $7 AND w.entity_id = i.id
              LEFT JOIN (
-               SELECT intake_id, count(*) AS line_count, sum(weight_g) AS total_in_g
+               SELECT intake_id, count(*) AS line_count, sum(weight_ng) AS total_in_ng
                  FROM ewaste_intake_lines
                 WHERE org_id = $1
                 GROUP BY intake_id
              ) l ON l.intake_id = i.id
              LEFT JOIN (
-               SELECT intake_id, sum(weight_g) AS total_out_g
+               SELECT intake_id, sum(weight_ng) AS total_out_ng
                  FROM ewaste_dispositions
                 WHERE org_id = $1
                 GROUP BY intake_id
@@ -921,14 +925,16 @@ pub async fn list_intakes(
 
     rows.iter()
         .map(|row| {
-            let total_in_g: i64 = row.try_get("total_in_g").map_err(DbError::Sql)?;
-            let total_out_g: i64 = row.try_get("total_out_g").map_err(DbError::Sql)?;
+            let total_in_text: String = row.try_get("total_in_ng").map_err(DbError::Sql)?;
+            let total_out_text: String = row.try_get("total_out_ng").map_err(DbError::Sql)?;
+            let total_in_ng = parse_sum_i128(&total_in_text, "intake total in")?;
+            let total_out_ng = parse_sum_i128(&total_out_text, "intake total out")?;
             Ok(IntakeSummary {
                 intake: intake_from_row(row)?,
                 line_count: row.try_get("line_count").map_err(DbError::Sql)?,
-                total_in_g,
-                total_out_g,
-                remaining_g: total_in_g.saturating_sub(total_out_g),
+                total_in_ng,
+                total_out_ng,
+                remaining_ng: total_in_ng.saturating_sub(total_out_ng),
                 version: row.try_get("version").map_err(DbError::Sql)?,
             })
         })
@@ -943,14 +949,14 @@ pub async fn list_lines(
 ) -> DbResult<Vec<EwasteIntakeLine>> {
     let rows = sqlx::query!(
         r#"SELECT l.id, l.intake_id, l.line_kind, l.serial_id, l.device_asset_id,
-                  l.lot_label, l.category, l.weight_g, l.quantity, l.data_bearing,
+                  l.lot_label, l.category, l.weight_ng, l.quantity, l.data_bearing,
                   l.destruction_status, l.destruction_completed_at,
                   l.destruction_completed_by, l.destruction_document_id,
                   l.created_by, l.created_at, l.updated_at,
-                  coalesce(d.disposed_g, 0)::bigint AS "disposed_weight_g!"
+                  coalesce(d.disposed_ng, 0)::text AS disposed_weight_ng_text
              FROM ewaste_intake_lines l
              LEFT JOIN (
-               SELECT line_id, sum(weight_g) AS disposed_g
+               SELECT line_id, sum(weight_ng) AS disposed_ng
                  FROM ewaste_dispositions
                 WHERE org_id = $1 AND intake_id = $2
                 GROUP BY line_id
@@ -963,29 +969,32 @@ pub async fn list_lines(
     .fetch_all(&mut *conn)
     .await
     .map_err(guard_error)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| EwasteIntakeLine {
-            id: row.id,
-            intake_id: row.intake_id,
-            line_kind: row.line_kind,
-            serial_id: row.serial_id,
-            device_asset_id: row.device_asset_id,
-            lot_label: row.lot_label,
-            category: row.category,
-            weight_g: row.weight_g,
-            quantity: row.quantity,
-            data_bearing: row.data_bearing,
-            destruction_status: row.destruction_status,
-            destruction_completed_at: row.destruction_completed_at,
-            destruction_completed_by: row.destruction_completed_by,
-            destruction_document_id: row.destruction_document_id,
-            created_by: row.created_by,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            disposed_weight_g: row.disposed_weight_g,
+    rows.into_iter()
+        .map(|row| {
+            let disposed_weight_ng =
+                parse_sum_i128(&row.disposed_weight_ng_text, "line disposed weight")?;
+            Ok(EwasteIntakeLine {
+                id: row.id,
+                intake_id: row.intake_id,
+                line_kind: row.line_kind,
+                serial_id: row.serial_id,
+                device_asset_id: row.device_asset_id,
+                lot_label: row.lot_label,
+                category: row.category,
+                weight_ng: row.weight_ng,
+                quantity: row.quantity,
+                data_bearing: row.data_bearing,
+                destruction_status: row.destruction_status,
+                destruction_completed_at: row.destruction_completed_at,
+                destruction_completed_by: row.destruction_completed_by,
+                destruction_document_id: row.destruction_document_id,
+                created_by: row.created_by,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                disposed_weight_ng,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// The custody ledger of one intake, oldest first.
@@ -1018,7 +1027,7 @@ pub async fn list_dispositions(
 ) -> DbResult<Vec<EwasteDisposition>> {
     let rows = sqlx::query(
         r#"SELECT id, intake_id, line_id, pathway, partner_name, disposed_at,
-                  weight_g, certificate_reference, document_id, created_by,
+                  weight_ng, certificate_reference, document_id, created_by,
                   created_at
              FROM ewaste_dispositions
             WHERE org_id = $1 AND intake_id = $2
@@ -1039,7 +1048,7 @@ async fn get_disposition(
 ) -> DbResult<EwasteDisposition> {
     let row = sqlx::query(
         r#"SELECT id, intake_id, line_id, pathway, partner_name, disposed_at,
-                  weight_g, certificate_reference, document_id, created_by,
+                  weight_ng, certificate_reference, document_id, created_by,
                   created_at
              FROM ewaste_dispositions
             WHERE org_id = $1 AND id = $2"#,
@@ -1066,7 +1075,7 @@ pub async fn list_dispositions_for_org(
     };
     let rows = sqlx::query(&format!(
         r#"SELECT d.id, d.intake_id, d.line_id, d.pathway, d.partner_name,
-                  d.disposed_at, d.weight_g, d.certificate_reference, d.document_id,
+                  d.disposed_at, d.weight_ng, d.certificate_reference, d.document_id,
                   d.created_by, d.created_at
              FROM ewaste_dispositions d
              JOIN ewaste_intakes i ON i.id = d.intake_id AND i.org_id = d.org_id
@@ -1111,33 +1120,48 @@ pub async fn weight_balance(
 ) -> DbResult<WeightBalance> {
     let row = sqlx::query!(
         r#"SELECT
-             coalesce((SELECT sum(weight_g) FROM ewaste_intake_lines
-                        WHERE org_id = $1 AND intake_id = $2), 0)::bigint AS "total_in_g!",
-             coalesce((SELECT sum(weight_g) FROM ewaste_dispositions
-                        WHERE org_id = $1 AND intake_id = $2), 0)::bigint AS "total_out_g!",
+             coalesce((SELECT sum(weight_ng) FROM ewaste_intake_lines
+                        WHERE org_id = $1 AND intake_id = $2), 0)::text AS total_in_ng,
+             coalesce((SELECT sum(weight_ng) FROM ewaste_dispositions
+                        WHERE org_id = $1 AND intake_id = $2), 0)::text AS total_out_ng,
              coalesce((SELECT json_agg(json_build_object('pathway', p.pathway,
-                                                         'weight_g', p.weight_g)
+                                                         'weight_ng', p.weight_ng::text)
                                        ORDER BY p.pathway)
-                         FROM (SELECT pathway, sum(weight_g)::bigint AS weight_g
+                         FROM (SELECT pathway, sum(weight_ng) AS weight_ng
                                  FROM ewaste_dispositions
                                 WHERE org_id = $1 AND intake_id = $2
                                 GROUP BY pathway) p),
-                      '[]'::json) AS "by_pathway!""#,
+                      '[]'::json) AS "by_pathway!"
+           FROM (SELECT 1) AS one"#,
         org_id,
         intake_id
     )
     .fetch_one(&mut *conn)
     .await
     .map_err(guard_error)?;
-    let by_pathway: Vec<PathwayWeight> = serde_json::from_value(row.by_pathway)
+    #[derive(serde::Deserialize)]
+    struct PathwayWeightRow {
+        pathway: String,
+        weight_ng: String,
+    }
+    let raw_pathways: Vec<PathwayWeightRow> = serde_json::from_value(row.by_pathway)
         .map_err(|error| DbError::Corrupt(format!("weight balance pathway aggregate: {error}")))?;
-    let total_in_g = row.total_in_g;
-    let total_out_g = row.total_out_g;
+    let by_pathway = raw_pathways
+        .into_iter()
+        .map(|row| {
+            Ok(PathwayWeight {
+                pathway: row.pathway,
+                weight_ng: parse_sum_i128(&row.weight_ng, "pathway weight")?,
+            })
+        })
+        .collect::<DbResult<Vec<_>>>()?;
+    let total_in_ng = parse_sum_i128(&row.total_in_ng, "balance total in")?;
+    let total_out_ng = parse_sum_i128(&row.total_out_ng, "balance total out")?;
 
     Ok(WeightBalance {
-        total_in_g,
-        total_out_g,
-        remaining_g: total_in_g.saturating_sub(total_out_g),
+        total_in_ng,
+        total_out_ng,
+        remaining_ng: total_in_ng.saturating_sub(total_out_ng),
         by_pathway,
     })
 }

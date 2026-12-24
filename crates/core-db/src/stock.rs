@@ -32,6 +32,7 @@ struct ItemRow {
     unit: String,
     currency: String,
     last_unit_cost_minor: Option<i64>,
+    weight_ng: Option<i64>,
     active: bool,
     created_by: Option<Uuid>,
     created_at: chrono::DateTime<chrono::Utc>,
@@ -51,6 +52,7 @@ fn item_row(r: ItemRow) -> StockItem {
         unit: r.unit,
         currency: r.currency,
         last_unit_cost_minor: r.last_unit_cost_minor,
+        weight_ng: r.weight_ng,
         active: r.active,
         created_by: r.created_by,
         created_at: r.created_at,
@@ -128,8 +130,8 @@ where
     sqlx::query!(
         r#"INSERT INTO stock_items (id, org_id, name, sku, catalog_item_id, part_number,
                                     kind, is_tool, unit, currency, last_unit_cost_minor,
-                                    active, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+                                    weight_ng, active, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
         item.id,
         item.org_id,
         item.name.trim(),
@@ -141,6 +143,7 @@ where
         item.unit.trim(),
         item.currency,
         item.last_unit_cost_minor,
+        item.weight_ng,
         item.active,
         item.created_by,
     )
@@ -156,7 +159,7 @@ where
     let row = sqlx::query_as!(
         ItemRow,
         r#"SELECT id, org_id, name, sku, catalog_item_id, part_number, kind, is_tool, unit,
-                  currency, last_unit_cost_minor, active, created_by, created_at, updated_at
+                  currency, last_unit_cost_minor, weight_ng, active, created_by, created_at, updated_at
            FROM stock_items WHERE org_id = $1 AND id = $2"#,
         org_id,
         id
@@ -180,7 +183,7 @@ pub async fn list_stock_items(
     let rows = sqlx::query_as!(
         ItemRow,
         r#"SELECT id, org_id, name, sku, catalog_item_id, part_number, kind, is_tool, unit,
-                  currency, last_unit_cost_minor, active, created_by, created_at, updated_at
+                  currency, last_unit_cost_minor, weight_ng, active, created_by, created_at, updated_at
            FROM stock_items
            WHERE org_id = $1
              AND ($2::text IS NULL
@@ -209,7 +212,7 @@ where
     let n = sqlx::query!(
         r#"UPDATE stock_items
              SET name = $3, sku = $4, catalog_item_id = $5, part_number = $6,
-                 kind = $7, is_tool = $8, unit = $9, updated_at = now()
+                 kind = $7, is_tool = $8, unit = $9, weight_ng = $10, updated_at = now()
            WHERE org_id = $1 AND id = $2"#,
         item.org_id,
         item.id,
@@ -220,6 +223,7 @@ where
         item.kind,
         item.is_tool,
         item.unit.trim(),
+        item.weight_ng,
     )
     .execute(executor)
     .await?;

@@ -33,8 +33,9 @@ use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate, Utc};
 use core_db::ewaste::{
     self, DispositionFilter, EwasteDisposition, EwasteEvent, EwasteIntake, EwasteIntakeLine,
-    IntakeFilter, IntakeSummary, NewDisposition, NewEvent, NewIntake, NewIntakeLine, WeightBalance,
+    IntakeFilter, NewDisposition, NewEvent, NewIntake, NewIntakeLine, WeightBalance,
 };
+use core_domain::mass::{MassInput, MassView, WeightUnit};
 use core_domain::policy::{Action, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -196,14 +197,142 @@ async fn require_replay_visible(
 
 // ---- responses -------------------------------------------------------------
 
+/// One intake line with its weights rendered in the organisation unit and its
+/// canonical nanogram values alongside.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EwasteIntakeLineView {
+    pub id: Uuid,
+    pub intake_id: Uuid,
+    pub line_kind: String,
+    pub serial_id: Option<Uuid>,
+    pub device_asset_id: Option<Uuid>,
+    pub lot_label: Option<String>,
+    pub category: String,
+    /// The line's total weight.
+    pub weight: MassView,
+    /// Sum of this line's dispositions.
+    pub disposed_weight: MassView,
+    /// What remains in custody on this line.
+    pub remaining_weight: MassView,
+    pub quantity: i32,
+    pub data_bearing: bool,
+    pub destruction_status: String,
+    pub destruction_completed_at: Option<DateTime<Utc>>,
+    pub destruction_completed_by: Option<Uuid>,
+    pub destruction_document_id: Option<Uuid>,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One disposition with its weight rendered in the organisation unit.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EwasteDispositionView {
+    pub id: Uuid,
+    pub intake_id: Uuid,
+    pub line_id: Uuid,
+    pub pathway: String,
+    pub partner_name: Option<String>,
+    #[schema(value_type = String)]
+    pub disposed_at: NaiveDate,
+    pub weight: MassView,
+    pub certificate_reference: Option<String>,
+    pub document_id: Option<Uuid>,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Weight moved by one pathway, in the organisation unit.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PathwayWeightView {
+    pub pathway: String,
+    pub weight: MassView,
+}
+
+/// The intake's weight accounting in the organisation unit.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WeightBalanceView {
+    pub total_in: MassView,
+    pub total_out: MassView,
+    pub remaining: MassView,
+    pub by_pathway: Vec<PathwayWeightView>,
+}
+
+/// One intake summary row with its totals in the organisation unit.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IntakeSummaryView {
+    pub intake: EwasteIntake,
+    pub line_count: i64,
+    pub total_in: MassView,
+    pub total_out: MassView,
+    pub remaining: MassView,
+    pub version: i64,
+}
+
+fn line_view(line: EwasteIntakeLine, unit: WeightUnit) -> EwasteIntakeLineView {
+    EwasteIntakeLineView {
+        id: line.id,
+        intake_id: line.intake_id,
+        line_kind: line.line_kind,
+        serial_id: line.serial_id,
+        device_asset_id: line.device_asset_id,
+        lot_label: line.lot_label,
+        category: line.category,
+        weight: MassView::from_i64(line.weight_ng, unit),
+        disposed_weight: MassView::from_nanograms(line.disposed_weight_ng, unit),
+        remaining_weight: MassView::from_nanograms(line.remaining_weight_ng(), unit),
+        quantity: line.quantity,
+        data_bearing: line.data_bearing,
+        destruction_status: line.destruction_status,
+        destruction_completed_at: line.destruction_completed_at,
+        destruction_completed_by: line.destruction_completed_by,
+        destruction_document_id: line.destruction_document_id,
+        created_by: line.created_by,
+        created_at: line.created_at,
+        updated_at: line.updated_at,
+    }
+}
+
+fn disposition_view(d: EwasteDisposition, unit: WeightUnit) -> EwasteDispositionView {
+    EwasteDispositionView {
+        id: d.id,
+        intake_id: d.intake_id,
+        line_id: d.line_id,
+        pathway: d.pathway,
+        partner_name: d.partner_name,
+        disposed_at: d.disposed_at,
+        weight: MassView::from_i64(d.weight_ng, unit),
+        certificate_reference: d.certificate_reference,
+        document_id: d.document_id,
+        created_by: d.created_by,
+        created_at: d.created_at,
+    }
+}
+
+fn balance_view(balance: WeightBalance, unit: WeightUnit) -> WeightBalanceView {
+    WeightBalanceView {
+        total_in: MassView::from_nanograms(balance.total_in_ng, unit),
+        total_out: MassView::from_nanograms(balance.total_out_ng, unit),
+        remaining: MassView::from_nanograms(balance.remaining_ng, unit),
+        by_pathway: balance
+            .by_pathway
+            .into_iter()
+            .map(|row| PathwayWeightView {
+                pathway: row.pathway,
+                weight: MassView::from_nanograms(row.weight_ng, unit),
+            })
+            .collect(),
+    }
+}
+
 /// One intake with everything that answers "where did it go".
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct IntakeDetailResponse {
     pub intake: EwasteIntake,
-    pub lines: Vec<EwasteIntakeLine>,
+    pub lines: Vec<EwasteIntakeLineView>,
     pub events: Vec<EwasteEvent>,
-    pub dispositions: Vec<EwasteDisposition>,
-    pub balance: WeightBalance,
+    pub dispositions: Vec<EwasteDispositionView>,
+    pub balance: WeightBalanceView,
     /// The intake's write-sequence version. A client echoes it as `version` on
     /// the next conditional write, notably the close.
     pub version: i64,
@@ -223,12 +352,24 @@ async fn load_detail(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     intake_id: Uuid,
+    unit: WeightUnit,
 ) -> ApiResult<IntakeDetailResponse> {
     let intake = ewaste::get_intake(&mut *conn, org_id, intake_id).await?;
-    let lines = ewaste::list_lines(&mut *conn, org_id, intake_id).await?;
+    let lines = ewaste::list_lines(&mut *conn, org_id, intake_id)
+        .await?
+        .into_iter()
+        .map(|line| line_view(line, unit))
+        .collect();
     let events = ewaste::list_events(&mut *conn, org_id, intake_id).await?;
-    let dispositions = ewaste::list_dispositions(&mut *conn, org_id, intake_id).await?;
-    let balance = ewaste::weight_balance(&mut *conn, org_id, intake_id).await?;
+    let dispositions = ewaste::list_dispositions(&mut *conn, org_id, intake_id)
+        .await?
+        .into_iter()
+        .map(|row| disposition_view(row, unit))
+        .collect();
+    let balance = balance_view(
+        ewaste::weight_balance(&mut *conn, org_id, intake_id).await?,
+        unit,
+    );
     let version = ewaste::intake_version(&mut *conn, org_id, intake_id).await?;
     Ok(IntakeDetailResponse {
         intake,
@@ -270,8 +411,9 @@ async fn prior_detail(
     org_id: Uuid,
     intake_id: Uuid,
     write_seq: i64,
+    unit: WeightUnit,
 ) -> ApiResult<IntakeDetailResponse> {
-    let mut prior = load_detail(conn, org_id, intake_id).await?;
+    let mut prior = load_detail(conn, org_id, intake_id, unit).await?;
     prior.version = write_seq.saturating_sub(1);
     Ok(prior)
 }
@@ -294,8 +436,12 @@ pub struct IntakeLineRequest {
     #[serde(default)]
     pub lot_label: Option<String>,
     pub category: String,
-    /// The line's total weight in whole grams.
-    pub weight_g: i64,
+    /// The line's total weight: exactly one of `{value, unit}` or `{weight_ng}`.
+    #[serde(default)]
+    pub weight: Option<MassInput>,
+    /// Deprecated whole-gram input alias; send `weight` instead.
+    #[serde(default)]
+    pub weight_g: Option<i64>,
     #[serde(default = "one")]
     pub quantity: i32,
     #[serde(default)]
@@ -402,8 +548,13 @@ pub struct RecordDispositionRequest {
     pub partner_name: Option<String>,
     #[schema(value_type = String)]
     pub disposed_at: NaiveDate,
-    /// Whole grams; a unit line must carry its full weight.
-    pub weight_g: i64,
+    /// The disposition weight: exactly one of `{value, unit}` or `{weight_ng}`.
+    /// A unit line must carry its full weight.
+    #[serde(default)]
+    pub weight: Option<MassInput>,
+    /// Deprecated whole-gram input alias; send `weight` instead.
+    #[serde(default)]
+    pub weight_g: Option<i64>,
     /// Required for recycled, destroyed and transferred_to_partner: a
     /// certificate reference or an attached document.
     #[serde(default)]
@@ -498,11 +649,9 @@ fn validate_line(req: &IntakeLineRequest) -> ApiResult<NewIntakeLine> {
             "line_kind must be serial or lot".into(),
         ));
     }
-    if req.weight_g <= 0 {
-        return Err(ApiError::Validation(
-            "weight_g must be a positive number of whole grams".into(),
-        ));
-    }
+    let weight_ng =
+        crate::weight::resolve_mass_input(req.weight.as_ref(), req.weight_g, "line weight")?
+            .ok_or_else(|| ApiError::Validation("line weight is required".into()))?;
     if req.quantity < 1 {
         return Err(ApiError::Validation("quantity must be at least 1".into()));
     }
@@ -558,7 +707,7 @@ fn validate_line(req: &IntakeLineRequest) -> ApiResult<NewIntakeLine> {
         device_asset_id: req.device_asset_id,
         lot_label,
         category: category.to_string(),
-        weight_g: req.weight_g,
+        weight_ng,
         quantity: req.quantity,
         data_bearing: req.data_bearing,
     })
@@ -602,7 +751,7 @@ async fn require_site_and_ticket_match_client(
 
 /// The part of the guard a person can cause by typing: a certificate is
 /// required where a downstream custodian takes the goods.
-fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<()> {
+fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<i64> {
     let pathway = req.pathway.trim();
     if !ewaste::is_valid_pathway(pathway) {
         return Err(ApiError::Validation(format!(
@@ -610,11 +759,9 @@ fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<()> {
             ewaste::PATHWAYS.join(", ")
         )));
     }
-    if req.weight_g <= 0 {
-        return Err(ApiError::Validation(
-            "weight_g must be a positive number of whole grams".into(),
-        ));
-    }
+    let weight_ng =
+        crate::weight::resolve_mass_input(req.weight.as_ref(), req.weight_g, "disposition weight")?
+            .ok_or_else(|| ApiError::Validation("disposition weight is required".into()))?;
     if matches!(pathway, "recycled" | "transferred_to_partner")
         && req
             .partner_name
@@ -646,7 +793,7 @@ fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<()> {
     if let Some(certificate) = req.certificate_reference.as_deref() {
         require_max_len(certificate, 300, "certificate_reference")?;
     }
-    Ok(())
+    Ok(weight_ng)
 }
 
 // ---- handlers --------------------------------------------------------------
@@ -654,12 +801,12 @@ fn validate_disposition(req: &RecordDispositionRequest) -> ApiResult<()> {
 /// GET /api/ewaste/intakes — newest receipt first, weights aggregated.
 #[utoipa::path(operation_id = "ewaste_list_intakes", get, path = "/api/ewaste/intakes", tag = "ewaste", security(("bearer" = [])),
     params(ListIntakesQuery),
-    responses((status = 200, body = [IntakeSummary])))]
+    responses((status = 200, body = [IntakeSummaryView])))]
 pub async fn list(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
     axum::extract::Query(q): axum::extract::Query<ListIntakesQuery>,
-) -> ApiResult<(HeaderMap, Json<Vec<IntakeSummary>>)> {
+) -> ApiResult<(HeaderMap, Json<Vec<IntakeSummaryView>>)> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, commercial(Action::View))?;
     if let Some(status) = q.status.as_deref() {
@@ -694,9 +841,21 @@ pub async fn list(
     if let Some(client_id) = q.client_id {
         require_intake_client_visible(&mut tx, org_id, client_id, &authed.principal).await?;
     }
+    let unit = crate::weight::org_weight_unit(&mut tx, org_id).await?;
     let rows = ewaste::list_intakes(&mut tx, org_id, &filter).await?;
     tx.commit().await.map_err(ApiError::from)?;
-    Ok((no_store(), Json(rows)))
+    let views: Vec<IntakeSummaryView> = rows
+        .into_iter()
+        .map(|row| IntakeSummaryView {
+            intake: row.intake,
+            line_count: row.line_count,
+            total_in: MassView::from_nanograms(row.total_in_ng, unit),
+            total_out: MassView::from_nanograms(row.total_out_ng, unit),
+            remaining: MassView::from_nanograms(row.remaining_ng, unit),
+            version: row.version,
+        })
+        .collect();
+    Ok((no_store(), Json(views)))
 }
 
 /// GET /api/ewaste/intakes/{id}.
@@ -718,7 +877,8 @@ pub async fn get_one(
         .map_err(ApiError::from)?;
     let intake = ewaste::get_intake(&mut tx, org_id, id).await?;
     require_intake_client_visible(&mut tx, org_id, intake.client_id, &authed.principal).await?;
-    let detail = load_detail(&mut tx, org_id, id).await?;
+    let unit = crate::weight::org_weight_unit(&mut tx, org_id).await?;
+    let detail = load_detail(&mut tx, org_id, id, unit).await?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok((no_store(), Json(detail)))
 }
@@ -807,6 +967,7 @@ pub async fn create(
             require_replay_visible(&mut ctx.tx, org_id, &authed.principal, &stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         let client = super::clients::require_client_visible(
             &mut ctx.tx,
             org_id,
@@ -838,7 +999,7 @@ pub async fn create(
             },
         )
         .await?;
-        let detail = load_detail(&mut ctx.tx, org_id, id).await?;
+        let detail = load_detail(&mut ctx.tx, org_id, id, unit).await?;
         emit_if_streamable(
             &mut ctx,
             streamable,
@@ -848,7 +1009,7 @@ pub async fn create(
                 "intake_id": id,
                 "client_id": input.client_id,
                 "lines": detail.lines.len(),
-                "total_in_g": detail.balance.total_in_g,
+                "total_in_ng": &detail.balance.total_in.weight_ng,
             }),
         )
         .await?;
@@ -925,9 +1086,10 @@ pub async fn add_line(
             },
         )
         .await?;
-        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq).await?;
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
+        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq, unit).await?;
         ewaste::add_line(&mut ctx.tx, org_id, user_id, id, &line).await?;
-        let detail = load_detail(&mut ctx.tx, org_id, id).await?;
+        let detail = load_detail(&mut ctx.tx, org_id, id, unit).await?;
         emit_if_streamable(
             &mut ctx,
             streamable,
@@ -936,7 +1098,7 @@ pub async fn add_line(
             &serde_json::json!({
                 "intake_id": id,
                 "line_kind": line.line_kind,
-                "weight_g": line.weight_g,
+                "weight_ng": line.weight_ng,
             }),
         )
         .await?;
@@ -1072,9 +1234,10 @@ pub async fn record_event(
             },
         )
         .await?;
-        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq).await?;
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
+        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq, unit).await?;
         ewaste::record_event(&mut ctx.tx, org_id, id, &input).await?;
-        let detail = load_detail(&mut ctx.tx, org_id, id).await?;
+        let detail = load_detail(&mut ctx.tx, org_id, id, unit).await?;
         emit_if_streamable(
             &mut ctx,
             streamable,
@@ -1169,7 +1332,8 @@ pub async fn set_destruction(
             },
         )
         .await?;
-        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq).await?;
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
+        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq, unit).await?;
         ewaste::set_destruction_state(
             &mut ctx.tx,
             org_id,
@@ -1180,7 +1344,7 @@ pub async fn set_destruction(
             req.document_id,
         )
         .await?;
-        let detail = load_detail(&mut ctx.tx, org_id, id).await?;
+        let detail = load_detail(&mut ctx.tx, org_id, id, unit).await?;
         emit_if_streamable(
             &mut ctx,
             streamable,
@@ -1235,7 +1399,7 @@ pub async fn record_disposition(
     require_permission(&authed.principal, commercial(Action::Edit))?;
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    validate_disposition(&req)?;
+    let weight_ng = validate_disposition(&req)?;
     let fingerprint = serde_json::to_value((id, &req)).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
     let input = NewDisposition {
@@ -1243,7 +1407,7 @@ pub async fn record_disposition(
         pathway: req.pathway.trim().to_string(),
         partner_name: clean_text(req.partner_name.as_deref()),
         disposed_at: req.disposed_at,
-        weight_g: req.weight_g,
+        weight_ng,
         certificate_reference: clean_text(req.certificate_reference.as_deref()),
         document_id: req.document_id,
     };
@@ -1279,10 +1443,11 @@ pub async fn record_disposition(
             },
         )
         .await?;
-        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq).await?;
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
+        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq, unit).await?;
         let disposition =
             ewaste::record_disposition(&mut ctx.tx, org_id, user_id, id, &input).await?;
-        let detail = load_detail(&mut ctx.tx, org_id, id).await?;
+        let detail = load_detail(&mut ctx.tx, org_id, id, unit).await?;
         emit_if_streamable(
             &mut ctx,
             streamable,
@@ -1292,7 +1457,7 @@ pub async fn record_disposition(
                 "intake_id": id,
                 "disposition_id": disposition.id,
                 "pathway": input.pathway,
-                "weight_g": input.weight_g,
+                "weight_ng": input.weight_ng,
                 "certificate_reference": input.certificate_reference,
             }),
         )
@@ -1379,9 +1544,10 @@ pub async fn close_intake(
             },
         )
         .await?;
-        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq).await?;
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
+        let prior = prior_detail(&mut ctx.tx, org_id, id, write_seq, unit).await?;
         ewaste::close_intake(&mut ctx.tx, org_id, user_id, id).await?;
-        let detail = load_detail(&mut ctx.tx, org_id, id).await?;
+        let detail = load_detail(&mut ctx.tx, org_id, id, unit).await?;
         emit_if_streamable(
             &mut ctx,
             streamable,
@@ -1389,8 +1555,8 @@ pub async fn close_intake(
             id,
             &serde_json::json!({
                 "intake_id": id,
-                "total_in_g": detail.balance.total_in_g,
-                "total_out_g": detail.balance.total_out_g,
+                "total_in_ng": &detail.balance.total_in.weight_ng,
+                "total_out_ng": &detail.balance.total_out.weight_ng,
             }),
         )
         .await?;
@@ -1423,7 +1589,7 @@ pub async fn close_intake(
 /// accountant handoff.
 #[utoipa::path(operation_id = "ewaste_list_dispositions", get, path = "/api/ewaste/dispositions", tag = "ewaste", security(("bearer" = [])),
     params(ListDispositionsQuery),
-    responses((status = 200, body = [EwasteDisposition])))]
+    responses((status = 200, body = [EwasteDispositionView])))]
 pub async fn list_dispositions(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
@@ -1480,7 +1646,12 @@ pub async fn list_dispositions(
     if let Some(client_id) = q.client_id {
         require_intake_client_visible(&mut tx, org_id, client_id, &authed.principal).await?;
     }
+    let unit = crate::weight::org_weight_unit(&mut tx, org_id).await?;
     let rows = ewaste::list_dispositions_for_org(&mut tx, org_id, &filter).await?;
     tx.commit().await.map_err(ApiError::from)?;
-    Ok((no_store(), Json(rows)))
+    let views: Vec<EwasteDispositionView> = rows
+        .into_iter()
+        .map(|row| disposition_view(row, unit))
+        .collect();
+    Ok((no_store(), Json(views)))
 }

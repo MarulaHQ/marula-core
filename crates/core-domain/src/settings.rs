@@ -233,6 +233,7 @@ impl SettingDeclaration {
                 AI_COMPLETION_PROVIDER => AI_PROVIDER_OPTIONS,
                 SHORTCUTS_PROFILE => SHORTCUT_PROFILE_OPTIONS,
                 TRAVEL_MILEAGE_RATE_UNIT => MILEAGE_RATE_UNIT_OPTIONS,
+                INVENTORY_WEIGHT_UNIT => WEIGHT_UNIT_OPTIONS,
                 EMAIL_TRANSPORT => EMAIL_TRANSPORT_OPTIONS,
                 EMAIL_DIGEST_POLICY => EMAIL_DIGEST_POLICY_OPTIONS,
                 EMAIL_SIGNATURE_POLICY => EMAIL_SIGNATURE_POLICY_OPTIONS,
@@ -264,6 +265,9 @@ pub const GENERAL_EOD_HOUR: &str = "general.eod_hour";
 /// knows a record's zone draws it beside the reader's. Off: the reader's zone
 /// is the only reading.
 pub const GENERAL_SHOW_RECORD_TIME: &str = "general.show_record_time";
+/// Organisation unit for entering and displaying stock, purchasing and e-waste
+/// weights. Canonical mass is stored in nanograms regardless of this value.
+pub const INVENTORY_WEIGHT_UNIT: &str = "inventory.weight_unit";
 pub const APPEARANCE_THEME: &str = "appearance.theme";
 /// Per-user override over the org theme (Wave 24). 'org_default' sentinel.
 pub const APPEARANCE_THEME_OVERRIDE: &str = "appearance.theme_override";
@@ -647,6 +651,9 @@ pub const TRAVEL_MILEAGE_RATE_UNIT: &str = "travel.mileage_rate_unit";
 pub const TRAVEL_REIMBURSE_TECHS: &str = "travel.reimburse_techs";
 /// Unit options for [`TRAVEL_MILEAGE_RATE_UNIT`].
 pub const MILEAGE_RATE_UNIT_OPTIONS: &[&str] = &["mi", "km"];
+/// Closed mass-unit vocabulary. Stored mass is nanograms; this setting only
+/// chooses the unit the product shows and accepts.
+pub const WEIGHT_UNIT_OPTIONS: &[&str] = &["g", "kg", "lb"];
 
 /// The org's workflow node-kind switch (Wave 56 lane `p56-node-authority`):
 /// a JSON array of node type ids the org has switched off (a comma-separated
@@ -1807,6 +1814,19 @@ pub static REGISTRY: std::sync::LazyLock<Vec<SettingDeclaration>> = std::sync::L
                          informational and only billable amounts matter.",
         });
         decls.push(SettingDeclaration {
+            key: INVENTORY_WEIGHT_UNIT,
+            kind: SettingKind::Enumeration,
+            default: SettingValue::Text("g".into()),
+            scope: SettingScope::Org,
+            section: SettingSection::General,
+            visibility: SettingVisibility::Ui,
+            label: "Weight unit",
+            description: "Unit used to show and enter weights for stock items, \
+                          purchase orders, receipts and e-waste. Mass is stored \
+                          in exact nanograms, so changing this changes the \
+                          display and entry unit, never the recorded weight.",
+        });
+        decls.push(SettingDeclaration {
             key: WORKFLOW_DISABLED_NODE_KINDS,
             kind: SettingKind::Text { max_len: 4000 },
             default: SettingValue::Text(String::new()),
@@ -2004,7 +2024,8 @@ mod tests {
         // 59 → 60. Wave 56 `p56-node-authority` added the workflow
         // node-kind switch: the kinds an org has taken out of service, read by
         // the publish boundary and by the executor's run-time re-check.
-        assert_eq!(declarations_for(SettingScope::Org).len(), 60);
+        // The inventory mass work added inventory.weight_unit: 60 → 61.
+        assert_eq!(declarations_for(SettingScope::Org).len(), 61);
     }
 
     #[test]
@@ -2171,6 +2192,24 @@ mod tests {
         assert!(d.validate(&SettingValue::Integer(24)).is_err());
         assert!(d.validate(&SettingValue::Integer(-1)).is_err());
         assert!(d.validate(&SettingValue::Text("18".into())).is_err());
+    }
+
+    #[test]
+    fn inventory_weight_unit_is_a_general_org_enumeration_defaulting_to_grams() {
+        let d = declaration(INVENTORY_WEIGHT_UNIT).expect("weight unit declared");
+        assert_eq!(d.scope, SettingScope::Org);
+        assert_eq!(d.section, SettingSection::General);
+        assert_eq!(d.visibility, SettingVisibility::Ui);
+        assert_eq!(d.kind, SettingKind::Enumeration);
+        assert_eq!(d.default, SettingValue::Text("g".into()));
+        assert_eq!(d.options(), Some(WEIGHT_UNIT_OPTIONS));
+        assert_eq!(WEIGHT_UNIT_OPTIONS, crate::mass::MASS_UNITS);
+        for good in ["g", "kg", "lb"] {
+            assert!(d.validate(&SettingValue::Text(good.into())).is_ok());
+        }
+        for bad in ["oz", "tonne", "", "G", "grams"] {
+            assert!(d.validate(&SettingValue::Text(bad.into())).is_err());
+        }
     }
 
     #[test]

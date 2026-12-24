@@ -552,7 +552,8 @@ pub struct PurchaseLineIntent {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
     pub asset_layout_id: Option<Uuid>,
     pub serial_expected: bool,
-    pub weight_g: Option<i32>,
+    /// Canonical per-unit mass in integer nanograms.
+    pub weight_ng: Option<i64>,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<i64>))]
     pub sell_price_minor: Option<i64>,
     pub billable: bool,
@@ -569,10 +570,10 @@ impl PurchaseLineIntent {
                 self.destination_class.as_str()
             )));
         }
-        if let Some(weight) = self.weight_g {
+        if let Some(weight) = self.weight_ng {
             if weight <= 0 {
                 return Err(DomainError::Validation(
-                    "line weight must be positive grams".into(),
+                    "line weight must be a positive number of nanograms".into(),
                 ));
             }
         }
@@ -1032,7 +1033,7 @@ mod tests {
             destination_class: CustodyClass::SaleStock,
             asset_layout_id: None,
             serial_expected: false,
-            weight_g: Some(1_200),
+            weight_ng: Some(1_200_000_000_000),
             sell_price_minor: Some(4_900),
             billable: false,
         }
@@ -1155,7 +1156,7 @@ mod tests {
                 destination_class: terminal,
                 serial_expected: false,
                 asset_layout_id: None,
-                weight_g: None,
+                weight_ng: None,
                 sell_price_minor: None,
                 billable: false,
             };
@@ -1175,7 +1176,7 @@ mod tests {
             line_kind: LineKind::PassThrough,
             destination_class: CustodyClass::SaleStock,
             serial_expected: false,
-            weight_g: None,
+            weight_ng: None,
             sell_price_minor: None,
             billable: true,
             asset_layout_id: None,
@@ -1195,7 +1196,7 @@ mod tests {
             line_kind: LineKind::Service,
             destination_class: CustodyClass::SaleStock,
             serial_expected: false,
-            weight_g: None,
+            weight_ng: None,
             sell_price_minor: None,
             billable: true,
             asset_layout_id: None,
@@ -1224,7 +1225,7 @@ mod tests {
         assert!(wrong.validate().is_err(), "stock does not expect a serial");
 
         let mut heavy = line_intent();
-        heavy.weight_g = Some(0);
+        heavy.weight_ng = Some(0);
         assert!(heavy.validate().is_err());
 
         let mut negative_price = line_intent();

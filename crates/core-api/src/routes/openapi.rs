@@ -1489,6 +1489,10 @@ use utoipa::OpenApi;
         // instant-first write-path contract (the private build tracker IF1–IF3)
         crate::instant::MutationParams,
         crate::instant::MutationMeta,
+        // unit-aware mass (shared contract across stock, purchasing and e-waste)
+        core_domain::mass::WeightUnit,
+        core_domain::mass::MassView,
+        core_domain::mass::MassInput,
         // stock + consumables (Wave 32 lane 1)
         crate::routes::stock::StockItemView,
         crate::routes::stock::CustodyClassView,
@@ -1633,12 +1637,12 @@ use utoipa::OpenApi;
         crate::routes::ewaste::IntakeDetailResponse,
         crate::routes::ewaste::IntakeMutationResponse,
         core_db::ewaste::EwasteIntake,
-        core_db::ewaste::EwasteIntakeLine,
-        core_db::ewaste::EwasteDisposition,
         core_db::ewaste::EwasteEvent,
-        core_db::ewaste::WeightBalance,
-        core_db::ewaste::PathwayWeight,
-        core_db::ewaste::IntakeSummary,
+        crate::routes::ewaste::EwasteIntakeLineView,
+        crate::routes::ewaste::EwasteDispositionView,
+        crate::routes::ewaste::PathwayWeightView,
+        crate::routes::ewaste::WeightBalanceView,
+        crate::routes::ewaste::IntakeSummaryView,
         // acquisition cost layers (ADR 0035 decision 3, migration 0258)
         crate::routes::acquisition_costs::CreateAcquisitionCostRequest,
         crate::routes::acquisition_costs::ReverseAcquisitionCostRequest,

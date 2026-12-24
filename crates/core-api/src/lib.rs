@@ -29,6 +29,7 @@ pub mod scan_gate;
 pub mod services;
 pub mod state;
 pub mod vault_scale;
+pub mod weight;
 
 use axum::Router;
 use state::AppState;

@@ -10738,8 +10738,8 @@ async fn a_receipt_line_reports_its_device_asset_base_cost() {
 
     let item = fixed_uuid(9_402);
     sqlx::query!(
-        "INSERT INTO stock_items (id, org_id, name, currency, weight_g) \
-         VALUES ($1, $2, 'Widget', 'USD', 200)",
+        "INSERT INTO stock_items (id, org_id, name, currency, weight_ng) \
+         VALUES ($1, $2, 'Widget', 'USD', 200000000000)",
         item,
         org,
     )
@@ -11038,4 +11038,89 @@ async fn the_accountant_package_names_each_row_with_a_stable_reference() {
     .await
     .expect("empty package");
     assert!(empty.is_empty());
+}
+
+/// Unit-aware mass migration: the old whole-gram columns are gone, every
+/// nullable weight column is canonical nanograms, receipt lines carry their
+/// snapshot unit, and the allocation basis is the wider numeric with its unit.
+#[tokio::test]
+async fn mass_migration_retires_gram_columns_and_widens_the_allocation_basis() {
+    let db = test_db().await;
+    let old_columns: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name || '.' || column_name FROM information_schema.columns \
+          WHERE table_schema = 'public' AND column_name = 'weight_g' \
+            AND table_name IN ('stock_items', 'purchase_order_lines', \
+                               'purchase_receipt_lines', 'ewaste_intake_lines', \
+                               'ewaste_dispositions')",
+    )
+    .fetch_all(&db.admin)
+    .await
+    .expect("old weight columns");
+    assert!(
+        old_columns.is_empty(),
+        "old gram columns remain: {old_columns:?}"
+    );
+
+    let columns: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT table_name, column_name, data_type, is_nullable \
+           FROM information_schema.columns \
+          WHERE table_schema = 'public' AND column_name IN ('weight_ng', 'weight_unit') \
+          ORDER BY table_name, column_name",
+    )
+    .fetch_all(&db.admin)
+    .await
+    .expect("mass columns");
+    let find = |table: &str, column: &str| -> (&str, &str, &str, &str) {
+        columns
+            .iter()
+            .find(|(t, c, _, _)| t == table && c == column)
+            .map(|(t, c, d, n)| (t.as_str(), c.as_str(), d.as_str(), n.as_str()))
+            .unwrap_or_else(|| panic!("missing {table}.{column}"))
+    };
+    for table in [
+        "stock_items",
+        "purchase_order_lines",
+        "purchase_receipt_lines",
+        "ewaste_intake_lines",
+        "ewaste_dispositions",
+    ] {
+        let (.., data_type, is_nullable) = find(table, "weight_ng");
+        assert_eq!(data_type, "bigint", "{table}.weight_ng type");
+        let expected_nullable = matches!(
+            table,
+            "stock_items" | "purchase_order_lines" | "purchase_receipt_lines"
+        );
+        assert_eq!(
+            is_nullable,
+            if expected_nullable { "YES" } else { "NO" },
+            "{table}.weight_ng nullability"
+        );
+    }
+    let (.., receipt_unit_type, receipt_unit_nullable) =
+        find("purchase_receipt_lines", "weight_unit");
+    assert_eq!(receipt_unit_type, "text");
+    assert_eq!(receipt_unit_nullable, "NO");
+    let (.., order_unit_type, order_unit_nullable) = find("purchase_orders", "weight_unit");
+    assert_eq!(order_unit_type, "text");
+    assert_eq!(order_unit_nullable, "YES");
+
+    let (basis_type, basis_unit_type, basis_unit_nullable): (String, String, String) =
+        sqlx::query_as(
+            "SELECT \
+           (SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = 'acquisition_cost_allocations' \
+               AND column_name = 'basis_value'), \
+           (SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = 'acquisition_cost_allocations' \
+               AND column_name = 'basis_unit'), \
+           (SELECT is_nullable FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = 'acquisition_cost_allocations' \
+               AND column_name = 'basis_unit')",
+        )
+        .fetch_one(&db.admin)
+        .await
+        .expect("basis columns");
+    assert_eq!(basis_type, "numeric");
+    assert_eq!(basis_unit_type, "text");
+    assert_eq!(basis_unit_nullable, "NO");
 }

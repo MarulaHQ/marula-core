@@ -38,6 +38,7 @@ use core_domain::entities::{
     PurchaseOrder, PurchaseOrderLine, PurchaseOrderStatus, PurchaseReceipt, PurchaseReceiptLine,
     ReceiptState, RechargeRule, RechargeRuleKind, Vendor, VendorContact,
 };
+use core_domain::mass::WeightUnit;
 use sqlx::{Postgres, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -1012,22 +1013,31 @@ where
     Ok(())
 }
 
-pub async fn insert_receipt_line<'e, E>(executor: E, line: &PurchaseReceiptLine) -> DbResult<()>
+pub async fn insert_receipt_line<'e, E>(
+    executor: E,
+    line: &PurchaseReceiptLine,
+    effective_weight_unit: WeightUnit,
+) -> DbResult<()>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
     sqlx::query!(
         r#"INSERT INTO purchase_receipt_lines (id, org_id, receipt_id, po_line_id, qty_milli,
-                                                movement_id, weight_g)
+                                                movement_id, weight_ng, weight_unit)
            VALUES ($1, $2, $3, $4, $5, $6,
-                   (SELECT pol.weight_g FROM purchase_order_lines pol
-                     WHERE pol.org_id = $2 AND pol.id = $4))"#,
+                   (SELECT COALESCE(pol.weight_ng, si.weight_ng)
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+                     WHERE pol.org_id = $2 AND pol.id = $4),
+                   $7)"#,
         line.id,
         line.org_id,
         line.receipt_id,
         line.po_line_id,
         line.qty_milli,
         line.movement_id,
+        effective_weight_unit.as_str(),
     )
     .execute(executor)
     .await?;
@@ -1047,6 +1057,9 @@ pub struct ReceiptLineRow {
     pub created_at: DateTime<Utc>,
     pub destination_class: Option<String>,
     pub device_asset_id: Option<Uuid>,
+    pub weight_ng: Option<i64>,
+    pub weight_unit: String,
+    pub stock_unit: Option<String>,
 }
 
 /// One receipt line as the routing read side sees it: the line, the class its
@@ -1059,6 +1072,12 @@ pub struct ReceiptLine {
     pub line: PurchaseReceiptLine,
     pub destination_class: Option<CustodyClass>,
     pub device_asset_id: Option<Uuid>,
+    /// Canonical weight snapshot taken at receipt time, in `weight_unit`.
+    pub weight_ng: Option<i64>,
+    /// Effective order weight unit at receipt time.
+    pub weight_unit: WeightUnit,
+    /// The stock item's count unit, used by quantity allocation.
+    pub stock_unit: Option<String>,
 }
 
 /// The receipt engine's insert: the line plus its one consequence in the same
@@ -1069,6 +1088,7 @@ pub async fn insert_routed_receipt_line<'e, E>(
     line: &PurchaseReceiptLine,
     destination_class: CustodyClass,
     device_asset_id: Option<Uuid>,
+    effective_weight_unit: WeightUnit,
 ) -> DbResult<()>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
@@ -1076,10 +1096,14 @@ where
     sqlx::query!(
         r#"INSERT INTO purchase_receipt_lines
              (id, org_id, receipt_id, po_line_id, qty_milli, movement_id,
-              destination_class, device_asset_id, weight_g)
+              destination_class, device_asset_id, weight_ng, weight_unit)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-                   (SELECT pol.weight_g FROM purchase_order_lines pol
-                     WHERE pol.org_id = $2 AND pol.id = $4))"#,
+                   (SELECT COALESCE(pol.weight_ng, si.weight_ng)
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+                     WHERE pol.org_id = $2 AND pol.id = $4),
+                   $9)"#,
         line.id,
         line.org_id,
         line.receipt_id,
@@ -1088,6 +1112,7 @@ where
         line.movement_id,
         destination_class.as_str(),
         device_asset_id,
+        effective_weight_unit.as_str(),
     )
     .execute(executor)
     .await?;
@@ -1121,10 +1146,15 @@ pub async fn list_receipt_lines_for_order(
     let rows = sqlx::query_as!(
         ReceiptLineRow,
         r#"SELECT rl.id, rl.org_id, rl.receipt_id, rl.po_line_id, rl.qty_milli, rl.movement_id,
-                  rl.created_at, rl.destination_class, rl.device_asset_id
+                  rl.created_at, rl.destination_class, rl.device_asset_id,
+                  rl.weight_ng, rl.weight_unit, si.unit AS stock_unit
            FROM purchase_receipt_lines rl
            JOIN purchase_receipts r
              ON r.org_id = rl.org_id AND r.id = rl.receipt_id
+           JOIN purchase_order_lines pol
+             ON pol.org_id = rl.org_id AND pol.id = rl.po_line_id
+           LEFT JOIN stock_items si
+             ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
            WHERE rl.org_id = $1 AND r.purchase_order_id = $2
            ORDER BY rl.created_at"#,
         org_id,
@@ -1139,6 +1169,8 @@ pub async fn list_receipt_lines_for_order(
                 .as_deref()
                 .map(|raw| CustodyClass::parse(raw).map_err(|e| decode_err("destination_class", e)))
                 .transpose()?;
+            let weight_unit =
+                WeightUnit::parse(&row.weight_unit).map_err(|e| decode_err("weight_unit", e))?;
             Ok(ReceiptLine {
                 line: PurchaseReceiptLine {
                     id: row.id,
@@ -1151,6 +1183,9 @@ pub async fn list_receipt_lines_for_order(
                 },
                 destination_class,
                 device_asset_id: row.device_asset_id,
+                weight_ng: row.weight_ng,
+                weight_unit,
+                stock_unit: row.stock_unit,
             })
         })
         .collect::<DbResult<Vec<_>>>()
@@ -1174,6 +1209,8 @@ pub struct OrderIntent {
     pub ownership: Option<Ownership>,
     pub delivery_mode: DeliveryMode,
     pub recharge_rule: Option<RechargeRule>,
+    /// `None` follows the organisation's weight unit.
+    pub weight_unit: Option<WeightUnit>,
 }
 
 /// One line's intent as `purchase_order_lines` holds it. `destination_class`
@@ -1184,7 +1221,7 @@ pub struct LineIntent {
     pub destination_class: Option<CustodyClass>,
     pub asset_layout_id: Option<Uuid>,
     pub serial_expected: bool,
-    pub weight_g: Option<i32>,
+    pub weight_ng: Option<i64>,
     pub sell_price_minor: Option<i64>,
     /// The caller's explicit choice. `None` means "not stated", and the
     /// effective value follows the destination class (migration 0242).
@@ -1199,7 +1236,7 @@ impl LineIntent {
             destination_class: None,
             asset_layout_id: None,
             serial_expected: false,
-            weight_g: None,
+            weight_ng: None,
             sell_price_minor: None,
             billable: None,
         }
@@ -1242,6 +1279,11 @@ fn order_intent_row(row: OrderIntentRow) -> DbResult<(Uuid, OrderIntent)> {
         row.recharge_fixed_minor,
         row.recharge_currency,
     )?;
+    let weight_unit = row
+        .weight_unit
+        .as_deref()
+        .map(|raw| WeightUnit::parse(raw).map_err(|e| decode_err("weight_unit", e)))
+        .transpose()?;
     Ok((
         row.id,
         OrderIntent {
@@ -1252,6 +1294,7 @@ fn order_intent_row(row: OrderIntentRow) -> DbResult<(Uuid, OrderIntent)> {
             ownership,
             delivery_mode,
             recharge_rule,
+            weight_unit,
         },
     ))
 }
@@ -1270,7 +1313,7 @@ fn line_intent_row(row: LineIntentRow) -> DbResult<(Uuid, LineIntent)> {
             destination_class,
             asset_layout_id: row.asset_layout_id,
             serial_expected: row.serial_expected,
-            weight_g: row.weight_g,
+            weight_ng: row.weight_ng,
             sell_price_minor: row.sell_price_minor,
             billable: row.billable,
         },
@@ -1291,6 +1334,7 @@ pub struct OrderIntentRow {
     pub recharge_markup_bps: Option<i32>,
     pub recharge_fixed_minor: Option<i64>,
     pub recharge_currency: Option<String>,
+    pub weight_unit: Option<String>,
 }
 
 /// One line's intent, as the checked projections select it.
@@ -1301,7 +1345,7 @@ pub struct LineIntentRow {
     pub destination_class: Option<String>,
     pub asset_layout_id: Option<Uuid>,
     pub serial_expected: bool,
-    pub weight_g: Option<i32>,
+    pub weight_ng: Option<i64>,
     pub sell_price_minor: Option<i64>,
     pub billable: Option<bool>,
 }
@@ -1314,7 +1358,7 @@ where
         OrderIntentRow,
         r#"SELECT id, acquired_for, client_id, ticket_id, project_id, ownership,
                   delivery_mode, recharge_rule_kind, recharge_markup_bps,
-                  recharge_fixed_minor, recharge_currency
+                  recharge_fixed_minor, recharge_currency, weight_unit
            FROM purchase_orders WHERE org_id = $1 AND id = $2"#,
         org_id,
         id,
@@ -1339,7 +1383,7 @@ pub async fn list_order_intents(
         OrderIntentRow,
         r#"SELECT id, acquired_for, client_id, ticket_id, project_id, ownership,
                   delivery_mode, recharge_rule_kind, recharge_markup_bps,
-                  recharge_fixed_minor, recharge_currency
+                  recharge_fixed_minor, recharge_currency, weight_unit
            FROM purchase_orders WHERE org_id = $1 AND id = ANY($2)"#,
         org_id,
         ids,
@@ -1365,7 +1409,8 @@ where
         r#"UPDATE purchase_orders SET
              acquired_for = $3, client_id = $4, ticket_id = $5, ownership = $6,
              delivery_mode = $7, recharge_rule_kind = $8, recharge_markup_bps = $9,
-             recharge_fixed_minor = $10, recharge_currency = $11, updated_at = now()
+             recharge_fixed_minor = $10, recharge_currency = $11, weight_unit = $12,
+             updated_at = now()
            WHERE org_id = $1 AND id = $2"#,
         org_id,
         id,
@@ -1378,6 +1423,7 @@ where
         rule.and_then(|r| r.markup_bps),
         rule.and_then(|r| r.fixed_minor),
         rule.and_then(|r| r.currency.as_deref()),
+        intent.weight_unit.map(WeightUnit::as_str),
     )
     .execute(executor)
     .await?;
@@ -1395,7 +1441,7 @@ pub async fn list_line_intents(
     let rows = sqlx::query_as!(
         LineIntentRow,
         r#"SELECT id, line_kind, destination_class, asset_layout_id,
-                  serial_expected, weight_g, sell_price_minor, billable
+                  serial_expected, weight_ng, sell_price_minor, billable
            FROM purchase_order_lines
            WHERE org_id = $1 AND purchase_order_id = $2"#,
         org_id,
@@ -1420,7 +1466,7 @@ where
     let n = sqlx::query!(
         r#"UPDATE purchase_order_lines SET
              line_kind = $3, destination_class = $4, asset_layout_id = $5,
-             serial_expected = $6, weight_g = $7, sell_price_minor = $8,
+             serial_expected = $6, weight_ng = $7, sell_price_minor = $8,
              billable = $9, updated_at = now()
            WHERE org_id = $1 AND id = $2"#,
         org_id,
@@ -1429,7 +1475,7 @@ where
         intent.destination_class.map(CustodyClass::as_str),
         intent.asset_layout_id,
         intent.serial_expected,
-        intent.weight_g,
+        intent.weight_ng,
         intent.sell_price_minor,
         intent.billable,
     )

@@ -25,6 +25,7 @@ pub mod fx;
 pub mod ids;
 pub mod import_core;
 pub mod labels;
+pub mod mass;
 pub mod mentions;
 pub mod money;
 pub mod node_registry;
@@ -60,6 +61,7 @@ pub use completion::{
 pub use entities::*;
 pub use error::DomainError;
 pub use ids::*;
+pub use mass::{MassInput, MassView, WeightUnit};
 pub use money::Money;
 pub use policy::{Permission, PolicyDecision};
 pub use retry::{

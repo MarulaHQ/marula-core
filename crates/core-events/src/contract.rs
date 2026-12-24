@@ -4893,6 +4893,7 @@ fn sample_stock_item() -> core_domain::entities::StockItem {
         unit: "box".into(),
         currency: "USD".into(),
         last_unit_cost_minor: Some(12_000),
+        weight_ng: Some(500_000_000_000),
         active: true,
         created_by: Some(su(4)),
         created_at: st(1),

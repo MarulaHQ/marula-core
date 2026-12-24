@@ -1891,6 +1891,7 @@ async fn seed_inner(pool: &PgPool, opts: &DemoSeedOptions) -> DemoResult<DemoSee
             unit: "each".into(),
             currency: "USD".into(),
             last_unit_cost_minor: None,
+            weight_ng: None,
             active: true,
             created_by: Some(tech),
             created_at: now,
@@ -5748,6 +5749,7 @@ you go, because the escalation record is what the SLA credit claim is read from 
                 movement_id: Some(movement_id),
                 created_at: now,
             },
+            core_domain::mass::WeightUnit::Gram,
         )
         .await?;
 
@@ -8575,7 +8577,7 @@ you go, because the escalation record is what the SLA credit claim is read from 
             1651u64,
             "12 x decommissioned laptops",
             "Laptop",
-            24000i64,
+            24_000_000_000_000i64,
             12i32,
             true,
             "pending",
@@ -8584,7 +8586,7 @@ you go, because the escalation record is what the SLA credit claim is read from 
             1652,
             "Monitors and docks",
             "Display",
-            18000,
+            18_000_000_000_000,
             9,
             false,
             "not_required",
@@ -8592,7 +8594,7 @@ you go, because the escalation record is what the SLA credit claim is read from 
     ] {
         sqlx::query(
             "INSERT INTO ewaste_intake_lines (id, org_id, intake_id, line_kind, lot_label,
-                                              category, weight_g, quantity, data_bearing,
+                                              category, weight_ng, quantity, data_bearing,
                                               destruction_status, created_by)
              VALUES ($1, $2, $3, 'lot', $4, $5, $6, $7, $8, $9, $10)",
         )
@@ -8629,9 +8631,9 @@ you go, because the escalation record is what the SLA credit claim is read from 
     let globex_line = demo_uuid(1654);
     sqlx::query(
         "INSERT INTO ewaste_intake_lines (id, org_id, intake_id, line_kind, lot_label,
-                                          category, weight_g, quantity, data_bearing,
+                                          category, weight_ng, quantity, data_bearing,
                                           destruction_status, created_by)
-         VALUES ($1, $2, $3, 'lot', 'Server chassis and rails', 'Server', 15000, 1, false,
+         VALUES ($1, $2, $3, 'lot', 'Server chassis and rails', 'Server', 15000000000000, 1, false,
                  'not_required', $4)",
     )
     .bind(globex_line)
@@ -8643,8 +8645,8 @@ you go, because the escalation record is what the SLA credit claim is read from 
     let globex_disposition = demo_uuid(1655);
     sqlx::query(
         "INSERT INTO ewaste_dispositions (id, org_id, intake_id, line_id, pathway, partner_name,
-                                          disposed_at, weight_g, certificate_reference, created_by)
-         VALUES ($1, $2, $3, $4, 'recycled', 'GreenLoop Recycling', $5, 15000,
+                                          disposed_at, weight_ng, certificate_reference, created_by)
+         VALUES ($1, $2, $3, $4, 'recycled', 'GreenLoop Recycling', $5, 15000000000000,
                  'GR-88421', $6)",
     )
     .bind(globex_disposition)

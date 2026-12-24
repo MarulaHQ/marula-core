@@ -1172,7 +1172,7 @@ pub async fn package_records(
     // up. The client is the intake's, and the reference points at the paper an
     // auditor asks for.
     let dispositions = sqlx::query!(
-        r#"SELECT d.id, d.pathway, d.partner_name, d.disposed_at, d.weight_g,
+        r#"SELECT d.id, d.pathway, d.partner_name, d.disposed_at, d.weight_ng,
                   d.certificate_reference, i.client_id, i.reference AS intake_reference
              FROM ewaste_dispositions d
              JOIN ewaste_intakes i ON i.id = d.intake_id AND i.org_id = $1
@@ -1186,8 +1186,11 @@ pub async fn package_records(
     if !dispositions.is_empty() {
         // The rows carry no currency of their own, so they are stated in base.
         let base_currency = crate::fx::base_currency(&mut *conn, org_id).await?;
+        let weight_unit = crate::settings::org_weight_unit(&mut *conn, org_id).await?;
         out.extend(dispositions.into_iter().map(|r| {
-            let mut memo = vec![r.pathway.clone(), format!("{} g", r.weight_g)];
+            let weight =
+                core_domain::mass::format_mass_display(i128::from(r.weight_ng), weight_unit);
+            let mut memo = vec![r.pathway.clone(), format!("{weight} {weight_unit}")];
             if let Some(partner) = &r.partner_name {
                 memo.push(partner.clone());
             }

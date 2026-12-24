@@ -82,6 +82,11 @@ pub struct StockItem {
     /// the authoritative per-receipt history).
     #[cfg_attr(feature = "openapi", schema(value_type = Option<i64>))]
     pub last_unit_cost_minor: Option<i64>,
+    /// Canonical per-unit mass in integer nanograms; `None` means the item
+    /// carries no weight (weight allocation cannot use it, but quantity and
+    /// value can). A negative or zero value is refused here and by the schema.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<i64>))]
+    pub weight_ng: Option<i64>,
     pub active: bool,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
     pub created_by: Option<Uuid>,
@@ -115,6 +120,13 @@ impl StockItem {
             return Err(DomainError::Validation(
                 "a tool must be a serialized item (one physical unit per serial)".into(),
             ));
+        }
+        if let Some(weight_ng) = self.weight_ng {
+            if weight_ng <= 0 {
+                return Err(DomainError::Validation(
+                    "stock item weight must be greater than zero".into(),
+                ));
+            }
         }
         crate::money::CurrencyCode::new(&self.currency)?;
         Ok(())
@@ -735,6 +747,7 @@ mod tests {
             unit: "box".into(),
             currency: "USD".into(),
             last_unit_cost_minor: Some(12000),
+            weight_ng: Some(500_000_000_000),
             active: true,
             created_by: None,
             created_at: Utc::now(),
