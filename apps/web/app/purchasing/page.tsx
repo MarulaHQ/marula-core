@@ -386,7 +386,10 @@ export default function PurchasingPage(): ReactNode {
       buildBody: (base) => ({
         vendor_id: form.vendorId,
         currency: form.currency.trim() === "" ? null : form.currency.trim().toUpperCase(),
-        weight_unit: form.weightUnitOverride === "" ? null : form.weightUnitOverride,
+        weight_unit:
+          form.weightUnitOverride === ""
+            ? null
+            : (form.weightUnitOverride as WeightUnit),
         project_id: form.projectId === "" ? null : form.projectId,
         expected_at: form.expectedAt === "" ? null : form.expectedAt,
         vendor_reference:

@@ -476,7 +476,11 @@ export default function PurchaseOrderPage(): ReactNode {
     if (receipt === null) return;
     const submittedId = receipt.id;
     setCostError(null);
-    const methodAvailability = costMethodState(detail, receipt.id);
+    const detailForCost =
+      detail === null
+        ? null
+        : { ...detail, effective_weight_unit: detail.effective_weight_unit ?? orgWeightUnit };
+    const methodAvailability = costMethodState(detailForCost, receipt.id);
     if (costMethod === "weight" && !methodAvailability.weightReady) {
       setCostError(`Weight allocation is unavailable: ${methodAvailability.weightReason}.`);
       return;
@@ -655,7 +659,7 @@ export default function PurchaseOrderPage(): ReactNode {
       return;
     }
     const editWeightUnit =
-      lineWeightUnit ?? editingLine.weight?.unit ?? detail.effective_weight_unit;
+      lineWeightUnit ?? editingLine.weight?.unit ?? detail.effective_weight_unit ?? orgWeightUnit;
     const weightEdit = resolveMassEdit(
       editingLine.weight,
       lineForm.weight,
@@ -881,7 +885,10 @@ export default function PurchaseOrderPage(): ReactNode {
   const order = detail.order;
   const vendorName = deeplinks?.vendor.name ?? null;
   const receipts = detail.receipts;
-  const methodState = costMethodState(detail, costReceipt?.id ?? null);
+  const methodState = costMethodState(
+    { ...detail, effective_weight_unit: detail.effective_weight_unit ?? orgWeightUnit },
+    costReceipt?.id ?? null,
+  );
   const links = deeplinks?.links ?? [];
   const vendorLinks = links.filter((link) => link.subject === "vendor");
   const orderLinks = links.filter((link) => link.subject === "purchase_order");
@@ -905,7 +912,7 @@ export default function PurchaseOrderPage(): ReactNode {
   const canEditLines = order.status === "draft";
   const followUnitLabel =
     detail.weight_unit_override == null
-      ? detail.effective_weight_unit
+      ? (detail.effective_weight_unit ?? orgWeightUnit)
       : weightStatus === "ready"
         ? orgWeightUnit
         : null;
@@ -1965,14 +1972,22 @@ export default function PurchaseOrderPage(): ReactNode {
             <MassField
               id="purchasing-line-form-weight"
               label="Per-unit weight"
-              unit={lineWeightUnit ?? editingLine?.weight?.unit ?? detail.effective_weight_unit}
+              unit={
+                lineWeightUnit ??
+                editingLine?.weight?.unit ??
+                detail.effective_weight_unit ??
+                orgWeightUnit
+              }
               value={lineForm.weight}
               onChange={(value) => {
                 setLineForm({ ...lineForm, weight: value });
                 setLineWeightDirty(true);
               }}
               placeholder={
-                lineWeightUnit ?? editingLine?.weight?.unit ?? detail.effective_weight_unit
+                lineWeightUnit ??
+                editingLine?.weight?.unit ??
+                detail.effective_weight_unit ??
+                orgWeightUnit
               }
               testId="purchasing-line-form-weight"
               hint="Leave blank to clear the line weight. An untouched field keeps the recorded value."
