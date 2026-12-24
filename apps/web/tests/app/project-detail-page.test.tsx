@@ -441,4 +441,36 @@ describe("ProjectDetailPage", () => {
     expect(screen.queryByText("Nothing spent yet")).toBeNull();
     cleanup();
   });
+
+  it("shows loading spend until the cost rollup resolves", async () => {
+    const mock = setupApi();
+    let release: ((value: { json: unknown }) => void) | null = null;
+    mock.on(
+      "GET",
+      `/api/v1/projects/${PROJECT_ID}/cost-rollup`,
+      () =>
+        new Promise<{ json: unknown }>((resolve) => {
+          release = resolve;
+        }),
+    );
+    mount();
+    await loaded();
+    expect(screen.getByText("Loading spend…")).toBeInTheDocument();
+    await waitFor(() => expect(release).not.toBeNull());
+    release?.({
+      json: {
+        project_id: PROJECT_ID,
+        budget_minor: 500_000,
+        budget_currency: "USD",
+        base_currency: "USD",
+        po_bill_base_minor: 120_000,
+        bills: [],
+        ticket_cost_base_minor: 30_000,
+        ticket_cost_lines: [],
+        unconverted_ticket_rows: 0,
+      },
+    });
+    expect(await screen.findByText("$1,500.00 spent")).toBeInTheDocument();
+    cleanup();
+  });
 });

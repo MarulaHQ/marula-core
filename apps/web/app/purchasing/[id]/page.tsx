@@ -897,6 +897,13 @@ export default function PurchaseOrderPage(): ReactNode {
   const canClose = order.status === "partially_received" || order.status === "received";
   const canCancel = (order.status === "draft" || order.status === "ordered") && receipts.length === 0;
   const canEditLines = order.status === "draft";
+  const followUnitLabel =
+    detail.weight_unit_override == null
+      ? detail.effective_weight_unit
+      : weightStatus === "ready"
+        ? orgWeightUnit
+        : null;
+  const followUnitLoading = weightStatus === "loading" && followUnitLabel === null;
   const showBillCard = canReadFinancials || detail.bill != null || detail.totals != null;
   const bill = detail.bill ?? null;
   const billable = order.status === "partially_received" || order.status === "received" || order.status === "closed";
@@ -954,7 +961,8 @@ export default function PurchaseOrderPage(): ReactNode {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="org">
-                      Follow organisation ({weightStatus === "loading" ? "…" : orgWeightUnit})
+                      Follow organisation
+                      {followUnitLoading ? " (…)" : followUnitLabel ? ` (${followUnitLabel})` : ""}
                     </SelectItem>
                     {MASS_UNITS.map((unit) => (
                       <SelectItem key={unit} value={unit}>
@@ -965,12 +973,13 @@ export default function PurchaseOrderPage(): ReactNode {
                 </Select>
                 {weightStatus === "error" && (
                   <p className="text-xs" style={{ color: "var(--m-text-muted)" }}>
-                    Could not load the organisation weight unit; using g for the follow setting.
+                    Could not load the organisation weight unit; the order keeps its server-resolved
+                    unit.
                   </p>
                 )}
                 {order.status !== "draft" && (
                   <p className="text-xs" style={{ color: "var(--m-text-muted)" }}>
-                    The weight unit locks once the order is sent.
+                    Only draft orders can change the weight unit.
                   </p>
                 )}
               </RecordRow>

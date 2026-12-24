@@ -545,4 +545,31 @@ describe("MovementDialog direct project draw", () => {
     });
     expect(screen.getByTestId("movement-project")).not.toHaveAttribute("disabled");
   });
+
+  it("holds the project picker disabled while loading and shows an empty state", async () => {
+    const mock = mockBackend();
+    let release: ((value: { json: unknown[] }) => void) | null = null;
+    mock.on(
+      "GET",
+      "/api/v1/projects",
+      () =>
+        new Promise<{ json: unknown[] }>((resolve) => {
+          release = resolve;
+        }),
+    );
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    renderDialog(pickProjectConsume());
+
+    await waitFor(() => {
+      expect(screen.getByTestId("movement-project")).toHaveAttribute("disabled");
+    });
+    expect(screen.getByText("Loading projects…")).toBeInTheDocument();
+    await waitFor(() => expect(release).not.toBeNull());
+    release?.({ json: [] });
+    await waitFor(() => {
+      expect(screen.queryByText("Loading projects…")).toBeNull();
+    });
+    expect(screen.getByTestId("movement-project")).not.toHaveAttribute("disabled");
+    expect(screen.getByText("No visible projects to charge.")).toBeInTheDocument();
+  });
 });
