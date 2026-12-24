@@ -210,7 +210,8 @@ fn split_error(e: SplitError) -> ApiError {
         | SplitError::MissingWeight { .. }
         | SplitError::MissingStockUnit { .. }
         | SplitError::MixedStockUnits { .. }
-        | SplitError::NoLines => ApiError::Validation(e.to_string()),
+        | SplitError::NoLines
+        | SplitError::BasisTooLarge => ApiError::Validation(e.to_string()),
         // Arithmetic that did not reconcile is our bug, not the caller's.
         SplitError::Unbalanced => ApiError::Internal(anyhow::anyhow!(e.to_string())),
     }

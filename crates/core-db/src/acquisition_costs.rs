@@ -314,6 +314,10 @@ pub enum SplitError {
     },
     /// The receipt has no lines at all, so there is nothing to split over.
     NoLines,
+    /// The receipt's allocation basis totals more than the exact `i128`
+    /// arithmetic can carry. Refused instead of wrapping; only absurd inputs
+    /// with several near-maximum nanogram quantities can reach it.
+    BasisTooLarge,
     /// The apportionment arithmetic left a residual no line could absorb. It
     /// is unreachable when the inputs are non-negative and the total is
     /// non-negative; it exists so a silent loss is impossible.
@@ -352,6 +356,9 @@ impl std::fmt::Display for SplitError {
                 "line \"{description}\" ({receipt_line_id}) is counted in {unit}, but this receipt mixes {expected} and {unit}; quantity allocation needs one stock unit"
             ),
             SplitError::NoLines => write!(f, "the receipt has no lines to allocate over"),
+            SplitError::BasisTooLarge => {
+                write!(f, "the receipt's allocation basis is too large to split")
+            }
             SplitError::Unbalanced => write!(f, "the allocation did not sum to its total"),
         }
     }
@@ -440,13 +447,21 @@ pub fn allocation_basis(
                 // Nanograms times milli-units, kept exact: rounding each line
                 // to a whole unit first would move the ratio between two light
                 // lines, and the freight would land on the wrong one.
-                i128::from(line.qty_milli) * i128::from(weight)
+                i128::from(line.qty_milli)
+                    .checked_mul(i128::from(weight))
+                    .ok_or(SplitError::BasisTooLarge)?
             }
             _ => return Err(SplitError::EmptyBasis("basis")),
         };
         out.push((line.receipt_line_id, basis.max(0)));
     }
-    if out.iter().map(|(_, b)| b).sum::<i128>() <= 0 {
+    let mut total_basis: i128 = 0;
+    for (_, basis) in &out {
+        total_basis = total_basis
+            .checked_add(*basis)
+            .ok_or(SplitError::BasisTooLarge)?;
+    }
+    if total_basis <= 0 {
         return Err(SplitError::EmptyBasis(match method {
             "extended_value" => "extended value",
             "quantity" => "quantity",
@@ -463,11 +478,46 @@ pub fn allocation_basis(
 /// answer does not depend on the order the rows arrived in. The result sums to
 /// `total` exactly, which is the property the migration's statement guard
 /// re-checks.
+/// Floor and remainder of `a * b / c` for non-negative `a` and `b <= c`,
+/// without forming the intermediate product when it would leave `u128`. The
+/// allocation basis can be up to `i128::MAX`, so squaring it before dividing
+/// by the total would wrap for large receipts even though the quotient always
+/// fits in `total`'s range.
+fn mul_div_floor_nonneg(a: u128, b: u128, c: u128) -> (u128, u128) {
+    debug_assert!(c > 0 && b <= c);
+    let whole = a / c;
+    let rest = a % c;
+    let mut quotient = 0u128;
+    let mut remainder = 0u128;
+    // Long division over b's bits: at each step the running value is doubled
+    // (which stays below 2c < 2^128) and the optional `rest` is added modulo
+    // c, so neither the product nor a remainder can overflow.
+    for shift in (0..128u32).rev() {
+        let doubled = remainder << 1;
+        let mut carry = doubled / c;
+        let mut next = doubled % c;
+        if (b >> shift) & 1 == 1 {
+            let sum = next + rest;
+            carry += sum / c;
+            next = sum % c;
+        }
+        quotient = quotient * 2 + carry;
+        remainder = next;
+    }
+    (whole * b + quotient, remainder)
+}
+
 pub fn largest_remainder(total: i64, shares: &[(Uuid, i128)]) -> Result<Vec<i64>, SplitError> {
     if shares.is_empty() {
         return Err(SplitError::NoLines);
     }
-    let sum: i128 = shares.iter().map(|(_, share)| *share).sum();
+    let mut sum: i128 = 0;
+    for (_, share) in shares {
+        if *share < 0 {
+            return Err(SplitError::Unbalanced);
+        }
+        sum = sum.checked_add(*share).ok_or(SplitError::BasisTooLarge)?;
+    }
     if sum <= 0 {
         return Err(SplitError::EmptyBasis("basis"));
     }
@@ -476,19 +526,21 @@ pub fn largest_remainder(total: i64, shares: &[(Uuid, i128)]) -> Result<Vec<i64>
         // negative total never reaches here; refusing is honest.
         return Err(SplitError::Unbalanced);
     }
-    let total_i = i128::from(total);
+    let total_u = u128::try_from(total).map_err(|_| SplitError::Unbalanced)?;
+    let sum_u = u128::try_from(sum).map_err(|_| SplitError::BasisTooLarge)?;
     let mut allocated = Vec::with_capacity(shares.len());
     let mut remainders: Vec<(i128, Uuid, usize)> = Vec::with_capacity(shares.len());
     let mut assigned: i128 = 0;
     for (index, (id, share)) in shares.iter().enumerate() {
-        let numerator = total_i * share;
-        let floor = numerator / sum;
-        let remainder = numerator % sum;
-        assigned += floor;
+        let share_u = u128::try_from(*share).map_err(|_| SplitError::Unbalanced)?;
+        let (floor_u, remainder_u) = mul_div_floor_nonneg(total_u, share_u, sum_u);
+        let floor = i128::try_from(floor_u).map_err(|_| SplitError::BasisTooLarge)?;
+        let remainder = i128::try_from(remainder_u).map_err(|_| SplitError::BasisTooLarge)?;
+        assigned = assigned.checked_add(floor).ok_or(SplitError::Unbalanced)?;
         allocated.push(i64::try_from(floor).map_err(|_| SplitError::Unbalanced)?);
         remainders.push((remainder, *id, index));
     }
-    let mut residue = total_i - assigned;
+    let mut residue = i128::from(total) - assigned;
     if residue < 0 {
         return Err(SplitError::Unbalanced);
     }
@@ -1269,6 +1321,39 @@ mod tests {
         assert_eq!(
             largest_remainder(100, &[(a, 0)]),
             Err(SplitError::EmptyBasis("basis"))
+        );
+    }
+
+    #[test]
+    fn largest_remainder_keeps_exact_when_total_times_share_exceeds_i128() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        // total (9.2e18) times a 1e20 basis would overflow i128, yet the split
+        // is a plain 25/75 and must not wrap or refuse.
+        let scale = 25_000_000_000_000_000_000i128;
+        let total = i64::MAX;
+        let out = largest_remainder(total, &[(a, scale), (b, 3 * scale)]).expect("splits");
+        assert_eq!(
+            out,
+            vec![2_305_843_009_213_693_952, 6_917_529_027_641_081_855]
+        );
+        assert_eq!(out.iter().sum::<i64>(), total);
+    }
+
+    #[test]
+    fn allocation_basis_refuses_a_total_that_leaves_i128() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let c = Uuid::from_u128(3);
+        let max = i64::MAX;
+        let lines = vec![
+            line(a, max, 100, Some(max)),
+            line(b, max, 100, Some(max)),
+            line(c, max, 100, Some(max)),
+        ];
+        assert_eq!(
+            allocation_basis(&lines, "weight"),
+            Err(SplitError::BasisTooLarge)
         );
     }
 

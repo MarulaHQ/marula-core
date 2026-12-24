@@ -447,7 +447,7 @@ async fn purchase_order_override_receipt_snapshot_and_landed_cost_allocations() 
     assert_eq!(allocations.len(), 2);
     for allocation in allocations {
         assert_eq!(allocation["allocated_minor"], json!(500));
-        assert_eq!(allocation["basis_value"], json!("453592370000"));
+        assert_eq!(allocation["basis_value"], json!("453592370000000"));
         assert_eq!(allocation["basis_unit"], json!("weight_ng"));
     }
     let weight_cost_id = id_of(&layer, "/cost/id");
@@ -510,7 +510,7 @@ async fn purchase_order_override_receipt_snapshot_and_landed_cost_allocations() 
         .expect("reversed allocations")
     {
         assert_eq!(allocation["allocated_minor"], json!(-500));
-        assert_eq!(allocation["basis_value"], json!("453592370000"));
+        assert_eq!(allocation["basis_value"], json!("453592370000000"));
         assert_eq!(allocation["basis_unit"], json!("weight_ng"));
     }
 

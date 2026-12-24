@@ -998,10 +998,12 @@ pub struct ProjectCostRollupView {
     pub base_currency: String,
     pub po_bill_base_minor: i64,
     pub bills: Vec<RollupBillView>,
-    /// Ticket cost lines in base currency, including parts drawn from stock.
+    /// Ticket and direct project cost lines in base currency, including parts
+    /// drawn from stock.
     pub ticket_cost_base_minor: i64,
     pub ticket_cost_lines: Vec<RollupCostLineView>,
-    /// Ticket rows left out of the total because they carry no base amount.
+    /// Ticket or project cost rows left out of the total because they carry no
+    /// base amount.
     pub unconverted_ticket_rows: i64,
 }
 

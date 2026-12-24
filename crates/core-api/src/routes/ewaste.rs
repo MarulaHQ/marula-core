@@ -1594,7 +1594,7 @@ pub async fn list_dispositions(
     axum::extract::State(state): axum::extract::State<AppState>,
     extensions: Extensions,
     axum::extract::Query(q): axum::extract::Query<ListDispositionsQuery>,
-) -> ApiResult<(HeaderMap, Json<Vec<EwasteDisposition>>)> {
+) -> ApiResult<(HeaderMap, Json<Vec<EwasteDispositionView>>)> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, commercial(Action::View))?;
     if let Some(pathway) = q.pathway.as_deref() {

@@ -2187,9 +2187,9 @@ pub struct RollupCostLine {
     pub base_amount_minor: Option<i64>,
 }
 
-/// The project material-cost read model: posted PO bills and the ticket cost
-/// lines on the project's linked tickets, base-currency sums (ADR 0002 locked),
-/// plus the project's budget for comparison.
+/// The project material-cost read model: posted PO bills and the ticket and
+/// direct project cost lines, base-currency sums (ADR 0002 locked), plus the
+/// project's budget for comparison.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProjectCostRollup {
     pub project_id: Uuid,
@@ -2198,12 +2198,13 @@ pub struct ProjectCostRollup {
     pub base_currency: String,
     pub po_bill_base_minor: i64,
     pub bills: Vec<RollupBill>,
-    /// Ticket cost lines summed in base currency: the same line and amount the
-    /// ticket shows, including parts drawn from stock.
+    /// Ticket and direct project cost lines summed in base currency: ticket
+    /// lines show the same amount the ticket shows, and direct project draws
+    /// include parts drawn from stock.
     pub ticket_cost_base_minor: i64,
     pub ticket_cost_lines: Vec<RollupCostLine>,
-    /// Ticket rows not in the base currency and with no locked snapshot. They
-    /// are listed and counted, never summed.
+    /// Ticket or project cost rows not in the base currency and with no locked
+    /// snapshot. They are listed and counted, never summed.
     pub unconverted_ticket_rows: i64,
 }
 
