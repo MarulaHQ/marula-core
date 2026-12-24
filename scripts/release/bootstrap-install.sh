@@ -168,6 +168,10 @@ if [ "$VERSION" = "latest" ]; then
   say "newest release is ${VERSION}"
 fi
 
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+  die "version '$VERSION' is not a plain X.Y.Z release; prerelease and build suffixes are not supported"
+fi
+
 say "fetching ${ASSET}"
 fetch "$BASE/$SUMS" "$TMP/$SUMS"
 fetch "$BASE/$SUMS.sig" "$TMP/$SUMS.sig"

@@ -33,8 +33,8 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$VERSION" ] || die "--version is required"
-printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' ||
-  die "--version must be semver without a leading v (got $VERSION)"
+printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
+  die "--version must be a plain X.Y.Z semver without a leading v (got $VERSION)"
 [ -n "$RELEASE_DIR" ] || die "--release-dir is required"
 [ -d "$RELEASE_DIR" ] || die "release directory is missing: $RELEASE_DIR"
 RELEASE_DIR=$(cd "$RELEASE_DIR" && pwd)

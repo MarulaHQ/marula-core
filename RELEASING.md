@@ -9,7 +9,10 @@ the `--breaking` flag and fails CI without it (see `CONTRIBUTING.md`).
 
 ## Tag format
 
-`vX.Y.Z` — annotated **and signed**. Not a lightweight tag.
+`vX.Y.Z` — annotated **and signed**. Not a lightweight tag. The release
+pipeline accepts only plain `X.Y.Z` versions: prerelease and build metadata
+suffixes are refused at the tag resolver and by the image and installer
+validators.
 
 - **Tagger identity:** `Marula Core <releases@getmarula.com>`, not a personal key.
 - **Signing:** an SSH signing key, or a GPG key, belonging to that identity. The release

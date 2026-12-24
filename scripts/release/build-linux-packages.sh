@@ -57,8 +57,8 @@ done
 
 if [ -z "$VERSION" ] && [ -n "$DESKTOP_VERSION" ]; then VERSION=$DESKTOP_VERSION; fi
 [ -n "$VERSION" ] || die "--version is required"
-printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' ||
-  die "--version must be semver without a leading v (got $VERSION)"
+printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
+  die "--version must be a plain X.Y.Z semver without a leading v (got $VERSION)"
 if [ "$DESKTOP_ONLY" -eq 0 ]; then
   [ -n "$RELEASE_DIR" ] || die "--release-dir is required"
   [ -d "$RELEASE_DIR" ] || die "release directory is missing: $RELEASE_DIR"
@@ -294,8 +294,8 @@ if [ -n "$DESKTOP_PACKAGE" ]; then
   [ -f "$DESKTOP_PACKAGE" ] || die "desktop package is missing: $DESKTOP_PACKAGE"
   command -v dpkg-deb >/dev/null 2>&1 || die "dpkg-deb is required to read the desktop .deb"
   DESKTOP_VERSION=${DESKTOP_VERSION:-$VERSION}
-  printf '%s' "$DESKTOP_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' ||
-    die "--desktop-version must be semver without a leading v (got $DESKTOP_VERSION)"
+  printf '%s' "$DESKTOP_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
+    die "--desktop-version must be a plain X.Y.Z semver without a leading v (got $DESKTOP_VERSION)"
   DSTAGE="$WORK/desktop"
   mkdir -p "$DSTAGE"
   dpkg-deb -x "$DESKTOP_PACKAGE" "$DSTAGE"

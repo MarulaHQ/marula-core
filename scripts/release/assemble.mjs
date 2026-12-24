@@ -93,6 +93,11 @@ const ROOT = resolve(import.meta.dirname, "..", "..");
 const OS_NAMES = ["linux", "macos", "windows"];
 const ARCH_NAMES = ["arm64", "x64"];
 
+/** The one allowed release version: plain X.Y.Z. Prerelease and build suffixes
+ * are refused so the resolver, images, packaging and installers cannot drift
+ * into accepting a tag some other step rejects. */
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+
 /** Which Tauri bundle directories each platform's config can produce. */
 const BUNDLE_DIRS = {
   linux: ["deb", "rpm", "appimage"],
@@ -226,8 +231,8 @@ export function assemble(options) {
   if (!ARCH_NAMES.includes(arch)) {
     throw new Error(`--arch must be one of ${ARCH_NAMES.join(", ")} (got ${JSON.stringify(arch)})`);
   }
-  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version ?? "")) {
-    throw new Error(`--version must be a semver release (got ${JSON.stringify(version)})`);
+  if (!RELEASE_VERSION.test(version ?? "")) {
+    throw new Error(`--version must be a plain X.Y.Z semver release (got ${JSON.stringify(version)})`);
   }
 
   const root = resolve(options.root ?? ROOT);
@@ -439,8 +444,8 @@ export function assemble(options) {
 
 export function writeManifest(options) {
   const { version } = options;
-  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version ?? "")) {
-    throw new Error(`--version must be a semver release (got ${JSON.stringify(version)})`);
+  if (!RELEASE_VERSION.test(version ?? "")) {
+    throw new Error(`--version must be a plain X.Y.Z semver release (got ${JSON.stringify(version)})`);
   }
   const out = resolve(options.out ?? join(ROOT, "dist", "release"));
   requireDir(out, "the directory holding the release assets");
@@ -453,12 +458,9 @@ export function writeManifest(options) {
   const advisories = options.advisories ? readAdvisories(options.advisories) : [];
   const revokedBelow =
     options.revokedBelow === undefined ? undefined : String(options.revokedBelow).trim();
-  if (
-    revokedBelow !== undefined &&
-    !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(revokedBelow)
-  ) {
+  if (revokedBelow !== undefined && !RELEASE_VERSION.test(revokedBelow)) {
     throw new Error(
-      `--revoked-below must be a version (got ${JSON.stringify(options.revokedBelow)})`,
+      `--revoked-below must be a plain X.Y.Z version (got ${JSON.stringify(options.revokedBelow)})`,
     );
   }
   // The address a downloader fetches, the same one the bootstrap builds. A
@@ -661,6 +663,18 @@ function selfTest() {  const assert = (condition, message) => {
     }
     throw new Error(`self-test: expected a refusal naming ${expected}`);
   };
+  const refusesVersion = (fn, message) => {
+    try {
+      fn();
+    } catch (error) {
+      assert(
+        error.message.includes("plain X.Y.Z"),
+        `${message}: unexpected error ${error.message}`,
+      );
+      return;
+    }
+    throw new Error(`self-test: ${message} (expected a refusal)`);
+  };
 
   const temp = join(
     process.env.TMPDIR ?? "/tmp",
@@ -695,6 +709,15 @@ function selfTest() {  const assert = (condition, message) => {
   writeFileSync(join(fake, "README.md"), "# fake\n");
 
   const base = { version: "9.9.9", os: "linux", arch: "x64", root: fake, out };
+
+  for (const bad of ["9.9.9-rc.1", "9.9.9+build.7", "9.9.9garbage"]) {
+    refusesVersion(() => assemble({ ...base, version: bad }), `assemble refuses ${bad}`);
+    refusesVersion(() => writeManifest({ version: bad, out: fake }), `writeManifest refuses ${bad}`);
+  }
+  refusesVersion(
+    () => writeManifest({ version: "9.9.9", out: fake, revokedBelow: "9.9.8-rc.1" }),
+    "revokedBelow refuses suffixes",
+  );
 
   try {
     // A missing input is refused by name, and the name is a real path.
