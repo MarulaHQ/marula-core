@@ -21,6 +21,7 @@ import { isHeaderlessPath } from "./chrome";
 import { DesktopUpdateStrip } from "./desktop-update-strip";
 import { CertificateHealthBanner } from "../certificates/certificate-health-banner";
 import { NavRail } from "./nav-rail";
+import { NavigationFallback } from "./navigation-fallback";
 import { PopoutShell } from "./popout-shell";
 import { currentPopoutKey, currentShownEntity } from "../../lib/popout/window-key";
 import { announceWindow, updateShownEntities } from "../../lib/popout/window-bus";
@@ -164,6 +165,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     // next to the first nav icon rather than above it.
     <div className="flex h-dvh min-h-0 flex-col">
       <AppearanceSync />
+      <NavigationFallback />
       {/* WCAG 2.4.1 bypass block: keyboard users skip the rail + top bar chrome. */}
       <a
         href="#m-main-content"

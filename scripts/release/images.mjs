@@ -43,7 +43,9 @@ const SERVICES = [
   { service: "web", image: "marula-web", dockerfile: "deploy/Dockerfile.web", bin: null },
 ];
 
-/** One version format for the flag parser and the digest manifest writer. */
+/** One version format for the flag parser and the digest manifest writer:
+ * plain X.Y.Z. Prerelease and build suffixes are refused everywhere in the
+ * release pipeline. */
 const isReleaseVersion = (version) => /^\d+\.\d+\.\d+$/.test(version ?? "");
 
 export function parseArgs(argv) {
@@ -94,7 +96,9 @@ export function parseArgs(argv) {
   }
   if (out.merge || out.matrix) return out;
   if (!out.version) throw new Error("--version is required");
-  if (!isReleaseVersion(out.version)) throw new Error(`--version must be a semver release (got ${out.version})`);
+  if (!isReleaseVersion(out.version)) {
+    throw new Error(`--version must be a plain X.Y.Z semver release (got ${out.version})`);
+  }
   if (out.tagSuffix && out.platforms.includes(",")) {
     throw new Error(
       `--tag-suffix names one architecture (got ${out.tagSuffix}) but --platforms is ${out.platforms}: ` +
@@ -383,7 +387,7 @@ export function digestsDocument(digests) {
  */
 export function digestManifest(version, digests) {
   if (!isReleaseVersion(version)) {
-    throw new Error(`the digest manifest needs a semver release (got ${version})`);
+    throw new Error(`the digest manifest needs a plain X.Y.Z semver release (got ${version})`);
   }
   const document = {
     schema: "marula.images/1",
@@ -691,6 +695,22 @@ export function selfTest() {
     manifestPartial = error.message.includes("worker");
   }
   assert(manifestPartial, "the digest manifest refuses an incomplete image set");
+  for (const bad of ["1.2.3-rc.1", "1.2.3+build.7", "1.2.3garbage"]) {
+    let versionRefused = false;
+    try {
+      parseArgs(["--version", bad]);
+    } catch (error) {
+      versionRefused = error.message.includes("plain X.Y.Z");
+    }
+    assert(versionRefused, `parseArgs refuses ${bad} as a release version`);
+    let manifestRefused = false;
+    try {
+      digestManifest(bad, full);
+    } catch (error) {
+      manifestRefused = error.message.includes("plain X.Y.Z");
+    }
+    assert(manifestRefused, `the digest manifest refuses ${bad} as a release version`);
+  }
 
   assert(selectServices().length === 4, "a bare run builds all four images");
   const one = selectServices(["web"]);

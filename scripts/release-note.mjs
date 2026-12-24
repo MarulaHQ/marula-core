@@ -82,7 +82,10 @@ const NON_PRODUCT = [
   // A version or dependency manifest is not behaviour. A release moves the
   // number in nine files and asks its own author for no fragment.
   /(^|\/)package\.json$/,
-  /^Cargo\.(toml|lock)$/,
+  // A dependency or version manifest is not behaviour, whichever crate
+  // directory it sits in. Every workspace member's Cargo.toml is a manifest,
+  // the same as the root one.
+  /(^|\/)Cargo\.(toml|lock)$/,
   // Generated from the handlers: the fragment belongs to the code that changed
   // the contract, not to the snapshot it produced.
   /^packages\/sdk\/openapi\.json$/,
@@ -731,6 +734,14 @@ function selfTest() {
   assert(!isProductPath("scripts/release-note.mjs"), "tooling is not product");
   assert(!isProductPath("packages/ui/package.json"), "a manifest is not behaviour");
   assert(!isProductPath("Cargo.toml"), "the version manifest is not behaviour");
+  assert(
+    !isProductPath("crates/core-api/Cargo.toml"),
+    "a crate manifest is not behaviour",
+  );
+  assert(
+    !isProductPath("crates/core-api/Cargo.lock"),
+    "a nested lockfile is not behaviour",
+  );
   assert(!isProductPath("native/app.json"), "a shell manifest is not behaviour");
   assert(
     !isProductPath("desktop/tauri.conf.json"),
