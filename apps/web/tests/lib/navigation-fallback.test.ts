@@ -70,7 +70,7 @@ describe("navigation fallback", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
-    document.body.innerHTML = "";
+    document.body.replaceChildren();
   });
 
   it("accepts a plain same-origin link to another route", () => {
