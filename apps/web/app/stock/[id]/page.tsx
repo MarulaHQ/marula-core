@@ -84,7 +84,9 @@ import {
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
-type StockMovementView = components["schemas"]["StockMovementView"];
+type StockMovementView = components["schemas"]["StockMovementView"] & {
+  project_id?: string | null;
+};
 type StockSerialView = components["schemas"]["StockSerialView"];
 type OnHandRow = components["schemas"]["OnHandRow"];
 type ToolSerialWhereaboutsView = components["schemas"]["ToolSerialWhereaboutsView"];
@@ -185,7 +187,7 @@ export default function StockItemDetailPage(): ReactNode {
     setOnHand(onHandRes.data ?? []);
     setLocations(locationsRes.data ?? []);
     setClients((clientsRes.data ?? []).map((c) => ({ id: c.id, name: c.name })));
-    setMovements(movementsRes.data ?? []);
+    setMovements((movementsRes.data ?? []) as StockMovementView[]);
     setTicketOptions(
       ((ticketsRes.data ?? []) as components["schemas"]["TicketWithFields"][])
         .filter((ticket) => ticket.category !== "closed")
@@ -837,6 +839,15 @@ export default function StockItemDetailPage(): ReactNode {
                         ticket
                       </Link>
                     )}
+                    {movement.project_id != null && (
+                      <Link
+                        href={`/projects/${movement.project_id}`}
+                        style={{ color: "var(--m-status-info-fg)" }}
+                        data-testid={`stock-ledger-project-${movement.id}`}
+                      >
+                        project
+                      </Link>
+                    )}
                     {movement.client_id != null && (
                       <Link
                         href={`/clients/${movement.client_id}`}
@@ -846,9 +857,11 @@ export default function StockItemDetailPage(): ReactNode {
                         client
                       </Link>
                     )}
-                    {movement.ticket_id == null && movement.client_id == null && (
-                      <span style={{ color: "var(--m-text-muted)" }}>—</span>
-                    )}
+                    {movement.ticket_id == null &&
+                      movement.project_id == null &&
+                      movement.client_id == null && (
+                        <span style={{ color: "var(--m-text-muted)" }}>—</span>
+                      )}
                   </span>
                 </Td>
  <Td className="text-right text-xs tabular-nums">
