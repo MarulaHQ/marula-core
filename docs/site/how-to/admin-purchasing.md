@@ -100,8 +100,9 @@ currency. Amounts default to the received total. **Post** the bill to lock
 the exchange-rate snapshot (ADR 0002) and make it count.
 
 Posted bills roll up to the project the order is linked to. Open the
-project and the cost strip shows purchase cost against budget, with each
-posted bill listed and linked back to its order.
+project and the cost strip shows purchase bills together with ticket and
+direct stock material costs against budget, with each posted bill listed
+and linked back to its order.
 
 ## 6. Record a landed cost layer
 
