@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ewaste_dispositions (id, org_id, intake_id, line_id, pathway, partner_name,\n                                          disposed_at, weight_ng, certificate_reference, created_by)\n         VALUES ($1, $2, $3, $4, 'recycled', 'GreenLoop Recycling', $5,\n                 15000000000000::numeric, 'GR-88421', $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Date",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f26e9ae473b74c0cb18cae536dd3e89098f3acc4e824f0a6f157f78dd93d76df"
+}

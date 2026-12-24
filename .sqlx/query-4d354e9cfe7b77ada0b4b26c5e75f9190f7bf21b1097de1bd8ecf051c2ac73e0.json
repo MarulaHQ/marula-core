@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.description, c.currency,\n                      round(c.quantity * c.unit_cost_minor)::bigint AS \"amount_minor!\",\n                      c.ticket_id, c.project_id,\n                      t.client_id AS ticket_client_id,\n                      (c.invoice_line_id IS NOT NULL) AS \"billed!\"\n                 FROM ticket_cost_lines c\n                 LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id\n                WHERE c.org_id = $1 AND c.id = $2 AND c.billable\n                FOR UPDATE OF c",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "amount_minor!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "ticket_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "ticket_client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "billed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "4d354e9cfe7b77ada0b4b26c5e75f9190f7bf21b1097de1bd8ecf051c2ac73e0"
+}

@@ -206,7 +206,7 @@ pub struct EwasteIntakeLine {
     pub device_asset_id: Option<Uuid>,
     pub lot_label: Option<String>,
     pub category: String,
-    pub weight_ng: i64,
+    pub weight_ng: i128,
     pub quantity: i32,
     pub data_bearing: bool,
     pub destruction_status: String,
@@ -223,7 +223,7 @@ pub struct EwasteIntakeLine {
 impl EwasteIntakeLine {
     /// Weight still in custody on this line.
     pub fn remaining_weight_ng(&self) -> i128 {
-        i128::from(self.weight_ng).saturating_sub(self.disposed_weight_ng)
+        self.weight_ng.saturating_sub(self.disposed_weight_ng)
     }
 
     pub fn destruction_pending(&self) -> bool {
@@ -240,7 +240,7 @@ pub struct EwasteDisposition {
     pub pathway: String,
     pub partner_name: Option<String>,
     pub disposed_at: NaiveDate,
-    pub weight_ng: i64,
+    pub weight_ng: i128,
     pub certificate_reference: Option<String>,
     pub document_id: Option<Uuid>,
     pub created_by: Option<Uuid>,
@@ -445,7 +445,11 @@ fn disposition_from_row(row: &sqlx::postgres::PgRow) -> DbResult<EwasteDispositi
         pathway: row.try_get("pathway").map_err(DbError::Sql)?,
         partner_name: row.try_get("partner_name").map_err(DbError::Sql)?,
         disposed_at: row_date(row, "disposed_at")?,
-        weight_ng: row.try_get("weight_ng").map_err(DbError::Sql)?,
+        weight_ng: parse_sum_i128(
+            &row.try_get::<String, _>("weight_ng")
+                .map_err(DbError::Sql)?,
+            "disposition weight",
+        )?,
         certificate_reference: row.try_get("certificate_reference").map_err(DbError::Sql)?,
         document_id: row.try_get("document_id").map_err(DbError::Sql)?,
         created_by: row.try_get("created_by").map_err(DbError::Sql)?,
@@ -614,24 +618,24 @@ async fn insert_line(
     input: &NewIntakeLine,
 ) -> DbResult<Uuid> {
     let id = Uuid::now_v7();
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO ewaste_intake_lines (
              id, org_id, intake_id, line_kind, serial_id, device_asset_id,
              lot_label, category, weight_ng, quantity, data_bearing, created_by
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint::numeric, $10, $11, $12)"#,
+        id,
+        org_id,
+        intake_id,
+        input.line_kind.trim(),
+        input.serial_id,
+        input.device_asset_id,
+        input.lot_label.as_deref().map(str::trim),
+        input.category.trim(),
+        input.weight_ng,
+        input.quantity,
+        input.data_bearing,
+        user_id,
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(intake_id)
-    .bind(input.line_kind.trim())
-    .bind(input.serial_id)
-    .bind(input.device_asset_id)
-    .bind(input.lot_label.as_deref().map(str::trim))
-    .bind(input.category.trim())
-    .bind(input.weight_ng)
-    .bind(input.quantity)
-    .bind(input.data_bearing)
-    .bind(user_id)
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?;
@@ -766,23 +770,23 @@ pub async fn record_disposition(
     }
 
     let id = Uuid::now_v7();
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO ewaste_dispositions (
              id, org_id, intake_id, line_id, pathway, partner_name, disposed_at,
              weight_ng, certificate_reference, document_id, created_by
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint::numeric, $9, $10, $11)"#,
+        id,
+        org_id,
+        intake_id,
+        input.line_id,
+        input.pathway.trim(),
+        input.partner_name.as_deref().map(str::trim),
+        input.disposed_at,
+        input.weight_ng,
+        input.certificate_reference.as_deref().map(str::trim),
+        input.document_id,
+        user_id,
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(intake_id)
-    .bind(input.line_id)
-    .bind(input.pathway.trim())
-    .bind(input.partner_name.as_deref().map(str::trim))
-    .bind(input.disposed_at)
-    .bind(input.weight_ng)
-    .bind(input.certificate_reference.as_deref().map(str::trim))
-    .bind(input.document_id)
-    .bind(user_id)
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?;
@@ -949,7 +953,8 @@ pub async fn list_lines(
 ) -> DbResult<Vec<EwasteIntakeLine>> {
     let rows = sqlx::query!(
         r#"SELECT l.id, l.intake_id, l.line_kind, l.serial_id, l.device_asset_id,
-                  l.lot_label, l.category, l.weight_ng, l.quantity, l.data_bearing,
+                  l.lot_label, l.category, l.weight_ng::text AS "weight_ng_text!",
+                  l.quantity, l.data_bearing,
                   l.destruction_status, l.destruction_completed_at,
                   l.destruction_completed_by, l.destruction_document_id,
                   l.created_by, l.created_at, l.updated_at,
@@ -973,6 +978,7 @@ pub async fn list_lines(
         .map(|row| {
             let disposed_weight_ng =
                 parse_sum_i128(&row.disposed_weight_ng_text, "line disposed weight")?;
+            let weight_ng = parse_sum_i128(&row.weight_ng_text, "line weight")?;
             Ok(EwasteIntakeLine {
                 id: row.id,
                 intake_id: row.intake_id,
@@ -981,7 +987,7 @@ pub async fn list_lines(
                 device_asset_id: row.device_asset_id,
                 lot_label: row.lot_label,
                 category: row.category,
-                weight_ng: row.weight_ng,
+                weight_ng,
                 quantity: row.quantity,
                 data_bearing: row.data_bearing,
                 destruction_status: row.destruction_status,
@@ -1025,20 +1031,36 @@ pub async fn list_dispositions(
     org_id: Uuid,
     intake_id: Uuid,
 ) -> DbResult<Vec<EwasteDisposition>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT id, intake_id, line_id, pathway, partner_name, disposed_at,
-                  weight_ng, certificate_reference, document_id, created_by,
-                  created_at
+                  weight_ng::text AS "weight_ng!", certificate_reference, document_id,
+                  created_by, created_at
              FROM ewaste_dispositions
             WHERE org_id = $1 AND intake_id = $2
             ORDER BY disposed_at, created_at, id"#,
+        org_id,
+        intake_id,
     )
-    .bind(org_id)
-    .bind(intake_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(guard_error)?;
-    rows.iter().map(disposition_from_row).collect()
+    rows.into_iter()
+        .map(|row| {
+            Ok(EwasteDisposition {
+                id: row.id,
+                intake_id: row.intake_id,
+                line_id: row.line_id,
+                pathway: row.pathway,
+                partner_name: row.partner_name,
+                disposed_at: row.disposed_at,
+                weight_ng: parse_sum_i128(&row.weight_ng, "disposition weight")?,
+                certificate_reference: row.certificate_reference,
+                document_id: row.document_id,
+                created_by: row.created_by,
+                created_at: row.created_at,
+            })
+        })
+        .collect()
 }
 
 async fn get_disposition(
@@ -1046,20 +1068,32 @@ async fn get_disposition(
     org_id: Uuid,
     disposition_id: Uuid,
 ) -> DbResult<EwasteDisposition> {
-    let row = sqlx::query(
+    let row = sqlx::query!(
         r#"SELECT id, intake_id, line_id, pathway, partner_name, disposed_at,
-                  weight_ng, certificate_reference, document_id, created_by,
-                  created_at
+                  weight_ng::text AS "weight_ng!", certificate_reference, document_id,
+                  created_by, created_at
              FROM ewaste_dispositions
             WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        disposition_id,
     )
-    .bind(org_id)
-    .bind(disposition_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(guard_error)?
     .ok_or(DbError::NotFound)?;
-    disposition_from_row(&row)
+    Ok(EwasteDisposition {
+        id: row.id,
+        intake_id: row.intake_id,
+        line_id: row.line_id,
+        pathway: row.pathway,
+        partner_name: row.partner_name,
+        disposed_at: row.disposed_at,
+        weight_ng: parse_sum_i128(&row.weight_ng, "disposition weight")?,
+        certificate_reference: row.certificate_reference,
+        document_id: row.document_id,
+        created_by: row.created_by,
+        created_at: row.created_at,
+    })
 }
 
 /// The org-wide disposition register, filterable for the accountant handoff.
@@ -1075,7 +1109,7 @@ pub async fn list_dispositions_for_org(
     };
     let rows = sqlx::query(&format!(
         r#"SELECT d.id, d.intake_id, d.line_id, d.pathway, d.partner_name,
-                  d.disposed_at, d.weight_ng, d.certificate_reference, d.document_id,
+                  d.disposed_at, d.weight_ng::text AS weight_ng, d.certificate_reference, d.document_id,
                   d.created_by, d.created_at
              FROM ewaste_dispositions d
              JOIN ewaste_intakes i ON i.id = d.intake_id AND i.org_id = d.org_id

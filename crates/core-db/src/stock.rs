@@ -16,6 +16,7 @@
 
 use crate::{DbError, DbResult};
 use core_domain::entities::{StockItem, StockLevel, StockLocation, StockMovement, StockSerial};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 // Row shapes -----------------------------------------------------------------
@@ -793,6 +794,37 @@ pub async fn list_movements_for_ticket(
     limit: i64,
 ) -> DbResult<Vec<StockMovement>> {
     movement_rows(executor, org_id, None, Some(ticket_id), limit).await
+}
+
+/// Projects among `project_ids` whose restricted client hides them from this
+/// caller. Used to redact the project anchor from a per-item stock ledger when
+/// the caller has commercial view but not project visibility.
+pub async fn hidden_projects_for_scope(
+    executor: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    scope: crate::purchasing::ClientScope,
+    project_ids: &[Uuid],
+) -> DbResult<HashSet<Uuid>> {
+    let rows = sqlx::query_scalar!(
+        r#"SELECT p.id
+             FROM projects p
+            WHERE p.org_id = $1 AND p.id = ANY($2)
+              AND NOT ($3::boolean
+                       OR p.client_id IS NULL
+                       OR NOT EXISTS (
+                         SELECT 1 FROM clients cl
+                          WHERE cl.org_id = p.org_id
+                            AND cl.id = p.client_id
+                            AND cl.restricted_to <> '[]'::jsonb
+                            AND NOT (cl.restricted_to ? $4)))"#,
+        org_id,
+        project_ids,
+        scope.sees_every_client,
+        scope.viewer_id.to_string(),
+    )
+    .fetch_all(&mut *executor)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 struct MovementRow {

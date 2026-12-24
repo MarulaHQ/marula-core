@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rl.id AS receipt_line_id, rl.po_line_id, rl.qty_milli,\n                  rl.destination_class,\n                  pol.description, pol.unit_cost_minor,\n                  rl.weight_ng, rl.weight_unit, rl.stock_unit,\n                  rl.movement_id, sm.cost_minor AS movement_cost_minor,\n                  sm.base_cost_minor AS movement_base_cost_minor,\n                  rl.device_asset_id, da.purchase_cost_minor,\n                  da.base_purchase_cost_minor\n           FROM purchase_receipt_lines rl\n           JOIN purchase_order_lines pol\n             ON pol.org_id = rl.org_id AND pol.id = rl.po_line_id\n           LEFT JOIN stock_movements sm\n             ON sm.org_id = rl.org_id AND sm.id = rl.movement_id\n           LEFT JOIN device_assets da\n             ON da.org_id = rl.org_id AND da.id = rl.device_asset_id\n           WHERE rl.org_id = $1 AND rl.receipt_id = $2\n           ORDER BY rl.created_at, rl.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "receipt_line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "po_line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "qty_milli",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "destination_class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "unit_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "weight_ng",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "weight_unit",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "stock_unit",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "movement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "movement_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "movement_base_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "device_asset_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "purchase_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 14,
+        "name": "base_purchase_cost_minor",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "43014eb4c36a9fa1bd8a269b9629d37b877f58a29ed3b0bb31d85760cb710786"
+}

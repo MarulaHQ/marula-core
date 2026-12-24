@@ -138,9 +138,14 @@ pub struct AcquisitionCostAllocation {
     pub receipt_line_id: Uuid,
     pub allocated_minor: i64,
     pub allocated_base_minor: Option<i64>,
+    /// Legacy whole-unit basis kept for v1 clients. For `weight_ng_milli` it
+    /// is the exact basis divided by one billion (bounded to `i64`); new
+    /// readers should use `basis_value_exact`.
+    pub basis_value: i64,
     /// The line's exact basis as a decimal string; `basis_unit` names its unit
-    /// (`order_currency_minor`, `quantity_milli` or `weight_ng`).
-    pub basis_value: String,
+    /// (`order_currency_minor`, `quantity_milli` or `weight_ng_milli`, the last
+    /// being the scaled product `qty_milli * weight_ng`, not physical nanograms).
+    pub basis_value_exact: String,
     /// The basis vocabulary the layer's `allocation_method` produced.
     pub basis_unit: String,
 }
@@ -210,20 +215,20 @@ pub async fn receipt_context(
     org_id: Uuid,
     receipt_id: Uuid,
 ) -> DbResult<ReceiptContext> {
-    let header = sqlx::query(
+    let header = sqlx::query!(
         r#"SELECT r.purchase_order_id, o.currency AS order_currency,
                   o.project_id, o.ticket_id, o.client_id
            FROM purchase_receipts r
            JOIN purchase_orders o ON o.org_id = r.org_id AND o.id = r.purchase_order_id
            WHERE r.org_id = $1 AND r.id = $2"#,
+        org_id,
+        receipt_id,
     )
-    .bind(org_id)
-    .bind(receipt_id)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
 
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT rl.id AS receipt_line_id, rl.po_line_id, rl.qty_milli,
                   rl.destination_class,
                   pol.description, pol.unit_cost_minor,
@@ -241,44 +246,44 @@ pub async fn receipt_context(
              ON da.org_id = rl.org_id AND da.id = rl.device_asset_id
            WHERE rl.org_id = $1 AND rl.receipt_id = $2
            ORDER BY rl.created_at, rl.id"#,
+        org_id,
+        receipt_id,
     )
-    .bind(org_id)
-    .bind(receipt_id)
     .fetch_all(&mut *conn)
     .await?;
 
     let lines = rows
         .into_iter()
         .map(|row| -> DbResult<ReceiptLineBasis> {
-            let weight_unit: String = row.get("weight_unit");
+            let weight_unit: String = row.weight_unit;
             Ok(ReceiptLineBasis {
-                receipt_line_id: row.get("receipt_line_id"),
-                po_line_id: row.get("po_line_id"),
-                description: row.get("description"),
-                qty_milli: row.get("qty_milli"),
-                destination_class: row.get("destination_class"),
-                unit_cost_minor: row.get("unit_cost_minor"),
-                weight_ng: row.get("weight_ng"),
+                receipt_line_id: row.receipt_line_id,
+                po_line_id: row.po_line_id,
+                description: row.description,
+                qty_milli: row.qty_milli,
+                destination_class: row.destination_class,
+                unit_cost_minor: row.unit_cost_minor,
+                weight_ng: row.weight_ng,
                 weight_unit: WeightUnit::parse(&weight_unit)
                     .map_err(|e| DbError::Corrupt(format!("receipt weight unit: {e}")))?,
-                stock_unit: row.get("stock_unit"),
-                movement_id: row.get("movement_id"),
-                movement_cost_minor: row.get("movement_cost_minor"),
-                movement_base_cost_minor: row.get("movement_base_cost_minor"),
-                device_asset_id: row.get("device_asset_id"),
-                purchase_cost_minor: row.get("purchase_cost_minor"),
-                purchase_base_cost_minor: row.get("base_purchase_cost_minor"),
+                stock_unit: row.stock_unit,
+                movement_id: row.movement_id,
+                movement_cost_minor: row.movement_cost_minor,
+                movement_base_cost_minor: row.movement_base_cost_minor,
+                device_asset_id: row.device_asset_id,
+                purchase_cost_minor: row.purchase_cost_minor,
+                purchase_base_cost_minor: row.base_purchase_cost_minor,
             })
         })
         .collect::<DbResult<Vec<_>>>()?;
 
     Ok(ReceiptContext {
         receipt_id,
-        purchase_order_id: header.get("purchase_order_id"),
-        order_currency: header.get("order_currency"),
-        project_id: header.get("project_id"),
-        ticket_id: header.get("ticket_id"),
-        client_id: header.get("client_id"),
+        purchase_order_id: header.purchase_order_id,
+        order_currency: header.order_currency,
+        project_id: header.project_id,
+        ticket_id: header.ticket_id,
+        client_id: header.client_id,
         lines,
     })
 }
@@ -385,7 +390,7 @@ pub fn receipt_unit_cost(line: &ReceiptLineBasis) -> i64 {
 pub fn basis_unit_for_method(method: &str) -> &'static str {
     match method {
         "quantity" => "quantity_milli",
-        "weight" => "weight_ng",
+        "weight" => "weight_ng_milli",
         _ => "order_currency_minor",
     }
 }
@@ -580,16 +585,25 @@ pub fn split_layer(
     } else {
         largest_remainder(base_total, &shares)?
     };
+    let basis_unit = basis_unit_for_method(method);
     let mut allocations = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
+        let exact = shares[index].1;
+        let legacy = if basis_unit == "weight_ng_milli" {
+            exact / 1_000_000_000
+        } else {
+            exact
+        };
+        let legacy = legacy.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         allocations.push(AcquisitionCostAllocation {
             id: Uuid::now_v7(),
             acquisition_cost_id: cost_id,
             receipt_line_id: line.receipt_line_id,
             allocated_minor: amounts[index],
             allocated_base_minor: if in_base { None } else { Some(bases[index]) },
-            basis_value: shares[index].1.to_string(),
-            basis_unit: basis_unit_for_method(method).to_string(),
+            basis_value: legacy,
+            basis_value_exact: exact.to_string(),
+            basis_unit: basis_unit.to_string(),
         });
     }
     Ok(allocations)
@@ -704,27 +718,38 @@ pub async fn insert_allocations(
     let ids: Vec<Uuid> = allocations.iter().map(|a| a.id).collect();
     let line_ids: Vec<Uuid> = allocations.iter().map(|a| a.receipt_line_id).collect();
     let amounts: Vec<i64> = allocations.iter().map(|a| a.allocated_minor).collect();
-    let bases: Vec<Option<i64>> = allocations.iter().map(|a| a.allocated_base_minor).collect();
-    let basis_values: Vec<String> = allocations.iter().map(|a| a.basis_value.clone()).collect();
+    let bases: Vec<String> = allocations
+        .iter()
+        .map(|a| {
+            a.allocated_base_minor
+                .map(|v| v.to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    let basis_values: Vec<String> = allocations
+        .iter()
+        .map(|a| a.basis_value_exact.clone())
+        .collect();
     let basis_units: Vec<String> = allocations.iter().map(|a| a.basis_unit.clone()).collect();
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO acquisition_cost_allocations
              (id, org_id, acquisition_cost_id, receipt_line_id, allocated_minor,
-              allocated_base_minor, basis_value, basis_unit)
+              allocated_base_minor, basis_value_exact, basis_unit)
            SELECT share.id, $2, $3, share.receipt_line_id, share.allocated_minor,
-                  share.allocated_base_minor, share.basis_value::numeric, share.basis_unit
-           FROM UNNEST($1::uuid[], $4::uuid[], $5::bigint[], $6::bigint[], $7::text[], $8::text[])
+                  NULLIF(share.allocated_base_minor, '')::bigint,
+                  share.basis_value::numeric, share.basis_unit
+           FROM UNNEST($1::uuid[], $4::uuid[], $5::bigint[], $6::text[], $7::text[], $8::text[])
              AS share(id, receipt_line_id, allocated_minor, allocated_base_minor,
                       basis_value, basis_unit)"#,
+        &ids,
+        org_id,
+        cost_id,
+        &line_ids,
+        &amounts,
+        &bases,
+        &basis_values,
+        &basis_units,
     )
-    .bind(&ids)
-    .bind(org_id)
-    .bind(cost_id)
-    .bind(&line_ids)
-    .bind(&amounts)
-    .bind(&bases)
-    .bind(&basis_values)
-    .bind(&basis_units)
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?;
@@ -826,27 +851,29 @@ pub async fn list_allocations(
     org_id: Uuid,
     cost_id: Uuid,
 ) -> DbResult<Vec<AcquisitionCostAllocation>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT id, acquisition_cost_id, receipt_line_id, allocated_minor,
-                  allocated_base_minor, basis_value::text AS basis_value, basis_unit
+                  allocated_base_minor, basis_value,
+                  basis_value_exact::text AS "basis_value_exact!", basis_unit
            FROM acquisition_cost_allocations
            WHERE org_id = $1 AND acquisition_cost_id = $2
            ORDER BY allocated_minor DESC, receipt_line_id"#,
+        org_id,
+        cost_id,
     )
-    .bind(org_id)
-    .bind(cost_id)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
         .map(|row| AcquisitionCostAllocation {
-            id: row.get("id"),
-            acquisition_cost_id: row.get("acquisition_cost_id"),
-            receipt_line_id: row.get("receipt_line_id"),
-            allocated_minor: row.get("allocated_minor"),
-            allocated_base_minor: row.get("allocated_base_minor"),
-            basis_value: row.get("basis_value"),
-            basis_unit: row.get("basis_unit"),
+            id: row.id,
+            acquisition_cost_id: row.acquisition_cost_id,
+            receipt_line_id: row.receipt_line_id,
+            allocated_minor: row.allocated_minor,
+            allocated_base_minor: row.allocated_base_minor,
+            basis_value: row.basis_value,
+            basis_value_exact: row.basis_value_exact,
+            basis_unit: row.basis_unit,
         })
         .collect())
 }
@@ -872,32 +899,34 @@ pub async fn details_for_receipt(
     if costs.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query(
+    let rows = sqlx::query!(
         r#"SELECT a.id, a.acquisition_cost_id, a.receipt_line_id, a.allocated_minor,
-                  a.allocated_base_minor, a.basis_value::text AS basis_value, a.basis_unit
+                  a.allocated_base_minor, a.basis_value,
+                  a.basis_value_exact::text AS "basis_value_exact!", a.basis_unit
            FROM acquisition_cost_allocations a
            JOIN acquisition_costs c
              ON c.org_id = a.org_id AND c.id = a.acquisition_cost_id
            WHERE a.org_id = $1 AND c.receipt_id = $2
            ORDER BY a.allocated_minor DESC, a.receipt_line_id"#,
+        org_id,
+        receipt_id,
     )
-    .bind(org_id)
-    .bind(receipt_id)
     .fetch_all(&mut *conn)
     .await?;
     let mut by_cost: HashMap<Uuid, Vec<AcquisitionCostAllocation>> = HashMap::new();
     for row in rows {
         by_cost
-            .entry(row.get("acquisition_cost_id"))
+            .entry(row.acquisition_cost_id)
             .or_default()
             .push(AcquisitionCostAllocation {
-                id: row.get("id"),
-                acquisition_cost_id: row.get("acquisition_cost_id"),
-                receipt_line_id: row.get("receipt_line_id"),
-                allocated_minor: row.get("allocated_minor"),
-                allocated_base_minor: row.get("allocated_base_minor"),
-                basis_value: row.get("basis_value"),
-                basis_unit: row.get("basis_unit"),
+                id: row.id,
+                acquisition_cost_id: row.acquisition_cost_id,
+                receipt_line_id: row.receipt_line_id,
+                allocated_minor: row.allocated_minor,
+                allocated_base_minor: row.allocated_base_minor,
+                basis_value: row.basis_value,
+                basis_value_exact: row.basis_value_exact,
+                basis_unit: row.basis_unit,
             });
     }
     Ok(costs
@@ -1376,8 +1405,9 @@ mod tests {
             split_layer(Uuid::now_v7(), "USD", 1000, 1000, "USD", &lines, "weight").expect("split");
         assert_eq!(split[0].allocated_minor, 750);
         assert_eq!(split[1].allocated_minor, 250);
-        assert_eq!(split[0].basis_value, "900000000000000");
-        assert_eq!(split[0].basis_unit, "weight_ng");
+        assert_eq!(split[0].basis_value_exact, "900000000000000");
+        assert_eq!(split[0].basis_value, 900_000);
+        assert_eq!(split[0].basis_unit, "weight_ng_milli");
     }
 
     #[test]
@@ -1445,8 +1475,9 @@ mod tests {
             split_layer(Uuid::now_v7(), "USD", 100, 100, "USD", &lines, "weight").expect("split");
         assert_eq!(split[0].allocated_minor, 50);
         assert_eq!(split[1].allocated_minor, 50);
-        assert_eq!(split[0].basis_value, "10000000000000000000");
-        assert_eq!(split[0].basis_unit, "weight_ng");
+        assert_eq!(split[0].basis_value_exact, "10000000000000000000");
+        assert_eq!(split[0].basis_value, 10_000_000_000);
+        assert_eq!(split[0].basis_unit, "weight_ng_milli");
     }
 
     #[test]
@@ -1514,7 +1545,8 @@ mod tests {
             split_layer(Uuid::now_v7(), "USD", 100, 100, "USD", &same, "quantity").expect("split");
         assert_eq!(split[0].allocated_minor, 33);
         assert_eq!(split[1].allocated_minor, 67);
-        assert_eq!(split[0].basis_value, "1000");
+        assert_eq!(split[0].basis_value_exact, "1000");
+        assert_eq!(split[0].basis_value, 1000);
         assert_eq!(split[0].basis_unit, "quantity_milli");
     }
 
@@ -1538,7 +1570,8 @@ mod tests {
         assert_eq!(split[0].allocated_minor, 301);
         assert_eq!(split[1].allocated_minor, 100);
         assert_eq!(split.iter().map(|s| s.allocated_minor).sum::<i64>(), 401);
-        assert_eq!(split[0].basis_value, "3000");
+        assert_eq!(split[0].basis_value_exact, "3000");
+        assert_eq!(split[0].basis_value, 3000);
         assert_eq!(split[0].basis_unit, "order_currency_minor");
     }
 

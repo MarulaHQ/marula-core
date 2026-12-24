@@ -353,6 +353,7 @@ async fn purchase_order_override_receipt_snapshot_and_landed_cost_allocations() 
     assert_eq!(created["effective_weight_unit"], json!("kg"));
     assert_eq!(created["lines"][0]["weight"]["unit"], json!("kg"));
     assert_eq!(created["lines"][0]["weight"]["value"], json!("0.45359237"));
+    assert_eq!(created["lines"][0]["weight_g"], json!(453));
     assert_eq!(
         created["lines"][0]["weight"]["weight_ng"],
         json!("453592370000")
@@ -418,11 +419,13 @@ async fn purchase_order_override_receipt_snapshot_and_landed_cost_allocations() 
     .await;
     assert_eq!(status, 200, "update item weight: {updated_item}");
 
-    sqlx::query("UPDATE orgs SET landed_cost_mode = 'landed_costs' WHERE id = $1")
-        .bind(org_id)
-        .execute(&state.pool)
-        .await
-        .expect("landed-cost mode");
+    sqlx::query!(
+        "UPDATE orgs SET landed_cost_mode = 'landed_costs' WHERE id = $1",
+        org_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("landed-cost mode");
     let today = chrono::Utc::now().date_naive().to_string();
 
     let (status, layer) = mutate(
@@ -447,8 +450,9 @@ async fn purchase_order_override_receipt_snapshot_and_landed_cost_allocations() 
     assert_eq!(allocations.len(), 2);
     for allocation in allocations {
         assert_eq!(allocation["allocated_minor"], json!(500));
-        assert_eq!(allocation["basis_value"], json!("453592370000000"));
-        assert_eq!(allocation["basis_unit"], json!("weight_ng"));
+        assert_eq!(allocation["basis_value_exact"], json!("453592370000000"));
+        assert_eq!(allocation["basis_value"], json!(453592));
+        assert_eq!(allocation["basis_unit"], json!("weight_ng_milli"));
     }
     let weight_cost_id = id_of(&layer, "/cost/id");
 
@@ -486,7 +490,8 @@ async fn purchase_order_override_receipt_snapshot_and_landed_cost_allocations() 
     assert_eq!(status, 200, "value layer: {value_layer}");
     for allocation in value_layer["allocations"].as_array().expect("allocations") {
         assert_eq!(allocation["allocated_minor"], json!(500));
-        assert_eq!(allocation["basis_value"], json!("1000"));
+        assert_eq!(allocation["basis_value_exact"], json!("1000"));
+        assert_eq!(allocation["basis_value"], json!(1000));
         assert_eq!(allocation["basis_unit"], json!("order_currency_minor"));
     }
 
@@ -510,8 +515,9 @@ async fn purchase_order_override_receipt_snapshot_and_landed_cost_allocations() 
         .expect("reversed allocations")
     {
         assert_eq!(allocation["allocated_minor"], json!(-500));
-        assert_eq!(allocation["basis_value"], json!("453592370000000"));
-        assert_eq!(allocation["basis_unit"], json!("weight_ng"));
+        assert_eq!(allocation["basis_value_exact"], json!("453592370000000"));
+        assert_eq!(allocation["basis_value"], json!(453592));
+        assert_eq!(allocation["basis_unit"], json!("weight_ng_milli"));
     }
 
     // Missing weight names the line and the order's effective unit.
@@ -765,6 +771,8 @@ async fn ewaste_weight_conversion_org_unit_and_legacy_alias() {
     assert_eq!(status, 200, "add line: {lined}");
     assert_eq!(lined["lines"][0]["weight"]["value"], json!("2.5"));
     assert_eq!(lined["lines"][0]["weight"]["unit"], json!("kg"));
+    assert_eq!(lined["lines"][0]["weight_g"], json!(2500));
+    assert_eq!(lined["balance"]["total_in_g"], json!(2500));
     assert_eq!(
         lined["lines"][0]["weight"]["weight_ng"],
         json!("2500000000000")
@@ -845,6 +853,8 @@ async fn ewaste_weight_conversion_org_unit_and_legacy_alias() {
         json!("2500000000000")
     );
     assert_eq!(disposed["dispositions"][0]["weight"]["unit"], json!("kg"));
+    assert_eq!(disposed["dispositions"][0]["weight_g"], json!(2500));
+    assert_eq!(disposed["lines"][0]["disposed_weight_g"], json!(2500));
 
     let (status, disposed_legacy) = mutate(
         &app,
@@ -884,4 +894,6 @@ async fn ewaste_weight_conversion_org_unit_and_legacy_alias() {
     assert_eq!(list[0]["total_in"]["weight_ng"], json!("5000000000000"));
     assert_eq!(list[0]["total_in"]["unit"], json!("kg"));
     assert_eq!(list[0]["total_in"]["value"], json!("5"));
+    assert_eq!(list[0]["total_in_g"], json!(5000));
+    assert_eq!(list[0]["remaining_g"], json!(0));
 }

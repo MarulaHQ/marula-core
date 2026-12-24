@@ -11040,25 +11040,28 @@ async fn the_accountant_package_names_each_row_with_a_stable_reference() {
     assert!(empty.is_empty());
 }
 
-/// Unit-aware mass migration: the old whole-gram columns are gone, every
-/// nullable weight column is canonical nanograms, receipt lines carry their
-/// snapshot unit, and the allocation basis is the wider numeric with its unit.
+/// Unit-aware mass compatibility migration: the legacy gram columns remain
+/// next to the canonical columns for the rollback phase, e-waste canonical
+/// values use the wider numeric type, receipt lines carry their snapshot
+/// units, and the exact allocation basis is stored beside its legacy copy.
 #[tokio::test]
-async fn mass_migration_retires_gram_columns_and_widens_the_allocation_basis() {
+async fn mass_migration_keeps_legacy_columns_and_adds_canonical_mass() {
     let db = test_db().await;
     let old_columns: Vec<String> = sqlx::query_scalar(
         "SELECT table_name || '.' || column_name FROM information_schema.columns \
           WHERE table_schema = 'public' AND column_name = 'weight_g' \
             AND table_name IN ('stock_items', 'purchase_order_lines', \
                                'purchase_receipt_lines', 'ewaste_intake_lines', \
-                               'ewaste_dispositions')",
+                               'ewaste_dispositions') \
+          ORDER BY table_name",
     )
     .fetch_all(&db.admin)
     .await
-    .expect("old weight columns");
-    assert!(
-        old_columns.is_empty(),
-        "old gram columns remain: {old_columns:?}"
+    .expect("legacy weight columns");
+    assert_eq!(
+        old_columns.len(),
+        5,
+        "legacy gram columns stay for the compatibility phase: {old_columns:?}"
     );
 
     let columns: Vec<(String, String, String, String)> = sqlx::query_as(
@@ -11085,7 +11088,12 @@ async fn mass_migration_retires_gram_columns_and_widens_the_allocation_basis() {
         "ewaste_dispositions",
     ] {
         let (.., data_type, is_nullable) = find(table, "weight_ng");
-        assert_eq!(data_type, "bigint", "{table}.weight_ng type");
+        let expected_type = if table.starts_with("ewaste_") {
+            "numeric"
+        } else {
+            "bigint"
+        };
+        assert_eq!(data_type, expected_type, "{table}.weight_ng type");
         let expected_nullable = matches!(
             table,
             "stock_items" | "purchase_order_lines" | "purchase_receipt_lines"
@@ -11114,23 +11122,130 @@ async fn mass_migration_retires_gram_columns_and_widens_the_allocation_basis() {
     assert_eq!(stock_unit_type, "text");
     assert_eq!(stock_unit_nullable, "YES");
 
-    let (basis_type, basis_unit_type, basis_unit_nullable): (String, String, String) =
-        sqlx::query_as(
-            "SELECT \
+    let (legacy_type, exact_type, basis_unit_type, basis_unit_nullable): (
+        String,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT \
            (SELECT data_type FROM information_schema.columns \
              WHERE table_schema = 'public' AND table_name = 'acquisition_cost_allocations' \
                AND column_name = 'basis_value'), \
+           (SELECT data_type FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = 'acquisition_cost_allocations' \
+               AND column_name = 'basis_value_exact'), \
            (SELECT data_type FROM information_schema.columns \
              WHERE table_schema = 'public' AND table_name = 'acquisition_cost_allocations' \
                AND column_name = 'basis_unit'), \
            (SELECT is_nullable FROM information_schema.columns \
              WHERE table_schema = 'public' AND table_name = 'acquisition_cost_allocations' \
                AND column_name = 'basis_unit')",
-        )
-        .fetch_one(&db.admin)
-        .await
-        .expect("basis columns");
-    assert_eq!(basis_type, "numeric");
+    )
+    .fetch_one(&db.admin)
+    .await
+    .expect("basis columns");
+    assert_eq!(legacy_type, "bigint");
+    assert_eq!(exact_type, "numeric");
     assert_eq!(basis_unit_type, "text");
     assert_eq!(basis_unit_nullable, "NO");
+}
+
+/// During the compatibility phase a previous binary still writes the legacy
+/// gram columns; the trigger fills the canonical columns, and a new writer
+/// updates the legacy copy. E-waste values beyond the signed nanogram range
+/// survive the upgrade in numeric canonical storage.
+#[tokio::test]
+async fn legacy_gram_writes_sync_canonical_mass_and_keep_huge_ewaste_values() {
+    let db = test_db().await;
+    let seeded = seed_org(&db.app, 9_771).await;
+    let org = seeded.org;
+    let mut tx = org_tx(&db.app, org).await;
+
+    let item = fixed_uuid(9_772);
+    sqlx::query!(
+        "INSERT INTO stock_items (id, org_id, name, currency, weight_g) \
+         VALUES ($1, $2, 'Legacy writer item', 'USD', 100)",
+        item,
+        org,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("old-writer stock insert");
+    let synced: Option<i64> =
+        sqlx::query_scalar!("SELECT weight_ng FROM stock_items WHERE id = $1", item,)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("canonical weight");
+    assert_eq!(synced, Some(100_000_000_000));
+
+    sqlx::query!(
+        "UPDATE stock_items SET weight_ng = 150000000000 WHERE id = $1",
+        item,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("new-writer stock update");
+    let legacy: Option<i32> =
+        sqlx::query_scalar!("SELECT weight_g FROM stock_items WHERE id = $1", item,)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("legacy weight");
+    assert_eq!(legacy, Some(150));
+
+    let intake = fixed_uuid(9_773);
+    let line = fixed_uuid(9_774);
+    sqlx::query!(
+        "INSERT INTO ewaste_intakes \
+           (id, org_id, client_id, received_at, received_by_name) \
+         VALUES ($1, $2, $3, now(), 'Legacy intake')",
+        intake,
+        org,
+        fixed_uuid(9_775),
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("old-writer intake");
+    sqlx::query!(
+        "INSERT INTO ewaste_intake_lines \
+           (id, org_id, intake_id, line_kind, category, weight_g) \
+         VALUES ($1, $2, $3, 'lot', 'Legacy server', 10000000000)",
+        line,
+        org,
+        intake,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("old-writer huge line");
+    let canonical: String = sqlx::query_scalar!(
+        r#"SELECT weight_ng::text AS "canonical!" FROM ewaste_intake_lines WHERE id = $1"#,
+        line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("canonical huge weight");
+    assert_eq!(canonical, "10000000000000000000");
+
+    let small = fixed_uuid(9_776);
+    sqlx::query!(
+        "INSERT INTO ewaste_intake_lines \
+           (id, org_id, intake_id, line_kind, category, weight_ng) \
+         VALUES ($1, $2, $3, 'lot', 'Small lot', 500000000)",
+        small,
+        org,
+        intake,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("new-writer sub-gram line");
+    let legacy_small: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_intake_lines WHERE id = $1",
+        small,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("legacy integer floor");
+    assert_eq!(legacy_small, 1);
+
+    tx.commit().await.expect("commit compatibility checks");
 }

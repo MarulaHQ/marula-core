@@ -20,9 +20,11 @@
 --
 -- No new user-data table is added. Lock cost: both tables are per-org
 -- ledgers that grow with movement and line count, and every ALTER takes
--- ACCESS EXCLUSIVE until commit; the new indexes are plain because the
--- runner wraps each file in a transaction, where CONCURRENTLY is illegal,
--- and each covers a column no existing row fills.
+-- ACCESS EXCLUSIVE until commit. The CHECK is added NOT VALID here so this
+-- migration only takes the brief metadata lock; migration 0271 validates it
+-- in its own statement, and migrations 0272 and 0273 build both partial
+-- indexes CONCURRENTLY in no-transaction files so writes are not blocked by a
+-- full-table index scan.
 
 -- --- ticket cost lines: one parent, ticket or project ------------------------
 
@@ -34,20 +36,10 @@ ALTER TABLE ticket_cost_lines
   ADD CONSTRAINT ticket_cost_lines_single_parent
   CHECK ((ticket_id IS NOT NULL) <> (project_id IS NOT NULL)) NOT VALID;
 
-ALTER TABLE ticket_cost_lines VALIDATE CONSTRAINT ticket_cost_lines_single_parent;
-
-CREATE INDEX idx_ticket_cost_lines_project
-  ON ticket_cost_lines (org_id, project_id)
-  WHERE project_id IS NOT NULL;
-
 -- --- stock movements: project anchor -----------------------------------------
 
 ALTER TABLE stock_movements
   ADD COLUMN project_id uuid REFERENCES projects(id) ON DELETE SET NULL;
-
-CREATE INDEX idx_stock_movements_project
-  ON stock_movements (org_id, project_id)
-  WHERE project_id IS NOT NULL;
 
 -- --- append-only guard: every nullable reference may be nulled by its FK ----
 

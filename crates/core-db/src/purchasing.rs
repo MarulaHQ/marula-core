@@ -1095,11 +1095,11 @@ pub async fn insert_routed_receipt_line<'e, E>(
     destination_class: CustodyClass,
     device_asset_id: Option<Uuid>,
     effective_weight_unit: WeightUnit,
-) -> DbResult<()>
+) -> DbResult<(Option<i64>, WeightUnit, Option<String>)>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    sqlx::query!(
+    let row = sqlx::query!(
         r#"INSERT INTO purchase_receipt_lines
              (id, org_id, receipt_id, po_line_id, qty_milli, movement_id,
               destination_class, device_asset_id, weight_ng, weight_unit, stock_unit)
@@ -1114,7 +1114,8 @@ where
                       FROM purchase_order_lines pol
                       LEFT JOIN stock_items si
                         ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
-                     WHERE pol.org_id = $2 AND pol.id = $4))"#,
+                     WHERE pol.org_id = $2 AND pol.id = $4))
+           RETURNING weight_ng, weight_unit, stock_unit"#,
         line.id,
         line.org_id,
         line.receipt_id,
@@ -1125,9 +1126,11 @@ where
         device_asset_id,
         effective_weight_unit.as_str(),
     )
-    .execute(executor)
+    .fetch_one(executor)
     .await?;
-    Ok(())
+    let weight_unit = WeightUnit::parse(&row.weight_unit)
+        .map_err(|e| DbError::Corrupt(format!("receipt weight unit: {e}")))?;
+    Ok((row.weight_ng, weight_unit, row.stock_unit))
 }
 
 pub async fn list_receipts(
@@ -2089,7 +2092,8 @@ pub async fn upsert_bill(
              SET bill_number = EXCLUDED.bill_number,
                  amount_minor = EXCLUDED.amount_minor,
                  currency = EXCLUDED.currency,
-                 updated_at = now()
+                 updated_at = now(),
+                 receipt_coverage_cutoff = now()
              WHERE purchase_bills.posted_at IS NULL
            RETURNING {BILL_COLS}"#
     ))
@@ -2280,8 +2284,10 @@ pub async fn project_cost_rollup(
     // row can never be counted twice. The client-visibility rule is the one
     // the PO read applies: a hidden client's line cannot contribute on either
     // path. A receipt-backed recharge is excluded once its purchase order has
-    // a posted bill on this project: the bill already counts that purchase, so
-    // including the recharge line too would count one spend twice.
+    // a posted bill on this project and the receipt line was created at or
+    // before the bill's last record/update (its coverage cut-off): the bill
+    // already counts that purchase, while a receipt recorded after that cut
+    // is not covered by the bill and its recharge still contributes.
     let ticket_rows = sqlx::query!(
         r#"SELECT c.id AS line_id, c.ticket_id, t.number AS "ticket_number?",
                   c.project_id, p.name AS "project_name?",
@@ -2327,6 +2333,7 @@ pub async fn project_cost_rollup(
                      AND rl.id = c.source_id
                      AND po.project_id = $2
                      AND b.posted_at IS NOT NULL
+                     AND rl.created_at <= b.receipt_coverage_cutoff
                 )
               )
             ORDER BY c.created_at, c.id"#,

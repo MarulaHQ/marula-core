@@ -1040,6 +1040,27 @@ pub(crate) async fn emit_movement_side_effects(
         event_movement.cost_minor = None;
         event_movement.base_cost_minor = None;
     }
+    // The org-wide stream cannot apply client visibility, so a project draw
+    // tied to a restricted client travels without the project anchor.
+    if let Some(project_id) = movement.project_id {
+        let restricted = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                 SELECT 1
+                   FROM projects p
+                   JOIN clients c ON c.org_id = p.org_id AND c.id = p.client_id
+                  WHERE p.org_id = $1 AND p.id = $2
+                    AND c.restricted_to <> '[]'::jsonb
+               )"#,
+            org_id,
+            project_id,
+        )
+        .fetch_one(&mut *ctx.tx)
+        .await?
+        .unwrap_or(false);
+        if restricted {
+            event_movement.project_id = None;
+        }
+    }
     ctx.emit(
         core_domain::events::types::STOCK_MOVEMENT_RECORDED,
         "stock_movement",
@@ -1244,6 +1265,7 @@ pub async fn create_item(
             },
         )
         .await?;
+        let view = StockItemView::view(item.clone(), financial, unit);
         let mutation = instant::record(
             &mut ctx,
             instant::RecordSpec {
@@ -1255,7 +1277,7 @@ pub async fn create_item(
                 after: serde_json::to_value(&item).unwrap_or(Value::Null),
                 updated_at: item.updated_at,
                 key: key.as_deref(),
-                payload: &item,
+                payload: &view,
                 provenance: Default::default(),
             },
         )
@@ -1263,7 +1285,7 @@ pub async fn create_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(item, financial, unit),
+                item: view,
                 mutation,
             }),
         ))
@@ -1401,6 +1423,7 @@ pub async fn update_item(
             },
         )
         .await?;
+        let view = StockItemView::view(item.clone(), financial, unit);
         let mutation = instant::record(
             &mut ctx,
             instant::RecordSpec {
@@ -1412,7 +1435,7 @@ pub async fn update_item(
                 after: serde_json::to_value(&item).unwrap_or(Value::Null),
                 updated_at: item.updated_at,
                 key: key.as_deref(),
-                payload: &item,
+                payload: &view,
                 provenance: Default::default(),
             },
         )
@@ -1420,7 +1443,7 @@ pub async fn update_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(item, financial, unit),
+                item: view,
                 mutation,
             }),
         ))
@@ -1515,6 +1538,7 @@ pub async fn archive_item(
             },
         )
         .await?;
+        let view = StockItemView::view(after.clone(), financial, unit);
         let mutation = instant::record(
             &mut ctx,
             instant::RecordSpec {
@@ -1526,7 +1550,7 @@ pub async fn archive_item(
                 after: serde_json::to_value(&after).unwrap_or(Value::Null),
                 updated_at: after.updated_at,
                 key: key.as_deref(),
-                payload: &after,
+                payload: &view,
                 provenance: Default::default(),
             },
         )
@@ -1534,7 +1558,7 @@ pub async fn archive_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(after, financial, unit),
+                item: view,
                 mutation,
             }),
         ))
@@ -2664,11 +2688,37 @@ pub async fn item_movements(
         q.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT),
     )
     .await?;
+    let project_ids: Vec<Uuid> = movements
+        .iter()
+        .filter_map(|movement| movement.project_id)
+        .collect();
+    let hidden_projects = if project_ids.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        core_db::stock::hidden_projects_for_scope(
+            &mut tx,
+            authed.principal.user.org_id,
+            core_db::purchasing::ClientScope {
+                viewer_id: authed.principal.user.id,
+                sees_every_client: authed.principal.is_owner_or_admin(),
+            },
+            &project_ids,
+        )
+        .await?
+    };
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         movements
             .into_iter()
-            .map(|mv| mv_view(mv, financial))
+            .map(|mut mv| {
+                if mv
+                    .project_id
+                    .is_some_and(|project_id| hidden_projects.contains(&project_id))
+                {
+                    mv.project_id = None;
+                }
+                mv_view(mv, financial)
+            })
             .collect(),
     ))
 }

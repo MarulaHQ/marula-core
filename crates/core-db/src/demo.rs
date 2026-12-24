@@ -8592,22 +8592,22 @@ you go, because the escalation record is what the SLA credit claim is read from 
             "not_required",
         ),
     ] {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO ewaste_intake_lines (id, org_id, intake_id, line_kind, lot_label,
                                               category, weight_ng, quantity, data_bearing,
                                               destruction_status, created_by)
-             VALUES ($1, $2, $3, 'lot', $4, $5, $6, $7, $8, $9, $10)",
+             VALUES ($1, $2, $3, 'lot', $4, $5, $6::bigint::numeric, $7, $8, $9, $10)",
+            demo_uuid(off),
+            DEMO_ORG_ID,
+            acme_intake,
+            lot,
+            category,
+            weight,
+            quantity,
+            data_bearing,
+            destruction,
+            tech,
         )
-        .bind(demo_uuid(off))
-        .bind(DEMO_ORG_ID)
-        .bind(acme_intake)
-        .bind(lot)
-        .bind(category)
-        .bind(weight)
-        .bind(quantity)
-        .bind(data_bearing)
-        .bind(destruction)
-        .bind(tech)
         .execute(&mut *tx)
         .await?;
     }
@@ -8629,32 +8629,32 @@ you go, because the escalation record is what the SLA credit claim is read from 
     .execute(&mut *tx)
     .await?;
     let globex_line = demo_uuid(1654);
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO ewaste_intake_lines (id, org_id, intake_id, line_kind, lot_label,
                                           category, weight_ng, quantity, data_bearing,
                                           destruction_status, created_by)
-         VALUES ($1, $2, $3, 'lot', 'Server chassis and rails', 'Server', 15000000000000, 1, false,
-                 'not_required', $4)",
+         VALUES ($1, $2, $3, 'lot', 'Server chassis and rails', 'Server',
+                 15000000000000::numeric, 1, false, 'not_required', $4)",
+        globex_line,
+        DEMO_ORG_ID,
+        globex_intake,
+        tech,
     )
-    .bind(globex_line)
-    .bind(DEMO_ORG_ID)
-    .bind(globex_intake)
-    .bind(tech)
     .execute(&mut *tx)
     .await?;
     let globex_disposition = demo_uuid(1655);
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO ewaste_dispositions (id, org_id, intake_id, line_id, pathway, partner_name,
                                           disposed_at, weight_ng, certificate_reference, created_by)
-         VALUES ($1, $2, $3, $4, 'recycled', 'GreenLoop Recycling', $5, 15000000000000,
-                 'GR-88421', $6)",
+         VALUES ($1, $2, $3, $4, 'recycled', 'GreenLoop Recycling', $5,
+                 15000000000000::numeric, 'GR-88421', $6)",
+        globex_disposition,
+        DEMO_ORG_ID,
+        globex_intake,
+        globex_line,
+        today - Duration::days(3),
+        tech,
     )
-    .bind(globex_disposition)
-    .bind(DEMO_ORG_ID)
-    .bind(globex_intake)
-    .bind(globex_line)
-    .bind(today - Duration::days(3))
-    .bind(tech)
     .execute(&mut *tx)
     .await?;
     // Intake arrival and disposition events are written by the triggers on

@@ -209,7 +209,7 @@ pub fn parse_mass_decimal(value: &str, unit: WeightUnit) -> Result<i64, DomainEr
                     "weight {text:?} is not a valid decimal"
                 )));
             }
-            (whole, fraction)
+            (whole, fraction.trim_end_matches('0'))
         }
         None => (text, ""),
     };
@@ -421,6 +421,20 @@ mod tests {
         assert!(parse_mass_decimal("0.000000001", WeightUnit::Gram).is_ok());
         assert!(parse_mass_decimal("9223372036", WeightUnit::Gram).is_ok());
         assert!(parse_mass_decimal("9223372037", WeightUnit::Gram).is_err());
+        // Trailing fractional zeros normalize before the checked product, so
+        // equivalent decimals take the same path as the short form.
+        assert_eq!(
+            parse_mass_decimal("1.000000000000000000000000000", WeightUnit::Kilogram).unwrap(),
+            parse_mass_decimal("1", WeightUnit::Kilogram).unwrap()
+        );
+        assert_eq!(
+            parse_mass_decimal("0002.500000000000000000000000", WeightUnit::Gram).unwrap(),
+            parse_mass_decimal("2.5", WeightUnit::Gram).unwrap()
+        );
+        assert_eq!(
+            parse_mass_decimal("453.592370000000000000000000", WeightUnit::Gram).unwrap(),
+            parse_mass_decimal("0.45359237", WeightUnit::Kilogram).unwrap()
+        );
         assert!(parse_weight_ng("0").is_err());
         assert!(parse_weight_ng("-1").is_err());
         assert!(parse_weight_ng("1.5").is_err());

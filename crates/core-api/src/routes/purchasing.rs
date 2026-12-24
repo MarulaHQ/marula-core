@@ -742,6 +742,9 @@ pub struct PurchaseOrderLineView {
     /// Per-unit mass rendered in the effective order weight unit, with the
     /// canonical nanogram value alongside.
     pub weight: Option<MassView>,
+    /// Legacy whole-gram mirror for v1 clients. Values below one gram have no
+    /// legacy equivalent and serialize as null.
+    pub weight_g: Option<i32>,
     #[serde(default)]
     pub billable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -766,6 +769,10 @@ impl PurchaseOrderLineView {
         effective_weight_unit: WeightUnit,
     ) -> Self {
         let destination = resolve_destination(intent, header);
+        let weight_g = intent.weight_ng.and_then(|weight_ng| {
+            let whole = weight_ng / 1_000_000_000;
+            (whole > 0).then(|| i32::try_from(whole).ok()).flatten()
+        });
         Self {
             id: line.id,
             purchase_order_id: line.purchase_order_id,
@@ -780,6 +787,7 @@ impl PurchaseOrderLineView {
             asset_layout_id: intent.asset_layout_id,
             serial_expected: intent.serial_expected,
             weight: MassView::optional(intent.weight_ng, effective_weight_unit),
+            weight_g,
             billable: effective_billable(intent.billable, destination),
             sell_price_minor: financial.then_some(intent.sell_price_minor).flatten(),
             unit_cost_minor: financial.then_some(line.unit_cost_minor),
@@ -4817,14 +4825,15 @@ pub async fn receive_order(
                     movement_id,
                     created_at: now,
                 };
-                core_db::purchasing::insert_routed_receipt_line(
-                    &mut *ctx.tx,
-                    &receipt_line,
-                    plan.destination,
-                    device_asset_id,
-                    effective_weight_unit,
-                )
-                .await?;
+                let (snapshot_weight_ng, snapshot_weight_unit, stock_unit) =
+                    core_db::purchasing::insert_routed_receipt_line(
+                        &mut *ctx.tx,
+                        &receipt_line,
+                        plan.destination,
+                        device_asset_id,
+                        effective_weight_unit,
+                    )
+                    .await?;
                 if plan.destination == CustodyClass::ClientCustody {
                     if let Some(resolved) = &resolved_rule {
                         if resolved.rule.kind != RechargeRuleKind::None {
@@ -4846,17 +4855,12 @@ pub async fn receive_order(
                     }
                 }
                 receipt_lines.push(receipt_line.clone());
-                let snapshot_weight_ng = plan
-                    .intent
-                    .weight_ng
-                    .or_else(|| plan.item.as_ref().and_then(|item| item.weight_ng));
-                let stock_unit = plan.item.as_ref().map(|item| item.unit.clone());
                 receipt_line_views.push(ReceiptLineView {
                     line: receipt_line,
                     destination_class: plan.destination,
                     device_asset_id,
-                    weight: MassView::optional(snapshot_weight_ng, effective_weight_unit),
-                    weight_unit: effective_weight_unit,
+                    weight: MassView::optional(snapshot_weight_ng, snapshot_weight_unit),
+                    weight_unit: snapshot_weight_unit,
                     stock_unit,
                 });
             }

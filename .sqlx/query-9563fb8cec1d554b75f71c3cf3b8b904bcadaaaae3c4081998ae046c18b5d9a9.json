@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ewaste_intake_lines (id, org_id, intake_id, line_kind, lot_label,\n                                          category, weight_ng, quantity, data_bearing,\n                                          destruction_status, created_by)\n         VALUES ($1, $2, $3, 'lot', 'Server chassis and rails', 'Server',\n                 15000000000000::numeric, 1, false, 'not_required', $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9563fb8cec1d554b75f71c3cf3b8b904bcadaaaae3c4081998ae046c18b5d9a9"
+}

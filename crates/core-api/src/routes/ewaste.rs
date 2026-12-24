@@ -223,8 +223,12 @@ pub struct EwasteIntakeLineView {
     pub category: String,
     /// The line's total weight.
     pub weight: MassView,
+    /// Legacy whole-gram mirror of `weight` for v1 clients.
+    pub weight_g: i64,
     /// Sum of this line's dispositions.
     pub disposed_weight: MassView,
+    /// Legacy whole-gram mirror of `disposed_weight` for v1 clients.
+    pub disposed_weight_g: i64,
     /// What remains in custody on this line.
     pub remaining_weight: MassView,
     pub quantity: i32,
@@ -249,6 +253,8 @@ pub struct EwasteDispositionView {
     #[schema(value_type = String)]
     pub disposed_at: NaiveDate,
     pub weight: MassView,
+    /// Legacy whole-gram mirror of `weight` for v1 clients.
+    pub weight_g: i64,
     pub certificate_reference: Option<String>,
     pub document_id: Option<Uuid>,
     pub created_by: Option<Uuid>,
@@ -260,6 +266,8 @@ pub struct EwasteDispositionView {
 pub struct PathwayWeightView {
     pub pathway: String,
     pub weight: MassView,
+    /// Legacy whole-gram mirror of `weight` for v1 clients.
+    pub weight_g: i64,
 }
 
 /// The intake's weight accounting in the organisation unit.
@@ -268,6 +276,10 @@ pub struct WeightBalanceView {
     pub total_in: MassView,
     pub total_out: MassView,
     pub remaining: MassView,
+    /// Legacy whole-gram mirrors for v1 clients.
+    pub total_in_g: i64,
+    pub total_out_g: i64,
+    pub remaining_g: i64,
     pub by_pathway: Vec<PathwayWeightView>,
 }
 
@@ -279,6 +291,10 @@ pub struct IntakeSummaryView {
     pub total_in: MassView,
     pub total_out: MassView,
     pub remaining: MassView,
+    /// Legacy whole-gram mirrors for v1 clients.
+    pub total_in_g: i64,
+    pub total_out_g: i64,
+    pub remaining_g: i64,
     pub version: i64,
 }
 
@@ -292,8 +308,10 @@ fn line_view(line: EwasteIntakeLine, unit: WeightUnit) -> EwasteIntakeLineView {
         device_asset_id: line.device_asset_id,
         lot_label: line.lot_label,
         category: line.category,
-        weight: MassView::from_i64(line.weight_ng, unit),
+        weight: MassView::from_nanograms(line.weight_ng, unit),
+        weight_g: legacy_whole_grams(line.weight_ng),
         disposed_weight: MassView::from_nanograms(line.disposed_weight_ng, unit),
+        disposed_weight_g: legacy_whole_grams(line.disposed_weight_ng),
         remaining_weight: MassView::from_nanograms(remaining_ng, unit),
         quantity: line.quantity,
         data_bearing: line.data_bearing,
@@ -315,7 +333,8 @@ fn disposition_view(d: EwasteDisposition, unit: WeightUnit) -> EwasteDisposition
         pathway: d.pathway,
         partner_name: d.partner_name,
         disposed_at: d.disposed_at,
-        weight: MassView::from_i64(d.weight_ng, unit),
+        weight: MassView::from_nanograms(d.weight_ng, unit),
+        weight_g: legacy_whole_grams(d.weight_ng),
         certificate_reference: d.certificate_reference,
         document_id: d.document_id,
         created_by: d.created_by,
@@ -328,12 +347,16 @@ fn balance_view(balance: WeightBalance, unit: WeightUnit) -> WeightBalanceView {
         total_in: MassView::from_nanograms(balance.total_in_ng, unit),
         total_out: MassView::from_nanograms(balance.total_out_ng, unit),
         remaining: MassView::from_nanograms(balance.remaining_ng, unit),
+        total_in_g: legacy_whole_grams(balance.total_in_ng),
+        total_out_g: legacy_whole_grams(balance.total_out_ng),
+        remaining_g: legacy_whole_grams(balance.remaining_ng),
         by_pathway: balance
             .by_pathway
             .into_iter()
             .map(|row| PathwayWeightView {
                 pathway: row.pathway,
                 weight: MassView::from_nanograms(row.weight_ng, unit),
+                weight_g: legacy_whole_grams(row.weight_ng),
             })
             .collect(),
     }
@@ -861,6 +884,9 @@ pub async fn list(
     let views: Vec<IntakeSummaryView> = rows
         .into_iter()
         .map(|row| IntakeSummaryView {
+            total_in_g: legacy_whole_grams(row.total_in_ng),
+            total_out_g: legacy_whole_grams(row.total_out_ng),
+            remaining_g: legacy_whole_grams(row.remaining_ng),
             intake: row.intake,
             line_count: row.line_count,
             total_in: MassView::from_nanograms(row.total_in_ng, unit),

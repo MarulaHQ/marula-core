@@ -1371,6 +1371,30 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
         "the refusal names the contract rule: {refused}"
     );
 
+    // Repeating a candidate id in one request is refused before any line is
+    // collected or marked billed.
+    let (status, duplicated) = post(
+        &app,
+        &token,
+        "/api/v1/invoice-candidates/bill",
+        json!({
+            "contract_id": contract_id,
+            "cost_line_ids": [line_id, line_id],
+            "expense_ids": [],
+            "due_on": "2030-01-01",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 409, "duplicate candidate id refused: {duplicated}");
+    assert!(
+        duplicated["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("more than once"),
+        "the refusal names the duplicate: {duplicated}"
+    );
+
     // The project's own contract bills it.
     let (status, invoiced) = bill(contract_id.clone(), line_id, Uuid::now_v7().to_string()).await;
     assert_eq!(status, 200, "bill under project contract: {invoiced}");
@@ -1599,12 +1623,14 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
     // Deleting the project through the normal cascade nulls both the project
     // anchor and the cost-line link on the append-only movement without
     // tripping the trigger.
-    sqlx::query("DELETE FROM projects WHERE org_id = $1 AND id = $2")
-        .bind(org_id)
-        .bind(Uuid::parse_str(&loose_project_id).unwrap())
-        .execute(&state.pool)
-        .await
-        .expect("deleting a referenced project must not trip the movement guard");
+    sqlx::query!(
+        "DELETE FROM projects WHERE org_id = $1 AND id = $2",
+        org_id,
+        Uuid::parse_str(&loose_project_id).unwrap(),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("deleting a referenced project must not trip the movement guard");
     let after_delete = sqlx::query!(
         r#"SELECT project_id, ticket_cost_line_id FROM stock_movements
             WHERE org_id = $1 AND id = $2"#,
@@ -1649,13 +1675,15 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
     let visible_client = make_client("Visible Client").await;
     // Restricted to the owner: the bookkeeper below cannot see it, the owner
     // (admin) can.
-    sqlx::query("UPDATE clients SET restricted_to = $1::jsonb WHERE org_id = $2 AND id = $3")
-        .bind(json!([owner_id]))
-        .bind(org_id)
-        .bind(Uuid::parse_str(&hidden_client).unwrap())
-        .execute(&state.pool)
-        .await
-        .expect("restrict client");
+    sqlx::query!(
+        "UPDATE clients SET restricted_to = $1::text::jsonb WHERE org_id = $2 AND id = $3",
+        json!([owner_id]).to_string(),
+        org_id,
+        Uuid::parse_str(&hidden_client).unwrap(),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("restrict client");
 
     let make_project = |name: &'static str, client_id: String| {
         let app = &app;
@@ -1826,5 +1854,24 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
             .all(|row| row["project_id"] != json!(hidden_project)
                 && row["ticket_id"] != json!(hidden_ticket_id)),
         "neither the hidden ticket line nor the hidden project line leaks"
+    );
+    let ledger = get(
+        &app,
+        &bookkeeper,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let movements = ledger.as_array().expect("movement ledger");
+    assert!(
+        movements
+            .iter()
+            .all(|row| row["project_id"] != json!(hidden_project)),
+        "the per-item ledger hides a restricted project anchor"
+    );
+    assert!(
+        movements
+            .iter()
+            .any(|row| row["project_id"] == json!(visible_project)),
+        "the visible project anchor still renders"
     );
 }

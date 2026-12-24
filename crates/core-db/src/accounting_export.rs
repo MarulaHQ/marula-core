@@ -1172,7 +1172,8 @@ pub async fn package_records(
     // up. The client is the intake's, and the reference points at the paper an
     // auditor asks for.
     let dispositions = sqlx::query!(
-        r#"SELECT d.id, d.pathway, d.partner_name, d.disposed_at, d.weight_ng,
+        r#"SELECT d.id, d.pathway, d.partner_name, d.disposed_at,
+                  d.weight_ng::text AS "weight_ng!",
                   d.certificate_reference, i.client_id, i.reference AS intake_reference
              FROM ewaste_dispositions d
              JOIN ewaste_intakes i ON i.id = d.intake_id AND i.org_id = $1
@@ -1187,9 +1188,12 @@ pub async fn package_records(
         // The rows carry no currency of their own, so they are stated in base.
         let base_currency = crate::fx::base_currency(&mut *conn, org_id).await?;
         let weight_unit = crate::settings::org_weight_unit(&mut *conn, org_id).await?;
-        out.extend(dispositions.into_iter().map(|r| {
-            let weight =
-                core_domain::mass::format_mass_display(i128::from(r.weight_ng), weight_unit);
+        for r in dispositions {
+            let weight_ng: i128 = r
+                .weight_ng
+                .parse()
+                .map_err(|_| DbError::Corrupt("e-waste disposition weight".into()))?;
+            let weight = core_domain::mass::format_mass_display(weight_ng, weight_unit);
             let mut memo = vec![r.pathway.clone(), format!("{weight} {weight_unit}")];
             if let Some(partner) = &r.partner_name {
                 memo.push(partner.clone());
@@ -1197,7 +1201,7 @@ pub async fn package_records(
             if let Some(certificate) = &r.certificate_reference {
                 memo.push(format!("certificate {certificate}"));
             }
-            PackageRecord {
+            out.push(PackageRecord {
                 kind: "ewaste_disposition".into(),
                 stable_ref: format!("ewaste_disposition:{}", r.id),
                 document_ref: r.certificate_reference.or(r.intake_reference),
@@ -1208,8 +1212,8 @@ pub async fn package_records(
                 base_amount_minor: None,
                 reporting_class: Some("ewaste_cost".into()),
                 memo: Some(memo.join(" · ")),
-            }
-        }));
+            });
+        }
     }
     out.sort_by(|a, b| {
         (a.occurred_on, a.kind.as_str(), a.stable_ref.as_str()).cmp(&(

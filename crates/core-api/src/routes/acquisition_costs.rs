@@ -873,7 +873,8 @@ pub async fn reverse(
                 receipt_line_id: allocation.receipt_line_id,
                 allocated_minor: -allocation.allocated_minor,
                 allocated_base_minor: allocation.allocated_base_minor.map(|amount| -amount),
-                basis_value: allocation.basis_value.clone(),
+                basis_value: allocation.basis_value,
+                basis_value_exact: allocation.basis_value_exact.clone(),
                 basis_unit: allocation.basis_unit.clone(),
             })
             .collect();

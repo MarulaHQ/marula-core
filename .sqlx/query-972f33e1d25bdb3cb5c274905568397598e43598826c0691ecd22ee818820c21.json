@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.id\n             FROM projects p\n            WHERE p.org_id = $1 AND p.id = ANY($2)\n              AND NOT ($3::boolean\n                       OR p.client_id IS NULL\n                       OR NOT EXISTS (\n                         SELECT 1 FROM clients cl\n                          WHERE cl.org_id = p.org_id\n                            AND cl.id = p.client_id\n                            AND cl.restricted_to <> '[]'::jsonb\n                            AND NOT (cl.restricted_to ? $4)))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "972f33e1d25bdb3cb5c274905568397598e43598826c0691ecd22ee818820c21"
+}

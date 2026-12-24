@@ -1,40 +1,53 @@
 -- Unit-aware mass (issue #159): canonical integer nanograms and exact mass
 -- units, plus the wider exact allocation basis.
 --
--- Breaking migration. Every value that fits the canonical nanogram range is
--- converted losslessly: a pre-existing whole gram becomes
--- `grams * 1_000_000_000` nanograms exactly, and a pre-existing allocation
--- basis under the weight method is multiplied by `1_000_000_000` while the
--- allocated money columns stay untouched. A pre-existing weight whose gram
--- value is too large to fit the signed 64-bit nanogram range fails this
--- migration with an out-of-range error rather than being truncated or wrapped.
+-- Compatibility-phase migration. The old whole-gram columns and the old
+-- allocation basis column remain in place, and compatibility triggers keep
+-- them in step with the new columns so a previous binary can still read and
+-- write the schema during a rolling downgrade. The destructive half (dropping
+-- the gram columns and the legacy basis column) belongs in a later major
+-- release, after the deprecation window. No existing column is dropped or
+-- retyped here.
 --
--- What moves:
+-- What is added:
 --
 --   * `stock_items`, `purchase_order_lines` and `purchase_receipt_lines` gain
 --     `weight_ng bigint CHECK (weight_ng IS NULL OR weight_ng > 0)`. Existing
---     whole-gram values are backfilled exactly and the old `weight_g` columns
---     are dropped from all three.
+--     whole-gram values are backfilled exactly; the legacy `weight_g` columns
+--     stay and are synchronized by trigger for the compatibility phase.
 --   * `purchase_orders.weight_unit` is a nullable unit override (NULL follows
 --     the org setting), constrained to the closed unit vocabulary.
 --   * `purchase_receipt_lines.weight_unit` is a NOT NULL snapshot of the
 --     effective order unit at receipt time, defaulting to `g`. Receipt lines
 --     with no weight snapshot are backfilled from the purchase-order line
---     weight, then the stock item weight, in the same statement that adds the
---     snapshot unit. Code stops reading the live item weight for allocation.
---     `purchase_receipt_lines.stock_unit` snapshots the stock item's count
---     unit at receipt time (NULL when the line names no stock item), so later
---     item unit edits cannot relabel historical quantities.
---   * E-waste intake lines and dispositions move from whole grams to
---     `weight_ng` exactly, and the guard functions that compare weights are
---     replaced to read the nanogram columns. Their triggers stay installed.
---   * `acquisition_cost_allocations.basis_value` becomes `numeric(38,0)` so
---     the weight basis (`qty_milli * weight_ng`) never overflows a bigint, and
---     `basis_unit` names the basis vocabulary (`order_currency_minor`,
---     `quantity_milli` or `weight_ng`). Existing weight-method rows, including
---     reversal copies, are scaled by `1_000_000_000`; the append-only update
---     guard is disabled only inside this transaction and re-enabled before
---     commit. Allocated money is unchanged.
+--     weight, then the stock item weight. `purchase_receipt_lines.stock_unit`
+--     snapshots the stock item's count unit at receipt time, so later item
+--     unit edits cannot relabel historical quantities.
+--   * E-waste intake lines and dispositions gain `weight_ng numeric(38,0)` so
+--     every pre-existing bigint-gram value converts without an out-of-range
+--     refusal. The legacy `weight_g` columns stay, synchronized by trigger.
+--     The guard functions that compare weights are replaced to read the
+--     nanogram columns; their triggers stay installed.
+--   * `acquisition_cost_allocations` gains `basis_value_exact numeric(38,0)`
+--     and `basis_unit` (`order_currency_minor`, `quantity_milli` or
+--     `weight_ng_milli`). The legacy `basis_value bigint` column stays at the
+--     old scale (`qty_milli * weight_g`) for rollback reads and rollback
+--     inserts; a compatibility trigger keeps the two scales in step. The new
+--     APIs read and write the exact column. Existing weight-method rows and
+--     reversal copies are scaled by `1_000_000_000` in the exact column;
+--     allocated money columns are untouched. The append-only update guard is
+--     disabled only inside this transaction and re-enabled before commit.
+--
+-- Lock cost. The only table rewrite in this file is the backfill of
+-- `acquisition_cost_allocations.basis_value_exact` (one row per allocated
+-- receipt line; at MSP ledger sizes this is thousands to low millions of
+-- rows). The migration holds ACCESS EXCLUSIVE on that table while the
+-- `ALTER TABLE` statements and backfill run, so operators should schedule the
+-- upgrade in a maintenance window sized to the allocation row count. The
+-- three small ALTERs on stock_items, purchase_order_lines and
+-- purchase_receipt_lines take the same lock briefly; the e-waste column adds
+-- and trigger replacements take it on intake-sized tables. New indexes are
+-- none in this file.
 --
 -- Stored idempotency replay payloads written before this migration are kept
 -- verbatim and are not rewritten into the new response shapes. The committed
@@ -54,8 +67,6 @@ UPDATE stock_items
    SET weight_ng = (weight_g::numeric * 1000000000)::bigint
  WHERE weight_g IS NOT NULL;
 
-ALTER TABLE stock_items DROP COLUMN weight_g;
-
 -- --- purchase orders ---------------------------------------------------------
 
 ALTER TABLE purchase_orders
@@ -70,8 +81,6 @@ ALTER TABLE purchase_order_lines
 UPDATE purchase_order_lines
    SET weight_ng = (weight_g::numeric * 1000000000)::bigint
  WHERE weight_g IS NOT NULL;
-
-ALTER TABLE purchase_order_lines DROP COLUMN weight_g;
 
 -- --- purchase receipt lines --------------------------------------------------
 
@@ -109,30 +118,13 @@ UPDATE purchase_receipt_lines rl
    AND pol.id = rl.po_line_id
    AND rl.stock_unit IS NULL;
 
-ALTER TABLE purchase_receipt_lines DROP COLUMN weight_g;
-
 -- --- e-waste weights ---------------------------------------------------------
 
--- A bigint gram value above 9,223,372,036 cannot fit the nanogram bigint.
--- Refuse the upgrade before touching rows so nothing is truncated.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM ewaste_intake_lines WHERE weight_g > 9223372036
-  ) OR EXISTS (
-    SELECT 1 FROM ewaste_dispositions WHERE weight_g > 9223372036
-  ) THEN
-    RAISE EXCEPTION
-      'e-waste weight exceeds the canonical nanogram range; reconcile these rows before upgrading';
-  END IF;
-END
-$$;
-
 ALTER TABLE ewaste_intake_lines
-  ADD COLUMN weight_ng bigint;
+  ADD COLUMN weight_ng numeric(38,0);
 
 ALTER TABLE ewaste_dispositions
-  ADD COLUMN weight_ng bigint;
+  ADD COLUMN weight_ng numeric(38,0);
 
 -- Both tables carry guards that refuse ordinary updates (the line guard
 -- freezes weight once disposed or closed; the disposition table is
@@ -142,10 +134,10 @@ ALTER TABLE ewaste_intake_lines DISABLE TRIGGER ewaste_intake_lines_guard;
 ALTER TABLE ewaste_dispositions DISABLE TRIGGER ewaste_dispositions_append_only_guard;
 
 UPDATE ewaste_intake_lines
-   SET weight_ng = (weight_g::numeric * 1000000000)::bigint;
+   SET weight_ng = weight_g::numeric * 1000000000;
 
 UPDATE ewaste_dispositions
-   SET weight_ng = (weight_g::numeric * 1000000000)::bigint;
+   SET weight_ng = weight_g::numeric * 1000000000;
 
 ALTER TABLE ewaste_intake_lines
   ALTER COLUMN weight_ng SET NOT NULL,
@@ -155,37 +147,28 @@ ALTER TABLE ewaste_dispositions
   ALTER COLUMN weight_ng SET NOT NULL,
   ADD CONSTRAINT ewaste_dispositions_weight_ng_check CHECK (weight_ng > 0);
 
-ALTER TABLE ewaste_intake_lines DROP COLUMN weight_g;
-ALTER TABLE ewaste_dispositions DROP COLUMN weight_g;
-
 -- --- acquisition cost allocations -------------------------------------------
 
 ALTER TABLE acquisition_cost_allocations
-  DROP CONSTRAINT acquisition_cost_allocations_basis_value_check;
-
-ALTER TABLE acquisition_cost_allocations
-  ALTER COLUMN basis_value TYPE numeric(38,0) USING basis_value::numeric(38,0),
+  ADD COLUMN basis_value_exact numeric(38,0),
   ADD COLUMN basis_unit text;
-
-ALTER TABLE acquisition_cost_allocations
-  ADD CONSTRAINT acquisition_cost_allocations_basis_value_check
-  CHECK (basis_value >= 0);
 
 -- The rows are facts and the append-only guard refuses UPDATE; this migration
 -- is the one authorised conversion. Weight-method rows (including reversal
--- copies, which keep the layer's method) are scaled by 1e9; allocated money
--- columns are untouched.
+-- copies, which keep the layer's method) are scaled by 1e9 in the exact
+-- column; the legacy basis_value column keeps its old scale for a rollback
+-- binary, and allocated money columns are untouched.
 ALTER TABLE acquisition_cost_allocations
   DISABLE TRIGGER acquisition_cost_allocations_append_only_guard;
 
 UPDATE acquisition_cost_allocations a
-   SET basis_value = CASE
+   SET basis_value_exact = CASE
          WHEN c.allocation_method = 'weight'
-           THEN a.basis_value * 1000000000
-         ELSE a.basis_value
+           THEN a.basis_value::numeric * 1000000000
+         ELSE a.basis_value::numeric
        END,
        basis_unit = CASE c.allocation_method
-         WHEN 'weight' THEN 'weight_ng'
+         WHEN 'weight' THEN 'weight_ng_milli'
          WHEN 'quantity' THEN 'quantity_milli'
          ELSE 'order_currency_minor'
        END
@@ -197,9 +180,10 @@ ALTER TABLE acquisition_cost_allocations
   ENABLE TRIGGER acquisition_cost_allocations_append_only_guard;
 
 ALTER TABLE acquisition_cost_allocations
+  ALTER COLUMN basis_value_exact SET NOT NULL,
   ALTER COLUMN basis_unit SET NOT NULL,
   ADD CONSTRAINT acquisition_cost_allocations_basis_unit_check
-  CHECK (basis_unit IN ('order_currency_minor', 'quantity_milli', 'weight_ng'));
+  CHECK (basis_unit IN ('order_currency_minor', 'quantity_milli', 'weight_ng_milli'));
 
 -- --- e-waste guard functions -------------------------------------------------
 
@@ -732,3 +716,101 @@ $$ LANGUAGE plpgsql;
 -- functions below read them.
 ALTER TABLE ewaste_intake_lines ENABLE TRIGGER ewaste_intake_lines_guard;
 ALTER TABLE ewaste_dispositions ENABLE TRIGGER ewaste_dispositions_append_only_guard;
+
+
+-- --- compatibility triggers -------------------------------------------------
+
+CREATE FUNCTION weight_columns_compat() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.weight_ng IS NULL AND NEW.weight_g IS NOT NULL THEN
+      NEW.weight_ng := NEW.weight_g::bigint * 1000000000;
+    ELSIF NEW.weight_ng IS NOT NULL AND NEW.weight_g IS NULL THEN
+      NEW.weight_g := NULLIF(NEW.weight_ng / 1000000000, 0)::integer;
+    END IF;
+  ELSE
+    IF NEW.weight_ng IS DISTINCT FROM OLD.weight_ng
+       AND NEW.weight_g IS NOT DISTINCT FROM OLD.weight_g THEN
+      NEW.weight_g := CASE WHEN NEW.weight_ng IS NULL THEN NULL
+                           ELSE NULLIF(NEW.weight_ng / 1000000000, 0)::integer END;
+    ELSIF NEW.weight_g IS DISTINCT FROM OLD.weight_g
+          AND NEW.weight_ng IS NOT DISTINCT FROM OLD.weight_ng THEN
+      NEW.weight_ng := NEW.weight_g::bigint * 1000000000;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER a_stock_items_weight_compat
+  BEFORE INSERT OR UPDATE ON stock_items
+  FOR EACH ROW EXECUTE FUNCTION weight_columns_compat();
+
+CREATE TRIGGER a_purchase_order_lines_weight_compat
+  BEFORE INSERT OR UPDATE ON purchase_order_lines
+  FOR EACH ROW EXECUTE FUNCTION weight_columns_compat();
+
+CREATE TRIGGER a_purchase_receipt_lines_weight_compat
+  BEFORE INSERT OR UPDATE ON purchase_receipt_lines
+  FOR EACH ROW EXECUTE FUNCTION weight_columns_compat();
+
+CREATE FUNCTION ewaste_weight_columns_compat() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.weight_ng IS NULL AND NEW.weight_g IS NOT NULL THEN
+      NEW.weight_ng := NEW.weight_g::numeric * 1000000000;
+    ELSIF NEW.weight_ng IS NOT NULL AND NEW.weight_g IS NULL THEN
+      NEW.weight_g := GREATEST(1, CEIL(NEW.weight_ng / 1000000000))::bigint;
+    END IF;
+  ELSE
+    IF NEW.weight_ng IS DISTINCT FROM OLD.weight_ng
+       AND NEW.weight_g IS NOT DISTINCT FROM OLD.weight_g THEN
+      NEW.weight_g := GREATEST(1, CEIL(NEW.weight_ng / 1000000000))::bigint;
+    ELSIF NEW.weight_g IS DISTINCT FROM OLD.weight_g
+          AND NEW.weight_ng IS NOT DISTINCT FROM OLD.weight_ng THEN
+      NEW.weight_ng := NEW.weight_g::numeric * 1000000000;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER a_ewaste_intake_lines_weight_compat
+  BEFORE INSERT OR UPDATE ON ewaste_intake_lines
+  FOR EACH ROW EXECUTE FUNCTION ewaste_weight_columns_compat();
+
+CREATE TRIGGER a_ewaste_dispositions_weight_compat
+  BEFORE INSERT OR UPDATE ON ewaste_dispositions
+  FOR EACH ROW EXECUTE FUNCTION ewaste_weight_columns_compat();
+
+CREATE FUNCTION acquisition_cost_allocations_compat() RETURNS trigger AS $$
+DECLARE
+  v_method text;
+BEGIN
+  IF NEW.basis_unit IS NULL THEN
+    SELECT allocation_method INTO v_method
+      FROM acquisition_costs
+     WHERE org_id = NEW.org_id AND id = NEW.acquisition_cost_id;
+    NEW.basis_unit := CASE v_method
+      WHEN 'weight' THEN 'weight_ng_milli'
+      WHEN 'quantity' THEN 'quantity_milli'
+      ELSE 'order_currency_minor'
+    END;
+  END IF;
+  IF NEW.basis_value_exact IS NULL THEN
+    NEW.basis_value_exact := CASE WHEN NEW.basis_unit = 'weight_ng_milli'
+      THEN NEW.basis_value::numeric * 1000000000
+      ELSE NEW.basis_value::numeric END;
+  END IF;
+  IF NEW.basis_value IS NULL THEN
+    NEW.basis_value := CASE WHEN NEW.basis_unit = 'weight_ng_milli'
+      THEN LEAST(NEW.basis_value_exact / 1000000000, 9223372036854775807)::bigint
+      ELSE LEAST(NEW.basis_value_exact, 9223372036854775807)::bigint END;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER a_acquisition_cost_allocations_compat
+  BEFORE INSERT ON acquisition_cost_allocations
+  FOR EACH ROW EXECUTE FUNCTION acquisition_cost_allocations_compat();
