@@ -93,7 +93,9 @@ export function parseWeightToNg(value: string, unit: WeightUnit): MassParseResul
   if (parts.length === 2 && (fraction === "" || !/^\d+$/.test(fraction))) {
     return fail("Weight is not a valid decimal.");
   }
-  const normalizedFraction = fraction.replace(/0+$/, "");
+  let end = fraction.length;
+  while (end > 0 && fraction.charCodeAt(end - 1) === 48) end -= 1;
+  const normalizedFraction = fraction.slice(0, end);
   if (normalizedFraction.length > 36) return fail("Weight is out of range.");
   const scaled = BigInt(`${whole}${normalizedFraction}`);
   if (scaled === 0n) return fail("Weight must be greater than zero.");

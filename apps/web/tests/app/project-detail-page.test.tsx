@@ -474,6 +474,27 @@ describe("ProjectDetailPage", () => {
     cleanup();
   });
 
+  it("shows zero spend for an empty rollup", async () => {
+    const mock = setupApi();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
+      json: {
+        project_id: PROJECT_ID,
+        budget_minor: 500_000,
+        budget_currency: "USD",
+        base_currency: "USD",
+        po_bill_base_minor: 0,
+        bills: [],
+        ticket_cost_base_minor: 0,
+        ticket_cost_lines: [],
+        unconverted_ticket_rows: 0,
+      },
+    }));
+    mount();
+    await loaded();
+    expect(await screen.findByText("$0.00 spent")).toBeInTheDocument();
+    cleanup();
+  });
+
   it("labels spend as partial when some cost rows have no base amount", async () => {
     const mock = setupApi();
     mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
