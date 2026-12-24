@@ -1006,6 +1006,10 @@ pub struct RenewOutcome {
     pub previous_generation: Option<String>,
     /// Set when the audit receipt for this renewal could not be written.
     pub audit_warning: Option<String>,
+    /// Set when the monitoring certificate copy could not be refreshed; the
+    /// private generation was still published and can be applied.
+    #[serde(skip)]
+    pub public_warning: Option<String>,
 }
 
 /// Renew the leaves inside `within_days`, or repair missing/expired/drifted
@@ -1067,9 +1071,11 @@ pub fn renew_locked(
     }
     let mut renewed = false;
     let mut previous_generation = None;
+    let mut public_warning = None;
     if !reasons.is_empty() {
         let rotation = rotate_generation_at_locked(dir, now, &retain)?;
         previous_generation = rotation.previous;
+        public_warning = rotation.generation.public_warning;
         renewed = true;
     }
     // A staged rollover becomes due on its own after the overlap. Re-read the
@@ -1093,6 +1099,7 @@ pub fn renew_locked(
             if previous_generation.is_none() {
                 previous_generation = rotation.previous;
             }
+            public_warning = rotation.generation.public_warning;
             ca_committed = true;
         }
     }
@@ -1131,6 +1138,7 @@ pub fn renew_locked(
         ca_committed,
         previous_generation: previous_generation.clone(),
         audit_warning: None,
+        public_warning,
     };
     if let Err(error) = write_json_file(&dir.join(RENEWAL_FILE), &record) {
         // The leaves or rollover are already published; keep that outcome so
@@ -2251,6 +2259,38 @@ mod tests {
                 "sync must not replace the directory the worker mounts"
             );
         }
+    }
+
+    #[test]
+    fn a_stale_monitoring_copy_does_not_block_rotation_or_rollback() {
+        let dir = tempdir();
+        init(dir.path(), false).expect("init");
+        let before = leaf_paths(dir.path());
+        let public_generations = dir.path().join(crate::cert::PUBLIC_DIR).join("generations");
+        fs::remove_dir_all(&public_generations).expect("remove public generations");
+        fs::write(&public_generations, b"blocked").expect("block public generations path");
+
+        let rotation = crate::cert::rotate_generation(dir.path())
+            .expect("private rotation succeeds without the monitoring copy");
+        assert_ne!(leaf_paths(dir.path()), before);
+        assert!(
+            rotation
+                .generation
+                .public_warning
+                .as_deref()
+                .is_some_and(|warning| warning.contains("public TLS certificate copy")),
+            "the operator must be told the monitoring copy was not refreshed: {:?}",
+            rotation.generation.public_warning
+        );
+        assert!(
+            crate::cert::sync_staging(dir.path()).is_err(),
+            "the explicit sync command still reports the monitoring copy failure"
+        );
+
+        let previous = rotation.previous.expect("previous generation");
+        crate::cert::rollback_generation(dir.path(), &previous)
+            .expect("private rollback succeeds without the monitoring copy");
+        assert_eq!(leaf_paths(dir.path()), before);
     }
 
     #[test]

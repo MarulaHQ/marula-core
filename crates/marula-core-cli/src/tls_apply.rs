@@ -641,13 +641,14 @@ pub fn perform_rotation(
         }
     };
     if active.is_empty() {
+        // No service accepted this generation, so this is not a deployment
+        // receipt; report the host rotation without recording an apply/ok row.
         let mut message = format!(
             "rotated every leaf in {}; no running compose services matched, so nothing was reloaded",
             dir.display()
         );
         append_warning(&mut message, rotation.generation.audit_warning.clone());
-        let apply_warning = record_apply_warning(dir, "ok", rotation.previous.as_deref(), &message);
-        append_warning(&mut message, apply_warning);
+        append_warning(&mut message, rotation.generation.public_warning.clone());
         drop(lock);
         let _ = core_tls::snapshot::write_status_snapshot(dir);
         return Ok(message);
@@ -666,6 +667,7 @@ pub fn perform_rotation(
                 ));
             }
             append_warning(&mut message, rotation.generation.audit_warning.clone());
+            append_warning(&mut message, rotation.generation.public_warning.clone());
             let apply_warning =
                 record_apply_warning(dir, "ok", rotation.previous.as_deref(), &message);
             append_warning(&mut message, apply_warning);
@@ -687,6 +689,9 @@ pub fn perform_rotation(
             let detail = format!("{failure}; rollback: {rollback}");
             let mut audit_warnings = Vec::new();
             if let Some(warning) = rotation.generation.audit_warning.clone() {
+                audit_warnings.push(warning);
+            }
+            if let Some(warning) = rotation.generation.public_warning.clone() {
                 audit_warnings.push(warning);
             }
             if let Some(warning) = record_apply_at(
@@ -800,6 +805,7 @@ pub fn perform_renewal(
         let _ = core_tls::snapshot::write_status_snapshot(dir);
         let mut message = outcome.summary;
         append_warning(&mut message, outcome.audit_warning);
+        append_warning(&mut message, outcome.public_warning);
         return Ok(message);
     }
     if active.is_empty() {
@@ -810,6 +816,7 @@ pub fn perform_renewal(
             outcome.summary
         );
         append_warning(&mut message, outcome.audit_warning);
+        append_warning(&mut message, outcome.public_warning);
         return Ok(message);
     }
     match apply_active(runner, &options, dir, &active, switches) {
@@ -827,6 +834,7 @@ pub fn perform_renewal(
                 ));
             }
             append_warning(&mut message, outcome.audit_warning.clone());
+            append_warning(&mut message, outcome.public_warning.clone());
             let apply_warning =
                 record_apply_warning(dir, "ok", outcome.previous_generation.as_deref(), &message);
             append_warning(&mut message, apply_warning);
@@ -847,6 +855,9 @@ pub fn perform_renewal(
             );
             let mut audit_warnings = Vec::new();
             if let Some(warning) = outcome.audit_warning.clone() {
+                audit_warnings.push(warning);
+            }
+            if let Some(warning) = outcome.public_warning.clone() {
                 audit_warnings.push(warning);
             }
             if let Some(warning) = core_tls::lifecycle::record_renewal_failure_now(dir, &message) {
@@ -1456,8 +1467,15 @@ mod tests {
         assert!(!snapshot_path.exists());
         let mut runner = FakeRunner::new(&dir);
         let empty: BTreeSet<String> = BTreeSet::new();
-        perform_rotation(&dir, &mut runner, &options(), Some(empty), false)
+        let message = perform_rotation(&dir, &mut runner, &options(), Some(empty), false)
             .expect("rotation with no active services");
+        assert!(message.contains("nothing was reloaded"), "{message}");
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        assert!(
+            trail.records.iter().all(|row| row.action != "apply"),
+            "no deployment receipt is written when no service matched: {:?}",
+            trail.records
+        );
         assert!(
             snapshot_path.is_file(),
             "rotate --apply writes the status snapshot"
@@ -1467,6 +1485,49 @@ mod tests {
         let raw = fs::read_to_string(&snapshot_path).expect("snapshot text");
         assert!(!raw.contains("PRIVATE KEY"));
         assert!(!raw.contains(&dir.display().to_string()));
+    }
+
+    fn block_public_generations(dir: &Path) {
+        let public_generations = dir.join(core_tls::PUBLIC_DIR).join("generations");
+        fs::remove_dir_all(&public_generations).expect("remove public generations");
+        fs::write(&public_generations, b"blocked").expect("block public generations path");
+    }
+
+    #[test]
+    fn rotation_apply_continues_when_the_monitoring_copy_cannot_refresh() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        block_public_generations(&dir);
+        let before = leaf_bytes(&dir);
+        let mut runner = FakeRunner::new(&dir);
+        let result = perform_rotation(&dir, &mut runner, &options(), Some(active()), false)
+            .expect("rotation applies despite the monitoring copy failure");
+        assert!(result.contains("public TLS certificate copy"), "{result}");
+        assert_ne!(leaf_bytes(&dir), before);
+        assert!(runner
+            .calls
+            .iter()
+            .any(|call| call.contains("s_client -connect postgres:5432")));
+        let trail = core_tls::audit::read(&dir).expect("audit trail");
+        assert!(trail
+            .records
+            .iter()
+            .any(|row| row.action == "apply" && row.outcome == "ok"));
+    }
+
+    #[test]
+    fn renewal_apply_continues_when_the_monitoring_copy_cannot_refresh() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("tls");
+        init(&dir, false).expect("init");
+        std::fs::remove_file(leaf_cert_path(&dir, "redis")).expect("remove leaf");
+        block_public_generations(&dir);
+        let mut runner = FakeRunner::new(&dir);
+        let result = perform_renewal(&dir, &mut runner, &options(), Some(active()), false, 30)
+            .expect("renewal applies despite the monitoring copy failure");
+        assert!(result.contains("public TLS certificate copy"), "{result}");
+        assert!(leaf_cert_path(&dir, "redis").is_file());
     }
 
     #[test]

@@ -2758,7 +2758,8 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
             let generation = core_tls::cert::init(&dir, force)?;
             println!("generated an internal CA in {}", generation.dir.display());
             print_generation(&generation);
-            print_audit_warning(generation.audit_warning.clone());
+            print_warning(generation.audit_warning.clone());
+            print_warning(generation.public_warning.clone());
             write_tls_status_snapshot(&dir).map_err(|error| {
                 snapshot_failure_after(&dir, "transport TLS initialization completed", error)
             })?;
@@ -2833,7 +2834,8 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                             generation.dir.display()
                         );
                         print_generation(&generation);
-                        print_audit_warning(generation.audit_warning.clone());
+                        print_warning(generation.audit_warning.clone());
+                        print_warning(generation.public_warning.clone());
                         snapshot_result.map_err(|error| {
                             snapshot_failure_after(
                                 &dir,
@@ -2896,7 +2898,8 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                 match outcome {
                     Ok(outcome) => {
                         println!("{}", outcome.summary);
-                        print_audit_warning(outcome.audit_warning.clone());
+                        print_warning(outcome.audit_warning.clone());
+                        print_warning(outcome.public_warning.clone());
                         snapshot_result.map_err(|error| {
                             snapshot_failure_after(&dir, "transport TLS renewal completed", error)
                         })?;
@@ -2939,7 +2942,8 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                             dir.display()
                         );
                         print_generation(&generation);
-                        print_audit_warning(generation.audit_warning.clone());
+                        print_warning(generation.audit_warning.clone());
+                        print_warning(generation.public_warning.clone());
                     }
                     (false, true) => {
                         let generation = core_tls::lifecycle::commit_ca_rollover_now(&dir, force)?;
@@ -2949,7 +2953,8 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                             dir.display()
                         );
                         print_generation(&generation);
-                        print_audit_warning(generation.audit_warning.clone());
+                        print_warning(generation.audit_warning.clone());
+                        print_warning(generation.public_warning.clone());
                     }
                     _ => anyhow::bail!("pass exactly one of --stage or --commit"),
                 }
@@ -2970,7 +2975,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                 "wrote an encrypted CA backup to {} (0600); keep it offline and copy neither key into a service volume",
                 out.display()
             );
-            print_audit_warning(audit_warning);
+            print_warning(audit_warning);
             Ok(())
         }
         TlsAction::Restore {
@@ -2988,7 +2993,8 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
                 generation.dir.display(),
                 dir.display()
             );
-            print_audit_warning(generation.audit_warning.clone());
+            print_warning(generation.audit_warning.clone());
+            print_warning(generation.public_warning.clone());
             write_tls_status_snapshot(&dir).map_err(|error| {
                 snapshot_failure_after(&dir, "transport TLS CA restore completed", error)
             })?;
@@ -3042,7 +3048,7 @@ fn tls_command_inner(action: TlsAction) -> anyhow::Result<()> {
     }
 }
 
-fn print_audit_warning(warning: Option<String>) {
+fn print_warning(warning: Option<String>) {
     if let Some(warning) = warning {
         eprintln!("warning: {warning}");
     }

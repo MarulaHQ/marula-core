@@ -194,6 +194,9 @@ pub struct Generation {
     /// Set when the audit receipt for the operation that produced this
     /// generation could not be written.
     pub audit_warning: Option<String>,
+    /// Set when the private generation published, but the world-readable
+    /// monitoring copy could not be refreshed.
+    pub public_warning: Option<String>,
 }
 
 /// Why certificate material could not be produced.
@@ -560,15 +563,12 @@ pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), E
         });
     }
     let previous = current_generation_id(dir);
-    let prepared_public = prepare_public_generation(dir, &gen_dir, None)?;
     let publish = (|| -> Result<(), Error> {
         replace_current_link(dir, previous_id)?;
         ensure_links(dir, &gen_dir)?;
-        publish_public_prepared(dir, &prepared_public)?;
         Ok(())
     })();
     if let Err(error) = publish {
-        let _ = fs::remove_dir_all(&prepared_public.dir);
         if let Some(previous) = previous {
             if previous != previous_id {
                 let previous_dir = dir.join(GENERATIONS_DIR).join(&previous);
@@ -582,6 +582,10 @@ pub fn rollback_generation_locked(dir: &Path, previous_id: &str) -> Result<(), E
         }
         return Err(error);
     }
+    // Restore the monitoring copy after the private rollback succeeds; a
+    // stale or unavailable monitoring mount must not keep a failed generation
+    // active for the services.
+    let _ = refresh_public_best_effort(dir, &gen_dir, None);
     Ok(())
 }
 
@@ -655,6 +659,7 @@ pub(crate) fn issue_all_into_at(
 
 pub(crate) struct StagedGeneration {
     pub(crate) id: String,
+    pub(crate) public_warning: Option<String>,
 }
 
 fn generations_dir(dir: &Path) -> PathBuf {
@@ -904,24 +909,14 @@ fn ensure_layout(dir: &Path) -> Result<Option<String>, Error> {
     {
         write_staging(&gen_dir)?;
     }
-    let prepared_public = if gen_dir.join(CA_CERT_FILE).is_file() {
-        Some(prepare_public_generation(dir, &gen_dir, Some(&id))?)
-    } else {
-        None
-    };
     let publish = (|| -> Result<(), Error> {
         replace_current_link(dir, &id)?;
         ensure_links(dir, &gen_dir)?;
-        if let Some(prepared) = &prepared_public {
-            publish_public_prepared(dir, prepared)?;
-        }
         Ok(())
     })();
-    if let Err(error) = publish {
-        if let Some(prepared) = prepared_public {
-            let _ = fs::remove_dir_all(&prepared.dir);
-        }
-        return Err(error);
+    publish?;
+    if gen_dir.join(CA_CERT_FILE).is_file() {
+        let _ = refresh_public_best_effort(dir, &gen_dir, Some(&id));
     }
     Ok(Some(id))
 }
@@ -942,16 +937,8 @@ pub(crate) fn stage_generation(
         return Err(error);
     }
     let final_dir = gens.join(&id);
-    let prepared_public = match prepare_public_generation(dir, &staging, Some(&id)) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-    };
     if let Err(source) = fs::rename(&staging, &final_dir) {
         let _ = fs::remove_dir_all(&staging);
-        let _ = fs::remove_dir_all(&prepared_public.dir);
         return Err(Error::Io {
             action: "publish the generation",
             path: final_dir,
@@ -962,26 +949,19 @@ pub(crate) fn stage_generation(
     let publish = (|| -> Result<(), Error> {
         replace_current_link(dir, &id)?;
         ensure_links(dir, &final_dir)?;
-        publish_public_prepared(dir, &prepared_public)?;
         Ok(())
     })();
     if let Err(error) = publish {
         // Publication already moved `current`, and a top-level name may have
         // been updated. Put the previous publication back so the error the
         // caller sees describes a tree that did not change, then drop the
-        // unpublished generation and public snapshot only when the restore held.
+        // unpublished generation only when the restore held.
         let restored = match previous.as_deref() {
             Some(previous) => {
                 let previous_dir = gens.join(previous);
-                let host_restored = previous_dir.is_dir()
+                previous_dir.is_dir()
                     && replace_current_link(dir, previous).is_ok()
-                    && ensure_links(dir, &previous_dir).is_ok();
-                if host_restored {
-                    if let Some(previous_public) = public_current_id(dir) {
-                        let _ = replace_public_current(dir, &previous_public);
-                    }
-                }
-                host_restored
+                    && ensure_links(dir, &previous_dir).is_ok()
             }
             None => {
                 let _ = fs::remove_file(dir.join(CURRENT_LINK));
@@ -989,13 +969,16 @@ pub(crate) fn stage_generation(
                 true
             }
         };
-        let _ = fs::remove_dir_all(&prepared_public.dir);
         if restored {
             let _ = fs::remove_dir_all(&final_dir);
         }
         return Err(error);
     }
-    Ok(StagedGeneration { id })
+    // The private generation is active and apply can proceed. The monitoring
+    // copy is best-effort: its failure is reported, not allowed to undo the
+    // certificate replacement or require a rollback.
+    let public_warning = refresh_public_best_effort(dir, &final_dir, Some(&id));
+    Ok(StagedGeneration { id, public_warning })
 }
 
 /// Removes top-level links that point through `current/` after an aborted
@@ -1054,6 +1037,7 @@ pub(crate) fn to_generation(dir: &Path, staged: &StagedGeneration) -> Generation
         bundle: bundle_path(dir),
         leaves,
         audit_warning: None,
+        public_warning: staged.public_warning.clone(),
     }
 }
 
@@ -1439,6 +1423,31 @@ fn publish_public_prepared(dir: &Path, prepared: &PreparedPublic) -> Result<(), 
     }
     prune_public_generations(dir, &keep);
     Ok(())
+}
+
+/// Refresh the monitoring certificate copy without letting it block private
+/// certificate publication or rollback. Returns an operator warning when the
+/// copy could not be prepared or published.
+fn refresh_public_best_effort(
+    dir: &Path,
+    source: &Path,
+    preferred_id: Option<&str>,
+) -> Option<String> {
+    let prepared = match prepare_public_generation(dir, source, preferred_id) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            return Some(format!(
+                "the public TLS certificate copy was not refreshed: {error}"
+            ))
+        }
+    };
+    if let Err(error) = publish_public_prepared(dir, &prepared) {
+        let _ = fs::remove_dir_all(&prepared.dir);
+        return Some(format!(
+            "the public TLS certificate copy was not refreshed: {error}"
+        ));
+    }
+    None
 }
 
 /// Replace the top-level link for `name` (used for the host `staging` link).
