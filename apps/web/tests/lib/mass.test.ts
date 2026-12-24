@@ -63,6 +63,18 @@ describe("mass — exact BigInt conversions", () => {
       ok: true,
       weightNg: MAX_NANOGRAMS,
     });
+    expect(parseWeightToNg("1.000000000000000000000000000", "kg")).toEqual({
+      ok: true,
+      weightNg: NANOGRAMS_PER_KILOGRAM,
+    });
+    expect(parseWeightToNg("453.592370000000000000000000", "g")).toEqual({
+      ok: true,
+      weightNg: 453_592_370_000n,
+    });
+    expect(parseMassDraft("1.000000000000000000000000000", "kg")).toEqual({
+      ok: true,
+      input: { value: "1.000000000000000000000000000", unit: "kg" },
+    });
   });
 
   it("refuses malformed input with the Rust parser's rules", () => {

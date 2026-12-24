@@ -473,4 +473,27 @@ describe("ProjectDetailPage", () => {
     expect(await screen.findByText("$1,500.00 spent")).toBeInTheDocument();
     cleanup();
   });
+
+  it("labels spend as partial when some cost rows have no base amount", async () => {
+    const mock = setupApi();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
+      json: {
+        project_id: PROJECT_ID,
+        budget_minor: 500_000,
+        budget_currency: "USD",
+        base_currency: "USD",
+        po_bill_base_minor: 120_000,
+        bills: [],
+        ticket_cost_base_minor: 30_000,
+        ticket_cost_lines: [],
+        unconverted_ticket_rows: 2,
+      },
+    }));
+    mount();
+    await loaded();
+    expect(
+      await screen.findByText("Partial spend: $1,500.00 spent (some costs excluded)"),
+    ).toBeInTheDocument();
+    cleanup();
+  });
 });

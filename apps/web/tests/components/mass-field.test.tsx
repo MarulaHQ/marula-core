@@ -21,5 +21,7 @@ describe("MassField", () => {
     expect(input).toHaveAttribute("inputmode", "decimal");
     fireEvent.change(input, { target: { value: "2.25" } });
     expect(onChange).toHaveBeenCalledWith("2.25");
+    fireEvent.change(input, { target: { value: "" } });
+    expect(onChange).toHaveBeenLastCalledWith("");
   });
 });

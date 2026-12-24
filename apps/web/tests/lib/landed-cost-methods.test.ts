@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { costMethodState } from "../../lib/landed-cost-methods";
+import type { CostMethodDetailInput } from "../../lib/landed-cost-methods";
 
 const line = (id: string, description: string) => ({ id, description });
 
@@ -128,5 +129,31 @@ describe("landed-cost method availability", () => {
     expect(state.weightReason).toContain("Unweighed widget");
     expect(state.weightReason).toContain("lb");
     expect(state.weightReason).not.toContain("kg");
+  });
+
+  it("refuses both methods with a reason for null, unknown or empty inputs", () => {
+    const detail: CostMethodDetailInput = {
+      effective_weight_unit: "g",
+      lines: [line("l1", "Cable")],
+      receipts: [
+        {
+          id: "r1",
+          lines: [{ po_line_id: "l1", stock_unit: "each", weight: { unit: "g" } }],
+        },
+      ],
+    };
+    const cases: [CostMethodDetailInput | null, string | null][] = [
+      [null, "r1"],
+      [detail, null],
+      [detail, "missing"],
+      [{ ...detail, receipts: [{ id: "r1", lines: [] }] }, "r1"],
+    ];
+    for (const [input, receiptId] of cases) {
+      const state = costMethodState(input, receiptId);
+      expect(state.quantityReady).toBe(false);
+      expect(state.weightReady).toBe(false);
+      expect(state.quantityReason).not.toBe("");
+      expect(state.weightReason).not.toBe("");
+    }
   });
 });

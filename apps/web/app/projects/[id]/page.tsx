@@ -712,6 +712,7 @@ export default function ProjectDetailPage() {
   // budget in the rollup's base currency.
   const budgetSpent =
     rollup === null ? null : rollup.po_bill_base_minor + rollup.ticket_cost_base_minor;
+  const excludedCostRows = rollup?.unconverted_ticket_rows ?? 0;
   const budgetCap = rollup?.budget_minor ?? null;
   const budgetCurrency = rollup?.base_currency ?? project.currency ?? "USD";
   // The plan reads the Wave 68 task fields the SDK has not been regenerated
@@ -883,7 +884,9 @@ export default function ProjectDetailPage() {
               }
               sub={
                 budgetSpent !== null
-                  ? `${money(budgetSpent, budgetCurrency)} spent`
+                  ? excludedCostRows > 0
+                    ? `Partial spend: ${money(budgetSpent, budgetCurrency)} spent (some costs excluded)`
+                    : `${money(budgetSpent, budgetCurrency)} spent`
                   : rollupReadFailed
                     ? "Spend unavailable"
                     : "Loading spend…"
