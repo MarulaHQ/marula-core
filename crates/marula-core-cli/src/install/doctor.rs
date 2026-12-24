@@ -107,7 +107,7 @@ pub fn resolve_tls_dir(
     }
 }
 
-fn tls_detail(status: &core_tls::lifecycle::Status) -> String {
+fn tls_detail(status: &core_tls::lifecycle::Status, dir: &std::path::Path) -> String {
     let mut parts = Vec::new();
     if let Some(fingerprint) = &status.ca.fingerprint_sha256 {
         parts.push(format!(
@@ -144,6 +144,12 @@ fn tls_detail(status: &core_tls::lifecycle::Status) -> String {
             if rollover.due { " and due" } else { "" }
         ));
     }
+    if let Some(last) = core_tls::audit::latest(dir) {
+        parts.push(format!(
+            "last audit {} {} at {}",
+            last.action, last.outcome, last.at
+        ));
+    }
     parts.join("; ")
 }
 
@@ -152,7 +158,21 @@ fn tls_detail(status: &core_tls::lifecycle::Status) -> String {
 pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) -> Option<Check> {
     let dir = resolve_tls_dir(install_dir, env)?;
     let status = core_tls::lifecycle::status(&dir);
-    let detail = tls_detail(&status);
+    let detail = tls_detail(&status, &dir);
+    let (trail, audit_read_warning) = match core_tls::audit::read(&dir) {
+        Ok(trail) => (Some(trail), None),
+        Err(error) => (
+            None,
+            Some(format!(
+                "the TLS audit trail {}/{} could not be read: {error}",
+                dir.display(),
+                core_tls::audit::AUDIT_FILE
+            )),
+        ),
+    };
+    let last_audit = trail
+        .as_ref()
+        .and_then(|trail| trail.records.last().cloned());
     if !status.ok {
         let problems = if status.problems.is_empty() {
             "the certificate directory is not usable".to_string()
@@ -180,6 +200,29 @@ pub fn tls_check(install_dir: &std::path::Path, env: &BTreeMap<String, String>) 
     if status.schedule.is_none() {
         warnings.push(format!(
             "renewal schedule not installed; run `marula tls renew --dir {}` from cron, or re-apply the install to write the timer",
+            dir.display()
+        ));
+    }
+    if let Some(trail) = &trail {
+        if !trail.damaged.is_empty() {
+            warnings.push(format!(
+                "{} TLS audit record(s) could not be parsed and were skipped; inspect `marula tls audit --dir {}`",
+                trail.damaged.len(),
+                dir.display()
+            ));
+        }
+    }
+    if let Some(warning) = audit_read_warning {
+        warnings.push(format!(
+            "{warning}; inspect `marula tls audit --dir {}` and the file permissions",
+            dir.display()
+        ));
+    }
+    if let Some(record) = last_audit.as_ref().filter(|record| record.outcome != "ok") {
+        warnings.push(format!(
+            "the last TLS lifecycle action ({}) ended {}; inspect `marula tls audit --dir {}`",
+            record.action,
+            record.outcome,
             dir.display()
         ));
     }
@@ -597,6 +640,23 @@ mod tests {
         assert!(
             check.detail.contains("schedule daily 03:17"),
             "{}",
+            check.detail
+        );
+        assert!(
+            check.detail.contains("last audit issue ok"),
+            "the doctor row carries the latest audit event: {}",
+            check.detail
+        );
+
+        let audit_path = tls_dir.join(core_tls::audit::AUDIT_FILE);
+        std::fs::remove_file(&audit_path).expect("remove audit trail");
+        std::fs::create_dir(&audit_path).expect("make audit trail unreadable");
+        let check = tls_check(install, &env).expect("tls row");
+        assert!(check.ok, "{}", check.detail);
+        assert!(check.warning, "{}", check.detail);
+        assert!(
+            check.detail.contains("could not be read"),
+            "an unreadable audit trail is an operator warning: {}",
             check.detail
         );
 

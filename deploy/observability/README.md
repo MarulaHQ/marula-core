@@ -55,6 +55,8 @@ every run.
 |---|---|---|
 | `marula.http.requests` | `marula_http_requests_total` | availability SLO, burn-rate alerts |
 | `marula.http.request.duration` | `marula_http_request_duration_milliseconds_bucket` | latency SLO, latency alerts |
+| `marula.http.response_bytes` | `marula_http_response_bytes_bucket` | diagnostic only: response payload size by route and direction |
+| `marula.http.response_bytes.total` | `marula_http_response_bytes_total` | diagnostic only: cumulative response bytes by route and direction |
 | `marula.org.requests` | `marula_org_requests_total` | diagnostic only, see below |
 | `marula.live.sessions` | `marula_live_sessions` | diagnostic only, see below |
 | `marula.outbox.lag_ms` | `marula_outbox_lag_ms_milliseconds` | outbox lag alerts, event freshness SLO |
@@ -87,6 +89,13 @@ every run.
 | `marula.embedding.reindex.runs_pending` | `marula_embedding_reindex_runs_pending` | diagnostic only, see below |
 | `marula.embedding.reindex.embedded` | `marula_embedding_reindex_embedded_total` | diagnostic only, see below |
 | `marula.embedding.count` | `marula_embedding_count` | retrieval-crossover ticket |
+| `marula.tls.certificate.expiry_timestamp_seconds` | `marula_tls_certificate_expiry_timestamp_seconds` | diagnostic only: readable expiry timestamp per CA/leaf |
+| `marula.tls.certificate.remaining_seconds` | `marula_tls_certificate_remaining_seconds` | TLS expired page, TLS renewal-window ticket |
+| `marula.tls.certificate.valid` | `marula_tls_certificate_valid` | diagnostic only: `0` when expired, not yet valid or missing |
+| `marula.tls.certificate.verified` | `marula_tls_certificate_verified` | TLS verification-failed page |
+| `marula.tls.certificate.san_drift` | `marula_tls_certificate_san_drift` | TLS SAN-drift ticket |
+| `marula.tls.certificate.san_drift_names` | `marula_tls_certificate_san_drift_names` | diagnostic only: missing plus extra SAN count |
+| `marula.tls.status.failures` | `marula_tls_status_failures` | diagnostic only: failing CA/leaf rollup |
 
 The reconciliation pass (`R4`), the machine-ingest counter (`R12`), the
 embedding re-index (`R14`) and the retrieval distribution (`R15`) add thirteen
@@ -96,6 +105,16 @@ lost gap is loss rather than backlog and loss is what the pack pages on, and
 predicate and its answer is a deployment change somebody makes the next business
 day, which is what `ticket` means. The other eleven are explained below rather
 than left silent.
+
+The TLS group adds seven certificate gauges. `remaining_seconds`,
+`verified` and `san_drift` carry the four alerts above; the expiry timestamp,
+`valid`, `san_drift_names` and the `marula.tls.status.failures` rollup are
+diagnostic only because `remaining_seconds` and the boolean series already
+carry the alert thresholds. The worker reads the key-free `<tls>/public`
+certificate copy through `MARULA_TLS_PUBLIC_DIR` (Compose mounts it at
+`/etc/marula/tls-public`). The series are absent when that variable is unset or
+the directory has no `ca.crt`, which is the honest state for a plaintext
+checkout and an install that has not run `marula tls init`.
 
 Sixteen metrics carry no alert and that is deliberate. `marula.org.requests` is the
 per-org counter a premium pack bills or quotas from, and an alert on it would page

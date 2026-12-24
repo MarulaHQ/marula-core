@@ -3023,8 +3023,11 @@ pub async fn capacity_forecast(
             win_to_utc,
         ) as f64;
         let available_percent_days = available_minutes / STANDARD_DAY_MINUTES * 100.0;
-        let utilization =
-            (available_percent_days > 0.0).then(|| committed / available_percent_days);
+        let utilization = if available_percent_days > 0.0 {
+            Some(committed / available_percent_days)
+        } else {
+            None
+        };
         entries.push(CapacityForecastEntryView {
             user_id: user.id,
             display_name: user.display_name.clone(),

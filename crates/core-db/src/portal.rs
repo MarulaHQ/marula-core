@@ -778,44 +778,6 @@ where
     Ok(rows.first().map(row_to_request))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core_domain::notes::{visible_kinds, NoteAudience};
-
-    /// The exposure join is the only ticket path portal handlers may call;
-    /// comment whitelists come from the pure domain layer. This test pins
-    /// the wiring assumption: the IT-manager audience must include in-house
-    /// updates while excluding internal notes.
-    #[test]
-    fn portal_comment_whitelists_come_from_the_domain_layer() {
-        assert_eq!(
-            visible_kinds(NoteAudience::Portal),
-            [core_domain::status::NoteKind::ClientVisible]
-        );
-        assert_eq!(
-            visible_kinds(NoteAudience::PortalItManager),
-            [
-                core_domain::status::NoteKind::ClientVisible,
-                core_domain::status::NoteKind::InHouseUpdate
-            ]
-        );
-    }
-
-    #[test]
-    fn exposure_filter_defaults_are_type_safe() {
-        // Compile-time pin of the filter shape used by both reads.
-        let f = PortalTicketFilter {
-            board_id: None,
-            category: None,
-            limit: 50,
-            offset: 0,
-        };
-        assert!(f.board_id.is_none());
-        assert!(f.category.is_none());
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Wave 41 lane 12: the client-facing status label
 //
@@ -885,4 +847,42 @@ where
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_domain::notes::{visible_kinds, NoteAudience};
+
+    /// The exposure join is the only ticket path portal handlers may call;
+    /// comment whitelists come from the pure domain layer. This test pins
+    /// the wiring assumption: the IT-manager audience must include in-house
+    /// updates while excluding internal notes.
+    #[test]
+    fn portal_comment_whitelists_come_from_the_domain_layer() {
+        assert_eq!(
+            visible_kinds(NoteAudience::Portal),
+            [core_domain::status::NoteKind::ClientVisible]
+        );
+        assert_eq!(
+            visible_kinds(NoteAudience::PortalItManager),
+            [
+                core_domain::status::NoteKind::ClientVisible,
+                core_domain::status::NoteKind::InHouseUpdate
+            ]
+        );
+    }
+
+    #[test]
+    fn exposure_filter_defaults_are_type_safe() {
+        // Compile-time pin of the filter shape used by both reads.
+        let f = PortalTicketFilter {
+            board_id: None,
+            category: None,
+            limit: 50,
+            offset: 0,
+        };
+        assert!(f.board_id.is_none());
+        assert!(f.category.is_none());
+    }
 }

@@ -450,6 +450,69 @@ pub const METRICS: &[MetricDescriptor] = &[
         producer: "worker reconcile::sample_consumer_gaps (read by stream_health::read_gaps)",
         summary: "1 when a group's position is older than the stream's first entry: entries it never processed were trimmed away",
     },
+    MetricDescriptor {
+        name: "marula.tls.certificate.expiry_timestamp_seconds",
+        kind: MetricKind::Gauge,
+        unit: "s",
+        attributes: &["kind", "service"],
+        stability: Stability::Experimental,
+        producer: "worker tls_watch::sample (read from core_tls::metrics::snapshot)",
+        summary: "Unix expiry timestamp of the internal CA (kind=ca, service=ca) or a service leaf; absent when the certificate did not parse",
+    },
+    MetricDescriptor {
+        name: "marula.tls.certificate.remaining_seconds",
+        kind: MetricKind::Gauge,
+        unit: "s",
+        attributes: &["kind", "service"],
+        stability: Stability::Experimental,
+        producer: "worker tls_watch::sample (read from core_tls::metrics::snapshot)",
+        summary: "Signed seconds until the internal CA or a service leaf expires; negative after expiry",
+    },
+    MetricDescriptor {
+        name: "marula.tls.certificate.valid",
+        kind: MetricKind::Gauge,
+        unit: "{state}",
+        attributes: &["kind", "service"],
+        stability: Stability::Experimental,
+        producer: "worker tls_watch::sample (read from core_tls::metrics::snapshot)",
+        summary: "1 while the certificate is inside its notBefore..notAfter window, 0 when expired, not yet valid or missing",
+    },
+    MetricDescriptor {
+        name: "marula.tls.certificate.verified",
+        kind: MetricKind::Gauge,
+        unit: "{state}",
+        attributes: &["kind", "service"],
+        stability: Stability::Experimental,
+        producer: "worker tls_watch::sample (read from core_tls::metrics::snapshot)",
+        summary: "1 when a leaf verifies against the active internal CA; the CA entry is 1 when parseable",
+    },
+    MetricDescriptor {
+        name: "marula.tls.certificate.san_drift",
+        kind: MetricKind::Gauge,
+        unit: "{state}",
+        attributes: &["service"],
+        stability: Stability::Experimental,
+        producer: "worker tls_watch::sample (read from core_tls::metrics::snapshot)",
+        summary: "1 when a service leaf's SAN list differs from the shipped service inventory",
+    },
+    MetricDescriptor {
+        name: "marula.tls.certificate.san_drift_names",
+        kind: MetricKind::Gauge,
+        unit: "{name}",
+        attributes: &["service"],
+        stability: Stability::Experimental,
+        producer: "worker tls_watch::sample (read from core_tls::metrics::snapshot)",
+        summary: "Count of missing plus extra SAN names on a service leaf",
+    },
+    MetricDescriptor {
+        name: "marula.tls.status.failures",
+        kind: MetricKind::Gauge,
+        unit: "{certificate}",
+        attributes: &[],
+        stability: Stability::Experimental,
+        producer: "worker tls_watch::sample (read from core_tls::metrics::snapshot)",
+        summary: "Internal certificates currently failing validity, verification or SAN drift",
+    },
 ];
 
 /// Structured fields an OTLP log record may carry besides the resource
@@ -676,6 +739,9 @@ mod tests {
                         | "{verdict}"
                         | "{slot}"
                         | "{embedding}"
+                        | "{state}"
+                        | "{name}"
+                        | "{certificate}"
                 ),
                 "{} declares unit {:?}, which is outside the agreed vocabulary",
                 m.name,
