@@ -47,6 +47,10 @@ CREATE TABLE credit_line_dispositions (
   credit_note_line_id uuid NOT NULL REFERENCES credit_note_lines(id) ON DELETE CASCADE,
   source_kind text NOT NULL,
   source_id uuid NOT NULL,
+  -- The stock consumption whose cost line this disposition corrected,
+  -- carried as its own identity so reversal protection survives a deleted
+  -- cost line clearing stock_movements.ticket_cost_line_id.
+  consumed_movement_id uuid NOT NULL,
   disposition text NOT NULL
     CHECK (disposition IN ('sale_stock', 'pool', 'refurbishment', 'parts', 'ewaste')),
   location_id uuid,
@@ -102,6 +106,8 @@ CREATE UNIQUE INDEX uq_credit_line_dispositions_note_line
   ON credit_line_dispositions (credit_note_line_id);
 CREATE INDEX idx_credit_line_dispositions_credit_note
   ON credit_line_dispositions (org_id, credit_note_id);
+CREATE INDEX idx_credit_line_dispositions_consumed_movement
+  ON credit_line_dispositions (org_id, consumed_movement_id);
 
 ALTER TABLE credit_line_dispositions ENABLE ROW LEVEL SECURITY;
 CREATE POLICY credit_line_dispositions_org ON credit_line_dispositions
@@ -131,13 +137,18 @@ CREATE TRIGGER credit_line_dispositions_no_delete
 -- disposition is the one authored path that returns an organisation-owned
 -- unit (a credited sale) into e-waste custody, so that intake names the
 -- credit line and the retirement guard admits the owned class only then.
--- The class movement cites the credit line instead of the intake, keeping the
--- credit line, custody record and movement in one chain.
+-- The intake is bound to the one unit the credited stock use returned: every
+-- line is checked against that unit, and a credit-backed intake carries only
+-- its credited line, so adding another eligible owned serial to the intake
+-- stays refused. The class movement cites the credit line instead of the
+-- intake, keeping the credit line, custody record and movement in one chain.
 CREATE OR REPLACE FUNCTION ewaste_intake_line_retire_unit() RETURNS trigger AS $$
 DECLARE
   intake_client uuid;
   intake_ref text;
   credit_line uuid;
+  credited_movement uuid;
+  credited_serial uuid;
   current_class text;
   unit_serial uuid;
   unit_asset uuid;
@@ -151,6 +162,48 @@ BEGIN
     INTO intake_client, intake_ref, credit_line
     FROM ewaste_intakes
    WHERE id = NEW.intake_id AND org_id = NEW.org_id;
+
+  IF credit_line IS NOT NULL THEN
+    SELECT sm.id, sm.serial_id
+      INTO credited_movement, credited_serial
+      FROM credit_note_lines cnl
+      JOIN ticket_cost_lines c
+        ON c.org_id = cnl.org_id
+       AND cnl.source_kind = 'ticket_cost_line'
+       AND c.id = cnl.source_id
+      JOIN stock_movements sm
+        ON sm.org_id = c.org_id
+       AND ((c.source_kind = 'stock_movement' AND sm.id = c.source_id)
+         OR sm.ticket_cost_line_id = c.id)
+     WHERE cnl.org_id = NEW.org_id AND cnl.id = credit_line
+     ORDER BY sm.created_at, sm.id
+     LIMIT 1;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION
+        'ewaste: credit line % has no credited stock use', credit_line;
+    END IF;
+    IF credited_serial IS NOT NULL THEN
+      IF NEW.serial_id IS DISTINCT FROM credited_serial THEN
+        RAISE EXCEPTION
+          'ewaste: credit line % can only place credited unit % into custody, not line %',
+          credit_line, credited_serial, NEW.id;
+      END IF;
+    ELSIF NEW.serial_id IS NOT NULL OR NEW.device_asset_id IS NOT NULL THEN
+      RAISE EXCEPTION
+        'ewaste: credit line % returned a consumable lot; line % cannot name another unit',
+        credit_line, NEW.id;
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM ewaste_intake_lines l
+       WHERE l.org_id = NEW.org_id
+         AND l.intake_id = NEW.intake_id
+         AND l.id <> NEW.id
+    ) THEN
+      RAISE EXCEPTION
+        'ewaste: credit line % intake already records its credited unit (line %)',
+        credit_line, NEW.id;
+    END IF;
+  END IF;
 
   IF NEW.serial_id IS NOT NULL AND NEW.device_asset_id IS NOT NULL THEN
     SELECT serial_id INTO asset_serial

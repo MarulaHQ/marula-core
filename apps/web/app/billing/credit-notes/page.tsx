@@ -394,6 +394,7 @@ function CreditNotesInner() {
       setIssueBusy(false);
       return;
     }
+    const hasPhysical = issueLines.some((line) => line.physical);
     const result = await runEnvelopeMutation<
       components["schemas"]["IssueCreditNoteRequest"],
       components["schemas"]["CreditNoteMutationResponse"]
@@ -428,15 +429,20 @@ function CreditNotesInner() {
             line.disposition === "ewaste" ? (line.data_destruction_required ?? false) : null,
         })),
       }),
-      request: (client, body) => client.POST("/api/v1/credit-notes", { body }),
+      request: (client, body) =>
+        hasPhysical
+          ? client.POST("/api/v1/credit-notes/physical", { body })
+          : client.POST("/api/v1/credit-notes", { body }),
     });
     setIssueBusy(false);
     if (!result.ok) {
-      setIssueError(
-        result.message?.includes("already in org") || result.reason === "forbidden"
-          ? (rejectionText(result, "The credit note was rejected."))
-          : (rejectionText(result, "The credit note was rejected.")),
-      );
+      if (hasPhysical && result.reason === "not_found") {
+        setIssueError(
+          "This server does not support physical credit dispositions yet. Nothing was saved — retry after the API has been updated.",
+        );
+      } else {
+        setIssueError(rejectionText(result, "The credit note was rejected."));
+      }
       return;
     }
     setIssueOpen(false);

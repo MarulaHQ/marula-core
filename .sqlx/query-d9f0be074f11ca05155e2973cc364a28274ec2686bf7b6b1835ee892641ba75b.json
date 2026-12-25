@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ewaste_intake_id FROM credit_line_dispositions\n            WHERE org_id = $1 AND disposition = 'ewaste' AND ewaste_intake_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ewaste_intake_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d9f0be074f11ca05155e2973cc364a28274ec2686bf7b6b1835ee892641ba75b"
+}

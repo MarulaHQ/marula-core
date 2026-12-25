@@ -1079,10 +1079,9 @@ pub(crate) async fn emit_movement_side_effects(
         )
         .await?;
     }
-    // The stream is org-wide: any member can subscribe, and the HTTP reads mask
-    // money behind `ViewFinancials`. A receipt's payload is unchanged, but the
-    // consume legs are new, so their unit cost stays off the broadcast and is
-    // read through the permission-gated movement and cost-line endpoints.
+    // The org-wide stream carries a generated movement reference, not an
+    // operator's free-text correction reason: the reason stays on the ledger
+    // row and audit trail, while subscribers may lack ticket/project access.
     let mut event_movement = movement.clone();
     if matches!(
         movement.kind.as_str(),
@@ -1090,6 +1089,18 @@ pub(crate) async fn emit_movement_side_effects(
     ) {
         event_movement.cost_minor = None;
         event_movement.base_cost_minor = None;
+    }
+    if movement.kind == "consume_reverse" {
+        let reversed = sqlx::query!(
+            r#"SELECT reverses_movement_id FROM stock_movements
+                WHERE org_id = $1 AND id = $2"#,
+            org_id,
+            movement.id,
+        )
+        .fetch_optional(&mut *ctx.tx)
+        .await?
+        .and_then(|row| row.reverses_movement_id);
+        event_movement.note = reversed.map(|id| format!("reversal of movement {id}"));
     }
     // The org-wide stream cannot apply client visibility, so a project draw
     // tied to a restricted client travels without the project anchor.
@@ -2840,42 +2851,24 @@ pub async fn item_movements(
     // A reversal needs the same ticket visibility the reverse handler checks.
     // Resolve it once for the consume rows on this page while the transaction
     // is still open; a receipt or transfer can never be reversed.
-    let mut visible_tickets: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
-    if can_attempt
-        && check(
-            &authed.principal.permissions,
-            Permission::Matrix {
-                module: Module::Tickets,
-                action: Action::View,
-            },
-        )
-        .is_allowed()
-    {
-        let ticket_ids: std::collections::HashSet<Uuid> = movements
+    let visible_tickets = if can_attempt {
+        let ticket_ids: Vec<Uuid> = movements
             .iter()
             .filter(|movement| movement.kind == "consume")
             .filter_map(|movement| movement.ticket_id)
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
             .collect();
-        for ticket_id in ticket_ids {
-            let Ok(ticket) =
-                core_db::tickets::get_ticket(&mut *tx, authed.principal.user.org_id, ticket_id)
-                    .await
-            else {
-                continue;
-            };
-            if crate::routes::board_access::authorize_board_op(
-                &mut tx,
-                &authed.principal,
-                ticket.board_id,
-                BoardOp::View,
-            )
-            .await
-            .is_ok()
-            {
-                visible_tickets.insert(ticket_id);
-            }
-        }
-    }
+        crate::routes::board_access::visible_ticket_ids(
+            &mut tx,
+            &authed.principal,
+            authed.principal.user.org_id,
+            &ticket_ids,
+        )
+        .await?
+    } else {
+        std::collections::HashSet::new()
+    };
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         movements
@@ -3698,13 +3691,11 @@ pub async fn reverse_consume(
         } else {
             None
         };
-        if let Some(line) = original_line.as_ref() {
-            if core_db::credit_notes::cost_line_credited(&mut ctx.tx, org_id, line.id).await? {
-                return Err(ApiError::UniqueConflict {
-                    kind: "unit_already_credited",
-                    message: "that use already has a physical credit disposition; it cannot also be reversed",
-                });
-            }
+        if core_db::credit_notes::use_credited(&mut ctx.tx, org_id, movement_id).await? {
+            return Err(ApiError::UniqueConflict {
+                kind: "unit_already_credited",
+                message: "that use already has a physical credit disposition; it cannot also be reversed",
+            });
         }
         if original_line
             .as_ref()

@@ -383,6 +383,39 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
     .await
     .expect("reversal audit row");
     assert_eq!(audit_reason.as_deref(), Some("wrong quantity recorded"));
+    let outbox_payload: Value = sqlx::query_scalar(
+        "SELECT payload FROM outbox_events \
+          WHERE org_id = $1 AND event_type = 'stock.movement_recorded' AND entity_id = $2",
+    )
+    .bind(org_id)
+    .bind(&reversal_id)
+    .fetch_one(&state.pool)
+    .await
+    .expect("reversal outbox event");
+    assert_eq!(
+        outbox_payload["movement"]["note"],
+        json!(format!("reversal of movement {movement_uuid}")),
+        "the org-wide event carries a generated reference, not the operator's reason"
+    );
+    assert!(
+        !outbox_payload
+            .to_string()
+            .contains("wrong quantity recorded"),
+        "free-text reason stays off the org-wide stream"
+    );
+    let stored_note: Option<String> =
+        sqlx::query_scalar("SELECT note FROM stock_movements WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(reversal_id.parse::<Uuid>().unwrap())
+            .fetch_one(&state.pool)
+            .await
+            .expect("stored reversal note");
+    assert!(
+        stored_note
+            .as_deref()
+            .is_some_and(|note| note.contains("wrong quantity recorded")),
+        "the movement row keeps the recorded reason"
+    );
     let ledger = get(
         &app,
         &token,

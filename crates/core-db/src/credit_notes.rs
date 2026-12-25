@@ -489,6 +489,24 @@ pub async fn physical_source(
     }))
 }
 
+/// Whether a credit note committed any physical credit disposition.
+pub async fn has_physical_disposition(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    credit_note_id: Uuid,
+) -> DbResult<bool> {
+    let found = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM credit_line_dispositions
+              WHERE org_id = $1 AND credit_note_id = $2)"#,
+        org_id,
+        credit_note_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(found.unwrap_or(false))
+}
+
 /// Whether a cost line already has a physical credit disposition. The route
 /// checks this before writing so a repeat is the typed `unit_already_credited`
 /// conflict; the unique index is the racing backstop.
@@ -503,6 +521,26 @@ pub async fn cost_line_credited(
               WHERE org_id = $1 AND source_kind = 'ticket_cost_line' AND source_id = $2)"#,
         org_id,
         cost_line_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(credited.unwrap_or(false))
+}
+
+/// Whether a stock consumption already has a physical credit disposition.
+/// Checking the consumption itself keeps reversal protection when a deleted
+/// cost line clears `stock_movements.ticket_cost_line_id`.
+pub async fn use_credited(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    movement_id: Uuid,
+) -> DbResult<bool> {
+    let credited = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM credit_line_dispositions
+              WHERE org_id = $1 AND consumed_movement_id = $2)"#,
+        org_id,
+        movement_id,
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -626,6 +664,37 @@ pub async fn apply_physical_disposition(
         return Err(DbError::Conflict(
             "this unit has already been credited and disposed of".into(),
         ));
+    }
+
+    // A pre-invoice physical return retires the corrected charge from the
+    // invoicing feed in the same transaction. An already-invoiced line keeps
+    // its invoice line citation instead.
+    let invoice_line_id: Option<Option<Uuid>> = sqlx::query_scalar!(
+        r#"SELECT invoice_line_id FROM ticket_cost_lines
+            WHERE org_id = $1 AND id = $2
+            FOR UPDATE"#,
+        org_id,
+        input.source_id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    match invoice_line_id {
+        Some(None) => {
+            sqlx::query!(
+                r#"UPDATE ticket_cost_lines SET billable = false, updated_at = now()
+                    WHERE org_id = $1 AND id = $2 AND invoice_line_id IS NULL"#,
+                org_id,
+                input.source_id,
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+        Some(Some(_)) => {}
+        None => {
+            return Err(DbError::Conflict(
+                "the credited cost line no longer exists".into(),
+            ))
+        }
     }
 
     let item = crate::stock::get_stock_item(&mut *conn, org_id, movement.stock_item_id).await?;
@@ -1065,9 +1134,9 @@ pub async fn apply_physical_disposition(
              (id, org_id, credit_note_id, credit_note_line_id, source_kind, source_id,
               disposition, location_id, condition_grade, data_wipe_ref, unit_state,
               stock_item_id, serial_id, device_asset_id, stock_movement_id, class_movement_id,
-              ewaste_intake_id, ewaste_line_id, weight_ng, created_by)
+              ewaste_intake_id, ewaste_line_id, weight_ng, created_by, consumed_movement_id)
            VALUES ($1, $2, $3, $4, 'ticket_cost_line', $5, $6, $7, $8, $9, $10,
-                   $11, $12, $13, $14, $15, $16, $17, $18::text::numeric, $19)"#,
+                   $11, $12, $13, $14, $15, $16, $17, $18::text::numeric, $19, $20)"#,
         id,
         org_id,
         input.credit_note_id,
@@ -1087,6 +1156,7 @@ pub async fn apply_physical_disposition(
         ewaste_line_id,
         weight_text.as_deref(),
         input.user_id,
+        input.stock_movement_id,
     )
     .execute(&mut *conn)
     .await?;

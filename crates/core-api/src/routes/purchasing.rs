@@ -5441,7 +5441,7 @@ pub async fn project_cost_rollup_route(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
-    let rollup = core_db::purchasing::project_cost_rollup(
+    let mut rollup = core_db::purchasing::project_cost_rollup(
         &mut tx,
         org_id,
         id,
@@ -5451,6 +5451,35 @@ pub async fn project_cost_rollup_route(
         },
     )
     .await?;
+    let can_attempt = check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
+    let ticket_ids: Vec<Uuid> = rollup
+        .ticket_cost_lines
+        .iter()
+        .filter(|line| line.can_reverse)
+        .filter_map(|line| line.ticket_id)
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let visible_tickets = if can_attempt {
+        crate::routes::board_access::visible_ticket_ids(
+            &mut tx,
+            &authed.principal,
+            org_id,
+            &ticket_ids,
+        )
+        .await?
+    } else {
+        std::collections::HashSet::new()
+    };
+    for line in &mut rollup.ticket_cost_lines {
+        if !line.can_reverse {
+            continue;
+        }
+        let ticket_allowed = line
+            .ticket_id
+            .is_none_or(|ticket_id| visible_tickets.contains(&ticket_id));
+        line.can_reverse = can_attempt && ticket_allowed;
+    }
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(rollup.into()))
 }

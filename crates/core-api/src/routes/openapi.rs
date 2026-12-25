@@ -695,6 +695,7 @@ use utoipa::OpenApi;
         crate::routes::invoices::send_statement,
         // credit notes (the private build tracker Money+docs backend gap)
         crate::routes::credit_notes::issue,
+        crate::routes::credit_notes::issue_physical,
         crate::routes::credit_notes::list,
         crate::routes::credit_notes::get_one,
         crate::routes::credit_notes::apply,

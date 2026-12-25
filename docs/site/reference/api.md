@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.8.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**808 paths · 1069 operations · 1718 schemas.**
+**809 paths · 1070 operations · 1718 schemas.**
 
 ## accounting
 
@@ -457,6 +457,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/credit-notes/{id}/export` <a id="credit_notes_export"></a> | POST /api/credit-notes/{id}/export — send one credit note to the connection that already holds its parent invoice. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ExportRequest](#schema-exportrequest) |
 | `POST` | `/api/v1/credit-notes/{id}/refund` <a id="credit_notes_refund"></a> | POST /api/credit-notes/{id}/refund — pay part of the remaining credit back to the client. v1 approves the refund locally (none-mode provider, exactly like charges); the amount may never exceed the remaining credit. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [RefundCreditNoteRequest](#schema-refundcreditnoterequest) |
 | `POST` | `/api/v1/credit-notes/{id}/void` <a id="credit_notes_void"></a> | POST /api/credit-notes/{id}/void — withdraw a note that has moved nothing. Terminal. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoidCreditNoteRequest](#schema-voidcreditnoterequest) |
+| `POST` | `/api/v1/credit-notes/physical` <a id="credit_notes_issue_physical"></a> | POST /api/credit-notes/physical — the version-safe path for issuing a credit that carries a physical disposition. An older API instance has no route here and answers 404 before writing, so a new Web client cannot mistake an ignored disposition for completion; this handler validates and writes both the credit and its physical consequence. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [IssueCreditNoteRequest](#schema-issuecreditnoterequest) |
 
 ## dashboards
 

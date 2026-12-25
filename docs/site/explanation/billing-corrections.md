@@ -32,7 +32,9 @@ So the paths forward are all forward:
 - **Physical credits** name what happened to the returned unit: sale-stock
   restock, pool commission, refurbishment hold, parts use or e-waste custody.
   The credit line, its movement or custody record and the corrected invoice
-  line cite each other, and the unit can be credited once.
+  line cite each other. Each stock use can be credited once, while a unit
+  returned to sale stock can be consumed again and corrected against its new
+  charge. A physical credit cannot be voided after its disposition.
 - **Voiding** an issued invoice is a recorded state, not a deletion.
 - **Collections** advance through a ladder (current → reminder sent →
   payment overdue → final notice → in collections). Each step needs a

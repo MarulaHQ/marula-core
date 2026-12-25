@@ -5,11 +5,65 @@
 
 use crate::common::{auth, body_json, boot_with, register_org_token, send_headers as send};
 use axum::Router;
+use core_domain::policy::{Action, Module, Permission};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 fn key() -> String {
     Uuid::now_v7().to_string()
+}
+
+async fn custom_user_token(
+    app: &Router,
+    state: &core_api::state::AppState,
+    org_id: Uuid,
+    slug: &str,
+    role_name: &str,
+    permissions: Vec<Permission>,
+) -> String {
+    let user_id = Uuid::now_v7();
+    let email = format!("{}@{slug}.test", role_name.to_lowercase().replace(' ', "-"));
+    let password = "correct-horse-battery";
+    let hash = core_api::auth::password::hash(password).expect("hash");
+    core_db::users::create_user(
+        &state.pool,
+        user_id,
+        org_id,
+        &email,
+        role_name,
+        &hash,
+        "UTC",
+    )
+    .await
+    .expect("user");
+    let mut conn = state.pool.acquire().await.expect("role connection");
+    let role = core_db::roles::insert_forked_role(
+        &mut conn,
+        Uuid::now_v7(),
+        org_id,
+        role_name,
+        None,
+        &serde_json::to_value(&permissions).expect("role permissions json"),
+    )
+    .await
+    .expect("role");
+    drop(conn);
+    core_db::users::assign_role(&state.pool, user_id, role.id)
+        .await
+        .expect("assign role");
+    let login = send(
+        app,
+        axum::http::Method::POST,
+        "/api/auth/login",
+        &[],
+        Some(json!({ "email": email, "password": password })),
+    )
+    .await;
+    assert_eq!(login.status().as_u16(), 200, "login");
+    body_json(login).await["access_token"]
+        .as_str()
+        .expect("access token")
+        .to_string()
 }
 
 async fn post(app: &Router, token: &str, path: &str, body: Value) -> (u16, Value) {
@@ -247,7 +301,13 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
         }],
         "idempotency_key": credit_key,
     });
-    let (status, credit) = post(&app, &token, "/api/v1/credit-notes", credit_body.clone()).await;
+    let (status, credit) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes/physical",
+        credit_body.clone(),
+    )
+    .await;
     assert_eq!(status, 200, "physical sale-stock credit: {credit}");
     let credit_id: Uuid = credit["id"].as_str().unwrap().parse().unwrap();
     let credit_line_id: Uuid = sqlx::query_scalar!(
@@ -322,7 +382,13 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     );
 
     // Replaying the issue is inert: one disposition, one restock, same shelf.
-    let (status, replay) = post(&app, &token, "/api/v1/credit-notes", credit_body.clone()).await;
+    let (status, replay) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes/physical",
+        credit_body.clone(),
+    )
+    .await;
     assert_eq!(status, 200, "credit replay: {replay}");
     let disposition_count: i64 = sqlx::query_scalar!(
         r#"SELECT count(*) FROM credit_line_dispositions WHERE org_id = $1"#,
@@ -348,6 +414,25 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
         shelf_level(&state.pool, org_id, item_uuid, location_b_uuid).await,
         10_000
     );
+
+    // A physical credit that committed a disposition cannot be voided.
+    let (status, void_refused) = post(
+        &app,
+        &token,
+        &format!("/api/v1/credit-notes/{credit_id}/void"),
+        json!({ "idempotency_key": key() }),
+    )
+    .await;
+    assert_eq!(status, 409, "physical credit void refused: {void_refused}");
+    let note_status: String = sqlx::query_scalar!(
+        r#"SELECT status FROM credit_notes WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        credit_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("note status");
+    assert_eq!(note_status, "issued");
 
     // A second credit note for the same use is the typed conflict.
     credit_body["idempotency_key"] = json!(key());
@@ -791,6 +876,18 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
         });
         let (status, credit) = post(&app, &token, "/api/v1/credit-notes", body.clone()).await;
         assert_eq!(status, 200, "{disposition} credit for {serial}: {credit}");
+        let billable: bool = sqlx::query_scalar!(
+            r#"SELECT billable FROM ticket_cost_lines WHERE org_id = $1 AND id = $2"#,
+            org_id,
+            *line_id,
+        )
+        .fetch_one(&state.pool)
+        .await
+        .expect("source line billable");
+        assert!(
+            !billable,
+            "{disposition} retires the corrected pre-invoice charge from the invoicing feed"
+        );
         let credit_id: Uuid = credit["id"].as_str().unwrap().parse().unwrap();
         let credit_line_id: Uuid = sqlx::query_scalar!(
             r#"SELECT id FROM credit_note_lines WHERE org_id = $1 AND credit_note_id = $2"#,
@@ -1021,6 +1118,79 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
     .unwrap();
     assert_eq!(disposed, 4);
 
+    // A credit-backed e-waste intake only holds its credited unit: another
+    // owned serial cannot be appended through the ordinary add-line route.
+    let (status, intruder) = post(
+        &app,
+        &token,
+        "/api/v1/stock/receive",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 1000,
+            "unit_cost_minor": 100_000,
+            "serial_numbers": ["SN-INTRUDER"],
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "receive intruder: {intruder}");
+    let intruder_serial_id = intruder["movement"]["serial_id"]
+        .as_str()
+        .expect("intruder serial")
+        .to_string();
+    let ewaste_intake_id: Uuid = sqlx::query_scalar!(
+        r#"SELECT ewaste_intake_id FROM credit_line_dispositions
+            WHERE org_id = $1 AND disposition = 'ewaste' AND ewaste_intake_id IS NOT NULL"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("e-waste credit intake")
+    .unwrap();
+    let (status, refused_line) = post(
+        &app,
+        &token,
+        &format!("/api/v1/ewaste/intakes/{ewaste_intake_id}/lines"),
+        json!({
+            "line_kind": "serial",
+            "serial_id": intruder_serial_id,
+            "category": "Laptop",
+            "weight": { "value": "2", "unit": "kg" },
+            "quantity": 1,
+            "data_bearing": false,
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "credit intake refuses a second unit: {refused_line}"
+    );
+    let intake_lines: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) FROM ewaste_intake_lines
+            WHERE org_id = $1 AND intake_id = $2"#,
+        org_id,
+        ewaste_intake_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(intake_lines, 1, "intake holds only its credited unit");
+    let (_intruder_movement, _intruder_line) = consume_line(
+        &app,
+        &token,
+        &item_id,
+        &location_id,
+        &project_id,
+        Some(&intruder_serial_id),
+        1_000,
+        &state.pool,
+        org_id,
+    )
+    .await;
+
     // A serialized sale-stock credit returns the same unit identity to the
     // shelf at the chosen location, and adds the quantity back once.
     let (status, received) = post(
@@ -1137,5 +1307,178 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
     assert_eq!(
         shelf_after_sale, 1000,
         "the serialized unit is on hand once"
+    );
+}
+
+#[tokio::test]
+async fn physical_credit_requires_stock_move_and_pool_edit() {
+    let (state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([53; 32])).await;
+    let slug = format!("credit-perm-{}", Uuid::now_v7().simple());
+    let owner = register_org_token(&app, "Credit Perm Co", &slug).await;
+    let client_id = create_id(
+        &app,
+        &owner,
+        "/api/v1/clients",
+        json!({ "name": "Perm Client", "idempotency_key": key() }),
+    )
+    .await;
+    let project_id = create_id(
+        &app,
+        &owner,
+        "/api/v1/projects",
+        json!({
+            "name": "Perm project",
+            "client_id": client_id,
+            "currency": "USD",
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    let org_id = signed_in_org(&app, &owner).await;
+    let item_id = create_id(
+        &app,
+        &owner,
+        "/api/v1/stock-items",
+        json!({
+            "name": "Permission widget",
+            "kind": "consumable",
+            "unit": "each",
+            "currency": "USD",
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    let location_id = create_id(
+        &app,
+        &owner,
+        "/api/v1/stock-locations",
+        json!({ "name": "Perm shelf", "kind": "warehouse", "idempotency_key": key() }),
+    )
+    .await;
+    let (status, _) = post(
+        &app,
+        &owner,
+        "/api/v1/stock/receive",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 10_000,
+            "unit_cost_minor": 100,
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "receive");
+    let (_, line_a) = consume_line(
+        &app,
+        &owner,
+        &item_id,
+        &location_id,
+        &project_id,
+        None,
+        1_000,
+        &state.pool,
+        org_id,
+    )
+    .await;
+    let (_, line_b) = consume_line(
+        &app,
+        &owner,
+        &item_id,
+        &location_id,
+        &project_id,
+        None,
+        1_000,
+        &state.pool,
+        org_id,
+    )
+    .await;
+
+    let credit_for = |line_id: Uuid, disposition: &str| {
+        let mut line = json!({
+            "source_kind": "ticket_cost_line",
+            "source_id": line_id,
+            "description": "Permission check",
+            "amount_minor": 100,
+            "physical": true,
+            "disposition": disposition,
+        });
+        if disposition == "sale_stock" {
+            line["location_id"] = json!(location_id);
+        }
+        json!({
+            "client_id": client_id,
+            "total_minor": 100,
+            "currency": "USD",
+            "lines": [line],
+            "idempotency_key": key(),
+        })
+    };
+
+    let issue_only = custom_user_token(
+        &app,
+        &state,
+        org_id,
+        &slug,
+        "Issue Only",
+        vec![
+            Permission::Matrix {
+                module: Module::Commercial,
+                action: Action::Create,
+            },
+            Permission::ViewFinancials,
+        ],
+    )
+    .await;
+    let (status, refused) = post(
+        &app,
+        &issue_only,
+        "/api/v1/credit-notes/physical",
+        credit_for(line_a, "sale_stock"),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "restocking needs stock:move like receive: {refused}"
+    );
+
+    let stock_only = custom_user_token(
+        &app,
+        &state,
+        org_id,
+        &slug,
+        "Stock Issue",
+        vec![
+            Permission::Matrix {
+                module: Module::Commercial,
+                action: Action::Create,
+            },
+            Permission::ViewFinancials,
+            Permission::MoveStock,
+        ],
+    )
+    .await;
+    let (status, refused_pool) = post(
+        &app,
+        &stock_only,
+        "/api/v1/credit-notes/physical",
+        credit_for(line_a, "pool"),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "pool commissioning also needs commercial:edit: {refused_pool}"
+    );
+    let (status, applied) = post(
+        &app,
+        &stock_only,
+        "/api/v1/credit-notes/physical",
+        credit_for(line_b, "sale_stock"),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "stock:move with commercial:create can restock sale stock: {applied}"
     );
 }

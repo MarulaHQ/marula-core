@@ -2312,7 +2312,13 @@ pub async fn project_cost_rollup(
                   m.kind AS "source_movement_kind?",
                   rev.id AS "reversed_by_movement_id?",
                   (c.invoice_line_id IS NOT NULL) AS "cost_line_invoiced!",
-                  (d.id IS NOT NULL) AS "cost_line_credited!",
+                  EXISTS(
+                    SELECT 1 FROM credit_line_dispositions d
+                     WHERE d.org_id = c.org_id
+                       AND (d.consumed_movement_id = m.id
+                         OR (d.source_kind = 'ticket_cost_line'
+                             AND d.source_id = c.id))
+                  ) AS "cost_line_credited!",
                   (m.serial_id IS NULL
                    OR (s.status = 'out' AND s.movement_out_id = m.id)) AS "unit_reversible!"
              FROM ticket_cost_lines c
@@ -2324,10 +2330,6 @@ pub async fn project_cost_rollup(
                ON rev.org_id = c.org_id AND rev.reverses_movement_id = m.id
              LEFT JOIN stock_serials s
                ON s.org_id = m.org_id AND s.id = m.serial_id
-             LEFT JOIN credit_line_dispositions d
-               ON d.org_id = c.org_id
-              AND d.source_kind = 'ticket_cost_line'
-              AND d.source_id = c.id
              LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
              LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
             WHERE c.org_id = $1

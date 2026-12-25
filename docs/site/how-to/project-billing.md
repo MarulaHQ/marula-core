@@ -122,8 +122,10 @@ these rows, and the candidate feed honors client visibility for both
 parent paths. Billing a direct line under a different contract is refused.
 A project with no linked contract keeps the draw in the rollup and the
 candidate list; billing refuses it until a contract is linked. Each draw
-reverses once from the project money tab or through the stock reversal API;
-once a line is on an invoice, correct it with a credit note instead.
+reverses once from the project money tab or through the stock reversal API. A
+zero-rated draw writes no cost line, so it does not appear in the project
+money tab and reverses from the stock item ledger or the API. Once a line is
+on an invoice, correct it with a credit note instead.
 
 ## What this does not do
 

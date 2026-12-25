@@ -35,6 +35,10 @@ export const REASON_COPY: Readonly<Record<string, string>> = {
   conflict:
     "This conflicts with an existing change. Refresh, then try again with an updated value.",
   org_slug_taken: "That workspace address is already taken.",
+  consumption_already_reversed:
+    "That use has already been reversed — nothing was changed.",
+  unit_already_credited:
+    "That unit has already been credited and disposed of — it cannot be credited or reversed again.",
   time_entry_locked:
     "This time entry is locked — it's already on an invoice, so it can't be changed.",
   user_email_taken:

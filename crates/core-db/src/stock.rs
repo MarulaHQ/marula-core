@@ -840,8 +840,10 @@ pub async fn movement_reversal_states(
                   EXISTS(
                     SELECT 1 FROM credit_line_dispositions d
                      WHERE d.org_id = m.org_id
-                       AND d.source_kind = 'ticket_cost_line'
-                       AND d.source_id = m.ticket_cost_line_id
+                       AND (d.consumed_movement_id = m.id
+                         OR (m.ticket_cost_line_id IS NOT NULL
+                             AND d.source_kind = 'ticket_cost_line'
+                             AND d.source_id = m.ticket_cost_line_id))
                   ) AS "cost_line_credited!",
                   (m.serial_id IS NULL
                    OR (s.status = 'out' AND s.movement_out_id = m.id)) AS "unit_reversible!"

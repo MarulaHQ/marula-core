@@ -68,6 +68,24 @@ const ENTITY: &str = "credit_note";
 /// The invoice-payment provider name credit applications ride.
 const CREDIT_PROVIDER: &str = "credit_note";
 
+/// A physical disposition acts on stock or custody, so it carries the same
+/// movement grant the dedicated stock routes require; the class-changing
+/// dispositions also carry the commercial edit grant pool commissioning asks
+/// for. `ewaste` additionally has the commercial create grant the issue route
+/// already requires.
+fn require_physical_permission(
+    principal: &core_domain::entities::Principal,
+    disposition: &str,
+) -> ApiResult<()> {
+    require_permission(principal, Permission::MoveStock)?;
+    match disposition {
+        "pool" | "refurbishment" | "parts" => {
+            require_permission(principal, commercial(Action::Edit))
+        }
+        _ => Ok(()),
+    }
+}
+
 // --- wire structs ----------------------------------------------------------
 
 /// A credit line that names the invoice line it corrects must agree with that
@@ -158,28 +176,28 @@ pub struct CreditLineInput {
     pub disposition: Option<String>,
     /// Where a `sale_stock` credit restocks the item. Required for that
     /// disposition and refused for the others.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<uuid::Uuid>)]
     pub location_id: Option<Uuid>,
     /// Condition grade for a `pool` credit (defaults to good).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition_grade: Option<String>,
     /// Data-wipe evidence for a `pool` credit, when the unit stores data.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_wipe_ref: Option<String>,
     /// Total e-waste weight for an `ewaste` credit, using the additive mass
     /// shape. When absent, the stock item's canonical weight is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<MassInput>,
     /// Deprecated whole-gram alias for an `ewaste` credit weight.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight_g: Option<i64>,
     /// Whether the returned unit stores data (an `ewaste` credit line).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_bearing: Option<bool>,
     /// Whether the client requires data destruction before disposal (an
     /// `ewaste` credit line; needs `data_bearing`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_destruction_required: Option<bool>,
 }
 
@@ -291,6 +309,46 @@ pub async fn issue(
     State(state): State<AppState>,
     extensions: Extensions,
     Json(req): Json<IssueCreditNoteRequest>,
+) -> ApiResult<Json<CreditNoteMutationResponse>> {
+    issue_inner(state, extensions, req).await
+}
+
+/// POST /api/credit-notes/physical — the version-safe path for issuing a
+/// credit that carries a physical disposition. An older API instance has no
+/// route here and answers 404 before writing, so a new Web client cannot
+/// mistake an ignored disposition for completion; this handler validates and
+/// writes both the credit and its physical consequence.
+#[utoipa::path(
+    operation_id = "credit_notes_issue_physical",
+    post,
+    path = "/api/credit-notes/physical",
+    tag = "billing",
+    security(("bearer" = [])),
+    request_body = IssueCreditNoteRequest,
+    responses(
+        (status = 200, body = CreditNoteMutationResponse),
+        (status = 404, description = "client or invoice not visible in scope"),
+        (status = 409, description = "idempotency key reused"),
+        (status = 422, description = "validation failure")
+    )
+)]
+pub async fn issue_physical(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Json(req): Json<IssueCreditNoteRequest>,
+) -> ApiResult<Json<CreditNoteMutationResponse>> {
+    if !req.lines.iter().any(|line| line.physical) {
+        return Err(ApiError::Validation(
+            "the physical credit path needs at least one physical line".into(),
+        ));
+    }
+    issue_inner(state, extensions, req).await
+}
+
+async fn issue_inner(
+    state: AppState,
+    extensions: Extensions,
+    req: IssueCreditNoteRequest,
 ) -> ApiResult<Json<CreditNoteMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, commercial(Action::Create))?;
@@ -469,6 +527,7 @@ pub async fn issue(
             let mut physical_weight_ng: Option<i128> = None;
             if line.physical {
                 let disposition = line.disposition.as_deref().unwrap_or_default();
+                require_physical_permission(&authed.principal, disposition)?;
                 if line.source_kind != "ticket_cost_line" {
                     return Err(ApiError::Conflict(
                         "a physical credit must correct a priced cost line (ticket_cost_line)"
@@ -1303,6 +1362,11 @@ pub async fn void(
                     .into(),
             ));
         }
+        if core_db::credit_notes::has_physical_disposition(&mut ctx.tx, org_id, id).await? {
+            return Err(ApiError::Conflict(
+                "a credit note that committed a physical disposition cannot be voided".into(),
+            ));
+        }
         let write_seq = instant::entity_seq(
             &mut ctx,
             instant::SeqSpec {
@@ -1359,4 +1423,43 @@ pub async fn void(
     .await?;
 
     Ok(Json(outcome.into_response()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_service_credit_serialization_omits_new_optional_fields() {
+        let req: IssueCreditNoteRequest = serde_json::from_value(serde_json::json!({
+            "client_id": Uuid::nil(),
+            "total_minor": 100,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "contract_line",
+                "source_id": Uuid::nil(),
+                "description": "Goodwill",
+                "amount_minor": 100
+            }],
+            "idempotency_key": "legacy-key"
+        }))
+        .expect("legacy request parses");
+        let serialized = serde_json::to_value(&req).expect("request serializes");
+        let line = &serialized["lines"][0];
+        for field in [
+            "location_id",
+            "condition_grade",
+            "data_wipe_ref",
+            "weight",
+            "weight_g",
+            "data_bearing",
+            "data_destruction_required",
+        ] {
+            assert!(
+                line.get(field).is_none(),
+                "{field} must stay out of legacy request fingerprints"
+            );
+        }
+        assert_eq!(line["disposition"], Value::Null);
+    }
 }
