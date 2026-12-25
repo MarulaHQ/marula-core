@@ -24,6 +24,14 @@ const TASK_BLOCKING = "00000000-0000-4000-8000-0000000000t2";
 const TASK_CALM = "00000000-0000-4000-8000-0000000000t3";
 const HOUR = 3_600_000;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 function task(over: Record<string, unknown>) {
   return {
     id: "t",
@@ -357,6 +365,156 @@ describe("ProjectDetailPage", () => {
     expect(
       mock.lastBody<{ status: string }>("PATCH", `/api/v1/projects/${PROJECT_ID}`).status,
     ).toBe("planning");
+    cleanup();
+  });
+
+  it("counts purchase bills and material cost lines in spend and renders direct stock draws", async () => {
+    const mock = setupApi();
+    const TICKET_LINE = "00000000-0000-4000-8000-0000000000l1";
+    const DIRECT_LINE = "00000000-0000-4000-8000-0000000000l2";
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
+      json: {
+        project_id: PROJECT_ID,
+        budget_minor: 500_000,
+        budget_currency: "USD",
+        base_currency: "USD",
+        po_bill_base_minor: 120_000,
+        bills: [
+          {
+            bill_id: "00000000-0000-4000-8000-0000000000b1",
+            purchase_order_id: "00000000-0000-4000-8000-0000000000o1",
+            purchase_order_number: "PO-1001",
+            amount_minor: 120_000,
+            currency: "USD",
+            base_amount_minor: null,
+            posted_at: "2026-01-10T00:00:00Z",
+          },
+        ],
+        ticket_cost_base_minor: 30_000,
+        ticket_cost_lines: [
+          {
+            line_id: TICKET_LINE,
+            ticket_id: "00000000-0000-4000-8000-0000000000t1",
+            ticket_number: "T-84",
+            description: "Patch cable",
+            kind: "parts",
+            amount_minor: 20_000,
+            currency: "USD",
+            base_amount_minor: null,
+          },
+          {
+            line_id: DIRECT_LINE,
+            project_id: PROJECT_ID,
+            project_name: "Exchange migration",
+            description: "Consumed switch",
+            kind: "parts",
+            amount_minor: 10_000,
+            currency: "USD",
+            base_amount_minor: null,
+          },
+        ],
+        unconverted_ticket_rows: 0,
+      },
+    }));
+    mount();
+    await loaded();
+    // Spend is both halves of the rollup, not PO bills alone.
+    expect(await screen.findByText("$1,500.00 spent")).toBeInTheDocument();
+    expect(screen.queryByText("$1,200.00 spent")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("record-tab-money"));
+    const bills = await screen.findByTestId("project-cost-bills");
+    expect(bills).toHaveTextContent("PO-1001");
+    const lines = await screen.findByTestId("project-cost-lines");
+    expect(lines).toHaveTextContent("Patch cable");
+    expect(lines).toHaveTextContent("Consumed switch");
+    const ticketLink = screen.getByTestId(`project-cost-line-ticket-${TICKET_LINE}`);
+    expect(ticketLink).toHaveAttribute("href", "/tickets/00000000-0000-4000-8000-0000000000t1");
+    expect(ticketLink).toHaveTextContent("#T-84");
+    const projectLink = screen.getByTestId(`project-cost-line-project-${DIRECT_LINE}`);
+    expect(projectLink).toHaveAttribute("href", `/projects/${PROJECT_ID}`);
+    expect(projectLink).toHaveTextContent("Direct stock draw");
+    cleanup();
+  });
+
+  it("reports spend unavailable when the cost rollup read fails", async () => {
+    const mock = setupApi();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
+      status: 403,
+      json: { error: { message: "financial:read required" } },
+    }));
+    mount();
+    await loaded();
+    expect(await screen.findByText("Spend unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing spent yet")).toBeNull();
+    cleanup();
+  });
+
+  it("shows loading spend until the cost rollup resolves", async () => {
+    const mock = setupApi();
+    const gate = deferred<{ json: unknown }>();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => gate.promise);
+    mount();
+    await loaded();
+    expect(screen.getByText("Loading spend…")).toBeInTheDocument();
+    gate.resolve({
+      json: {
+        project_id: PROJECT_ID,
+        budget_minor: 500_000,
+        budget_currency: "USD",
+        base_currency: "USD",
+        po_bill_base_minor: 120_000,
+        bills: [],
+        ticket_cost_base_minor: 30_000,
+        ticket_cost_lines: [],
+        unconverted_ticket_rows: 0,
+      },
+    });
+    expect(await screen.findByText("$1,500.00 spent")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("shows zero spend for an empty rollup", async () => {
+    const mock = setupApi();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
+      json: {
+        project_id: PROJECT_ID,
+        budget_minor: 500_000,
+        budget_currency: "USD",
+        base_currency: "USD",
+        po_bill_base_minor: 0,
+        bills: [],
+        ticket_cost_base_minor: 0,
+        ticket_cost_lines: [],
+        unconverted_ticket_rows: 0,
+      },
+    }));
+    mount();
+    await loaded();
+    expect(await screen.findByText("$0.00 spent")).toBeInTheDocument();
+    cleanup();
+  });
+
+  it("labels spend as partial when some cost rows have no base amount", async () => {
+    const mock = setupApi();
+    mock.on("GET", `/api/v1/projects/${PROJECT_ID}/cost-rollup`, () => ({
+      json: {
+        project_id: PROJECT_ID,
+        budget_minor: 500_000,
+        budget_currency: "USD",
+        base_currency: "USD",
+        po_bill_base_minor: 120_000,
+        bills: [],
+        ticket_cost_base_minor: 30_000,
+        ticket_cost_lines: [],
+        unconverted_ticket_rows: 2,
+      },
+    }));
+    mount();
+    await loaded();
+    expect(
+      await screen.findByText("Partial spend: $1,500.00 spent (some costs excluded)"),
+    ).toBeInTheDocument();
     cleanup();
   });
 });

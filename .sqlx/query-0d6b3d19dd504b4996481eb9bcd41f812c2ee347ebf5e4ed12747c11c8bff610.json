@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                 SELECT 1\n                   FROM projects p\n                   JOIN clients c ON c.org_id = p.org_id AND c.id = p.client_id\n                  WHERE p.org_id = $1 AND p.id = $2\n                    AND c.restricted_to <> '[]'::jsonb\n               )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0d6b3d19dd504b4996481eb9bcd41f812c2ee347ebf5e4ed12747c11c8bff610"
+}

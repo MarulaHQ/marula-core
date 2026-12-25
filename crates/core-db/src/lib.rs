@@ -358,10 +358,10 @@ fn rewritten_versions() -> Vec<(i64, String)> {
 /// digest of the file in this binary. A fresh installation has no
 /// `_sqlx_migrations` table yet — the migrator creates it — so this is a no-op
 /// there, and an installation already carrying the current digest is untouched.
-async fn normalise_comment_only_checksums(pool: &PgPool) -> DbResult<()> {
+async fn normalise_comment_only_checksums(conn: &mut sqlx::PgConnection) -> DbResult<()> {
     let table: Option<String> =
         sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations')::text")
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
     if table.is_none() {
         return Ok(());
@@ -382,7 +382,7 @@ async fn normalise_comment_only_checksums(pool: &PgPool) -> DbResult<()> {
         )
         .bind(migration.checksum.to_vec())
         .bind(migration.version)
-        .execute(pool)
+        .execute(&mut *conn)
         .await?
         .rows_affected();
         if changed > 0 {
@@ -400,11 +400,141 @@ async fn normalise_comment_only_checksums(pool: &PgPool) -> DbResult<()> {
     Ok(())
 }
 
+/// Concurrent indexes built by `-- no-transaction` migrations. If a failed
+/// concurrent build left one invalid, the migration that would create it is
+/// still pending (or was already recorded applied), and `IF NOT EXISTS` alone
+/// would skip the invalid leftover on retry. Repair those leftovers before
+/// sqlx runs its migration list, using concurrent drop and rebuild so valid
+/// existing indexes are untouched and neither step blocks table traffic.
+struct ConcurrentIndex {
+    version: i64,
+    name: &'static str,
+    table: &'static str,
+    definition: &'static str,
+}
+
+const CONCURRENT_INDEXES: &[ConcurrentIndex] = &[
+    ConcurrentIndex {
+        version: 272,
+        name: "idx_ticket_cost_lines_project",
+        table: "ticket_cost_lines",
+        definition: "ON ticket_cost_lines (org_id, project_id) WHERE project_id IS NOT NULL",
+    },
+    ConcurrentIndex {
+        version: 273,
+        name: "idx_stock_movements_project",
+        table: "stock_movements",
+        definition: "ON stock_movements (org_id, project_id) WHERE project_id IS NOT NULL",
+    },
+];
+
+async fn repair_invalid_concurrent_indexes(conn: &mut sqlx::PgConnection) -> DbResult<()> {
+    for index in CONCURRENT_INDEXES {
+        let found: Option<(bool, String)> = sqlx::query_as(
+            "SELECT i.indisvalid, t.relname \
+               FROM pg_index i \
+               JOIN pg_class c ON c.oid = i.indexrelid \
+               JOIN pg_class t ON t.oid = i.indrelid \
+               JOIN pg_namespace n ON n.oid = c.relnamespace \
+              WHERE n.nspname = current_schema() AND c.relname = $1",
+        )
+        .bind(index.name)
+        .fetch_optional(&mut *conn)
+        .await?;
+        match found {
+            Some((false, ref table)) if table == index.table => {
+                sqlx::query(&format!("DROP INDEX CONCURRENTLY IF EXISTS {}", index.name))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            Some(_) => continue,
+            None => {
+                // An interruption between the concurrent drop and create can
+                // leave no index while the migration is already recorded. Only
+                // recreate in that case; on a fresh database the pending
+                // migration creates its own index.
+                let migrations_table: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                       SELECT 1
+                         FROM information_schema.tables t
+                        WHERE t.table_schema = current_schema()
+                          AND t.table_name = '_sqlx_migrations'
+                     )",
+                )
+                .fetch_one(&mut *conn)
+                .await?;
+                if !migrations_table {
+                    continue;
+                }
+                let migration_recorded: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                       SELECT 1 FROM _sqlx_migrations
+                        WHERE version = $1 AND success
+                     )",
+                )
+                .bind(index.version)
+                .fetch_one(&mut *conn)
+                .await?;
+                if !migration_recorded {
+                    continue;
+                }
+                let table_exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                    .bind(index.table)
+                    .fetch_one(&mut *conn)
+                    .await?;
+                if !table_exists {
+                    continue;
+                }
+            }
+        }
+        sqlx::query(&format!(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS {} {}",
+            index.name, index.definition
+        ))
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Applies all pending migrations in filename order. Idempotent: applied
 /// migrations are checksum-verified and skipped.
+///
+/// Serializes runners with a polling session advisory lock instead of sqlx's
+/// built-in blocking `pg_advisory_lock`. A waiting runner's blocking
+/// `SELECT pg_advisory_lock` holds an open snapshot, which deadlocks against
+/// the holder's `CREATE INDEX CONCURRENTLY` migration (the concurrent build
+/// waits for every older snapshot while the waiter waits for the lock).
+/// `pg_try_advisory_lock` returns immediately and sleeps outside PostgreSQL, so
+/// no waiter holds a snapshot while the index is built.
 pub async fn run_migrations(pool: &PgPool) -> DbResult<()> {
-    normalise_comment_only_checksums(pool).await?;
-    sqlx::migrate!("./migrations").run(pool).await?;
+    let mut conn = pool.acquire().await?;
+    loop {
+        let locked: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_lock(hashtextextended('core-db::run_migrations', 42))",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if locked {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let migrated = async {
+        repair_invalid_concurrent_indexes(&mut conn).await?;
+        normalise_comment_only_checksums(&mut conn).await?;
+        let mut migrator = sqlx::migrate!("./migrations");
+        migrator.locking = false;
+        migrator.run_direct(&mut *conn).await?;
+        Ok::<(), DbError>(())
+    }
+    .await;
+    let _ =
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended('core-db::run_migrations', 42))")
+            .execute(&mut *conn)
+            .await;
+    drop(conn);
+    migrated?;
     // Record the node catalogue release this build runs: a workflow
     // document can then say which release it was validated against, and
     // two builds claiming the same version with different declarations

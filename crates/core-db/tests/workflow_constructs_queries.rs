@@ -312,7 +312,8 @@ async fn links_rollup_and_merge_fold() {
                 base_amount_minor: None,
                 id: fixed_uuid(956),
                 org_id: org,
-                ticket_id: source.id,
+                ticket_id: Some(source.id),
+                project_id: None,
                 kind: core_domain::entities::CostLineKind::Parts,
                 description: "PSU".into(),
                 quantity: 1.0,
@@ -453,7 +454,8 @@ async fn costs_candidate_feed_and_billed_once_guard() {
                 base_amount_minor: None,
                 id: cost_id,
                 org_id: org,
-                ticket_id: t.id,
+                ticket_id: Some(t.id),
+                project_id: None,
                 kind: core_domain::entities::CostLineKind::Flat,
                 description: "Flat diagnostics".into(),
                 quantity: 2.0,
@@ -506,7 +508,11 @@ async fn costs_candidate_feed_and_billed_once_guard() {
     // Candidate feed: both rows, non-billable excluded.
     {
         let mut tx = org_tx(&db.app, org).await;
-        let candidates = costs::list_invoice_candidates(&mut tx, org)
+        let scope = core_db::purchasing::ClientScope {
+            viewer_id: fixed_uuid(1),
+            sees_every_client: true,
+        };
+        let candidates = costs::list_invoice_candidates(&mut tx, org, scope)
             .await
             .expect("candidates");
         assert_eq!(candidates.len(), 2);
@@ -525,7 +531,7 @@ async fn costs_candidate_feed_and_billed_once_guard() {
         costs::mark_candidates_billed(&mut tx, org, &[cost_id], &[expense_id], fixed_uuid(974))
             .await
             .expect("mark billed");
-        let after = costs::list_invoice_candidates(&mut tx, org)
+        let after = costs::list_invoice_candidates(&mut tx, org, scope)
             .await
             .expect("after");
         assert!(after.is_empty(), "marked rows leave the candidate feed");

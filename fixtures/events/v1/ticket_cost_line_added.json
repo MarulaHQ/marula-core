@@ -19,6 +19,7 @@
       "invoice_line_id": null,
       "kind": "parts",
       "org_id": "00000000-0000-0000-0000-000000000002",
+      "project_id": null,
       "quantity": 1.0,
       "ticket_id": "00000000-0000-0000-0000-000000000001",
       "unit_cost_minor": 8900,

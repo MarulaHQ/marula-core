@@ -105,6 +105,28 @@ type Contract = components["schemas"]["Contract"];
 type PhaseBurn = components["schemas"]["PhaseBurnView"];
 type BillingRelease = components["schemas"]["BillingReleaseView"];
 
+/** A material cost line on the rollup. Ticket lines name their ticket; a
+ * direct stock draw carries the project identity and no ticket. */
+type RollupCostLineRow = {
+  line_id: string;
+  ticket_id?: string | null;
+  ticket_number?: string | null;
+  project_id?: string | null;
+  project_name?: string | null;
+  description: string;
+  kind: string;
+  amount_minor: number;
+  currency: string;
+  base_amount_minor?: number | null;
+};
+
+type ProjectRollup = Omit<
+  components["schemas"]["ProjectCostRollupView"],
+  "ticket_cost_lines"
+> & {
+  ticket_cost_lines: RollupCostLineRow[];
+};
+
 const STATUS_LABEL: Record<string, string> = {
   planning: "Planning",
   active: "Active",
@@ -125,7 +147,8 @@ export default function ProjectDetailPage() {
   const [phases, setPhases] = useState<ProjectPhase[]>([]);
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [deps, setDeps] = useState<Record<string, ProjectTask[]>>({});
-  const [rollup, setRollup] = useState<components["schemas"]["ProjectCostRollupView"] | null>(null);
+  const [rollup, setRollup] = useState<ProjectRollup | null>(null);
+  const [rollupReadFailed, setRollupReadFailed] = useState(false);
   // Wave 39 lane 4's billing reads: per-phase burn against the linked
   // contract's rate card, and the release ledger of what has been handed
   // to invoicing. Each answers 403 without financial:read, so the card
@@ -211,7 +234,8 @@ export default function ProjectDetailPage() {
     const cost = await api.api.GET("/api/v1/projects/{id}/cost-rollup", {
       params: { path: { id: projectId } },
     });
-    setRollup(cost.data ?? null);
+    setRollup((cost.data as unknown as ProjectRollup | undefined) ?? null);
+    setRollupReadFailed(cost.data === undefined);
     const [burnResult, releaseResult, contractResult] = await Promise.all([
       api.api.GET("/api/v1/projects/{id}/phase-burn", { params: { path: { id: projectId } } }),
       api.api.GET("/api/v1/projects/{id}/billing-releases", { params: { path: { id: projectId } } }),
@@ -683,9 +707,12 @@ export default function ProjectDetailPage() {
   const linkedContract = contracts.find((c) => c.id === project.billing_contract_id) ?? null;
 
   // The budget bar reads the real cost-rollup, the same figures the roll-up
-  // strip prints: spent against the project's own budget, in the rollup's
-  // base currency so a multi-currency book is not silently summed wrong.
-  const budgetSpent = rollup?.po_bill_base_minor ?? null;
+  // strip prints: posted purchase bills plus every material cost line
+  // (ticket draws and direct stock draws), spent against the project's own
+  // budget in the rollup's base currency.
+  const budgetSpent =
+    rollup === null ? null : rollup.po_bill_base_minor + rollup.ticket_cost_base_minor;
+  const excludedCostRows = rollup?.unconverted_ticket_rows ?? 0;
   const budgetCap = rollup?.budget_minor ?? null;
   const budgetCurrency = rollup?.base_currency ?? project.currency ?? "USD";
   // The plan reads the Wave 68 task fields the SDK has not been regenerated
@@ -856,9 +883,13 @@ export default function ProjectDetailPage() {
                   : money(project.budget_minor ?? budgetCap ?? 0, project.currency ?? budgetCurrency)
               }
               sub={
-                budgetSpent === null
-                  ? "Nothing billed yet"
-                  : `${money(budgetSpent, budgetCurrency)} billed`
+                budgetSpent !== null
+                  ? excludedCostRows > 0
+                    ? `Partial spend: ${money(budgetSpent, budgetCurrency)} spent (some costs excluded)`
+                    : `${money(budgetSpent, budgetCurrency)} spent`
+                  : rollupReadFailed
+                    ? "Spend unavailable"
+                    : "Loading spend…"
               }
             />
           </>
@@ -1001,6 +1032,55 @@ export default function ProjectDetailPage() {
                   bill.base_amount_minor !== undefined &&
                   bill.currency !== rollup.base_currency
                     ? ` · ${money(bill.base_amount_minor, rollup.base_currency)} locked`
+                    : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+
+        {rollup !== null && rollup.ticket_cost_lines.length > 0 ? (
+        <Card className="m-rise p-4" style={{ animationDelay: "72ms" }} data-testid="project-cost-lines">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Material costs</h2>
+            <span className="text-[12px] tabular-nums" style={{ color: "var(--m-text-muted)" }}>
+              ticket and direct stock draws in {rollup.base_currency}
+            </span>
+          </div>
+          <ul className="mt-2 grid gap-1">
+            {rollup.ticket_cost_lines.map((line) => (
+              <li key={line.line_id} className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span className="min-w-0">
+                  {line.ticket_id ? (
+                    <Link
+                      href={`/tickets/${line.ticket_id}`}
+                      className="underline decoration-[var(--m-border)] underline-offset-2"
+                      data-testid={`project-cost-line-ticket-${line.line_id}`}
+                    >
+                      {line.ticket_number ? `#${line.ticket_number}` : `ticket ${line.ticket_id.slice(0, 8)}…`}
+                    </Link>
+                  ) : line.project_id ? (
+                    <Link
+                      href={`/projects/${line.project_id}`}
+                      className="underline decoration-[var(--m-border)] underline-offset-2"
+                      data-testid={`project-cost-line-project-${line.line_id}`}
+                    >
+                      {line.project_id === projectId ? "Direct stock draw" : (line.project_name ?? `project ${line.project_id.slice(0, 8)}…`)}
+                    </Link>
+                  ) : (
+                    <span>—</span>
+                  )}
+                  <span className="ml-2" style={{ color: "var(--m-text-secondary)" }}>
+                    {line.description}
+                  </span>
+                </span>
+                <span className="tabular-nums" style={{ color: "var(--m-text-secondary)" }}>
+                  {money(line.amount_minor, line.currency)}
+                  {line.base_amount_minor !== null &&
+                  line.base_amount_minor !== undefined &&
+                  line.currency !== rollup.base_currency
+                    ? ` · ${money(line.base_amount_minor, rollup.base_currency)} locked`
                     : ""}
                 </span>
               </li>

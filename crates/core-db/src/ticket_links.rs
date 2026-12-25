@@ -230,9 +230,11 @@ pub async fn merge_fold(
     .fetch_all(&mut *executor)
     .await?;
     let time_minutes: i64 = time.iter().map(|r| r.minutes as i64).sum();
+    // A direct project line has no ticket and never matches this fold; only
+    // ticket-owned lines move onto the survivor.
     let cost_lines = sqlx::query!(
         r#"UPDATE ticket_cost_lines SET ticket_id = $3, updated_at = now()
-           WHERE org_id = $1 AND ticket_id = $2"#,
+           WHERE org_id = $1 AND ticket_id = $2 AND ticket_id IS NOT NULL"#,
         org_id,
         source_ticket_id,
         survivor_ticket_id

@@ -23,6 +23,7 @@ mod billing_verification_flow;
 mod consume_cost_flow;
 mod custody_flow;
 mod export_flow;
+mod mass_flow;
 mod purchasing_flow;
 mod quote_catalog_flow;
 mod stock_flow;

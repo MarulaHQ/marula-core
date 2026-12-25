@@ -36,6 +36,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { OrderStatusTag, orderStatusLabel } from "../../components/purchasing/status";
+import { MassField } from "../../components/stock/mass-field";
 import { LedgerSurface, type LedgerColumn } from "../../components/assets-stock/ledger-surface";
 import { LedgerRow } from "../../components/assets-stock/ledger-row";
 import { csvFileName, downloadCsv } from "../../components/assets-stock/csv";
@@ -45,6 +46,8 @@ import { runEnvelopeMutation } from "../../lib/envelope-write";
 import { rejectionText, resultErrorText } from "../../lib/error-copy";
 import { money } from "../../lib/format";
 import { parseQtyToMilli } from "../../lib/stock-format";
+import { MASS_UNITS, parseMassDraft, type WeightUnit } from "../../lib/mass";
+import { useOrgWeightUnit } from "../../lib/use-org-weight-unit";
 import type { FilterClause } from "@marula-core/ui";
 import { getStockItems } from "../../lib/directory-cache";
 
@@ -162,12 +165,14 @@ interface DraftLine {
   description: string;
   qty: string;
   unitCost: string;
+  weight: string;
   stockItemId: string;
 }
 
 interface OrderForm {
   vendorId: string;
   currency: string;
+  weightUnitOverride: string;
   projectId: string;
   expectedAt: string;
   vendorReference: string;
@@ -181,6 +186,7 @@ function blankLine(): DraftLine {
     description: "",
     qty: "1",
     unitCost: "0",
+    weight: "",
     stockItemId: "",
   };
 }
@@ -189,6 +195,7 @@ function emptyForm(currency: string): OrderForm {
   return {
     vendorId: "",
     currency,
+    weightUnitOverride: "",
     projectId: "",
     expectedAt: "",
     vendorReference: "",
@@ -208,6 +215,7 @@ function toMinor(major: string): number | null {
 
 export default function PurchasingPage(): ReactNode {
   const auth = useRequireAuth();
+  const { unit: orgWeightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const router = useRouter();
   const [orders, setOrders] = useState<OrderRow[] | null>(null);
   const [clauses, setClauses] = useState<FilterClause[]>([]);
@@ -224,6 +232,8 @@ export default function PurchasingPage(): ReactNode {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState<OrderForm>(() => emptyForm("USD"));
+  const effectiveWeightUnit: WeightUnit =
+    form.weightUnitOverride === "" ? orgWeightUnit : (form.weightUnitOverride as WeightUnit);
   const [formError, setFormError] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
 
@@ -328,6 +338,10 @@ export default function PurchasingPage(): ReactNode {
       setFormError("Choose a vendor.");
       return;
     }
+    if (weightStatus === "loading" && form.lines.some((line) => line.weight.trim() !== "")) {
+      setFormError("Wait for the weight unit to load before entering weights.");
+      return;
+    }
     const lines: OrderLineInput[] = [];
     for (const [index, line] of form.lines.entries()) {
       const description = line.description.trim();
@@ -345,12 +359,18 @@ export default function PurchasingPage(): ReactNode {
         setFormError(`Line ${index + 1} needs a unit cost of zero or more.`);
         return;
       }
+      const parsedWeight = parseMassDraft(line.weight, effectiveWeightUnit);
+      if (!parsedWeight.ok) {
+        setFormError(`Line ${index + 1} weight in ${effectiveWeightUnit}: ${parsedWeight.error}`);
+        return;
+      }
       lines.push({
         description,
         qty_ordered_milli: qty,
         unit_cost_minor: unitCost,
         position: index,
         stock_item_id: line.stockItemId === "" ? null : line.stockItemId,
+        ...(parsedWeight.input != null ? { weight: parsedWeight.input } : {}),
       });
     }
     if (lines.length === 0) {
@@ -366,6 +386,10 @@ export default function PurchasingPage(): ReactNode {
       buildBody: (base) => ({
         vendor_id: form.vendorId,
         currency: form.currency.trim() === "" ? null : form.currency.trim().toUpperCase(),
+        weight_unit:
+          form.weightUnitOverride === ""
+            ? null
+            : (form.weightUnitOverride as WeightUnit),
         project_id: form.projectId === "" ? null : form.projectId,
         expected_at: form.expectedAt === "" ? null : form.expectedAt,
         vendor_reference:
@@ -616,7 +640,7 @@ export default function PurchasingPage(): ReactNode {
               </div>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid gap-2 sm:grid-cols-3">
               <div className="grid gap-1">
                 <Label htmlFor="purchasing-order-project">Project (optional)</Label>
                 <Select
@@ -645,6 +669,35 @@ export default function PurchasingPage(): ReactNode {
                   onChange={(e) => setForm({ ...form, expectedAt: e.target.value })}
                   data-testid="purchasing-order-expected"
                 />
+              </div>
+              <div className="grid gap-1">
+                <Label htmlFor="purchasing-order-weight-unit">Order weight unit</Label>
+                <Select
+                  value={form.weightUnitOverride === "" ? "org" : form.weightUnitOverride}
+                  disabled={weightStatus === "loading"}
+                  onValueChange={(value) =>
+                    setForm({ ...form, weightUnitOverride: value === "org" ? "" : value })
+                  }
+                >
+                  <SelectTrigger id="purchasing-order-weight-unit" data-testid="purchasing-order-weight-unit">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="org">Follow organisation ({orgWeightUnit})</SelectItem>
+                    {MASS_UNITS.map((unit) => (
+                      <SelectItem key={unit} value={unit}>
+                        {unit}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FieldHint>
+                  {weightStatus === "loading"
+                    ? "Loading the organisation weight unit…"
+                    : weightStatus === "error"
+                      ? "Could not load the organisation weight unit; using g."
+                      : "Overrides the organisation unit for this order and its receipt snapshots."}
+                </FieldHint>
               </div>
             </div>
 
@@ -705,7 +758,7 @@ export default function PurchasingPage(): ReactNode {
                         data-testid={`purchasing-line-${index}-description`}
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                       <div className="grid gap-1">
                         <Label htmlFor={`purchasing-line-${index}-qty`}>Quantity</Label>
                         <Input
@@ -726,6 +779,16 @@ export default function PurchasingPage(): ReactNode {
                           data-testid={`purchasing-line-${index}-cost`}
                         />
                       </div>
+                      <MassField
+                        id={`purchasing-line-${index}-weight`}
+                        label="Weight"
+                        unit={effectiveWeightUnit}
+                        value={line.weight}
+                        onChange={(value) => updateLine(line.key, { weight: value })}
+                        placeholder={effectiveWeightUnit}
+                        disabled={weightStatus === "loading"}
+                        testId={`purchasing-line-${index}-weight`}
+                      />
                       <div className="grid gap-1 sm:col-span-2">
                         <Label htmlFor={`purchasing-line-${index}-item`}>Stock item (optional)</Label>
                         <Select

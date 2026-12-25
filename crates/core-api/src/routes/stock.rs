@@ -44,7 +44,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use core_domain::entities::{Actor, AuditEvent, StockItem, StockLocation};
-use core_domain::policy::{check, Action, BoardOp, Permission};
+use core_domain::mass::{MassInput, MassView, WeightUnit};
+use core_domain::policy::{check, Action, BoardOp, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -188,6 +189,10 @@ pub struct CreateStockItemRequest {
     /// ISO 4217: three ASCII letters.
     #[schema(pattern = "^[A-Za-z]{3}$")]
     pub currency: String,
+    /// Optional per-unit mass: exactly one of `{value, unit}` or `{weight_ng}`.
+    /// Absent or null means the item carries no weight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<MassInput>,
     /// Optional opening cost reference at create (display only; locked
     /// costs land with receive legs).
     #[serde(default)]
@@ -219,6 +224,15 @@ pub struct UpdateStockItemRequest {
     /// Flag/unflag the item as a tool (it must be serialized to flag).
     pub is_tool: Option<bool>,
     pub unit: Option<String>,
+    /// Tri-state weight edit: absent keeps the stored canonical value, `null`
+    /// clears it, `{value, unit}` or `{weight_ng}` sets it.
+    #[serde(
+        default,
+        deserialize_with = "crate::routes::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Option<MassInput>>)]
+    pub weight: Option<Option<MassInput>>,
     /// Reactivating an archived item is a plain update.
     pub active: Option<bool>,
     #[serde(flatten, default)]
@@ -263,6 +277,9 @@ pub struct StockItemView {
     /// `null` without `financial:read` (RB2).
     #[schema(nullable = true)]
     pub last_unit_cost_minor: Option<i64>,
+    /// Per-unit mass displayed in the organisation unit, with the canonical
+    /// nanogram value alongside. `null` when the item carries no weight.
+    pub weight: Option<MassView>,
     pub active: bool,
     #[schema(value_type = Option<uuid::Uuid>)]
     pub created_by: Option<Uuid>,
@@ -273,7 +290,7 @@ pub struct StockItemView {
 }
 
 impl StockItemView {
-    fn view(item: StockItem, financial: bool) -> Self {
+    fn view(item: StockItem, financial: bool, unit: WeightUnit) -> Self {
         Self {
             id: item.id,
             org_id: item.org_id,
@@ -286,6 +303,7 @@ impl StockItemView {
             unit: item.unit,
             currency: item.currency,
             last_unit_cost_minor: financial.then_some(item.last_unit_cost_minor).flatten(),
+            weight: MassView::optional(item.weight_ng, unit),
             active: item.active,
             created_by: item.created_by,
             created_at: item.created_at,
@@ -428,6 +446,11 @@ pub struct ConsumeRequest {
     /// The on-site job consuming the parts (traceability anchor).
     #[schema(value_type = Option<uuid::Uuid>)]
     pub ticket_id: Option<Uuid>,
+    /// The project a direct stock draw belongs to. Send at most one of
+    /// `ticket_id` and `project_id`; both is a validation error, and neither
+    /// keeps the stock-only, no-cost-line behaviour.
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub project_id: Option<Uuid>,
     /// Serialized consumption moves ONE unit.
     #[schema(value_type = Option<uuid::Uuid>)]
     pub serial_id: Option<Uuid>,
@@ -532,6 +555,8 @@ pub struct StockMovementView {
     pub client_id: Option<Uuid>,
     #[schema(value_type = Option<uuid::Uuid>)]
     pub ticket_id: Option<Uuid>,
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub project_id: Option<Uuid>,
     #[schema(nullable = true)]
     pub carrier: Option<String>,
     #[schema(nullable = true)]
@@ -561,6 +586,7 @@ fn mv_view(m: core_domain::entities::StockMovement, financial: bool) -> StockMov
         serial_id: m.serial_id,
         client_id: m.client_id,
         ticket_id: m.ticket_id,
+        project_id: m.project_id,
         carrier: m.carrier,
         tracking_ref: m.tracking_ref,
         note: m.note,
@@ -1014,6 +1040,27 @@ pub(crate) async fn emit_movement_side_effects(
         event_movement.cost_minor = None;
         event_movement.base_cost_minor = None;
     }
+    // The org-wide stream cannot apply client visibility, so a project draw
+    // tied to a restricted client travels without the project anchor.
+    if let Some(project_id) = movement.project_id {
+        let restricted = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                 SELECT 1
+                   FROM projects p
+                   JOIN clients c ON c.org_id = p.org_id AND c.id = p.client_id
+                  WHERE p.org_id = $1 AND p.id = $2
+                    AND c.restricted_to <> '[]'::jsonb
+               )"#,
+            org_id,
+            project_id,
+        )
+        .fetch_one(&mut *ctx.tx)
+        .await?
+        .unwrap_or(false);
+        if restricted {
+            event_movement.project_id = None;
+        }
+    }
     ctx.emit(
         core_domain::events::types::STOCK_MOVEMENT_RECORDED,
         "stock_movement",
@@ -1058,6 +1105,7 @@ pub async fn list_items(
     .await
     .map_err(ApiError::from)?;
 
+    let unit = crate::weight::org_weight_unit(&mut tx, authed.principal.user.org_id).await?;
     let items = core_db::stock::list_stock_items(
         &mut tx,
         authed.principal.user.org_id,
@@ -1069,7 +1117,7 @@ pub async fn list_items(
     let financial = financial_read(&authed);
     let views: Vec<StockItemView> = items
         .into_iter()
-        .map(|item| StockItemView::view(item, financial))
+        .map(|item| StockItemView::view(item, financial, unit))
         .collect();
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(views))
@@ -1105,8 +1153,13 @@ pub async fn get_item(
     .await
     .map_err(ApiError::from)?;
     let item = core_db::stock::get_stock_item(&mut *tx, authed.principal.user.org_id, id).await?;
+    let unit = crate::weight::org_weight_unit(&mut tx, authed.principal.user.org_id).await?;
     tx.commit().await.map_err(ApiError::from)?;
-    Ok(Json(StockItemView::view(item, financial_read(&authed))))
+    Ok(Json(StockItemView::view(
+        item,
+        financial_read(&authed),
+        unit,
+    )))
 }
 
 /// POST /api/stock-items — create through the instant-first write path.
@@ -1133,6 +1186,7 @@ pub async fn create_item(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let financial = financial_read(&authed);
+    let weight_ng = crate::weight::resolve_mass_input(req.weight.as_ref(), None, "weight")?;
     let item = StockItem {
         id: Uuid::now_v7(),
         org_id,
@@ -1145,6 +1199,7 @@ pub async fn create_item(
         unit: req.unit.clone(),
         currency: req.currency.clone(),
         last_unit_cost_minor: None,
+        weight_ng,
         active: true,
         created_by: Some(user_id),
         created_at: Utc::now(),
@@ -1169,6 +1224,7 @@ pub async fn create_item(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         core_db::stock::insert_stock_item(&mut *ctx.tx, &item)
             .await
             .map_err(sku_conflict)?;
@@ -1209,6 +1265,7 @@ pub async fn create_item(
             },
         )
         .await?;
+        let view = StockItemView::view(item.clone(), financial, unit);
         let mutation = instant::record(
             &mut ctx,
             instant::RecordSpec {
@@ -1220,7 +1277,7 @@ pub async fn create_item(
                 after: serde_json::to_value(&item).unwrap_or(Value::Null),
                 updated_at: item.updated_at,
                 key: key.as_deref(),
-                payload: &item,
+                payload: &view,
                 provenance: Default::default(),
             },
         )
@@ -1228,7 +1285,7 @@ pub async fn create_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(item, financial),
+                item: view,
                 mutation,
             }),
         ))
@@ -1267,6 +1324,8 @@ pub async fn update_item(
     let financial = financial_read(&authed);
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
+    let no_legacy: Option<Option<i64>> = None;
+    let weight_change = crate::weight::resolve_mass_patch(&req.weight, &no_legacy, "weight")?;
 
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
         if let InstantClaim::Replay(stored) = instant::claim(
@@ -1282,6 +1341,17 @@ pub async fn update_item(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
+        // Lock the row before reading it so a PATCH that omits a field cannot
+        // write back a stale copy of another concurrent PATCH's change.
+        sqlx::query_scalar!(
+            r#"SELECT id FROM stock_items WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+            org_id,
+            id,
+        )
+        .fetch_optional(&mut *ctx.tx)
+        .await?
+        .ok_or_else(|| instant::mutation_scope_err(ApiError::from(core_db::DbError::NotFound)))?;
         let before = core_db::stock::get_stock_item(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1306,6 +1376,9 @@ pub async fn update_item(
         }
         if let Some(unit) = &req.unit {
             item.unit = unit.clone();
+        }
+        if let Some(change) = weight_change {
+            item.weight_ng = change;
         }
         if let Some(active) = req.active {
             item.active = active;
@@ -1350,6 +1423,7 @@ pub async fn update_item(
             },
         )
         .await?;
+        let view = StockItemView::view(item.clone(), financial, unit);
         let mutation = instant::record(
             &mut ctx,
             instant::RecordSpec {
@@ -1361,7 +1435,7 @@ pub async fn update_item(
                 after: serde_json::to_value(&item).unwrap_or(Value::Null),
                 updated_at: item.updated_at,
                 key: key.as_deref(),
-                payload: &item,
+                payload: &view,
                 provenance: Default::default(),
             },
         )
@@ -1369,7 +1443,7 @@ pub async fn update_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(item, financial),
+                item: view,
                 mutation,
             }),
         ))
@@ -1421,6 +1495,7 @@ pub async fn archive_item(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
+        let unit = crate::weight::org_weight_unit(&mut ctx.tx, org_id).await?;
         let before = core_db::stock::get_stock_item(&mut *ctx.tx, org_id, id)
             .await
             .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
@@ -1463,6 +1538,7 @@ pub async fn archive_item(
             },
         )
         .await?;
+        let view = StockItemView::view(after.clone(), financial, unit);
         let mutation = instant::record(
             &mut ctx,
             instant::RecordSpec {
@@ -1474,7 +1550,7 @@ pub async fn archive_item(
                 after: serde_json::to_value(&after).unwrap_or(Value::Null),
                 updated_at: after.updated_at,
                 key: key.as_deref(),
-                payload: &after,
+                payload: &view,
                 provenance: Default::default(),
             },
         )
@@ -1482,7 +1558,7 @@ pub async fn archive_item(
         Ok((
             ctx,
             MutationOutcome::Applied(StockItemMutationResponse {
-                item: StockItemView::view(after, financial),
+                item: view,
                 mutation,
             }),
         ))
@@ -1494,15 +1570,119 @@ pub async fn archive_item(
 
 // --- the ledger legs -----------------------------------------------------------
 
-/// Shared leg body: claim → item load → ledger append + consequence →
-/// low-stock notification + events + audit → instant record. One commit
-/// per call; the traceability row is written exactly once.
-#[allow(clippy::too_many_arguments)]
-/// What a consumption charges to its ticket, resolved before the movement is
+/// Resolves a project a direct stock draw names in this org and applies the
+/// caller's project/client visibility gate, the same restriction the project
+/// reads apply. A foreign or restricted project is invisible, not a leak.
+async fn project_for_stock_draw(
+    conn: &mut sqlx::PgConnection,
+    principal: &core_domain::entities::Principal,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> ApiResult<core_domain::entities::Project> {
+    require_permission(
+        principal,
+        Permission::Matrix {
+            module: Module::Projects,
+            action: Action::View,
+        },
+    )?;
+    let project = core_db::projects::get_project(&mut *conn, org_id, project_id).await?;
+    if let Some(client_id) = project.client_id {
+        crate::routes::clients::require_client_visible(&mut *conn, org_id, client_id, principal)
+            .await?;
+    }
+    Ok(project)
+}
+
+/// Masks a replayed movement's project anchor when the caller can no longer
+/// see that project (permission or client restriction). The stored mutation
+/// snapshot is masked alongside the response movement; the write is not
+/// reapplied.
+async fn mask_replay_project_anchor(
+    conn: &mut sqlx::PgConnection,
+    principal: &core_domain::entities::Principal,
+    org_id: Uuid,
+    mut stored: Value,
+) -> ApiResult<Value> {
+    let Some(project_id) = stored
+        .pointer("/movement/project_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    else {
+        return Ok(stored);
+    };
+    let can_view = check(
+        &principal.permissions,
+        Permission::Matrix {
+            module: Module::Projects,
+            action: Action::View,
+        },
+    )
+    .is_allowed();
+    let hidden = if !can_view {
+        true
+    } else {
+        let hidden = core_db::stock::hidden_projects_for_scope(
+            conn,
+            org_id,
+            core_db::purchasing::ClientScope {
+                viewer_id: principal.user.id,
+                sees_every_client: principal.is_owner_or_admin(),
+            },
+            &[project_id],
+        )
+        .await?;
+        hidden.contains(&project_id)
+    };
+    if !hidden {
+        return Ok(stored);
+    }
+    if let Some(movement) = stored.get_mut("movement").and_then(Value::as_object_mut) {
+        movement.insert("project_id".into(), Value::Null);
+    }
+    if let Some(mutation) = stored.get_mut("mutation").and_then(Value::as_object_mut) {
+        for key in ["before", "after"] {
+            if let Some(snapshot) = mutation.get_mut(key).and_then(Value::as_object_mut) {
+                if snapshot.contains_key("project_id") {
+                    snapshot.insert("project_id".into(), Value::Null);
+                }
+            }
+        }
+    }
+    Ok(stored)
+}
+
+/// The single parent a consumption charges, resolved before the movement is
 /// written so the ledger row and the cost line land in one transaction.
+#[derive(Debug, Clone, Copy)]
+enum ConsumeParent {
+    Ticket(Uuid),
+    Project(Uuid),
+}
+
+/// What a consumption charges to its ticket or project, resolved before the
+/// movement is written so the ledger row and the cost line land in one
+/// transaction.
+#[derive(Debug, Clone, Copy)]
 struct ConsumeBill {
-    ticket_id: Uuid,
+    parent: ConsumeParent,
     billable: bool,
+}
+
+impl ConsumeBill {
+    fn ticket_id(self) -> Option<Uuid> {
+        match self.parent {
+            ConsumeParent::Ticket(id) => Some(id),
+            ConsumeParent::Project(_) => None,
+        }
+    }
+
+    fn project_id(self) -> Option<Uuid> {
+        match self.parent {
+            ConsumeParent::Ticket(_) => None,
+            ConsumeParent::Project(id) => Some(id),
+        }
+    }
 }
 
 /// The leg-specific extras an append can carry: the serial a receive tracks,
@@ -1514,6 +1694,10 @@ struct LedgerExtras {
     bill: Option<ConsumeBill>,
 }
 
+/// Shared leg body: claim → item load → ledger append + consequence →
+/// low-stock notification + events + audit → instant record. One commit
+/// per call; the traceability row is written exactly once.
+#[allow(clippy::too_many_arguments)]
 async fn ledger_apply(
     state: AppState,
     extensions: Extensions,
@@ -1525,8 +1709,8 @@ async fn ledger_apply(
     // withdrawal takes out, when there is one: the custody recheck runs in this
     // transaction, against a locked row, so a commission that lands between a
     // preflight read and the write cannot be missed. Pool issue and the other
-    // legs pass None. `bill` is a consumption that puts money on a ticket;
-    // every other leg passes None.
+    // legs pass None. `bill` is a consumption that puts money on a ticket or a
+    // project; every other leg passes None.
     extras: LedgerExtras,
 ) -> ApiResult<Json<MovementMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
@@ -1547,6 +1731,7 @@ async fn ledger_apply(
         )
         .await?
         {
+            let stored = mask_replay_project_anchor(&mut ctx.tx, &authed.principal, org_id, stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
@@ -1619,17 +1804,26 @@ async fn ledger_apply(
         }
 
         // A consumption names a ticket in this org, on a board the caller can
-        // see. The same check the manual cost routes make, inside the writing
-        // transaction, so a foreign ticket id cannot anchor a cost line.
+        // see, or a project in this org the caller can see. The same checks
+        // the manual cost and project reads make, inside the writing
+        // transaction, so a foreign parent id cannot anchor a cost line.
         if let Some(bill) = &extras.bill {
-            crate::routes::costs::ticket_for_board_check(
-                &mut ctx.tx,
-                &authed.principal,
-                org_id,
-                bill.ticket_id,
-                BoardOp::View,
-            )
-            .await?;
+            match bill.parent {
+                ConsumeParent::Ticket(ticket_id) => {
+                    crate::routes::costs::ticket_for_board_check(
+                        &mut ctx.tx,
+                        &authed.principal,
+                        org_id,
+                        ticket_id,
+                        BoardOp::View,
+                    )
+                    .await?;
+                }
+                ConsumeParent::Project(project_id) => {
+                    project_for_stock_draw(&mut ctx.tx, &authed.principal, org_id, project_id)
+                        .await?;
+                }
+            }
         }
 
         // Price a consumption from the stocked cost. `cost_minor` is a unit
@@ -1691,7 +1885,8 @@ async fn ledger_apply(
                 &core_domain::entities::TicketCostLine {
                     id: line_id,
                     org_id,
-                    ticket_id: bill.ticket_id,
+                    ticket_id: bill.ticket_id(),
+                    project_id: bill.project_id(),
                     kind: core_domain::entities::CostLineKind::Parts,
                     description: format!(
                         "Consumed {}{} × {}",
@@ -1928,6 +2123,7 @@ pub async fn receive(
         serial_id: None,
         client_id: None,
         ticket_id: req.ticket_id,
+        project_id: None,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -1980,7 +2176,9 @@ fn authed_principal(extensions: &Extensions) -> ApiResult<(core_domain::ids::Org
     ))
 }
 
-/// POST /api/stock/consume — the OUT leg charging a ticket's job.
+/// POST /api/stock/consume — the OUT leg charging a ticket's job or a
+/// project directly. Send at most one of `ticket_id` and `project_id`;
+/// neither keeps the stock-only, no-cost-line behaviour.
 #[utoipa::path(
     operation_id = "stock_consume",
     post,
@@ -1990,8 +2188,9 @@ fn authed_principal(extensions: &Extensions) -> ApiResult<(core_domain::ids::Org
     request_body = ConsumeRequest,
     responses(
         (status = 200, body = MovementMutationResponse),
+        (status = 404, description = "item, location, ticket or project not visible in scope"),
         (status = 409, description = "insufficient stock or invalid movement"),
-        (status = 422, description = "validation failure (qty_milli must be positive)")
+        (status = 422, description = "validation failure (qty_milli must be positive, or both ticket_id and project_id set)")
     )
 )]
 pub async fn consume(
@@ -2000,6 +2199,11 @@ pub async fn consume(
     axum::extract::Json(req): axum::extract::Json<ConsumeRequest>,
 ) -> ApiResult<Json<MovementMutationResponse>> {
     require_pos(req.qty_milli, "consume quantity")?;
+    if req.ticket_id.is_some() && req.project_id.is_some() {
+        return Err(ApiError::Validation(
+            "a consumption charges a ticket or a project, not both".into(),
+        ));
+    }
     let (org_id, _user_id, _financial) = authed_principal(&extensions)?;
     let (kind, _currency) = item_kind(&state, &extensions, req.item_id).await?;
     let serialized = kind == "serialized";
@@ -2009,10 +2213,17 @@ pub async fn consume(
     // priced by the shelf, not typed. Reading it still needs the financial
     // permission, so the cost stays invisible to them and the response masks
     // it in both `movement` and `mutation.after`.
-    let bill = req.ticket_id.map(|ticket_id| ConsumeBill {
-        ticket_id,
-        billable: req.billable.unwrap_or(true),
-    });
+    let billable = req.billable.unwrap_or(true);
+    let bill = match req.ticket_id {
+        Some(ticket_id) => Some(ConsumeBill {
+            parent: ConsumeParent::Ticket(ticket_id),
+            billable,
+        }),
+        None => req.project_id.map(|project_id| ConsumeBill {
+            parent: ConsumeParent::Project(project_id),
+            billable,
+        }),
+    };
 
     let movement = core_domain::entities::StockMovement {
         id: Uuid::now_v7(),
@@ -2031,6 +2242,7 @@ pub async fn consume(
         serial_id: req.serial_id,
         client_id: None,
         ticket_id: req.ticket_id,
+        project_id: req.project_id,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -2111,6 +2323,7 @@ pub async fn adjust(
         serial_id: None,
         client_id: None,
         ticket_id: None,
+        project_id: None,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -2174,6 +2387,7 @@ pub async fn transfer(
         serial_id: req.serial_id,
         client_id: None,
         ticket_id: None,
+        project_id: None,
         carrier: None,
         tracking_ref: None,
         note: req.note.clone(),
@@ -2246,6 +2460,7 @@ pub async fn ship_out(
         serial_id: req.serial_id,
         client_id: req.client_id,
         ticket_id: req.ticket_id,
+        project_id: None,
         carrier: req.carrier,
         tracking_ref: req.tracking_ref,
         note: req.note.clone(),
@@ -2532,11 +2747,37 @@ pub async fn item_movements(
         q.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT),
     )
     .await?;
+    let project_ids: Vec<Uuid> = movements
+        .iter()
+        .filter_map(|movement| movement.project_id)
+        .collect();
+    let hidden_projects = if project_ids.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        core_db::stock::hidden_projects_for_scope(
+            &mut tx,
+            authed.principal.user.org_id,
+            core_db::purchasing::ClientScope {
+                viewer_id: authed.principal.user.id,
+                sees_every_client: authed.principal.is_owner_or_admin(),
+            },
+            &project_ids,
+        )
+        .await?
+    };
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         movements
             .into_iter()
-            .map(|mv| mv_view(mv, financial))
+            .map(|mut mv| {
+                if mv
+                    .project_id
+                    .is_some_and(|project_id| hidden_projects.contains(&project_id))
+                {
+                    mv.project_id = None;
+                }
+                mv_view(mv, financial)
+            })
             .collect(),
     ))
 }
@@ -3199,12 +3440,13 @@ pub async fn reverse_consume(
         )
         .await?
         {
+            let stored = mask_replay_project_anchor(&mut ctx.tx, &authed.principal, org_id, stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
         let original = sqlx::query!(
             r#"SELECT id, stock_item_id, kind, from_location_id, qty_milli, cost_minor,
-                      currency, ticket_id, ticket_cost_line_id, serial_id
+                      currency, ticket_id, project_id, ticket_cost_line_id, serial_id
                  FROM stock_movements
                 WHERE org_id = $1 AND id = $2
                 FOR UPDATE"#,
@@ -3237,8 +3479,9 @@ pub async fn reverse_consume(
             });
         }
 
-        // A reversal changes the original ticket's money, so it passes the same
-        // board gate the cost routes do, not just org + financial scope.
+        // A reversal changes the original job's or project's money, so it
+        // passes the same board or project gate the cost routes do, not just
+        // org + financial scope.
         if let Some(ticket_id) = original.ticket_id {
             crate::routes::costs::ticket_for_board_check(
                 &mut ctx.tx,
@@ -3248,6 +3491,9 @@ pub async fn reverse_consume(
                 BoardOp::View,
             )
             .await?;
+        }
+        if let Some(project_id) = original.project_id {
+            project_for_stock_draw(&mut ctx.tx, &authed.principal, org_id, project_id).await?;
         }
         let item =
             core_db::stock::get_stock_item(&mut *ctx.tx, org_id, original.stock_item_id).await?;
@@ -3270,6 +3516,7 @@ pub async fn reverse_consume(
             serial_id: original.serial_id,
             client_id: None,
             ticket_id: original.ticket_id,
+            project_id: original.project_id,
             carrier: None,
             tracking_ref: None,
             note: Some(format!("reversal of movement {movement_id}")),
@@ -3281,8 +3528,8 @@ pub async fn reverse_consume(
         // INSERT along with the movement it reverses.
         let original_line = if let Some(line_id) = original.ticket_cost_line_id {
             sqlx::query!(
-                r#"SELECT id, quantity::double precision AS "quantity!", unit_cost_minor,
-                          currency, billable, description, invoice_line_id
+                r#"SELECT id, ticket_id, project_id, quantity::double precision AS "quantity!",
+                          unit_cost_minor, currency, billable, description, invoice_line_id
                      FROM ticket_cost_lines WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
                 org_id,
                 line_id,
@@ -3320,14 +3567,20 @@ pub async fn reverse_consume(
                         .into(),
                 ));
             }
+            let (line_ticket_id, line_project_id) = match (line.ticket_id, line.project_id) {
+                (Some(ticket_id), None) => (Some(ticket_id), None),
+                (None, Some(project_id)) => (None, Some(project_id)),
+                _ => {
+                    return Err(ApiError::Internal(anyhow::anyhow!(
+                        "a consumed line must name exactly one parent"
+                    )))
+                }
+            };
             let negated = core_domain::entities::TicketCostLine {
                 id: new_line_id,
                 org_id,
-                ticket_id: original.ticket_id.ok_or_else(|| {
-                    ApiError::Internal(anyhow::anyhow!(
-                        "a consumed line names a ticket, but its movement does not"
-                    ))
-                })?,
+                ticket_id: line_ticket_id,
+                project_id: line_project_id,
                 kind: core_domain::entities::CostLineKind::Parts,
                 description: format!("Reversal of {}", line.description),
                 quantity: -line.quantity,

@@ -98,7 +98,8 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Connector admin | Enable, disable, test and read the sync ledger | Web, API | Shipped | `crates/core-api/src/routes/connector.rs` |
 | Assets | Asset records and taxonomy with a client scope | Web, API | Shipped | `crates/core-api/src/routes/assets.rs` |
 | Stock | Items, locations, movements, consumables | Web, Native, API | Shipped | `crates/core-api/src/routes/stock.rs` |
-| Stock consumption costs | A part drawn from stock for a job writes the ticket's and project's costs in the same commit, billable or zero-rated, and reverses once | API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-db/migrations/0263_stock_movement_cost_line_links.sql` |
+| Stock consumption costs | A part drawn from stock writes the cost in the same commit and reverses once; a ticket draw bills to the ticket's client, and a direct project draw rolls up on the project money tab and invoices only under the project's linked contract | Web, API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-api/src/routes/costs.rs`, `crates/core-db/migrations/0270_project_stock_draws.sql` |
+| Unit-aware weight and landed costs | Stock, purchase order and e-waste weights in grams, kilograms or pounds stored as exact nanograms, receipt weight snapshots, and weight splits for landed costs | Web, API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-domain/src/mass.rs`, `crates/core-db/migrations/0269_weight_ng_and_mass_units.sql` |
 | Tools and kits | Tool catalog, kits, check-out and return | Web, Native, API | Shipped | `crates/core-api/src/routes/tools.rs` |
 | Client loans | Devices on loan to a client, with return tracking | Web, API | Shipped | `crates/core-api/src/routes/loans.rs` |
 | Purchasing | Vendors, purchase orders, receiving, billing, deeplinks | Web, API | Shipped | `crates/core-api/src/routes/purchasing.rs` |

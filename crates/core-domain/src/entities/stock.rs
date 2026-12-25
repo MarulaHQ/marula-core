@@ -82,6 +82,11 @@ pub struct StockItem {
     /// the authoritative per-receipt history).
     #[cfg_attr(feature = "openapi", schema(value_type = Option<i64>))]
     pub last_unit_cost_minor: Option<i64>,
+    /// Canonical per-unit mass in integer nanograms; `None` means the item
+    /// carries no weight (weight allocation cannot use it, but quantity and
+    /// value can). A negative or zero value is refused here and by the schema.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<i64>))]
+    pub weight_ng: Option<i64>,
     pub active: bool,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
     pub created_by: Option<Uuid>,
@@ -115,6 +120,13 @@ impl StockItem {
             return Err(DomainError::Validation(
                 "a tool must be a serialized item (one physical unit per serial)".into(),
             ));
+        }
+        if let Some(weight_ng) = self.weight_ng {
+            if weight_ng <= 0 {
+                return Err(DomainError::Validation(
+                    "stock item weight must be greater than zero".into(),
+                ));
+            }
         }
         crate::money::CurrencyCode::new(&self.currency)?;
         Ok(())
@@ -260,6 +272,10 @@ pub struct StockMovement {
     /// On-site job the consumption/shipment belongs to.
     #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
     pub ticket_id: Option<Uuid>,
+    /// Project a direct stock draw belongs to; never set together with a
+    /// ticket anchor, and only on consume and its reversal.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub project_id: Option<Uuid>,
     pub carrier: Option<String>,
     pub tracking_ref: Option<String>,
     pub note: Option<String>,
@@ -279,6 +295,17 @@ impl StockMovement {
         if self.qty_milli == 0 {
             return Err(DomainError::Validation(
                 "movement quantity must be non-zero".into(),
+            ));
+        }
+        if self.ticket_id.is_some() && self.project_id.is_some() {
+            return Err(DomainError::Validation(
+                "a movement names a ticket or a project, never both".into(),
+            ));
+        }
+        if self.project_id.is_some() && !matches!(self.kind.as_str(), "consume" | "consume_reverse")
+        {
+            return Err(DomainError::Validation(
+                "a project anchor is allowed only on a consume or its reversal".into(),
             ));
         }
         // Direction discipline (same invariants the write path enforces):
@@ -735,6 +762,7 @@ mod tests {
             unit: "box".into(),
             currency: "USD".into(),
             last_unit_cost_minor: Some(12000),
+            weight_ng: Some(500_000_000_000),
             active: true,
             created_by: None,
             created_at: Utc::now(),
@@ -760,12 +788,40 @@ mod tests {
             serial_id: None,
             client_id: None,
             ticket_id: None,
+            project_id: None,
             carrier: None,
             tracking_ref: None,
             note: None,
             created_by: None,
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn project_anchor_is_consume_only_and_never_with_a_ticket() {
+        let mut m = movement();
+        m.kind = "consume".into();
+        m.from_location_id = Some(Uuid::now_v7());
+        m.to_location_id = None;
+        m.qty_milli = -1_000;
+        m.project_id = Some(Uuid::now_v7());
+        m.validate().unwrap();
+
+        m.kind = "consume_reverse".into();
+        m.from_location_id = None;
+        m.to_location_id = Some(Uuid::now_v7());
+        m.qty_milli = 1_000;
+        m.validate().unwrap();
+
+        m.ticket_id = Some(Uuid::now_v7());
+        assert!(m.validate().is_err(), "a movement has one parent");
+
+        m.ticket_id = None;
+        m.kind = "receive".into();
+        m.from_location_id = None;
+        m.to_location_id = Some(Uuid::now_v7());
+        m.qty_milli = 1_000;
+        assert!(m.validate().is_err(), "project anchor only on consume");
     }
 
     #[test]

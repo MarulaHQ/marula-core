@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_items SET weight_ng = 2147483648000000000 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c244aabee94f0c87d9f6fb574c2f0e26cb17594b4ad882d473f80697ee375129"
+}

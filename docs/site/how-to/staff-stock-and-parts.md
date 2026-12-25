@@ -33,6 +33,14 @@ Set the unit (each, box, or meter) once and keep it consistent. Quantities
 are stored in thousandths of that unit, and every ledger row reports the
 same unit. A catalog link is optional and only supplies pricing context.
 
+Each item can also carry an optional per-unit weight. The organisation weight
+unit is set at **Settings → General → Weight unit** and accepts grams (`g`),
+kilograms (`kg`) or pounds (`lb`); it defaults to grams. Enter and read weights
+in that unit. Marula stores the exact weight in nanograms, so switching the
+unit changes the display and never changes a recorded weight. The stock board
+and the item page show weight in the organisation unit. Editing another item
+field leaves the stored weight alone; clear the weight field to remove it.
+
 Tick **This is a tool** for anything checked out to a person rather than
 consumed. Tool items are serialized by definition, and they appear on
 **Stock → Tools**.
@@ -96,7 +104,7 @@ job's cost total returns to where it was. A zero-rated use also restores the
 shelf, with no line to offset. Once the cost line is on an invoice, reversal
 is refused and the correction is a credit note.
 
-## 4. Dispatch stock to a ticket from the stockroom
+## 4. Dispatch stock to a ticket or a project from the stockroom
 
 Open **Stock**. Scan a part or unit into the scan bar and the movement
 dialog opens with that item staged. You can also press **Dispatch to
@@ -105,6 +113,25 @@ ticket** in the header, or **Use** on a row.
 Pick the ticket from the picker, choose the source location, and record.
 The ledger row carries the ticket anchor, and that ticket's timeline gains
 the entry. The ticket itself never opens.
+
+To charge the use directly to a project instead, leave the ticket picker
+empty and choose the project under **Charge to project**. The dialog sends
+one parent id, never both: choosing a project clears the ticket, and
+choosing a ticket clears the project. The project list is the same list
+your role can see on the projects screen. The ledger row carries the
+project anchor, and the item's ledger shows a project link beside it.
+
+A billable direct project use is priced the same way as a ticket use: the
+item must have a stocked cost, and the cost line is written on the project,
+not on a ticket. It appears in the project's material costs and counts
+toward the project's spend alongside purchase bills. It invoices only under
+the project's linked contract. A project with no linked contract keeps the
+cost in the rollup, and the candidate list still shows the row with its
+project link; billing refuses it until a contract is linked. Clear
+**Charge this part to the project** to make the draw zero-rated, or use
+`billable: false` in the API. A direct draw reverses once through
+`stock_consume_reverse`, and an already invoiced draw is corrected with a
+credit note.
 
 ## 5. Move, adjust, or return stock
 
@@ -140,3 +167,11 @@ to a van shelf. Van and truck locations can be assigned to a person. A
 location can nest inside another (a shelf inside a warehouse), so roll-ups
 stay readable. Archiving a location hides it from
 pick lists while its ledger history remains.
+
+## 8. Client e-waste weights
+
+**Stock → E-waste** records client consignments and their dispositions in the
+organisation weight unit. Every intake line and disposition holds an exact
+nanogram value, and an intake closes only when the full recorded weight has a
+disposition. Weight fields and balance totals follow the same unit setting as
+stock and purchasing.

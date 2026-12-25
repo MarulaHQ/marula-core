@@ -40,6 +40,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { OrderStatusTag, ReceiptStateTag } from "../../../components/purchasing/status";
+import { MassField } from "../../../components/stock/mass-field";
 import { MovementDialog, type MovementKind } from "../../../components/stock/movement-dialog";
 import { ScanBar, type ScanEvent } from "../../../components/scan/scan-bar";
 import {
@@ -53,6 +54,10 @@ import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { rejectionText } from "../../../lib/error-copy";
 import { money } from "../../../lib/format";
 import { formatQtyMilli, parseQtyToMilli } from "../../../lib/stock-format";
+import { MASS_UNITS, formatMassView, resolveMassEdit } from "../../../lib/mass";
+import type { WeightUnit } from "../../../lib/mass";
+import { costMethodState } from "../../../lib/landed-cost-methods";
+import { useOrgWeightUnit } from "../../../lib/use-org-weight-unit";
 import { getStockItems } from "../../../lib/directory-cache";
 
 type PurchaseOrderDetail = components["schemas"]["PurchaseOrderDetail"];
@@ -89,6 +94,7 @@ interface LineForm {
   description: string;
   qty: string;
   unitCost: string;
+  weight: string;
 }
 
 interface LinkForm {
@@ -119,6 +125,7 @@ function receiveFailureText(result: { message?: string; reason?: string }): stri
 
 export default function PurchaseOrderPage(): ReactNode {
   const auth = useRequireAuth();
+  const { unit: orgWeightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const params = useParams<{ id: string }>();
   const orderId = params.id;
 
@@ -175,7 +182,9 @@ export default function PurchaseOrderPage(): ReactNode {
   });
 
   const [editingLine, setEditingLine] = useState<PurchaseOrderLineView | null>(null);
-  const [lineForm, setLineForm] = useState<LineForm>({ description: "", qty: "", unitCost: "" });
+  const [lineForm, setLineForm] = useState<LineForm>({ description: "", qty: "", unitCost: "", weight: "" });
+  const [lineWeightDirty, setLineWeightDirty] = useState(false);
+  const [lineWeightUnit, setLineWeightUnit] = useState<WeightUnit | null>(null);
   const [lineError, setLineError] = useState<string | null>(null);
 
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -467,6 +476,19 @@ export default function PurchaseOrderPage(): ReactNode {
     if (receipt === null) return;
     const submittedId = receipt.id;
     setCostError(null);
+    const detailForCost =
+      detail === null
+        ? null
+        : { ...detail, effective_weight_unit: detail.effective_weight_unit ?? orgWeightUnit };
+    const methodAvailability = costMethodState(detailForCost, receipt.id);
+    if (costMethod === "weight" && !methodAvailability.weightReady) {
+      setCostError(`Weight allocation is unavailable: ${methodAvailability.weightReason}.`);
+      return;
+    }
+    if (costMethod === "quantity" && !methodAvailability.quantityReady) {
+      setCostError(`Quantity allocation is unavailable: ${methodAvailability.quantityReason}.`);
+      return;
+    }
     const amount = Math.round(Number(costAmount) * 100);
     if (!Number.isFinite(amount) || amount <= 0) {
       setCostError("The charge needs a positive amount.");
@@ -577,13 +599,44 @@ export default function PurchaseOrderPage(): ReactNode {
     }
   }
 
+  async function saveWeightUnit(choice: string): Promise<void> {
+    setActionError(null);
+    setNotice(null);
+    const result = await runEnvelopeMutation({
+      describe: "Change order weight unit",
+      entityId: orderId,
+      buildBody: (base) => ({
+        weight_unit: choice === "org" ? null : choice,
+        ...base,
+      }),
+      optimistic: () => {},
+      revert: () => {},
+      request: (client, body) =>
+        client.PATCH("/api/v1/purchase-orders/{id}", {
+          params: { path: { id: orderId } },
+          body: body as components["schemas"]["UpdateOrderRequest"],
+        }),
+    });
+    if (result.ok === false) {
+      setActionError(`Could not change the weight unit: ${rejectionText(result, "the server refused.")}`);
+      return;
+    }
+    await refresh();
+    setNotice("Order weight unit updated.");
+  }
+
   function openLineEdit(line: PurchaseOrderLineView): void {
     setEditingLine(line);
+    // Capture the unit at open time so a concurrent order-unit refresh cannot
+    // reinterpret text already typed while the line editor is open.
+    setLineWeightUnit(line.weight?.unit ?? detail?.effective_weight_unit ?? orgWeightUnit);
     setLineForm({
       description: line.description,
       qty: formatQtyMilli(line.qty_ordered_milli, ""),
       unitCost: line.unit_cost_minor == null ? "" : (line.unit_cost_minor / 100).toFixed(2),
+      weight: line.weight?.value ?? "",
     });
+    setLineWeightDirty(false);
     setLineError(null);
   }
 
@@ -605,6 +658,18 @@ export default function PurchaseOrderPage(): ReactNode {
       setLineError("Unit cost must be zero or more.");
       return;
     }
+    const editWeightUnit =
+      lineWeightUnit ?? editingLine.weight?.unit ?? detail.effective_weight_unit ?? orgWeightUnit;
+    const weightEdit = resolveMassEdit(
+      editingLine.weight,
+      lineForm.weight,
+      editWeightUnit,
+      lineWeightDirty,
+    );
+    if (weightEdit.kind === "invalid") {
+      setLineError(weightEdit.error);
+      return;
+    }
     const box: { next: PurchaseOrderDetail | null } = { next: null };
     setBusy("line-save");
     const result = await runEnvelopeMutation({
@@ -617,6 +682,8 @@ export default function PurchaseOrderPage(): ReactNode {
         position: editingLine.position,
         stock_item_id: editingLine.stock_item_id ?? null,
         catalog_item_id: editingLine.catalog_item_id ?? null,
+        ...(weightEdit.kind === "set" ? { weight: weightEdit.input } : {}),
+        ...(weightEdit.kind === "clear" ? { weight: null } : {}),
         ...base,
       }),
       optimistic: () =>
@@ -818,6 +885,10 @@ export default function PurchaseOrderPage(): ReactNode {
   const order = detail.order;
   const vendorName = deeplinks?.vendor.name ?? null;
   const receipts = detail.receipts;
+  const methodState = costMethodState(
+    { ...detail, effective_weight_unit: detail.effective_weight_unit ?? orgWeightUnit },
+    costReceipt?.id ?? null,
+  );
   const links = deeplinks?.links ?? [];
   const vendorLinks = links.filter((link) => link.subject === "vendor");
   const orderLinks = links.filter((link) => link.subject === "purchase_order");
@@ -839,6 +910,13 @@ export default function PurchaseOrderPage(): ReactNode {
   const canClose = order.status === "partially_received" || order.status === "received";
   const canCancel = (order.status === "draft" || order.status === "ordered") && receipts.length === 0;
   const canEditLines = order.status === "draft";
+  const followUnitLabel =
+    detail.weight_unit_override == null
+      ? (detail.effective_weight_unit ?? orgWeightUnit)
+      : weightStatus === "ready"
+        ? orgWeightUnit
+        : null;
+  const followUnitLoading = weightStatus === "loading" && followUnitLabel === null;
   const showBillCard = canReadFinancials || detail.bill != null || detail.totals != null;
   const bill = detail.bill ?? null;
   const billable = order.status === "partially_received" || order.status === "received" || order.status === "closed";
@@ -880,6 +958,43 @@ export default function PurchaseOrderPage(): ReactNode {
               <RecordRow label="Vendor reference">{order.vendor_reference ?? "—"}</RecordRow>
               <RecordRow label="Ordered">
                 {order.ordered_at == null ? "—" : order.ordered_at.slice(0, 10)}
+              </RecordRow>
+              <RecordRow label="Weight unit">
+                <Select
+                  value={detail.weight_unit_override ?? "org"}
+                  disabled={order.status !== "draft"}
+                  onValueChange={(value) => void saveWeightUnit(value)}
+                >
+                  <SelectTrigger
+                    className="w-full"
+                    aria-label="Order weight unit"
+                    data-testid="purchasing-weight-unit"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="org">
+                      Follow organisation
+                      {followUnitLoading ? " (…)" : followUnitLabel ? ` (${followUnitLabel})` : ""}
+                    </SelectItem>
+                    {MASS_UNITS.map((unit) => (
+                      <SelectItem key={unit} value={unit}>
+                        {unit}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {weightStatus === "error" && (
+                  <p className="text-xs" style={{ color: "var(--m-text-muted)" }}>
+                    Could not load the organisation weight unit; the order keeps its server-resolved
+                    unit.
+                  </p>
+                )}
+                {order.status !== "draft" && (
+                  <p className="text-xs" style={{ color: "var(--m-text-muted)" }}>
+                    Only draft orders can change the weight unit.
+                  </p>
+                )}
               </RecordRow>
             </RecordSection>
           </>
@@ -1040,6 +1155,7 @@ export default function PurchaseOrderPage(): ReactNode {
                 <Th className="text-right">Ordered</Th>
                 <Th className="text-right">Received</Th>
                 <Th className="text-right">Unit cost</Th>
+                <Th className="text-right">Weight ({detail.effective_weight_unit})</Th>
                 <Th>Receipt</Th>
                 {canEditLines && <Th className="text-right">Actions</Th>}
               </tr>
@@ -1070,6 +1186,9 @@ export default function PurchaseOrderPage(): ReactNode {
                       ? "—"
                       : money(line.unit_cost_minor, order.currency)}
                   </Td>
+                  <Td className="text-right text-xs tabular-nums" data-testid={`purchasing-line-weight-${line.id}`}>
+                    {formatMassView(line.weight)}
+                  </Td>
                   <Td data-testid={`purchasing-line-receipt-${line.id}`}>
                     <ReceiptStateTag state={line.receipt_state} />
                   </Td>
@@ -1097,7 +1216,7 @@ export default function PurchaseOrderPage(): ReactNode {
               ))}
               {lines.length === 0 && (
                 <Tr>
-                  <Td colSpan={canEditLines ? 7 : 6}>
+                  <Td colSpan={canEditLines ? 8 : 7}>
                     <EmptyState message="This order has no lines yet." />
                   </Td>
                 </Tr>
@@ -1166,6 +1285,7 @@ export default function PurchaseOrderPage(): ReactNode {
                       <tr>
                         <Th>Line</Th>
                         <Th className="text-right">Quantity</Th>
+                        <Th className="text-right">Weight</Th>
                         <Th className="text-right">Ledger</Th>
                       </tr>
                     </thead>
@@ -1179,6 +1299,12 @@ export default function PurchaseOrderPage(): ReactNode {
                             <Td className="text-xs">{poLine?.description ?? "Removed line"}</Td>
  <Td className="text-right text-xs tabular-nums">
                               {formatQtyMilli(receiptLine.qty_milli, poLine === undefined ? "" : lineUnit(poLine))}
+                            </Td>
+                            <Td
+                              className="text-right text-xs tabular-nums"
+                              data-testid={`purchasing-receipt-weight-${receiptLine.id}`}
+                            >
+                              {formatMassView(receiptLine.weight)}
                             </Td>
                             <Td className="text-right">
                               {item === undefined ? (
@@ -1591,6 +1717,7 @@ export default function PurchaseOrderPage(): ReactNode {
                   <p className="text-xs" style={{ color: "var(--m-text-muted)" }}>
                     ordered {formatQtyMilli(line.qty_ordered_milli, lineUnit(line))} · received{" "}
                     {formatQtyMilli(line.qty_received_milli, lineUnit(line))}
+                    {line.weight != null ? ` · ${formatMassView(line.weight)}` : ""}
                   </p>
                 </div>
                 <div className="grid gap-1 sm:max-w-50">
@@ -1761,11 +1888,24 @@ export default function PurchaseOrderPage(): ReactNode {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="extended_value">Value</SelectItem>
-                    <SelectItem value="quantity">Quantity</SelectItem>
-                    <SelectItem value="weight">Weight</SelectItem>
+                    <SelectItem value="extended_value">Value (extended value)</SelectItem>
+                    <SelectItem value="quantity" disabled={!methodState.quantityReady}>
+                      Quantity (milli-units, one stock unit)
+                    </SelectItem>
+                    <SelectItem value="weight" disabled={!methodState.weightReady}>
+                      Weight ({methodState.weightUnitLabel})
+                    </SelectItem>
                   </SelectContent>
                 </Select>
+                <p className="mt-1 text-xs" style={{ color: "var(--m-text-muted)" }} data-testid="purchasing-cost-method-hint">
+                  Value splits by each line&apos;s extended amount.{" "}
+                  {methodState.quantityReady
+                    ? "Quantity splits by milli-units when every line shares one stock unit."
+                    : `Quantity is unavailable: ${methodState.quantityReason}.`}{" "}
+                  {methodState.weightReady
+                    ? `Weight splits by canonical nanograms, shown in ${methodState.weightUnitLabel}.`
+                    : `Weight is unavailable: ${methodState.weightReason}.`}
+                </p>
               </div>
               <label className="flex flex-1 items-center gap-2 text-sm">
                 <input
@@ -1829,6 +1969,29 @@ export default function PurchaseOrderPage(): ReactNode {
                 />
               </div>
             </div>
+            <MassField
+              id="purchasing-line-form-weight"
+              label="Per-unit weight"
+              unit={
+                lineWeightUnit ??
+                editingLine?.weight?.unit ??
+                detail.effective_weight_unit ??
+                orgWeightUnit
+              }
+              value={lineForm.weight}
+              onChange={(value) => {
+                setLineForm({ ...lineForm, weight: value });
+                setLineWeightDirty(true);
+              }}
+              placeholder={
+                lineWeightUnit ??
+                editingLine?.weight?.unit ??
+                detail.effective_weight_unit ??
+                orgWeightUnit
+              }
+              testId="purchasing-line-form-weight"
+              hint="Leave blank to clear the line weight. An untouched field keeps the recorded value."
+            />
             {lineError !== null && (
               <p className="text-xs" role="alert" style={{ color: "var(--m-status-danger-fg)" }} data-testid="purchasing-line-form-error">
                 {lineError}

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ewaste_intake_lines (\n             id, org_id, intake_id, line_kind, serial_id, device_asset_id,\n             lot_label, category, weight_ng, quantity, data_bearing, created_by\n           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text::numeric, $10, $11, $12)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b39fd84a25d73ca8c81ab464b92ce9f342f51ba889ffa28fbc180fb8e72891a8"
+}

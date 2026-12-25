@@ -18,6 +18,7 @@ use core_domain::entities::{
     BillingLineKind, DunningState, Invoice, InvoiceLine, InvoicePayment, InvoiceRun, InvoiceStatus,
 };
 use sqlx::Postgres;
+use std::collections::HashSet;
 use std::str::FromStr;
 use uuid::Uuid;
 
@@ -1093,6 +1094,16 @@ pub async fn bill_candidates(
             "nothing to bill: name at least one candidate line".into(),
         ));
     }
+    for ids in [&req.cost_line_ids, &req.expense_ids] {
+        let mut seen = HashSet::with_capacity(ids.len());
+        for id in ids {
+            if !seen.insert(*id) {
+                return Err(DbError::Conflict(format!(
+                    "candidate id {id} appears more than once in the request"
+                )));
+            }
+        }
+    }
     let contract = crate::contracts::get_contract(&mut *conn, org_id, req.contract_id).await?;
     let client_id: Uuid = contract.client_id;
     let currency = contract.currency.clone();
@@ -1111,10 +1122,11 @@ pub async fn bill_candidates(
         let row = sqlx::query!(
             r#"SELECT c.description, c.currency,
                       round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!",
-                      t.client_id,
+                      c.ticket_id, c.project_id,
+                      t.client_id AS ticket_client_id,
                       (c.invoice_line_id IS NOT NULL) AS "billed!"
                  FROM ticket_cost_lines c
-                 JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
+                 LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
                 WHERE c.org_id = $1 AND c.id = $2 AND c.billable
                 FOR UPDATE OF c"#,
             org_id,
@@ -1123,10 +1135,47 @@ pub async fn bill_candidates(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(DbError::NotFound)?;
-        if row.client_id != Some(client_id) {
-            return Err(DbError::Conflict(
-                "a cost line belongs to another client than the contract".into(),
-            ));
+        match (row.ticket_id, row.project_id) {
+            (Some(_), None) => {
+                if row.ticket_client_id != Some(client_id) {
+                    return Err(DbError::Conflict(
+                        "a cost line belongs to another client than the contract".into(),
+                    ));
+                }
+            }
+            (None, Some(project_id)) => {
+                // Lock the project before judging its contract and client, so
+                // a project edit cannot move the links between the read and
+                // invoice commit.
+                let project = sqlx::query!(
+                    r#"SELECT client_id, billing_contract_id
+                         FROM projects
+                        WHERE org_id = $1 AND id = $2
+                        FOR SHARE"#,
+                    org_id,
+                    project_id,
+                )
+                .fetch_optional(&mut *conn)
+                .await?
+                .ok_or(DbError::NotFound)?;
+                // A direct project line bills only through the project's own
+                // linked contract; no contract keeps it rollup-only.
+                if project.billing_contract_id != Some(req.contract_id) {
+                    return Err(DbError::Conflict(
+                        "a project cost line bills only under the project's linked contract".into(),
+                    ));
+                }
+                if project.client_id != Some(client_id) {
+                    return Err(DbError::Conflict(
+                        "a project cost line belongs to another client than the contract".into(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(DbError::Conflict(
+                    "a cost line must name exactly one parent".into(),
+                ))
+            }
         }
         if row.billed {
             return Err(DbError::Conflict(format!(

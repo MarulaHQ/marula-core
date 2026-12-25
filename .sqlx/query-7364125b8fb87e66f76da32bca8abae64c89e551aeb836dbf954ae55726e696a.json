@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ticket_cost_lines WHERE org_id = $1 AND id = $2 AND ticket_id IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7364125b8fb87e66f76da32bca8abae64c89e551aeb836dbf954ae55726e696a"
+}

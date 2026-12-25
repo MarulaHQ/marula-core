@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ewaste_intake_lines (id, org_id, intake_id, line_kind, category, weight_g) VALUES ($1, $2, $3, 'lot', 'Legacy server', 10000000000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b60e3b365c0ecee8b2c82fac006f494b1c9294404af713d08b3a23630b4fcb65"
+}

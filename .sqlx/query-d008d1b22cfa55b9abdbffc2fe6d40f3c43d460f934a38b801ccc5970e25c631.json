@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO purchase_orders (id, org_id, vendor_id, number, currency, weight_unit) VALUES ($1, $2, $3, 'PO-FALLBACK-1', 'USD', 'kg')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d008d1b22cfa55b9abdbffc2fe6d40f3c43d460f934a38b801ccc5970e25c631"
+}

@@ -345,6 +345,7 @@ async fn purchasing_lifecycle_partial_over_under_receipt_rollup_and_deeplinks() 
         receipt_lines.iter().all(|l| l["movement_id"].is_string()),
         "every receipt line stamps its ledger movement"
     );
+    let first_receipt_line_id = id_of(&receipt_lines[0], "/id");
 
     // The ledger knows: on-hand at the warehouse = 4000 of item A.
     let response = send(
@@ -471,6 +472,66 @@ async fn purchasing_lifecycle_partial_over_under_receipt_rollup_and_deeplinks() 
     assert_eq!(rollup["budget_minor"], 500_000);
     assert_eq!(rollup["bills"].as_array().unwrap().len(), 1);
 
+    // A receipt-backed recharge on the same project must not be counted a
+    // second time while its order's posted bill already carries the purchase.
+    sqlx::query!(
+        "INSERT INTO ticket_cost_lines \
+           (id, org_id, project_id, kind, description, quantity, unit_cost_minor, \
+            currency, billable, reporting_class, source_kind, source_id) \
+         SELECT $1, o.org_id, $2, 'parts', 'Receipt recharge', 1, 100, 'USD', \
+                false, 'inventory', 'purchase_receipt_line', $3 \
+           FROM purchase_orders o WHERE o.id = $4",
+        Uuid::now_v7(),
+        project_id,
+        first_receipt_line_id,
+        order_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("recharge-backed ticket cost line");
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+        &[auth(&token)],
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "cost rollup after recharge");
+    let rollup = body_json(response).await;
+    assert_eq!(rollup["po_bill_base_minor"], 23_200);
+    assert_eq!(rollup["ticket_cost_base_minor"], 0);
+    assert!(rollup["ticket_cost_lines"].as_array().unwrap().is_empty());
+
+    // An ordinary cost line on the project still contributes.
+    sqlx::query!(
+        "INSERT INTO ticket_cost_lines \
+           (id, org_id, project_id, kind, description, quantity, unit_cost_minor, \
+            currency, billable, reporting_class, source_kind, source_id) \
+         SELECT $1, o.org_id, $2, 'parts', 'Direct project cost', 1, 50, 'USD', \
+                false, 'inventory', 'stock_movement', $3 \
+           FROM purchase_orders o WHERE o.id = $4",
+        Uuid::now_v7(),
+        project_id,
+        Uuid::now_v7(),
+        order_id,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("ordinary project cost line");
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+        &[auth(&token)],
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "cost rollup with direct cost");
+    let rollup = body_json(response).await;
+    assert_eq!(rollup["ticket_cost_base_minor"], 50);
+    assert_eq!(rollup["ticket_cost_lines"].as_array().unwrap().len(), 1);
+
     // Under-receipt: close with unreceived quantity → close_kind = short.
     let (order2, _) = create_order(
         &app,
@@ -561,6 +622,41 @@ async fn purchasing_lifecycle_partial_over_under_receipt_rollup_and_deeplinks() 
     )
     .await;
     assert_eq!(response.status(), 409, "cancelled is terminal");
+
+    // Changing the stock item's count unit later must not relabel the receipt
+    // lines already received in `each`; the snapshot keeps allocation units
+    // stable for historical receipts.
+    let response = send(
+        &app,
+        axum::http::Method::PATCH,
+        &format!("/api/v1/stock-items/{item_a}"),
+        &[auth(&token)],
+        Some(json!({ "unit": "box", "idempotency_key": key() })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "change item count unit");
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/purchase-orders/{order_id}"),
+        &[auth(&token)],
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "order detail after unit change");
+    let detail = body_json(response).await;
+    let snapshot_units: Vec<&str> = detail["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|receipt| receipt["lines"].as_array().unwrap())
+        .map(|line| line["stock_unit"].as_str().unwrap_or(""))
+        .collect();
+    assert!(!snapshot_units.is_empty());
+    assert!(
+        snapshot_units.iter().all(|unit| *unit == "each"),
+        "receipt stock units stay what they were received in: {snapshot_units:?}"
+    );
 
     // Cross-org isolation: a second org sees none of this.
     let slug2 = format!("purch2-{}", &Uuid::now_v7().simple().to_string()[..12]);
@@ -1067,4 +1163,162 @@ async fn order_list_totals_follow_the_financials_gate() {
         "without ViewFinancials the totals are withheld, never zeroed: {}",
         limited_row["totals"]
     );
+}
+
+#[tokio::test]
+async fn bill_coverage_keeps_a_recharge_from_a_receipt_recorded_after_posting() {
+    let state = test_state().await;
+    let app = core_api::routes::build_router(state.clone());
+    let slug = format!("purch-cov-{}", &Uuid::now_v7().simple().to_string()[..12]);
+    let token = register_org(&app, &slug).await;
+
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/projects",
+        &[auth(&token)],
+        Some(json!({
+            "name": "Coverage project",
+            "budget_minor": 500_000,
+            "currency": "USD",
+            "idempotency_key": key(),
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "project");
+    let project_id = id_of(&body_json(response).await, "/id");
+
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/v1/vendors",
+        &[auth(&token)],
+        Some(json!({
+            "name": "Coverage Vendor",
+            "default_currency": "USD",
+            "idempotency_key": key(),
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "vendor");
+    let vendor_id = id_of(&body_json(response).await, "/id");
+
+    let (item_id, location_id) = seed_stock(&app, &token, "Coverage cable").await;
+    let (order_id, created) = create_order(
+        &app,
+        &token,
+        vendor_id,
+        Some(project_id),
+        json!([{
+            "stock_item_id": item_id,
+            "description": "Coverage cable",
+            "qty_ordered_milli": 10_000,
+            "unit_cost_minor": 1_000,
+        }]),
+    )
+    .await;
+    let line_id = id_of(&created, "/lines/0/id");
+
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/purchase-orders/{order_id}/order"),
+        &[auth(&token)],
+        Some(json!({ "idempotency_key": key() })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "place order");
+
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/purchase-orders/{order_id}/receive"),
+        &[auth(&token)],
+        Some(json!({
+            "location_id": location_id,
+            "lines": [{ "line_id": line_id, "qty_milli": 4_000 }],
+            "idempotency_key": key(),
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "partial receipt");
+    let first_receipt = body_json(response).await;
+    let first_line_id = id_of(&first_receipt, "/receipt/lines/0/id");
+
+    let response = send(
+        &app,
+        axum::http::Method::PUT,
+        &format!("/api/v1/purchase-orders/{order_id}/bill"),
+        &[auth(&token)],
+        Some(json!({ "bill_number": "INV-COV", "idempotency_key": key() })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "record bill");
+    assert_eq!(body_json(response).await["bill"]["amount_minor"], 4_000);
+
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/purchase-orders/{order_id}/bill/post"),
+        &[auth(&token)],
+        Some(json!({ "idempotency_key": key() })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "post bill");
+
+    // A second receipt after posting is not part of the posted bill.
+    let response = send(
+        &app,
+        axum::http::Method::POST,
+        &format!("/api/v1/purchase-orders/{order_id}/receive"),
+        &[auth(&token)],
+        Some(json!({
+            "location_id": location_id,
+            "lines": [{ "line_id": line_id, "qty_milli": 6_000 }],
+            "idempotency_key": key(),
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "second receipt after posting");
+    let second_receipt = body_json(response).await;
+    let second_line_id = id_of(&second_receipt, "/receipt/lines/0/id");
+
+    for (source_line, description, amount) in [
+        (first_line_id, "Covered receipt recharge", 100i64),
+        (second_line_id, "Uncovered receipt recharge", 200i64),
+    ] {
+        sqlx::query!(
+            "INSERT INTO ticket_cost_lines \
+               (id, org_id, project_id, kind, description, quantity, unit_cost_minor, \
+                currency, billable, reporting_class, source_kind, source_id) \
+             SELECT $1, o.org_id, $2, 'parts', $3, 1, $4, 'USD', false, 'inventory', \
+                    'purchase_receipt_line', $5 \
+               FROM purchase_orders o WHERE o.id = $6",
+            Uuid::now_v7(),
+            project_id,
+            description,
+            amount,
+            source_line,
+            order_id,
+        )
+        .execute(&state.pool)
+        .await
+        .expect("receipt recharge line");
+    }
+
+    let response = send(
+        &app,
+        axum::http::Method::GET,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+        &[auth(&token)],
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), 200, "cost rollup");
+    let rollup = body_json(response).await;
+    assert_eq!(rollup["po_bill_base_minor"], 4_000);
+    assert_eq!(rollup["ticket_cost_base_minor"], 200);
+    let lines = rollup["ticket_cost_lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["description"], "Uncovered receipt recharge");
 }

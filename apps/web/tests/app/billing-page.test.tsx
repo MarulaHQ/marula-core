@@ -1,7 +1,7 @@
 // Integration test: /billing — invoice list filtering, invoice-run
 // preview + create through the instant-first envelope, and run history.
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AuthProvider } from "../../lib/api";
 import BillingPage from "../../app/billing/page";
@@ -93,6 +93,7 @@ function setupApi(permissions: readonly string[] = OWNER_PERMISSIONS): MockApi {
     ],
   }));
   mock.on("GET", "/api/v1/billing/invoice-runs", () => ({ json: runRows }));
+  mock.on("GET", "/api/v1/project-invoice-candidates", () => ({ json: [] }));
   mock.on("GET", "/api/v1/billing/preview", ({ query }) => ({
     json: {
       from: query.from ?? "2026-08-01",
@@ -228,6 +229,7 @@ describe("/billing integration", () => {
     expect(mock.callsTo("GET", "/api/v1/invoices")).toHaveLength(0);
     expect(mock.callsTo("GET", "/api/v1/billing/invoice-runs")).toHaveLength(0);
     expect(mock.callsTo("GET", "/api/v1/invoice-candidates")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/v1/project-invoice-candidates")).toHaveLength(0);
     expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(0);
     // The run control follows the route's gate: absent, not disabled.
     expect(screen.queryByRole("button", { name: "New invoice run" })).toBeNull();
@@ -252,6 +254,54 @@ describe("/billing integration", () => {
     await screen.findByText(/needs commercial visibility/);
     expect(screen.queryByText(/try reloading/i)).toBeNull();
     expect(mock.callsTo("GET", "/api/v1/invoices")).toHaveLength(1);
+    cleanup();
+  });
+
+  it("renders a project candidate with its project link and keeps ticket labels for ticket rows", async () => {
+    const mock = setupApi();
+    mock.on("GET", "/api/v1/invoice-candidates", () => ({
+      json: [
+        {
+          ticket_id: "00000000-0000-4000-8000-0000000000t1",
+          ticket_number: "T-42",
+          ticket_title: "Printer down",
+          client_id: "c1",
+          source: "cost",
+          line_id: "00000000-0000-4000-8000-0000000000a1",
+          description: "Ticket parts",
+          amount_minor: 100,
+          currency: "USD",
+        },
+      ],
+    }));
+    mock.on("GET", "/api/v1/project-invoice-candidates", () => ({
+      json: [
+        {
+          project_id: "00000000-0000-4000-8000-0000000000p1",
+          project_name: "Office rollout",
+          client_id: "c1",
+          source: "cost",
+          line_id: "00000000-0000-4000-8000-0000000000a2",
+          description: "Direct stock draw",
+          amount_minor: 200,
+          currency: "USD",
+        },
+      ],
+    }));
+    render(
+      <AuthProvider>
+        <BillingPage />
+      </AuthProvider>,
+    );
+    await screen.findByText("INV-000001");
+    const card = await screen.findByTestId("billing-candidates");
+    await waitFor(() => expect(card).toHaveTextContent("Direct stock draw"));
+    const ticketLink = within(card).getByRole("link", { name: /T-42 Printer down/ });
+    expect(ticketLink).toHaveAttribute("href", "/tickets/00000000-0000-4000-8000-0000000000t1");
+    const projectLink = within(card).getByTestId("candidate-project-00000000-0000-4000-8000-0000000000a2");
+    expect(projectLink).toHaveTextContent("Office rollout");
+    expect(projectLink).toHaveAttribute("href", "/projects/00000000-0000-4000-8000-0000000000p1");
+    expect(mock.callsTo("GET", "/api/v1/project-invoice-candidates")).toHaveLength(1);
     cleanup();
   });
 });

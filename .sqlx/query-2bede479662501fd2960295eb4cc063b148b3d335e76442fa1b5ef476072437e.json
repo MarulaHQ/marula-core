@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ticket_cost_lines (id, org_id, project_id, kind, description, quantity, unit_cost_minor, currency, billable, reporting_class, source_kind, source_id) SELECT $1, o.org_id, $2, 'parts', 'Direct project cost', 1, 50, 'USD', false, 'inventory', 'stock_movement', $3 FROM purchase_orders o WHERE o.id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2bede479662501fd2960295eb4cc063b148b3d335e76442fa1b5ef476072437e"
+}

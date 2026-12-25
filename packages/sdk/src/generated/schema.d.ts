@@ -6416,9 +6416,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /api/invoice-candidates — every billable, not-yet-billed cost line
-         *     and expense in the org, oldest first. The invoicing run consumes rows
-         *     by writing `invoice_line_id` through the costs module's marker.
+         * GET /api/invoice-candidates — every billable, not-yet-billed ticket cost
+         *     line and expense the caller can see, oldest first. The v1 response keeps
+         *     its non-null ticket identity; direct project lines have their own feed.
          */
         get: operations["invoice_candidates_list"];
         put?: never;
@@ -6440,8 +6440,11 @@ export interface paths {
         put?: never;
         /**
          * POST /api/invoice-candidates/bill — issue one invoice for the named
-         *     candidates, under one contract. The lines keep their source, the candidates
-         *     are marked billed in the same transaction, and an already-billed candidate
+         *     candidates, under one contract. Ticket lines and expenses bill to their
+         *     ticket's client; a direct project line bills only under the project's
+         *     linked contract and for the project's client, and a project with no linked
+         *     contract is refused. The lines keep their source, the candidates are
+         *     marked billed in the same transaction, and an already-billed candidate
          *     refuses the request. Totals move only by this issued document.
          */
         post: operations["invoice_candidates_bill"];
@@ -10416,6 +10419,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/project-invoice-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/project-invoice-candidates — billable, not-yet-billed direct
+         *     project cost lines the caller can see, oldest first. Kept separate so the
+         *     v1 `/api/invoice-candidates` ticket contract stays non-null.
+         */
+        get: operations["project_invoice_candidates_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/project-pods/prefs": {
         parameters: {
             query?: never;
@@ -11244,8 +11268,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /api/projects/{id}/cost-rollup — posted PO bills in base currency
-         *     (ADR 0002 locked) plus the project budget for comparison.
+         * GET /api/projects/{id}/cost-rollup — posted PO bills and material cost
+         *     lines (ticket draws plus direct project stock draws) in base currency
+         *     (ADR 0002 locked) plus the project budget for comparison. Hidden clients
+         *     contribute neither bills nor cost lines.
          */
         get: operations["projects_cost_rollup"];
         put?: never;
@@ -14228,7 +14254,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /api/stock/consume — the OUT leg charging a ticket's job. */
+        /**
+         * POST /api/stock/consume — the OUT leg charging a ticket's job or a
+         *     project directly. Send at most one of `ticket_id` and `project_id`;
+         *     neither keeps the stock-only, no-cost-line behaviour.
+         */
         post: operations["stock_consume"];
         delete?: never;
         options?: never;
@@ -16854,12 +16884,21 @@ export interface components {
             allocated_base_minor?: number | null;
             /** Format: int64 */
             allocated_minor: number;
+            /** @description The basis vocabulary the layer's `allocation_method` produced. */
+            basis_unit: string;
             /**
              * Format: int64
-             * @description Extended value (order currency), quantity (milli-units) or weight
-             *     (grams), depending on the layer's `allocation_method`.
+             * @description Legacy whole-unit basis kept for v1 clients. For `weight_ng_milli` it
+             *     is the exact basis divided by one billion (bounded to `i64`); new
+             *     readers should use `basis_value_exact`.
              */
             basis_value: number;
+            /**
+             * @description The line's exact basis as a decimal string; `basis_unit` names its unit
+             *     (`order_currency_minor`, `quantity_milli` or `weight_ng_milli`, the last
+             *     being the scaled product `qty_milli * weight_ng`, not physical nanograms).
+             */
+            basis_value_exact: string;
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -20761,6 +20800,12 @@ export interface components {
             location_id: string;
             note?: string | null;
             /**
+             * @description The project a direct stock draw belongs to. Send at most one of
+             *     `ticket_id` and `project_id`; both is a validation error, and neither
+             *     keeps the stock-only, no-cost-line behaviour.
+             */
+            project_id?: string | null;
+            /**
              * Format: int64
              * @description MILLI to consume (positive; the ledger stores it negative).
              */
@@ -22034,6 +22079,7 @@ export interface components {
             /** Format: uuid */
             vendor_id: string;
             vendor_reference?: string | null;
+            weight_unit?: components["schemas"]["WeightUnit"] | null;
         };
         CreatePasswordRequest: components["schemas"]["MutationParams"] & {
             /** @description NULL = org-level vault entry. */
@@ -22479,6 +22525,7 @@ export interface components {
             sku?: string | null;
             /** @description `each` | `box` | `meter`. */
             unit?: string;
+            weight?: components["schemas"]["MassInput"] | null;
         };
         /** @description POST /api/stock-locations. */
         CreateStockLocationRequest: components["schemas"]["MutationParams"] & {
@@ -25081,14 +25128,13 @@ export interface components {
             connection_id: string;
             events: components["schemas"]["CalendarSyncEvent"][];
         };
-        /** @description A recorded way out of custody. */
-        EwasteDisposition: {
+        /** @description One disposition with its weight rendered in the organisation unit. */
+        EwasteDispositionView: {
             certificate_reference?: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
             created_by?: string | null;
-            /** Format: date */
             disposed_at: string;
             /** Format: uuid */
             document_id?: string | null;
@@ -25100,7 +25146,11 @@ export interface components {
             line_id: string;
             partner_name?: string | null;
             pathway: string;
-            /** Format: int64 */
+            weight: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirror of `weight` for v1 clients.
+             */
             weight_g: number;
         };
         /** @description One append-only custody event. */
@@ -25162,8 +25212,11 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
-        /** @description One line: a serialized unit or a lot, with its weight in integer grams. */
-        EwasteIntakeLine: {
+        /**
+         * @description One intake line with its weights rendered in the organisation unit and its
+         *     canonical nanogram values alongside.
+         */
+        EwasteIntakeLineView: {
             category: string;
             /** Format: date-time */
             created_at: string;
@@ -25179,9 +25232,11 @@ export interface components {
             destruction_status: string;
             /** Format: uuid */
             device_asset_id?: string | null;
+            /** @description Sum of this line's dispositions. */
+            disposed_weight: components["schemas"]["MassView"];
             /**
              * Format: int64
-             * @description Sum of this line's dispositions. Derived on read, never stored.
+             * @description Legacy whole-gram mirror of `disposed_weight` for v1 clients.
              */
             disposed_weight_g: number;
             /** Format: uuid */
@@ -25192,11 +25247,18 @@ export interface components {
             lot_label?: string | null;
             /** Format: int32 */
             quantity: number;
+            /** @description What remains in custody on this line. */
+            remaining_weight: components["schemas"]["MassView"];
             /** Format: uuid */
             serial_id?: string | null;
             /** Format: date-time */
             updated_at: string;
-            /** Format: int64 */
+            /** @description The line's total weight. */
+            weight: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirror of `weight` for v1 clients.
+             */
             weight_g: number;
         };
         ExpenseMutationResponse: {
@@ -27068,11 +27130,11 @@ export interface components {
         };
         /** @description One intake with everything that answers "where did it go". */
         IntakeDetailResponse: {
-            balance: components["schemas"]["WeightBalance"];
-            dispositions: components["schemas"]["EwasteDisposition"][];
+            balance: components["schemas"]["WeightBalanceView"];
+            dispositions: components["schemas"]["EwasteDispositionView"][];
             events: components["schemas"]["EwasteEvent"][];
             intake: components["schemas"]["EwasteIntake"];
-            lines: components["schemas"]["EwasteIntakeLine"][];
+            lines: components["schemas"]["EwasteIntakeLineView"][];
             /**
              * Format: int64
              * @description The intake's write-sequence version. A client echoes it as `version` on
@@ -27095,34 +27157,32 @@ export interface components {
             /** Format: int32 */
             quantity?: number;
             serial_id?: string | null;
-            /**
-             * Format: int64
-             * @description The line's total weight in whole grams.
-             */
-            weight_g: number;
+            weight?: components["schemas"]["MassInput"] | null;
+            /** @description Deprecated whole-gram input alias; send `weight` instead. */
+            weight_g?: number | null;
         };
         /** @description The intake response plus the instant-first envelope metadata (IF2). */
         IntakeMutationResponse: components["schemas"]["IntakeDetailResponse"] & {
             mutation: components["schemas"]["MutationMeta"];
         };
-        /**
-         * @description An intake as the list view sees it, with its weights aggregated in one
-         *     query rather than one query per row.
-         */
-        IntakeSummary: {
+        /** @description One intake summary row with its totals in the organisation unit. */
+        IntakeSummaryView: {
             intake: components["schemas"]["EwasteIntake"];
             /** Format: int64 */
             line_count: number;
+            remaining: components["schemas"]["MassView"];
             /** Format: int64 */
             remaining_g: number;
-            /** Format: int64 */
-            total_in_g: number;
-            /** Format: int64 */
-            total_out_g: number;
+            total_in: components["schemas"]["MassView"];
             /**
              * Format: int64
-             * @description The intake's write-sequence version, for a conditional close.
+             * @description Legacy whole-gram mirrors for v1 clients.
              */
+            total_in_g: number;
+            total_out: components["schemas"]["MassView"];
+            /** Format: int64 */
+            total_out_g: number;
+            /** Format: int64 */
             version: number;
         };
         /** @description Per-connector link state as data (linked/unlinked + last touch). */
@@ -28623,6 +28683,27 @@ export interface components {
              */
             marked: number;
         };
+        /** @description The write shape of a mass: exactly one of `{value, unit}` or `{weight_ng}`. */
+        MassInput: {
+            unit?: components["schemas"]["WeightUnit"] | null;
+            value?: string | null;
+            /** @description Canonical integer nanograms as a decimal string. */
+            weight_ng?: string | null;
+        };
+        /**
+         * @description The read shape of a mass on the wire: the display value in its unit and the
+         *     canonical nanogram value as a decimal string.
+         */
+        MassView: {
+            unit: components["schemas"]["WeightUnit"];
+            /**
+             * @description Display value in `unit`; rounded for display only, never the stored
+             *     source of truth.
+             */
+            value: string;
+            /** @description Canonical integer nanograms as a decimal string. */
+            weight_ng: string;
+        };
         /**
          * @description One technician candidate for one ticket: the skills this candidate is
          *     missing (an empty list = fully qualified right now).
@@ -29381,6 +29462,11 @@ export interface components {
             stock_item_id?: string | null;
             /** Format: int64 */
             unit_cost_minor: number;
+            weight?: components["schemas"]["MassInput"] | null;
+            /**
+             * @description Deprecated whole-gram input alias; send `weight` instead. Refused when
+             *     `weight` is also present.
+             */
             weight_g?: number | null;
         };
         /**
@@ -29406,6 +29492,11 @@ export interface components {
             serial_expected?: boolean | null;
             stock_item_id?: string | null;
             unit_cost_minor?: number | null;
+            weight?: components["schemas"]["MassInput"] | null;
+            /**
+             * @description Deprecated whole-gram alias, tri-state like `weight`. Refused when
+             *     `weight` is also present.
+             */
             weight_g?: number | null;
         };
         OrderMutationResponse: components["schemas"]["PurchaseOrderDetail"] & {
@@ -30104,10 +30195,14 @@ export interface components {
             name?: string | null;
             spec?: unknown;
         };
-        /** @description Weight moved by one pathway. */
-        PathwayWeight: {
+        /** @description Weight moved by one pathway, in the organisation unit. */
+        PathwayWeightView: {
             pathway: string;
-            /** Format: int64 */
+            weight: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirror of `weight` for v1 clients.
+             */
             weight_g: number;
         };
         PauseTimerRequest: {
@@ -31703,13 +31798,15 @@ export interface components {
             project_id: string;
             /**
              * Format: int64
-             * @description Ticket cost lines in base currency, including parts drawn from stock.
+             * @description Ticket and direct project cost lines in base currency, including parts
+             *     drawn from stock.
              */
             ticket_cost_base_minor: number;
             ticket_cost_lines: components["schemas"]["RollupCostLineView"][];
             /**
              * Format: int64
-             * @description Ticket rows left out of the total because they carry no base amount.
+             * @description Ticket or project cost rows left out of the total because they carry no
+             *     base amount.
              */
             unconverted_ticket_rows: number;
         };
@@ -31742,6 +31839,21 @@ export interface components {
             phase_count: number;
             /** Format: int64 */
             task_count: number;
+        };
+        ProjectInvoiceCandidateView: {
+            /** Format: int64 */
+            amount_minor: number;
+            /** Format: uuid */
+            client_id?: string | null;
+            currency: string;
+            description: string;
+            /** Format: uuid */
+            line_id: string;
+            /** Format: uuid */
+            project_id: string;
+            project_name: string;
+            /** @description "cost" */
+            source: string;
         };
         ProjectListQuery: {
             /** Format: uuid */
@@ -32284,6 +32396,8 @@ export interface components {
         };
         PurchaseOrderDetail: {
             bill?: components["schemas"]["PurchaseBill"] | null;
+            /** @description The unit the order's weight fields are displayed and entered in. */
+            effective_weight_unit?: components["schemas"]["WeightUnit"];
             /**
              * @description Present for every response written since the intent existed; a stored
              *     replay from before it defaults to the legacy header words.
@@ -32298,6 +32412,7 @@ export interface components {
              */
             recharges?: components["schemas"]["PurchaseRechargeView"][] | null;
             totals?: components["schemas"]["PurchaseOrderRollup"] | null;
+            weight_unit_override?: components["schemas"]["WeightUnit"] | null;
         };
         /**
          * @description The header intent a client reads: what the purchase is for, who it serves,
@@ -32395,7 +32510,12 @@ export interface components {
             unit_cost_minor?: number | null;
             /** Format: date-time */
             updated_at: string;
-            /** Format: int32 */
+            weight?: components["schemas"]["MassView"] | null;
+            /**
+             * Format: int32
+             * @description Legacy whole-gram mirror for v1 clients. Values below one gram have no
+             *     legacy equivalent and serialize as null.
+             */
             weight_g?: number | null;
         };
         /**
@@ -33683,6 +33803,11 @@ export interface components {
              * @description The receipt cost in the currency it was recorded in.
              */
             receipt_unit_cost_minor: number;
+            /** @description The stock item's count unit, when the line names one. */
+            stock_unit?: string | null;
+            weight?: components["schemas"]["MassView"] | null;
+            /** @description The effective order unit snapshotted on the receipt line. */
+            weight_unit: components["schemas"]["WeightUnit"];
         };
         /**
          * @description One receipt line's consequence, as the routing engine resolved it. The
@@ -33693,6 +33818,14 @@ export interface components {
             destination_class: components["schemas"]["CustodyClass"];
             /** Format: uuid */
             device_asset_id?: string | null;
+            /**
+             * @description The stock item's count unit snapshotted at receipt time, used by
+             *     quantity allocation.
+             */
+            stock_unit?: string | null;
+            weight?: components["schemas"]["MassView"] | null;
+            /** @description The effective order unit snapshotted at receipt time. */
+            weight_unit?: components["schemas"]["WeightUnit"];
         };
         ReceiptMutationResponse: {
             mutation: components["schemas"]["MutationMeta"];
@@ -33928,11 +34061,9 @@ export interface components {
              *     transferred_to_partner.
              */
             pathway: string;
-            /**
-             * Format: int64
-             * @description Whole grams; a unit line must carry its full weight.
-             */
-            weight_g: number;
+            weight?: components["schemas"]["MassInput"] | null;
+            /** @description Deprecated whole-gram input alias; send `weight` instead. */
+            weight_g?: number | null;
         };
         /** @description POST /api/ewaste/intakes/{id}/events — store, move or handoff. */
         RecordEventRequest: components["schemas"]["MutationParams"] & {
@@ -34773,9 +34904,18 @@ export interface components {
             kind: string;
             /** Format: uuid */
             line_id: string;
-            /** Format: uuid */
-            ticket_id: string;
-            ticket_number: string;
+            /**
+             * Format: uuid
+             * @description The project a direct stock draw belongs to; absent for a ticket line.
+             */
+            project_id?: string | null;
+            project_name?: string | null;
+            /**
+             * Format: uuid
+             * @description The ticket a ticket line belongs to; absent for a direct project draw.
+             */
+            ticket_id?: string | null;
+            ticket_number?: string | null;
         };
         RosterTemplateCreateRequest: components["schemas"]["MutationParams"] & {
             /** @description Trimmed and required, 1..=64000 characters. */
@@ -36815,6 +36955,7 @@ export interface components {
             sku?: string | null;
             unit: string;
             updated_at: string;
+            weight?: components["schemas"]["MassView"] | null;
         };
         /** @description POST thresholds response: the fresh threshold row. */
         StockLevelView: {
@@ -36878,6 +37019,8 @@ export interface components {
             id: string;
             kind: string;
             note?: string | null;
+            /** Format: uuid */
+            project_id?: string | null;
             /** Format: int64 */
             qty_milli: number;
             /** Format: uuid */
@@ -37830,10 +37973,19 @@ export interface components {
             kind: components["schemas"]["CostLineKind"];
             /** Format: uuid */
             org_id: string;
+            /**
+             * Format: uuid
+             * @description The project this line belongs to when it is a direct project draw;
+             *     `None` for a ticket line (which reaches projects through its ticket).
+             */
+            project_id?: string | null;
             /** Format: double */
             quantity: number;
-            /** Format: uuid */
-            ticket_id: string;
+            /**
+             * Format: uuid
+             * @description The ticket this line belongs to; `None` for a direct project line.
+             */
+            ticket_id?: string | null;
             /** Format: int64 */
             unit_cost_minor: number;
             /** Format: date-time */
@@ -39256,6 +39408,7 @@ export interface components {
             recharge_rule?: components["schemas"]["RechargeRule"] | null;
             ticket_id?: string | null;
             vendor_reference?: string | null;
+            weight_unit?: components["schemas"]["WeightUnit"] | null;
         };
         /**
          * @description PUT /api/notification-org-defaults — replaces the org default ROW for
@@ -39453,10 +39606,10 @@ export interface components {
         };
         UpdateSettingRequest: {
             /** @enum {string} */
-            key: "general.eod_hour" | "general.default_timezone" | "general.week_start" | "appearance.theme" | "onboarding.wizard_completed" | "ai.completion_provider" | "ai.completion_model" | "ai.personal_credentials_enabled" | "ai.features_enabled" | "notifications.client_events" | "automations.client_rules" | "workflow.run_retention_days" | "email.org_greeting" | "email.signature_policy" | "email.inbound_sender_binding" | "email.transport" | "email.from_address" | "email.from_name" | "email.reply_to" | "email.signature" | "email.brand_name" | "email.logo_url" | "email.smtp_host" | "email.smtp_port" | "email.smtp_username" | "email.postmark_base_url" | "email.ses_region" | "email.ses_endpoint" | "email.digest_policy" | "csat.send_on_resolve" | "csat.min_interval_hours" | "csat.token_ttl_days" | "csat.quiet_from" | "csat.quiet_until" | "connectors.ci_feeders" | "connectors.immybot" | "connectors.m365_graph" | "connectors.dms_sync" | "onboarding.org_banner_dismissed" | "onboarding.flows_disabled" | "onboarding.org_clients_done" | "onboarding.org_clients_dismissed" | "onboarding.org_board_done" | "onboarding.org_board_dismissed" | "onboarding.org_tickets_done" | "onboarding.org_tickets_dismissed" | "onboarding.org_invites_done" | "onboarding.org_invites_dismissed" | "onboarding.org_feeder_done" | "onboarding.org_feeder_dismissed" | "onboarding.org_ai_done" | "onboarding.org_ai_dismissed" | "tours.org_disabled" | "routing.heuristic_minutes_per_mile" | "routing.heuristic_overhead_minutes" | "routing.heuristic_road_factor_percent" | "travel.mileage_rate_minor" | "travel.mileage_rate_unit" | "travel.reimburse_techs" | "workflow.disabled_node_kinds";
+            key: "general.eod_hour" | "general.default_timezone" | "general.week_start" | "appearance.theme" | "onboarding.wizard_completed" | "ai.completion_provider" | "ai.completion_model" | "ai.personal_credentials_enabled" | "ai.features_enabled" | "notifications.client_events" | "automations.client_rules" | "workflow.run_retention_days" | "email.org_greeting" | "email.signature_policy" | "email.inbound_sender_binding" | "email.transport" | "email.from_address" | "email.from_name" | "email.reply_to" | "email.signature" | "email.brand_name" | "email.logo_url" | "email.smtp_host" | "email.smtp_port" | "email.smtp_username" | "email.postmark_base_url" | "email.ses_region" | "email.ses_endpoint" | "email.digest_policy" | "csat.send_on_resolve" | "csat.min_interval_hours" | "csat.token_ttl_days" | "csat.quiet_from" | "csat.quiet_until" | "connectors.ci_feeders" | "connectors.immybot" | "connectors.m365_graph" | "connectors.dms_sync" | "onboarding.org_banner_dismissed" | "onboarding.flows_disabled" | "onboarding.org_clients_done" | "onboarding.org_clients_dismissed" | "onboarding.org_board_done" | "onboarding.org_board_dismissed" | "onboarding.org_tickets_done" | "onboarding.org_tickets_dismissed" | "onboarding.org_invites_done" | "onboarding.org_invites_dismissed" | "onboarding.org_feeder_done" | "onboarding.org_feeder_dismissed" | "onboarding.org_ai_done" | "onboarding.org_ai_dismissed" | "tours.org_disabled" | "routing.heuristic_minutes_per_mile" | "routing.heuristic_overhead_minutes" | "routing.heuristic_road_factor_percent" | "travel.mileage_rate_minor" | "travel.mileage_rate_unit" | "travel.reimburse_techs" | "inventory.weight_unit" | "workflow.disabled_node_kinds";
             /** @description Must satisfy the declaration's kind or the request is rejected 422. */
             value: unknown;
-        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         UpdateSettingsRequest: {
             /**
              * Format: double
@@ -39503,6 +39656,7 @@ export interface components {
             part_number?: string | null;
             sku?: string | null;
             unit?: string | null;
+            weight?: components["schemas"]["MassInput"] | null;
         };
         UpdateStockLocationRequest: components["schemas"]["MutationParams"] & {
             active?: boolean | null;
@@ -40180,20 +40334,27 @@ export interface components {
             paused_reason?: string | null;
             url: string;
         };
-        /**
-         * @description The intake's weight accounting: everything received, everything that has a
-         *     pathway, and what is left. `remaining_g` must reach zero before the intake
-         *     closes.
-         */
-        WeightBalance: {
-            by_pathway: components["schemas"]["PathwayWeight"][];
+        /** @description The intake's weight accounting in the organisation unit. */
+        WeightBalanceView: {
+            by_pathway: components["schemas"]["PathwayWeightView"][];
+            remaining: components["schemas"]["MassView"];
             /** Format: int64 */
             remaining_g: number;
-            /** Format: int64 */
+            total_in: components["schemas"]["MassView"];
+            /**
+             * Format: int64
+             * @description Legacy whole-gram mirrors for v1 clients.
+             */
             total_in_g: number;
+            total_out: components["schemas"]["MassView"];
             /** Format: int64 */
             total_out_g: number;
         };
+        /**
+         * @description A mass unit. Serializes as its lowercase symbol (`g`, `kg`, `lb`).
+         * @enum {string}
+         */
+        WeightUnit: "g" | "kg" | "lb";
         /**
          * @description WIP-cap patch input (0089): `Default` (field absent) = unchanged;
          *     JSON null = clear; a number = set. serde's `Option<Option>` mapping
@@ -52906,7 +53067,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EwasteDisposition"][];
+                    "application/json": components["schemas"]["EwasteDispositionView"][];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -52936,7 +53097,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IntakeSummary"][];
+                    "application/json": components["schemas"]["IntakeSummaryView"][];
                 };
             };
             400: components["responses"]["MalformedRequest"];
@@ -62645,6 +62806,26 @@ export interface operations {
             };
         };
     };
+    project_invoice_candidates_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInvoiceCandidateView"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
     project_pod_prefs: {
         parameters: {
             query?: {
@@ -72116,6 +72297,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description item, location, ticket or project not visible in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description insufficient stock or invalid movement */
             409: {
                 headers: {
@@ -72124,7 +72312,7 @@ export interface operations {
                 content?: never;
             };
             415: components["responses"]["UnsupportedMediaType"];
-            /** @description validation failure (qty_milli must be positive) */
+            /** @description validation failure (qty_milli must be positive, or both ticket_id and project_id set) */
             422: {
                 headers: {
                     [name: string]: unknown;

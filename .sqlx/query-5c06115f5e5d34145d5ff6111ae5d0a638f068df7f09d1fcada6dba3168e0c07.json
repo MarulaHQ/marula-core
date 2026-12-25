@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_items\n             SET name = $3, sku = $4, catalog_item_id = $5, part_number = $6,\n                 kind = $7, is_tool = $8, unit = $9, weight_ng = $10, updated_at = now()\n           WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5c06115f5e5d34145d5ff6111ae5d0a638f068df7f09d1fcada6dba3168e0c07"
+}

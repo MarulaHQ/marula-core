@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id, a.acquisition_cost_id, a.receipt_line_id, a.allocated_minor,\n                  a.allocated_base_minor, a.basis_value,\n                  a.basis_value_exact::text AS \"basis_value_exact!\", a.basis_unit\n           FROM acquisition_cost_allocations a\n           JOIN acquisition_costs c\n             ON c.org_id = a.org_id AND c.id = a.acquisition_cost_id\n           WHERE a.org_id = $1 AND c.receipt_id = $2\n           ORDER BY a.allocated_minor DESC, a.receipt_line_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "acquisition_cost_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "receipt_line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "allocated_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "allocated_base_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "basis_value",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "basis_value_exact!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "basis_unit",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "7e7a45d2181887cb3ff4139179b60f23672f63de28aef85e84ec25de546f4a27"
+}

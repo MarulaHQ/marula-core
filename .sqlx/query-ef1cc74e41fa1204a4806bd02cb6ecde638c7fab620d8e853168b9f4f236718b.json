@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (invoice_line_id IS NOT NULL) AS billed FROM ticket_cost_lines\n           WHERE org_id = $1 AND id = $2 AND ticket_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "billed",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ef1cc74e41fa1204a4806bd02cb6ecde638c7fab620d8e853168b9f4f236718b"
+}

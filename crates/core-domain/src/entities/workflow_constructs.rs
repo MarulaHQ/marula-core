@@ -125,8 +125,13 @@ pub struct TicketCostLine {
     pub id: Uuid,
     #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
     pub org_id: OrgId,
-    #[cfg_attr(feature = "openapi", schema(value_type = uuid::Uuid))]
-    pub ticket_id: TicketId,
+    /// The ticket this line belongs to; `None` for a direct project line.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub ticket_id: Option<TicketId>,
+    /// The project this line belongs to when it is a direct project draw;
+    /// `None` for a ticket line (which reaches projects through its ticket).
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<uuid::Uuid>))]
+    pub project_id: Option<ProjectId>,
     pub kind: CostLineKind,
     pub description: String,
     pub quantity: f64,
@@ -156,6 +161,18 @@ impl TicketCostLine {
     /// path validates the range before a fact is ever persisted.
     pub fn total_minor(&self) -> i64 {
         crate::fx::fact_amount_minor(self.quantity, self.unit_cost_minor).unwrap_or(i64::MAX)
+    }
+
+    /// A cost line belongs to exactly one parent: a ticket or a project.
+    /// The database CHECK enforces the same rule; this keeps an in-memory
+    /// construct from reaching the insert with neither or both.
+    pub fn validate_parent(&self) -> Result<(), crate::error::DomainError> {
+        if self.ticket_id.is_some() == self.project_id.is_some() {
+            return Err(crate::error::DomainError::Validation(
+                "a cost line names exactly one parent: a ticket or a project".into(),
+            ));
+        }
+        Ok(())
     }
 }
 

@@ -94,8 +94,19 @@ quantity but no receipt cost at or before that date appears at zero, with the
 reason in its memo. It never borrows the cost of a later receipt.
 
 An e-waste disposition row has no amount because the disposition itself records
-no money. The memo carries the pathway, the weight, the partner and the
-certificate, so the accountant can tie the custody fact to the paperwork.
+no money. The memo carries the pathway, the weight in the organisation weight
+unit, the partner and the certificate, so the accountant can tie the custody
+fact to the paperwork.
+
+The package carries each capitalised landed-cost layer as its total and stable
+reference. Its allocation method, and each line's exact basis (`basis_value_exact`) with
+its unit (`basis_unit`), are on the layer detail at
+`GET /api/acquisition-costs/{id}`: extended value,
+quantity in milli-units, or weight as the scaled product `qty_milli × weight_ng`
+in `weight_ng_milli`. For example, two units weighing 1,000 ng each have a
+weight basis of 2,000,000, not 2,000 ng. The allocated money does not change
+when an organisation switches its weight display unit, and a reversal copies
+the original basis instead of recomputing it.
 
 ## Troubleshooting
 

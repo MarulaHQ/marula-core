@@ -83,7 +83,21 @@ import { getClients } from "../../lib/directory-cache";
 type Invoice = components["schemas"]["Invoice"];
 type InvoiceRun = components["schemas"]["InvoiceRun"];
 type InvoiceStatus = components["schemas"]["InvoiceStatus"];
-type InvoiceCandidate = components["schemas"]["InvoiceCandidateView"];
+/** A candidate row: ticket lines and expenses name a ticket; a direct
+ * project cost line names a project and leaves the ticket fields null. */
+type InvoiceCandidateRow = {
+  ticket_id?: string | null;
+  ticket_number?: string | null;
+  ticket_title?: string | null;
+  project_id?: string | null;
+  project_name?: string | null;
+  client_id?: string | null;
+  source: string;
+  line_id: string;
+  description: string;
+  amount_minor: number;
+  currency: string;
+};
 type Client = components["schemas"]["Client"];
 type OrgBillingPreview = components["schemas"]["OrgBillingPreview"];
 type InvoiceRunResponse = components["schemas"]["InvoiceRunResponse"];
@@ -160,7 +174,7 @@ export default function BillingPage() {
 
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [runs, setRuns] = useState<InvoiceRun[] | null>(null);
-  const [candidates, setCandidates] = useState<InvoiceCandidate[]>([]);
+  const [candidates, setCandidates] = useState<InvoiceCandidateRow[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   // A 403 from the ledger read: the caller holds financial visibility but not
@@ -225,12 +239,14 @@ export default function BillingPage() {
   const refresh = useCallback(async () => {
     setLoadError(null);
     try {
-      const [invoiceRes, runRes, candidateRes, clientRes] = await Promise.all([
-        api.api.GET("/api/v1/invoices"),
-        api.api.GET("/api/v1/billing/invoice-runs"),
-        api.api.GET("/api/v1/invoice-candidates"),
-        getClients(),
-      ]);
+      const [invoiceRes, runRes, candidateRes, projectCandidateRes, clientRes] =
+        await Promise.all([
+          api.api.GET("/api/v1/invoices"),
+          api.api.GET("/api/v1/billing/invoice-runs"),
+          api.api.GET("/api/v1/invoice-candidates"),
+          api.api.GET("/api/v1/project-invoice-candidates"),
+          getClients(),
+        ]);
       if (invoiceRes.response?.status === 403) {
         setForbidden(true);
         return;
@@ -245,7 +261,9 @@ export default function BillingPage() {
       setForbidden(false);
       setInvoices(invoiceRes.data ?? []);
       setRuns(runRes.data ?? []);
-      setCandidates(candidateRes.data ?? []);
+      const ticketCandidates = (candidateRes.data ?? []) as unknown as InvoiceCandidateRow[];
+      const projectCandidates = (projectCandidateRes.data ?? []) as unknown as InvoiceCandidateRow[];
+      setCandidates([...ticketCandidates, ...projectCandidates]);
       setClients(clientRes.data ?? []);
     } catch {
       setLoadError("Could not load the invoices — try reloading.");
@@ -904,7 +922,7 @@ export default function BillingPage() {
                   <tr>
                     <Th>Source</Th>
                     <Th>Description</Th>
-                    <Th>Ticket</Th>
+                    <Th>Ticket / project</Th>
                     <Th className="text-right">Amount</Th>
                   </tr>
                 </thead>
@@ -916,21 +934,40 @@ export default function BillingPage() {
                       </Td>
                       <Td>{c.description}</Td>
                       <Td>
-                        {/* The ticket named for a human reader: `#18402 Cable
-                            drop`, not an id prefix. */}
-                        <Link
-                          href={`/tickets/${c.ticket_id}`}
-                          title={c.ticket_title}
-                          style={{
-                            color: "var(--m-accent-text)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                            display: "block",
-                          }}
-                        >
-                          #{c.ticket_number} {c.ticket_title}
-                        </Link>
+                        {c.ticket_id != null ? (
+                          /* The ticket named for a human reader: `#18402 Cable
+                             drop`, not an id prefix. */
+                          <Link
+                            href={`/tickets/${c.ticket_id}`}
+                            title={c.ticket_title ?? undefined}
+                            style={{
+                              color: "var(--m-accent-text)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              display: "block",
+                            }}
+                          >
+                            #{c.ticket_number} {c.ticket_title}
+                          </Link>
+                        ) : c.project_id != null ? (
+                          <Link
+                            href={`/projects/${c.project_id}`}
+                            title={c.project_name ?? undefined}
+                            data-testid={`candidate-project-${c.line_id}`}
+                            style={{
+                              color: "var(--m-accent-text)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              display: "block",
+                            }}
+                          >
+                            {c.project_name ?? `project ${c.project_id.slice(0, 8)}…`}
+                          </Link>
+                        ) : (
+                          <span style={{ color: "var(--m-text-muted)" }}>—</span>
+                        )}
                       </Td>
                       <Td className="text-right text-[12px] tabular-nums">
                         {money(c.amount_minor, c.currency)}

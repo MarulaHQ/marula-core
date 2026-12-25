@@ -105,6 +105,9 @@ export interface MovementDialogProps {
 }
 
 const NO_TICKET = "__none__";
+const NO_PROJECT = "__none__";
+
+type ProjectOption = { id: string; label: string };
 
 interface ItemOption {
   id: string;
@@ -152,6 +155,13 @@ export function MovementDialog({
   const [note, setNote] = useState("");
   const [ticketIdState, setTicketIdState] = useState<string>("");
   const [ticketFilter, setTicketFilter] = useState("");
+  const [projectIdState, setProjectIdState] = useState<string>("");
+  const [projectFilter, setProjectFilter] = useState("");
+  const [projectOptions, setProjectOptions] = useState<ProjectOption[]>([]);
+  const [projectStatus, setProjectStatus] = useState<"idle" | "loading" | "ready" | "error">(
+    "idle",
+  );
+  const [projectReloadKey, setProjectReloadKey] = useState(0);
   const [availableMilli, setAvailableMilli] = useState<number | null>(null);
   const [billable, setBillable] = useState(true);
   const [stockCostRefusal, setStockCostRefusal] = useState(false);
@@ -201,12 +211,26 @@ export function MovementDialog({
   const chosenTicket =
     ticketOptions?.find((candidate) => candidate.id === anchoredTicketId) ?? null;
 
+  /** A direct project draw: only on the consume leg when no ticket is fixed. */
+  const anchoredProjectId =
+    kind === "consume" && ticketId === undefined && projectIdState !== "" && projectIdState !== NO_PROJECT
+      ? projectIdState
+      : null;
+  const chosenProject =
+    projectOptions.find((candidate) => candidate.id === anchoredProjectId) ?? null;
+
   const visibleTickets = useMemo(() => {
     if (ticketOptions === undefined) return [];
     const needle = ticketFilter.trim().toLowerCase();
     if (needle === "") return ticketOptions;
     return ticketOptions.filter((ticket) => ticket.label.toLowerCase().includes(needle));
   }, [ticketOptions, ticketFilter]);
+
+  const visibleProjects = useMemo(() => {
+    const needle = projectFilter.trim().toLowerCase();
+    if (needle === "") return projectOptions;
+    return projectOptions.filter((project) => project.label.toLowerCase().includes(needle));
+  }, [projectOptions, projectFilter]);
 
   /** Serial choices = in-stock units at the location + any scanned one. */
   const serialChoices = useMemo(() => {
@@ -242,6 +266,8 @@ export function MovementDialog({
     setNote("");
     setTicketIdState(initialTicketId ?? "");
     setTicketFilter("");
+    setProjectIdState("");
+    setProjectFilter("");
     setAvailableMilli(null);
     setBillable(true);
     setStockCostRefusal(false);
@@ -292,6 +318,49 @@ export function MovementDialog({
       setScannedSerial(null);
     }
   }
+
+  // Project options for a direct project draw, read through the same list
+  // endpoint and therefore the same client visibility the caller already has.
+  useEffect(() => {
+    if (!open || kind !== "consume" || ticketId !== undefined) {
+      setProjectOptions([]);
+      setProjectStatus("idle");
+      return;
+    }
+    let cancelled = false;
+    setProjectStatus("loading");
+    setProjectOptions([]);
+    void (async () => {
+      try {
+        const collected: { id: string; name: string }[] = [];
+        let offset = 0;
+        for (;;) {
+          const res = await api.api.GET("/api/v1/projects", {
+            params: { query: { limit: 200, offset } },
+          });
+          if (cancelled) return;
+          if (res.data === undefined) {
+            setProjectStatus("error");
+            return;
+          }
+          const page = Array.isArray(res.data)
+            ? (res.data as { id: string; name: string }[])
+            : [];
+          collected.push(...page);
+          if (page.length < 200) break;
+          offset += page.length;
+        }
+        if (cancelled) return;
+        setProjectOptions(collected.map((project) => ({ id: project.id, label: project.name })));
+        setProjectStatus("ready");
+      } catch {
+        if (!cancelled) setProjectStatus("error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, kind, ticketId, projectReloadKey]);
 
   // Availability read at the chosen location — the pre-write check.
   useEffect(() => {
@@ -419,7 +488,9 @@ export function MovementDialog({
               location_id: fromLocationId,
               qty_milli: qtyMilli,
               serial_id: serialized ? serialId : null,
-              ticket_id: anchoredTicketId,
+              // Exactly one parent: a direct project draw clears the ticket.
+              ticket_id: anchoredProjectId === null ? anchoredTicketId : null,
+              project_id: anchoredProjectId,
               billable: billableForSubmit,
             };
           case "adjust":
@@ -647,7 +718,15 @@ export function MovementDialog({
               )}
               <Select
                 value={ticketIdState === "" ? NO_TICKET : ticketIdState}
-                onValueChange={(value) => setTicketIdState(value === NO_TICKET ? "" : value)}
+                disabled={busy}
+                onValueChange={(value) => {
+                  formRevisionRef.current += 1;
+                  setError(null);
+                  setStockCostRefusal(false);
+                  const next = value === NO_TICKET ? "" : value;
+                  setTicketIdState(next);
+                  if (next !== "") setProjectIdState("");
+                }}
               >
                 <SelectTrigger id="movement-ticket" data-testid="movement-ticket">
                   <SelectValue placeholder="No ticket — stock only" />
@@ -662,6 +741,80 @@ export function MovementDialog({
                 </SelectContent>
               </Select>
               <FieldHint>The movement lands on that ticket&apos;s timeline — no ticket visit needed.</FieldHint>
+            </div>
+          )}
+
+          {kind === "consume" && ticketId === undefined && (
+            <div className="grid gap-1">
+              <Label htmlFor="movement-project">Charge to project (optional)</Label>
+              {projectOptions.length > 8 && (
+                <Input
+                  value={projectFilter}
+                  onChange={(e) => setProjectFilter(e.target.value)}
+                  placeholder="Filter projects by name"
+                  aria-label="Filter projects"
+                  data-testid="movement-project-filter"
+                />
+              )}
+              <Select
+                value={projectIdState === "" ? NO_PROJECT : projectIdState}
+                disabled={busy || projectStatus !== "ready"}
+                onValueChange={(value) => {
+                  formRevisionRef.current += 1;
+                  setError(null);
+                  setStockCostRefusal(false);
+                  const next = value === NO_PROJECT ? "" : value;
+                  setProjectIdState(next);
+                  if (next !== "") setTicketIdState("");
+                }}
+              >
+                <SelectTrigger id="movement-project" data-testid="movement-project">
+                  <SelectValue
+                    placeholder={
+                      projectStatus === "loading"
+                        ? "Loading projects…"
+                        : projectStatus === "error"
+                          ? "Projects unavailable"
+                          : projectOptions.length === 0
+                            ? "No projects available"
+                            : "No project — stock or ticket only"
+                    }
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_PROJECT}>No project — stock or ticket only</SelectItem>
+                  {visibleProjects.map((project) => (
+                    <SelectItem key={project.id} value={project.id}>
+                      {project.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {projectStatus === "error" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <FieldError data-testid="movement-project-error">
+                    Could not load projects.
+                  </FieldError>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setProjectReloadKey((value) => value + 1)}
+                    data-testid="movement-project-retry"
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : projectStatus === "loading" ? (
+                <FieldHint>Loading projects…</FieldHint>
+              ) : projectStatus === "ready" && projectOptions.length === 0 ? (
+                <FieldHint>No visible projects to charge.</FieldHint>
+              ) : (
+                <FieldHint>
+                  A direct project draw charges the project instead of a ticket and appears on the
+                  project&apos;s money tab.
+                </FieldHint>
+              )}
             </div>
           )}
 
@@ -743,7 +896,7 @@ export function MovementDialog({
             </div>
           )}
 
-          {kind === "consume" && anchoredTicketId !== null && (
+          {kind === "consume" && (anchoredTicketId !== null || anchoredProjectId !== null) && (
             <div className="grid gap-1" data-testid="movement-billable-block">
               <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
                 <Checkbox
@@ -753,14 +906,24 @@ export function MovementDialog({
                     setStockCostRefusal(false);
                     setError(null);
                   }}
-                  aria-label="Charge this part to the ticket"
+                  aria-label={
+                    anchoredProjectId !== null
+                      ? "Charge this part to the project"
+                      : "Charge this part to the ticket"
+                  }
                   data-testid="movement-billable"
                 />
-                <span>Charge this part to the ticket</span>
+                <span>
+                  {anchoredProjectId !== null
+                    ? "Charge this part to the project"
+                    : "Charge this part to the ticket"}
+                </span>
               </label>
               <FieldHint>
                 {billable
-                  ? "A billable use charges this item's stocked cost to the ticket. If the item has no stocked cost, turn this off to record the use as not billable — the shelf still moves and no cost line is written."
+                  ? `A billable use charges this item's stocked cost to the ${
+                      anchoredProjectId !== null ? "project" : "ticket"
+                    }. If the item has no stocked cost, turn this off to record the use as not billable — the shelf still moves and no cost line is written.`
                   : "No cost line will be written; the shelf still moves and the job's costs stay where they are."}
               </FieldHint>
             </div>
@@ -817,6 +980,16 @@ export function MovementDialog({
                   : ticketLabel !== undefined
                     ? ticketLabel
                     : `ticket ${anchoredTicketId.slice(0, 8)}…`
+              }`}
+            </Badge>
+          )}
+
+          {anchoredProjectId !== null && (
+            <Badge tone="neutral" className="w-fit" data-testid="movement-project-anchor">
+              {`${kind === "consume" && !billable ? "Records on" : "Charges"} ${
+                chosenProject !== null
+                  ? chosenProject.label
+                  : `project ${anchoredProjectId.slice(0, 8)}…`
               }`}
             </Badge>
           )}

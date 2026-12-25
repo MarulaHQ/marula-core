@@ -44,6 +44,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { CheckInDialog } from "../../../components/stock/check-in-dialog";
+import { MassField } from "../../../components/stock/mass-field";
 import { MovementDialog, type MovementKind } from "../../../components/stock/movement-dialog";
 import {
   DueSoonMark,
@@ -72,6 +73,8 @@ import {
   serialStatusTone,
 } from "../../../lib/stock-format";
 import { useTimeFormat } from "../../../lib/use-time-format";
+import { formatMassView, resolveMassEdit } from "../../../lib/mass";
+import { useOrgWeightUnit } from "../../../lib/use-org-weight-unit";
 import {
   getClients,
   getOrgUsers,
@@ -81,7 +84,9 @@ import {
 
 type StockItemView = components["schemas"]["StockItemView"];
 type StockLocationView = components["schemas"]["StockLocationView"];
-type StockMovementView = components["schemas"]["StockMovementView"];
+type StockMovementView = components["schemas"]["StockMovementView"] & {
+  project_id?: string | null;
+};
 type StockSerialView = components["schemas"]["StockSerialView"];
 type OnHandRow = components["schemas"]["OnHandRow"];
 type ToolSerialWhereaboutsView = components["schemas"]["ToolSerialWhereaboutsView"];
@@ -92,6 +97,7 @@ interface EditForm {
   sku: string;
   partNumber: string;
   unit: string;
+  weight: string;
   isTool: boolean;
   active: boolean;
 }
@@ -110,6 +116,7 @@ function parseThresholdValue(text: string): number | null | "invalid" {
 export default function StockItemDetailPage(): ReactNode {
   const { timeZone } = useTimeFormat();
   const auth = useRequireAuth();
+  const { unit: weightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
   const params = useParams<{ id: string }>();
   const itemId = params.id;
 
@@ -133,7 +140,8 @@ export default function StockItemDetailPage(): ReactNode {
 
   const [editOpen, setEditOpen] = useState(false);
   const [editBefore, setEditBefore] = useState<StockItemView | null>(null);
-  const [form, setForm] = useState<EditForm>({ name: "", sku: "", partNumber: "", unit: "", isTool: false, active: true });
+  const [form, setForm] = useState<EditForm>({ name: "", sku: "", partNumber: "", unit: "", weight: "", isTool: false, active: true });
+  const [editWeightDirty, setEditWeightDirty] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
 
@@ -179,7 +187,7 @@ export default function StockItemDetailPage(): ReactNode {
     setOnHand(onHandRes.data ?? []);
     setLocations(locationsRes.data ?? []);
     setClients((clientsRes.data ?? []).map((c) => ({ id: c.id, name: c.name })));
-    setMovements(movementsRes.data ?? []);
+    setMovements((movementsRes.data ?? []) as StockMovementView[]);
     setTicketOptions(
       ((ticketsRes.data ?? []) as components["schemas"]["TicketWithFields"][])
         .filter((ticket) => ticket.category !== "closed")
@@ -270,9 +278,11 @@ export default function StockItemDetailPage(): ReactNode {
       sku: item.sku ?? "",
       partNumber: item.part_number ?? "",
       unit: item.unit,
+      weight: item.weight?.value ?? "",
       isTool: item.is_tool,
       active: item.active,
     });
+    setEditWeightDirty(false);
     setFormError(null);
     setEditOpen(true);
   }
@@ -289,6 +299,14 @@ export default function StockItemDetailPage(): ReactNode {
     const sku = form.sku.trim() === "" ? null : form.sku;
     const partNumber = form.partNumber.trim() === "" ? null : form.partNumber;
     const unit = form.unit.trim() === "" ? before.unit : form.unit.trim();
+    // A prefilled MassView is already in the unit it was rendered with; use
+    // that unit so an in-flight org-unit read can never parse kg/lb text as g.
+    const editWeightUnit = before.weight?.unit ?? weightUnit;
+    const weightEdit = resolveMassEdit(before.weight, form.weight, editWeightUnit, editWeightDirty);
+    if (weightEdit.kind === "invalid") {
+      setFormError(weightEdit.error);
+      return;
+    }
     setFormBusy(true);
     const result = await runEnvelopeMutation({
       describe: "Update stock item",
@@ -300,6 +318,8 @@ export default function StockItemDetailPage(): ReactNode {
         unit,
         active: form.active,
         ...(before.kind === "serialized" ? { is_tool: form.isTool } : {}),
+        ...(weightEdit.kind === "set" ? { weight: weightEdit.input } : {}),
+        ...(weightEdit.kind === "clear" ? { weight: null } : {}),
         ...base,
       }),
       optimistic: () =>
@@ -472,6 +492,7 @@ export default function StockItemDetailPage(): ReactNode {
             <RecordSection label="Details">
               <RecordRow label="SKU">{itemValue.sku ?? "—"}</RecordRow>
               <RecordRow label="Part number">{itemValue.part_number ?? "—"}</RecordRow>
+              <RecordRow label="Weight">{formatMassView(itemValue.weight)}</RecordRow>
               <RecordRow label="Last unit cost">
                 {itemValue.last_unit_cost_minor == null
                   ? "—"
@@ -821,6 +842,15 @@ export default function StockItemDetailPage(): ReactNode {
                         ticket
                       </Link>
                     )}
+                    {movement.project_id != null && (
+                      <Link
+                        href={`/projects/${movement.project_id}`}
+                        style={{ color: "var(--m-status-info-fg)" }}
+                        data-testid={`stock-ledger-project-${movement.id}`}
+                      >
+                        project
+                      </Link>
+                    )}
                     {movement.client_id != null && (
                       <Link
                         href={`/clients/${movement.client_id}`}
@@ -830,9 +860,11 @@ export default function StockItemDetailPage(): ReactNode {
                         client
                       </Link>
                     )}
-                    {movement.ticket_id == null && movement.client_id == null && (
-                      <span style={{ color: "var(--m-text-muted)" }}>—</span>
-                    )}
+                    {movement.ticket_id == null &&
+                      movement.project_id == null &&
+                      movement.client_id == null && (
+                        <span style={{ color: "var(--m-text-muted)" }}>—</span>
+                      )}
                   </span>
                 </Td>
  <Td className="text-right text-xs tabular-nums">
@@ -992,6 +1024,24 @@ export default function StockItemDetailPage(): ReactNode {
                 />
               </div>
             </div>
+            <MassField
+              id="stock-edit-weight"
+              label="Per-unit weight"
+              unit={editBefore?.weight?.unit ?? weightUnit}
+              value={form.weight}
+              onChange={(value) => {
+                setForm({ ...form, weight: value });
+                setEditWeightDirty(true);
+              }}
+              placeholder={editBefore?.weight?.unit ?? weightUnit}
+              disabled={editBefore?.weight == null && weightStatus === "loading"}
+              testId="stock-edit-weight"
+              hint={
+                editBefore?.weight == null && weightStatus === "error"
+                  ? "Could not load the organisation weight unit; using g. Leave blank to keep no weight."
+                  : "Leave blank to clear the weight. An untouched field keeps the recorded value."
+              }
+            />
             <label className="flex items-center gap-2 text-xs" style={{ color: "var(--m-text-secondary)" }}>
               <Checkbox
                 checked={form.active}

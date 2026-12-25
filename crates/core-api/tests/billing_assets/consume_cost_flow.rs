@@ -1063,3 +1063,1045 @@ async fn concurrent_movements_keep_one_lock_order() {
         pair.1 .1
     );
 }
+
+/// A direct project stock draw writes the same parts cost line as a ticket
+/// draw, but on the project parent: it rolls up on the project, appears in
+/// the candidate feed, bills only under the project's linked contract, is
+/// found by contract-mismatch refusal and credit-note lookup, reverses once,
+/// and the movement trigger survives deleting the parent row.
+#[tokio::test]
+async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
+    let (state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([45; 32])).await;
+    let slug = format!("proj-draw-{}", Uuid::now_v7().simple());
+    let token = register_org_token(&app, "Project Draw Co", &slug).await;
+
+    let (status, client) = post(
+        &app,
+        &token,
+        "/api/v1/clients",
+        json!({
+            "name": "Acme Project Client",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "client: {client}");
+    let client_id = client["id"].as_str().unwrap().to_string();
+    let (status, client2) = post(
+        &app,
+        &token,
+        "/api/v1/clients",
+        json!({
+            "name": "Other Client",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "second client: {client2}");
+    let client2_id = client2["id"].as_str().unwrap().to_string();
+
+    let make_contract = |number: String| {
+        let app = &app;
+        let token = &token;
+        let client_id = client_id.clone();
+        async move {
+            post(
+                app,
+                token,
+                "/api/v1/contracts",
+                json!({
+                    "client_id": client_id,
+                    "number": number,
+                    "name": "Project agreement",
+                    "contract_type": "time_and_materials",
+                    "status": "active",
+                    "currency": "USD",
+                    "effective_from": "2020-01-01",
+                    "hourly_rate_minor": 15_000,
+                    "idempotency_key": Uuid::now_v7().to_string(),
+                }),
+            )
+            .await
+        }
+    };
+    let (status, contract) = make_contract(format!("C-{}", Uuid::now_v7().simple())).await;
+    assert_eq!(status, 200, "contract: {contract}");
+    let contract_id = contract["id"].as_str().unwrap().to_string();
+    let (status, contract2) = make_contract(format!("C-{}", Uuid::now_v7().simple())).await;
+    assert_eq!(status, 200, "second contract: {contract2}");
+    let contract2_id = contract2["id"].as_str().unwrap().to_string();
+
+    let (status, project) = post(
+        &app,
+        &token,
+        "/api/v1/projects",
+        json!({
+            "name": "Direct draw project",
+            "client_id": client_id,
+            "budget_minor": 500_000,
+            "currency": "USD",
+            "billing_contract_id": contract_id,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "project: {project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let project_uuid: Uuid = project_id.parse().unwrap();
+    let org_id: Uuid =
+        sqlx::query_scalar!(r#"SELECT org_id FROM projects WHERE id = $1"#, project_uuid,)
+            .fetch_one(&state.pool)
+            .await
+            .expect("project org");
+
+    // A project with no linked contract stays rollup-only.
+    let (status, loose_project) = post(
+        &app,
+        &token,
+        "/api/v1/projects",
+        json!({
+            "name": "Rollup-only project",
+            "client_id": client_id,
+            "currency": "USD",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "loose project: {loose_project}");
+    let loose_project_id = loose_project["id"].as_str().unwrap().to_string();
+
+    let (status, item) = post(
+        &app,
+        &token,
+        "/api/v1/stock-items",
+        json!({
+            "name": "Patch cable",
+            "kind": "consumable",
+            "unit": "each",
+            "currency": "USD",
+            "last_unit_cost_minor": 2,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "item");
+    let item_id = item["id"].as_str().unwrap().to_string();
+    let item_uuid: Uuid = item_id.parse().unwrap();
+    let (status, location) = post(
+        &app,
+        &token,
+        "/api/v1/stock-locations",
+        json!({ "name": "Shelf", "kind": "warehouse", "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 200, "location");
+    let location_id = location["id"].as_str().unwrap().to_string();
+    let (status, _) = post(
+        &app,
+        &token,
+        "/api/v1/stock/receive",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 400_000,
+            "unit_cost_minor": 2,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "receive");
+
+    // Both parents is a validation error before anything writes.
+    let boards = get(&app, &token, "/api/v1/boards").await;
+    let board_id = boards[0]["id"].as_str().unwrap().to_string();
+    let (status, ticket) = post(
+        &app,
+        &token,
+        "/api/v1/tickets",
+        json!({
+            "board_id": board_id,
+            "title": "Two parents",
+            "client_id": client_id,
+            "priority": "p3",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "ticket");
+    let ticket_id = ticket["id"].as_str().unwrap().to_string();
+    let (status, both) = post(
+        &app,
+        &token,
+        "/api/v1/stock/consume",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 1000,
+            "ticket_id": ticket_id,
+            "project_id": project_id,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 422, "both parents refused: {both}");
+    assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 400_000);
+
+    // Unknown project is invisible.
+    let (status, _) = post(
+        &app,
+        &token,
+        "/api/v1/stock/consume",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 1000,
+            "project_id": Uuid::now_v7(),
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 404, "unknown project refused");
+
+    // The direct draw.
+    let (status, billed) = post(
+        &app,
+        &token,
+        "/api/v1/stock/consume",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 100_000,
+            "project_id": project_id,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "direct project consume: {billed}");
+    assert_eq!(billed["movement"]["project_id"], json!(project_id));
+    assert_eq!(billed["movement"]["ticket_id"], Value::Null);
+    assert_eq!(billed["movement"]["cost_minor"], json!(2));
+    let movement_uuid: Uuid = billed["movement"]["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 300_000);
+
+    let line = sqlx::query!(
+        r#"SELECT id, ticket_id, project_id, source_kind, source_id, description
+             FROM ticket_cost_lines
+            WHERE org_id = $1 AND project_id = $2 AND source_kind = 'stock_movement'"#,
+        org_id,
+        project_uuid,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("the direct line exists");
+    assert_eq!(line.ticket_id, None);
+    assert_eq!(line.project_id, Some(project_uuid));
+    assert_eq!(line.source_id, Some(movement_uuid));
+    let line_id = line.id;
+    assert!(line.description.contains("Consumed Patch cable"));
+    let movement_row = sqlx::query!(
+        r#"SELECT ticket_id, project_id, ticket_cost_line_id
+             FROM stock_movements WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        movement_uuid,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("movement row");
+    assert_eq!(movement_row.ticket_id, None);
+    assert_eq!(movement_row.project_id, Some(project_uuid));
+    assert_eq!(movement_row.ticket_cost_line_id, Some(line_id));
+
+    // The project rollup shows the direct line.
+    let rollup = get(
+        &app,
+        &token,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+    )
+    .await;
+    assert_eq!(rollup["ticket_cost_base_minor"], json!(200));
+    let rollup_lines = rollup["ticket_cost_lines"].as_array().unwrap();
+    assert_eq!(rollup_lines.len(), 1);
+    assert_eq!(rollup_lines[0]["line_id"], json!(line_id));
+    assert_eq!(rollup_lines[0]["project_id"], json!(project_id));
+    assert_eq!(rollup_lines[0]["ticket_id"], Value::Null);
+    assert_eq!(rollup_lines[0]["amount_minor"], json!(200));
+
+    // The v1 candidate feed stays ticket-only; direct project lines appear in
+    // the separate project candidate feed with the project identity.
+    let ticket_candidates = get(&app, &token, "/api/v1/invoice-candidates").await;
+    assert!(
+        ticket_candidates
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["line_id"] != json!(line_id)),
+        "v1 ticket candidates do not carry a direct project draw"
+    );
+    let candidates = get(&app, &token, "/api/v1/project-invoice-candidates").await;
+    let row = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["line_id"] == json!(line_id))
+        .expect("direct project line is a project candidate");
+    assert!(row.get("ticket_id").is_none());
+    assert_eq!(row["project_id"], json!(project_id));
+    assert_eq!(row["project_name"], json!("Direct draw project"));
+    assert_eq!(row["client_id"], json!(client_id));
+
+    // A different contract refuses the direct line.
+    let bill = |contract: String, line_id: Uuid, key: String| {
+        let app = &app;
+        let token = &token;
+        async move {
+            post(
+                app,
+                token,
+                "/api/v1/invoice-candidates/bill",
+                json!({
+                    "contract_id": contract,
+                    "cost_line_ids": [line_id],
+                    "expense_ids": [],
+                    "due_on": "2030-01-01",
+                    "idempotency_key": key,
+                }),
+            )
+            .await
+        }
+    };
+    let (status, refused) = bill(contract2_id.clone(), line_id, Uuid::now_v7().to_string()).await;
+    assert_eq!(status, 409, "contract mismatch refused: {refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("linked contract"),
+        "the refusal names the contract rule: {refused}"
+    );
+
+    // Repeating a candidate id in one request is refused before any line is
+    // collected or marked billed.
+    let (status, duplicated) = post(
+        &app,
+        &token,
+        "/api/v1/invoice-candidates/bill",
+        json!({
+            "contract_id": contract_id,
+            "cost_line_ids": [line_id, line_id],
+            "expense_ids": [],
+            "due_on": "2030-01-01",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 409, "duplicate candidate id refused: {duplicated}");
+    assert!(
+        duplicated["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("more than once"),
+        "the refusal names the duplicate: {duplicated}"
+    );
+
+    // The project's own contract bills it.
+    let (status, invoiced) = bill(contract_id.clone(), line_id, Uuid::now_v7().to_string()).await;
+    assert_eq!(status, 200, "bill under project contract: {invoiced}");
+    assert_eq!(invoiced["invoice"]["total_minor"], json!(200));
+    assert_eq!(
+        invoiced["lines"][0]["source_kind"],
+        json!("ticket_cost_line")
+    );
+    assert_eq!(invoiced["lines"][0]["source_id"], json!(line_id));
+    for path in [
+        "/api/v1/invoice-candidates",
+        "/api/v1/project-invoice-candidates",
+    ] {
+        let candidates = get(&app, &token, path).await;
+        assert!(
+            candidates
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["line_id"] != json!(line_id)),
+            "a billed direct line leaves {path}"
+        );
+    }
+
+    // The credit-note source lookup belongs to the project's client, not
+    // another client and not the ticket rule.
+    let (status, credit) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes",
+        json!({
+            "client_id": client_id,
+            "total_minor": 200,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "ticket_cost_line",
+                "source_id": line_id,
+                "description": "Direct project draw correction",
+                "amount_minor": 200,
+            }],
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "credit note on project line: {credit}");
+    let (status, wrong_client) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes",
+        json!({
+            "client_id": client2_id,
+            "total_minor": 200,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "ticket_cost_line",
+                "source_id": line_id,
+                "description": "Wrong client",
+                "amount_minor": 200,
+            }],
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 422,
+        "another client's credit cannot cite the project line: {wrong_client}"
+    );
+
+    // An invoiced direct line refuses reversal with the credit-note message.
+    let (status, refused) = post(
+        &app,
+        &token,
+        &format!("/api/v1/stock/consume/{movement_uuid}/reverse"),
+        json!({ "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 409, "billed direct line refuses reversal");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("credit note"),
+        "the refusal keeps the credit-note remedy: {refused}"
+    );
+
+    // A fresh unbilled direct draw plus its reversal nets off on the project.
+    let (status, second) = post(
+        &app,
+        &token,
+        "/api/v1/stock/consume",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 10_000,
+            "project_id": project_id,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "second direct draw: {second}");
+    let second_movement: Uuid = second["movement"]["id"].as_str().unwrap().parse().unwrap();
+    let (status, reversed) = post(
+        &app,
+        &token,
+        &format!("/api/v1/stock/consume/{second_movement}/reverse"),
+        json!({ "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 200, "direct reversal: {reversed}");
+    assert_eq!(reversed["movement"]["project_id"], json!(project_id));
+    assert_eq!(reversed["movement"]["ticket_id"], Value::Null);
+    let rows = sqlx::query!(
+        r#"SELECT ticket_id, project_id, quantity::double precision AS "quantity!",
+                  billable
+             FROM ticket_cost_lines
+            WHERE org_id = $1 AND project_id = $2 AND source_id IN ($3, $4)
+            ORDER BY quantity"#,
+        org_id,
+        project_uuid,
+        second_movement,
+        reversed["movement"]["id"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap(),
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "the draw and its negated twin");
+    assert!(rows.iter().all(|row| row.ticket_id.is_none()));
+    assert_eq!(rows[0].quantity, -10.0);
+    assert!(!rows[0].billable);
+    let rollup = get(
+        &app,
+        &token,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+    )
+    .await;
+    assert_eq!(
+        rollup["ticket_cost_base_minor"],
+        json!(200),
+        "the project total keeps the billed draw and nets the reversal"
+    );
+    let (status, again) = post(
+        &app,
+        &token,
+        &format!("/api/v1/stock/consume/{second_movement}/reverse"),
+        json!({ "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 409, "a direct draw reverses once");
+    assert_eq!(
+        again["error"]["reason"],
+        json!("consumption_already_reversed")
+    );
+
+    // Zero-rated direct draw: shelf moves, no line.
+    let (status, free) = post(
+        &app,
+        &token,
+        "/api/v1/stock/consume",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 1_000,
+            "project_id": project_id,
+            "billable": false,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "zero-rated direct draw: {free}");
+    assert_eq!(free["movement"]["project_id"], json!(project_id));
+    let free_line = sqlx::query_scalar!(
+        r#"SELECT ticket_cost_line_id FROM stock_movements WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        free["movement"]["id"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(free_line, None);
+
+    // Rollup-only project: the line rolls up but no contract bills it.
+    let (status, loose_draw) = post(
+        &app,
+        &token,
+        "/api/v1/stock/consume",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 1_000,
+            "project_id": loose_project_id,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "loose project draw: {loose_draw}");
+    let loose_movement: Uuid = loose_draw["movement"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let loose_line: Uuid = sqlx::query_scalar!(
+        r#"SELECT ticket_cost_line_id FROM stock_movements WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        loose_movement,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap()
+    .expect("loose line id");
+    let rollup = get(
+        &app,
+        &token,
+        &format!("/api/v1/projects/{loose_project_id}/cost-rollup"),
+    )
+    .await;
+    assert_eq!(rollup["ticket_cost_base_minor"], json!(2));
+    let (status, refused) = bill(contract_id.clone(), loose_line, Uuid::now_v7().to_string()).await;
+    assert_eq!(
+        status, 409,
+        "a project with no contract never bills: {refused}"
+    );
+
+    // Deleting the project through the normal cascade nulls both the project
+    // anchor and the cost-line link on the append-only movement without
+    // tripping the trigger.
+    sqlx::query!(
+        "DELETE FROM projects WHERE org_id = $1 AND id = $2",
+        org_id,
+        Uuid::parse_str(&loose_project_id).unwrap(),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("deleting a referenced project must not trip the movement guard");
+    let after_delete = sqlx::query!(
+        r#"SELECT project_id, ticket_cost_line_id FROM stock_movements
+            WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        loose_movement,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("the movement survives with its project link cleared");
+    assert_eq!(after_delete.project_id, None);
+    assert_eq!(after_delete.ticket_cost_line_id, None);
+}
+
+/// The invoice candidate feed applies the restricted-client rule to both a
+/// ticket cost line and a direct project cost line.
+#[tokio::test]
+async fn restricted_client_hides_ticket_and_project_candidates() {
+    let (state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([46; 32])).await;
+    let slug = format!("proj-cand-{}", Uuid::now_v7().simple());
+    let owner = register_org_token(&app, "Candidate Visibility Co", &slug).await;
+    let me = get(&app, &owner, "/api/me").await;
+    let owner_id: Uuid = serde_json::from_value(me["user_id"].clone()).expect("owner id");
+    let org_id: Uuid = serde_json::from_value(me["org_id"].clone()).expect("org id");
+
+    let make_client = |name: &'static str| {
+        let app = &app;
+        let owner = &owner;
+        async move {
+            let (status, client) = post(
+                app,
+                owner,
+                "/api/v1/clients",
+                json!({ "name": name, "idempotency_key": Uuid::now_v7().to_string() }),
+            )
+            .await;
+            assert_eq!(status, 200, "client: {client}");
+            client["id"].as_str().unwrap().to_string()
+        }
+    };
+    let hidden_client = make_client("Hidden Client").await;
+    let visible_client = make_client("Visible Client").await;
+    // Restricted to the owner: the bookkeeper below cannot see it, the owner
+    // (admin) can.
+    sqlx::query!(
+        "UPDATE clients SET restricted_to = $1::text::jsonb WHERE org_id = $2 AND id = $3",
+        json!([owner_id]).to_string(),
+        org_id,
+        Uuid::parse_str(&hidden_client).unwrap(),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("restrict client");
+
+    let make_project = |name: &'static str, client_id: String| {
+        let app = &app;
+        let owner = &owner;
+        async move {
+            let (status, project) = post(
+                app,
+                owner,
+                "/api/v1/projects",
+                json!({
+                    "name": name,
+                    "client_id": client_id,
+                    "currency": "USD",
+                    "idempotency_key": Uuid::now_v7().to_string(),
+                }),
+            )
+            .await;
+            assert_eq!(status, 200, "project: {project}");
+            project["id"].as_str().unwrap().to_string()
+        }
+    };
+    let hidden_project = make_project("Hidden project", hidden_client.clone()).await;
+    let visible_project = make_project("Visible project", visible_client.clone()).await;
+
+    let boards = get(&app, &owner, "/api/v1/boards").await;
+    let board_id = boards[0]["id"].as_str().unwrap().to_string();
+    let (status, hidden_ticket) = post(
+        &app,
+        &owner,
+        "/api/v1/tickets",
+        json!({
+            "board_id": board_id,
+            "title": "Hidden client ticket",
+            "client_id": hidden_client,
+            "priority": "p3",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "hidden ticket: {hidden_ticket}");
+    let hidden_ticket_id = hidden_ticket["id"].as_str().unwrap().to_string();
+
+    let (status, item) = post(
+        &app,
+        &owner,
+        "/api/v1/stock-items",
+        json!({
+            "name": "Visibility cable",
+            "kind": "consumable",
+            "unit": "each",
+            "currency": "USD",
+            "last_unit_cost_minor": 3,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "item");
+    let item_id = item["id"].as_str().unwrap().to_string();
+    let (status, location) = post(
+        &app,
+        &owner,
+        "/api/v1/stock-locations",
+        json!({ "name": "Shelf", "kind": "warehouse", "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    assert_eq!(status, 200, "location");
+    let location_id = location["id"].as_str().unwrap().to_string();
+    let (status, _) = post(
+        &app,
+        &owner,
+        "/api/v1/stock/receive",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 50_000,
+            "unit_cost_minor": 3,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "receive");
+
+    for (parent, id) in [
+        ("ticket", hidden_ticket_id.as_str()),
+        ("project", hidden_project.as_str()),
+    ] {
+        let mut body = json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 10_000,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        });
+        let field = format!("{parent}_id");
+        body[field.as_str()] = json!(id);
+        let (status, drew) = post(&app, &owner, "/api/v1/stock/consume", body).await;
+        assert_eq!(status, 200, "{parent} draw: {drew}");
+    }
+    let (status, visible_draw) = post(
+        &app,
+        &owner,
+        "/api/v1/stock/consume",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 10_000,
+            "project_id": visible_project,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "visible draw: {visible_draw}");
+
+    // The owner sees the hidden ticket and both direct project lines across
+    // the ticket feed and the project feed.
+    let all_tickets = get(&app, &owner, "/api/v1/invoice-candidates").await;
+    assert_eq!(
+        all_tickets.as_array().unwrap().len(),
+        1,
+        "owner sees the hidden client's ticket line"
+    );
+    let all_projects = get(&app, &owner, "/api/v1/project-invoice-candidates").await;
+    assert_eq!(
+        all_projects.as_array().unwrap().len(),
+        2,
+        "owner sees every direct project draw"
+    );
+
+    // A bookkeeper holds financial:read without owner/admin, so the hidden
+    // client is the only thing keeping its two lines out of the feed.
+    let bookkeeper_id = Uuid::now_v7();
+    let email = format!("bookkeeper@{slug}.test");
+    let password = "correct-horse-battery";
+    let hash = core_api::auth::password::hash(password).expect("hash");
+    core_db::users::create_user(
+        &state.pool,
+        bookkeeper_id,
+        org_id,
+        &email,
+        "Bookkeeper",
+        &hash,
+        "UTC",
+    )
+    .await
+    .expect("bookkeeper user");
+    let roles = core_db::roles::list_roles(&state.pool, org_id)
+        .await
+        .expect("roles");
+    let bookkeeper_role = roles
+        .iter()
+        .find(|role| role.builtin.as_deref() == Some("bookkeeper"))
+        .expect("bookkeeper preset");
+    core_db::users::assign_role(&state.pool, bookkeeper_id, bookkeeper_role.id)
+        .await
+        .expect("assign role");
+    let login = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/auth/login",
+        &[],
+        Some(json!({ "email": email, "password": password })),
+    )
+    .await;
+    assert_eq!(login.status().as_u16(), 200, "bookkeeper login");
+    let bookkeeper = body_json(login).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let seen_tickets = get(&app, &bookkeeper, "/api/v1/invoice-candidates").await;
+    assert!(
+        seen_tickets.as_array().unwrap().is_empty(),
+        "the hidden ticket line does not leak into the v1 feed: {seen_tickets}"
+    );
+    let seen_projects = get(&app, &bookkeeper, "/api/v1/project-invoice-candidates").await;
+    let rows = seen_projects.as_array().expect("project candidate feed");
+    assert_eq!(
+        rows.len(),
+        1,
+        "only the visible client's project line remains: {seen_projects}"
+    );
+    assert_eq!(rows[0]["project_id"], json!(visible_project));
+    assert!(rows[0].get("ticket_id").is_none());
+    assert!(
+        rows.iter()
+            .all(|row| row["project_id"] != json!(hidden_project)),
+        "the hidden project line does not leak"
+    );
+    let ledger = get(
+        &app,
+        &bookkeeper,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let movements = ledger.as_array().expect("movement ledger");
+    assert!(
+        movements
+            .iter()
+            .all(|row| row["project_id"] != json!(hidden_project)),
+        "the per-item ledger hides a restricted project anchor"
+    );
+    assert!(
+        movements
+            .iter()
+            .any(|row| row["project_id"] == json!(visible_project)),
+        "the visible project anchor still renders"
+    );
+}
+
+/// A project anchor disappears from both the replayed movement and the
+/// stored mutation snapshot when the caller can no longer see the client.
+#[tokio::test]
+async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
+    let (state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([47; 32])).await;
+    let slug = format!("replay-mask-{}", Uuid::now_v7().simple());
+    let owner = register_org_token(&app, "Replay Mask Co", &slug).await;
+    let me = get(&app, &owner, "/api/me").await;
+    let owner_id: Uuid = serde_json::from_value(me["user_id"].clone()).expect("owner id");
+    let org_id: Uuid = serde_json::from_value(me["org_id"].clone()).expect("org id");
+
+    let (_, client) = post(
+        &app,
+        &owner,
+        "/api/v1/clients",
+        json!({ "name": "Replay Client", "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    let client_id = client["id"].as_str().unwrap().to_string();
+    let (_, project) = post(
+        &app,
+        &owner,
+        "/api/v1/projects",
+        json!({
+            "name": "Replay project",
+            "client_id": client_id,
+            "currency": "USD",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (_, item) = post(
+        &app,
+        &owner,
+        "/api/v1/stock-items",
+        json!({
+            "name": "Replay cable",
+            "kind": "consumable",
+            "unit": "each",
+            "currency": "USD",
+            "last_unit_cost_minor": 3,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    let item_id = item["id"].as_str().unwrap().to_string();
+    let (_, location) = post(
+        &app,
+        &owner,
+        "/api/v1/stock-locations",
+        json!({ "name": "Replay Shelf", "kind": "warehouse", "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    let location_id = location["id"].as_str().unwrap().to_string();
+    let (_, received) = post(
+        &app,
+        &owner,
+        "/api/v1/stock/receive",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 20_000,
+            "unit_cost_minor": 3,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(received["movement"]["kind"], json!("receive"));
+
+    // A dispatcher can draw stock and has Project View, but is not an admin.
+    let dispatcher_id = Uuid::now_v7();
+    let email = format!("dispatcher@{slug}.test");
+    let password = "correct-horse-battery";
+    let hash = core_api::auth::password::hash(password).expect("hash");
+    core_db::users::create_user(
+        &state.pool,
+        dispatcher_id,
+        org_id,
+        &email,
+        "Dispatcher",
+        &hash,
+        "UTC",
+    )
+    .await
+    .expect("dispatcher user");
+    let mut role_permissions = core_domain::policy::BuiltinRole::Dispatcher.permissions();
+    role_permissions.push(core_domain::policy::Permission::ViewFinancials);
+    let mut conn = state.pool.acquire().await.expect("role connection");
+    let replay_role = core_db::roles::insert_forked_role(
+        &mut conn,
+        Uuid::now_v7(),
+        org_id,
+        "Replay editor",
+        None,
+        &serde_json::to_value(&role_permissions).expect("role permissions json"),
+    )
+    .await
+    .expect("custom replay role");
+    drop(conn);
+    core_db::users::assign_role(&state.pool, dispatcher_id, replay_role.id)
+        .await
+        .expect("assign replay role");
+    let login = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/auth/login",
+        &[],
+        Some(json!({ "email": email, "password": password })),
+    )
+    .await;
+    assert_eq!(login.status().as_u16(), 200, "dispatcher login");
+    let dispatcher = body_json(login).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let consume_key = Uuid::now_v7().to_string();
+    let consume_body = json!({
+        "item_id": item_id,
+        "location_id": location_id,
+        "qty_milli": 1_000,
+        "project_id": project_id,
+        "idempotency_key": consume_key,
+    });
+    let (status, draw_one) = post(
+        &app,
+        &dispatcher,
+        "/api/v1/stock/consume",
+        consume_body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "draw one: {draw_one}");
+    assert_eq!(draw_one["movement"]["project_id"], json!(project_id));
+    let movement_one = draw_one["movement"]["id"].as_str().unwrap().to_string();
+
+    let reverse_key = Uuid::now_v7().to_string();
+    let reverse_body = json!({ "idempotency_key": reverse_key });
+    let reverse_path = format!("/api/v1/stock/consume/{movement_one}/reverse");
+    let (status, reversed) = post(&app, &dispatcher, &reverse_path, reverse_body.clone()).await;
+    assert_eq!(status, 200, "reverse: {reversed}");
+    assert_eq!(reversed["movement"]["project_id"], json!(project_id));
+
+    let draw_key = Uuid::now_v7().to_string();
+    let draw_body = json!({
+        "item_id": item_id,
+        "location_id": location_id,
+        "qty_milli": 1_000,
+        "project_id": project_id,
+        "idempotency_key": draw_key,
+    });
+    let (status, draw_two) = post(
+        &app,
+        &dispatcher,
+        "/api/v1/stock/consume",
+        draw_body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "draw two: {draw_two}");
+    let movement_two = draw_two["movement"]["id"].as_str().unwrap().to_string();
+
+    // Restricting the client to the owner hides the project from the dispatcher.
+    sqlx::query!(
+        "UPDATE clients SET restricted_to = $1::text::jsonb WHERE org_id = $2 AND id = $3",
+        json!([owner_id]).to_string(),
+        org_id,
+        Uuid::parse_str(&client_id).unwrap(),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("restrict client");
+
+    let (status, replayed_draw) = post(&app, &dispatcher, "/api/v1/stock/consume", draw_body).await;
+    assert_eq!(status, 200, "replayed draw: {replayed_draw}");
+    assert_eq!(replayed_draw["movement"]["project_id"], Value::Null);
+    assert_eq!(
+        replayed_draw["mutation"]["after"]["project_id"],
+        Value::Null
+    );
+
+    let (status, replayed_reverse) = post(&app, &dispatcher, &reverse_path, reverse_body).await;
+    assert_eq!(status, 200, "replayed reverse: {replayed_reverse}");
+    assert_eq!(replayed_reverse["movement"]["project_id"], Value::Null);
+    assert_eq!(
+        replayed_reverse["mutation"]["after"]["project_id"],
+        Value::Null
+    );
+
+    // The committed rows keep their real anchors; only the replay is masked.
+    let stored: Option<Uuid> = sqlx::query_scalar!(
+        "SELECT project_id FROM stock_movements WHERE org_id = $1 AND id = $2",
+        org_id,
+        Uuid::parse_str(&movement_two).unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("stored movement anchor");
+    assert_eq!(stored.map(|id| id.to_string()), Some(project_id));
+}

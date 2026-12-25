@@ -97,6 +97,34 @@ through the phase (the burn read model above), so a project entry pays
 without anyone spinning up a
 ticket to carry it.
 
+## 6. Draw stock to a project without a ticket
+
+A part can be consumed straight onto a project when the work has no ticket
+to carry it. In the stock movement dialog's **Use** leg, choose **Charge to
+project** and leave the ticket picker empty; `POST /api/stock/consume`
+accepts `project_id` and refuses a request that names both a ticket and a
+project. Both empty still moves stock with no cost line.
+
+A billable direct draw is priced from the item's stocked cost, the same
+check a ticket draw uses, and writes one parts cost line on the project.
+The project's money tab lists it with the ticket cost lines and purchase
+bills, and counts all of them in project spend. A direct draw in a non-base
+currency has no base amount snapshot, so the rollup lists the line but
+excludes its amount and labels the displayed total as partial spend. A
+receipt-backed recharge is left to a posted purchase bill on the same project
+only when its receipt line was already on the order when the bill amount was
+set; a receipt recorded after posting still counts in project spend. A
+zero-rated draw moves stock without a cost line.
+
+The line is billable only through the project's linked contract. The
+invoice candidate card shows a project link instead of a ticket link for
+these rows, and the candidate feed honors client visibility for both
+parent paths. Billing a direct line under a different contract is refused.
+A project with no linked contract keeps the draw in the rollup and the
+candidate list; billing refuses it until a contract is linked. Each draw
+reverses once through the stock reversal API; once a line is on an
+invoice, reverse it with a credit note instead.
+
 ## What this does not do
 
 No per-phase rate cards: phases price through the linked contract's

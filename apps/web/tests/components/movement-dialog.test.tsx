@@ -14,6 +14,14 @@ import { AuthProvider } from "../../lib/api";
 import { MovementDialog } from "../../components/stock/movement-dialog";
 import { MockApi, ME_FIXTURE, seedAuthTokens } from "../helpers/mock-api";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 const ITEM = {
   id: "00000000-0000-4000-8000-000000000010",
   name: "Cat6 patch cable (1 m)",
@@ -115,6 +123,7 @@ describe("MovementDialog context embedding", () => {
     mockBackend();
     renderDialog({ initialKind: "consume", ticketId: TICKET_OPTIONS[0]?.id });
     expect(screen.queryByTestId("movement-ticket")).toBeNull();
+    expect(screen.queryByTestId("movement-project")).toBeNull();
     expect(screen.getByTestId("movement-ticket-anchor")).toBeInTheDocument();
   });
 
@@ -122,6 +131,7 @@ describe("MovementDialog context embedding", () => {
     mockBackend();
     renderDialog({ initialKind: "receive", ticketOptions: TICKET_OPTIONS });
     expect(screen.queryByTestId("movement-ticket")).toBeNull();
+    expect(screen.queryByTestId("movement-project")).toBeNull();
   });
 
   it("fills the item from a scan and records nothing on its own", async () => {
@@ -423,5 +433,173 @@ describe("MovementDialog ticket consume billing", () => {
     const error = await screen.findByTestId("movement-error");
     expect(error.textContent).toContain("insufficient stock");
     expect(screen.queryByTestId("movement-record-not-billable")).toBeNull();
+  });
+});
+
+const PROJECT_OPTIONS = [{ id: "00000000-0000-4000-8000-000000000040", name: "Office rollout" }];
+
+function pickProjectConsume() {
+  return {
+    initialKind: "consume" as const,
+    initialItemId: ITEM.id,
+    ticketOptions: TICKET_OPTIONS,
+  };
+}
+
+async function pickProject(name: string) {
+  await waitFor(() =>
+    expect(screen.getByTestId("movement-project")).not.toHaveAttribute("disabled"),
+  );
+  fireEvent.click(screen.getByTestId("movement-project"));
+  fireEvent.click(await screen.findByRole("option", { name }));
+}
+
+describe("MovementDialog direct project draw", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("offers the project picker on a consume leg that is not locked to a ticket", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/projects", () => ({ json: PROJECT_OPTIONS }));
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    renderDialog(pickProjectConsume());
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/projects")).toHaveLength(1);
+    });
+    expect(screen.getByTestId("movement-project")).toBeInTheDocument();
+  });
+
+  it("submits exactly one parent id for a direct project draw", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/projects", () => ({ json: PROJECT_OPTIONS }));
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    mock.on("POST", "/api/v1/stock/consume", () => ({ json: {} }));
+    renderDialog(pickProjectConsume());
+
+    await pickProject("Office rollout");
+    expect(screen.getByTestId("movement-project-anchor")).toHaveTextContent("Charges Office rollout");
+    expect(screen.getByTestId("movement-billable-block")).toBeInTheDocument();
+    expect(screen.getByTestId("movement-billable")).toHaveAttribute("aria-label", "Charge this part to the project");
+
+    await pickUseLocation();
+    fireEvent.click(screen.getByTestId("movement-save"));
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/stock/consume")).toHaveLength(1);
+    });
+    const body = mock.lastBody<{ ticket_id: string | null; project_id: string | null }>(
+      "POST",
+      "/api/v1/stock/consume",
+    );
+    expect(body.project_id).toBe(PROJECT_OPTIONS[0]?.id);
+    expect(body.ticket_id).toBeNull();
+  });
+
+  it("clears the ticket when a project is chosen and the project when a ticket is chosen", async () => {
+    const mock = mockBackend();
+    mock.on("GET", "/api/v1/projects", () => ({ json: PROJECT_OPTIONS }));
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    mock.on("POST", "/api/v1/stock/consume", () => ({ json: {} }));
+    renderDialog(pickProjectConsume());
+
+    fireEvent.click(screen.getByTestId("movement-ticket"));
+    fireEvent.click(await screen.findByRole("option", { name: "T-42 · Printer down" }));
+    expect(screen.getByTestId("movement-ticket-anchor")).toBeInTheDocument();
+
+    await pickProject("Office rollout");
+    expect(screen.queryByTestId("movement-ticket-anchor")).toBeNull();
+    expect(screen.getByTestId("movement-project-anchor")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("movement-ticket"));
+    fireEvent.click(await screen.findByRole("option", { name: "T-42 · Printer down" }));
+    expect(screen.queryByTestId("movement-project-anchor")).toBeNull();
+    expect(screen.getByTestId("movement-ticket-anchor")).toBeInTheDocument();
+
+    await pickUseLocation();
+    fireEvent.click(screen.getByTestId("movement-save"));
+    await waitFor(() => {
+      expect(mock.callsTo("POST", "/api/v1/stock/consume")).toHaveLength(1);
+    });
+    const body = mock.lastBody<{ ticket_id: string | null; project_id: string | null }>(
+      "POST",
+      "/api/v1/stock/consume",
+    );
+    expect(body.ticket_id).toBe(TICKET_OPTIONS[0]?.id);
+    expect(body.project_id).toBeNull();
+  });
+
+  it("surfaces a project load failure and retries", async () => {
+    const mock = mockBackend();
+    let attempts = 0;
+    mock.on("GET", "/api/v1/projects", () => {
+      attempts += 1;
+      return attempts === 1
+        ? { status: 500, json: { error: { message: "boom" } } }
+        : { json: PROJECT_OPTIONS };
+    });
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    renderDialog(pickProjectConsume());
+
+    const error = await screen.findByTestId("movement-project-error");
+    expect(error).toHaveTextContent("Could not load projects.");
+    expect(screen.getByTestId("movement-project")).toHaveAttribute("disabled");
+
+    fireEvent.click(screen.getByTestId("movement-project-retry"));
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/projects")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("movement-project-error")).toBeNull();
+    });
+    expect(screen.getByTestId("movement-project")).not.toHaveAttribute("disabled");
+  });
+
+  it("holds the project picker disabled while loading and shows an empty state", async () => {
+    const mock = mockBackend();
+    const gate = deferred<{ json: unknown[] }>();
+    mock.on(
+      "GET",
+      "/api/v1/projects",
+      () => gate.promise,
+    );
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    renderDialog(pickProjectConsume());
+
+    await waitFor(() => {
+      expect(screen.getByTestId("movement-project")).toHaveAttribute("disabled");
+    });
+    expect(screen.getByText("Loading projects…")).toBeInTheDocument();
+    gate.resolve({ json: [] });
+    await waitFor(() => {
+      expect(screen.queryByText("Loading projects…")).toBeNull();
+    });
+    expect(screen.getByTestId("movement-project")).not.toHaveAttribute("disabled");
+    expect(screen.getByText("No visible projects to charge.")).toBeInTheDocument();
+  });
+
+  it("loads every projects page so a project past the first 200 stays selectable", async () => {
+    const mock = mockBackend();
+    const projects = Array.from({ length: 201 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      name: `Project ${index + 1}`,
+    }));
+    mock.on("GET", "/api/v1/projects", ({ query }) => {
+      const offset = Number(query.offset ?? 0);
+      return { json: projects.slice(offset, offset + 200) };
+    });
+    mock.on("GET", "/api/v1/stock/on-hand", () => ({ json: [{ qty_milli: 5000 }] }));
+    renderDialog(pickProjectConsume());
+
+    await waitFor(() => {
+      expect(mock.callsTo("GET", "/api/v1/projects")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("movement-project-filter")).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByTestId("movement-project-filter"), {
+      target: { value: "Project 201" },
+    });
+    await pickProject("Project 201");
+    expect(screen.getByTestId("movement-project-anchor")).toHaveTextContent("Charges Project 201");
   });
 });

@@ -38,6 +38,7 @@ use core_domain::entities::{
     PurchaseOrder, PurchaseOrderLine, PurchaseOrderStatus, PurchaseReceipt, PurchaseReceiptLine,
     ReceiptState, RechargeRule, RechargeRuleKind, Vendor, VendorContact,
 };
+use core_domain::mass::WeightUnit;
 use sqlx::{Postgres, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -1012,15 +1013,28 @@ where
     Ok(())
 }
 
-pub async fn insert_receipt_line<'e, E>(executor: E, line: &PurchaseReceiptLine) -> DbResult<()>
+pub async fn insert_receipt_line<'e, E>(
+    executor: E,
+    line: &PurchaseReceiptLine,
+    effective_weight_unit: WeightUnit,
+) -> DbResult<()>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
     sqlx::query!(
         r#"INSERT INTO purchase_receipt_lines (id, org_id, receipt_id, po_line_id, qty_milli,
-                                                movement_id, weight_g)
+                                                movement_id, weight_ng, weight_unit, stock_unit)
            VALUES ($1, $2, $3, $4, $5, $6,
-                   (SELECT pol.weight_g FROM purchase_order_lines pol
+                   (SELECT COALESCE(pol.weight_ng, si.weight_ng)
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+                     WHERE pol.org_id = $2 AND pol.id = $4),
+                   $7,
+                   (SELECT si.unit
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
                      WHERE pol.org_id = $2 AND pol.id = $4))"#,
         line.id,
         line.org_id,
@@ -1028,6 +1042,7 @@ where
         line.po_line_id,
         line.qty_milli,
         line.movement_id,
+        effective_weight_unit.as_str(),
     )
     .execute(executor)
     .await?;
@@ -1047,6 +1062,9 @@ pub struct ReceiptLineRow {
     pub created_at: DateTime<Utc>,
     pub destination_class: Option<String>,
     pub device_asset_id: Option<Uuid>,
+    pub weight_ng: Option<i64>,
+    pub weight_unit: String,
+    pub stock_unit: Option<String>,
 }
 
 /// One receipt line as the routing read side sees it: the line, the class its
@@ -1059,6 +1077,13 @@ pub struct ReceiptLine {
     pub line: PurchaseReceiptLine,
     pub destination_class: Option<CustodyClass>,
     pub device_asset_id: Option<Uuid>,
+    /// Canonical weight snapshot taken at receipt time, in `weight_unit`.
+    pub weight_ng: Option<i64>,
+    /// Effective order weight unit at receipt time.
+    pub weight_unit: WeightUnit,
+    /// The stock item's count unit snapshotted at receipt time, used by
+    /// quantity allocation; `None` when the line names no stock item.
+    pub stock_unit: Option<String>,
 }
 
 /// The receipt engine's insert: the line plus its one consequence in the same
@@ -1069,17 +1094,28 @@ pub async fn insert_routed_receipt_line<'e, E>(
     line: &PurchaseReceiptLine,
     destination_class: CustodyClass,
     device_asset_id: Option<Uuid>,
-) -> DbResult<()>
+    effective_weight_unit: WeightUnit,
+) -> DbResult<(Option<i64>, WeightUnit, Option<String>)>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    sqlx::query!(
+    let row = sqlx::query!(
         r#"INSERT INTO purchase_receipt_lines
              (id, org_id, receipt_id, po_line_id, qty_milli, movement_id,
-              destination_class, device_asset_id, weight_g)
+              destination_class, device_asset_id, weight_ng, weight_unit, stock_unit)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
-                   (SELECT pol.weight_g FROM purchase_order_lines pol
-                     WHERE pol.org_id = $2 AND pol.id = $4))"#,
+                   (SELECT COALESCE(pol.weight_ng, si.weight_ng)
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+                     WHERE pol.org_id = $2 AND pol.id = $4),
+                   $9,
+                   (SELECT si.unit
+                      FROM purchase_order_lines pol
+                      LEFT JOIN stock_items si
+                        ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+                     WHERE pol.org_id = $2 AND pol.id = $4))
+           RETURNING weight_ng, weight_unit, stock_unit"#,
         line.id,
         line.org_id,
         line.receipt_id,
@@ -1088,10 +1124,13 @@ where
         line.movement_id,
         destination_class.as_str(),
         device_asset_id,
+        effective_weight_unit.as_str(),
     )
-    .execute(executor)
+    .fetch_one(executor)
     .await?;
-    Ok(())
+    let weight_unit = WeightUnit::parse(&row.weight_unit)
+        .map_err(|e| DbError::Corrupt(format!("receipt weight unit: {e}")))?;
+    Ok((row.weight_ng, weight_unit, row.stock_unit))
 }
 
 pub async fn list_receipts(
@@ -1121,7 +1160,8 @@ pub async fn list_receipt_lines_for_order(
     let rows = sqlx::query_as!(
         ReceiptLineRow,
         r#"SELECT rl.id, rl.org_id, rl.receipt_id, rl.po_line_id, rl.qty_milli, rl.movement_id,
-                  rl.created_at, rl.destination_class, rl.device_asset_id
+                  rl.created_at, rl.destination_class, rl.device_asset_id,
+                  rl.weight_ng, rl.weight_unit, rl.stock_unit
            FROM purchase_receipt_lines rl
            JOIN purchase_receipts r
              ON r.org_id = rl.org_id AND r.id = rl.receipt_id
@@ -1139,6 +1179,8 @@ pub async fn list_receipt_lines_for_order(
                 .as_deref()
                 .map(|raw| CustodyClass::parse(raw).map_err(|e| decode_err("destination_class", e)))
                 .transpose()?;
+            let weight_unit =
+                WeightUnit::parse(&row.weight_unit).map_err(|e| decode_err("weight_unit", e))?;
             Ok(ReceiptLine {
                 line: PurchaseReceiptLine {
                     id: row.id,
@@ -1151,6 +1193,9 @@ pub async fn list_receipt_lines_for_order(
                 },
                 destination_class,
                 device_asset_id: row.device_asset_id,
+                weight_ng: row.weight_ng,
+                weight_unit,
+                stock_unit: row.stock_unit,
             })
         })
         .collect::<DbResult<Vec<_>>>()
@@ -1174,6 +1219,8 @@ pub struct OrderIntent {
     pub ownership: Option<Ownership>,
     pub delivery_mode: DeliveryMode,
     pub recharge_rule: Option<RechargeRule>,
+    /// `None` follows the organisation's weight unit.
+    pub weight_unit: Option<WeightUnit>,
 }
 
 /// One line's intent as `purchase_order_lines` holds it. `destination_class`
@@ -1184,7 +1231,7 @@ pub struct LineIntent {
     pub destination_class: Option<CustodyClass>,
     pub asset_layout_id: Option<Uuid>,
     pub serial_expected: bool,
-    pub weight_g: Option<i32>,
+    pub weight_ng: Option<i64>,
     pub sell_price_minor: Option<i64>,
     /// The caller's explicit choice. `None` means "not stated", and the
     /// effective value follows the destination class (migration 0242).
@@ -1199,7 +1246,7 @@ impl LineIntent {
             destination_class: None,
             asset_layout_id: None,
             serial_expected: false,
-            weight_g: None,
+            weight_ng: None,
             sell_price_minor: None,
             billable: None,
         }
@@ -1242,6 +1289,11 @@ fn order_intent_row(row: OrderIntentRow) -> DbResult<(Uuid, OrderIntent)> {
         row.recharge_fixed_minor,
         row.recharge_currency,
     )?;
+    let weight_unit = row
+        .weight_unit
+        .as_deref()
+        .map(|raw| WeightUnit::parse(raw).map_err(|e| decode_err("weight_unit", e)))
+        .transpose()?;
     Ok((
         row.id,
         OrderIntent {
@@ -1252,6 +1304,7 @@ fn order_intent_row(row: OrderIntentRow) -> DbResult<(Uuid, OrderIntent)> {
             ownership,
             delivery_mode,
             recharge_rule,
+            weight_unit,
         },
     ))
 }
@@ -1270,7 +1323,7 @@ fn line_intent_row(row: LineIntentRow) -> DbResult<(Uuid, LineIntent)> {
             destination_class,
             asset_layout_id: row.asset_layout_id,
             serial_expected: row.serial_expected,
-            weight_g: row.weight_g,
+            weight_ng: row.weight_ng,
             sell_price_minor: row.sell_price_minor,
             billable: row.billable,
         },
@@ -1291,6 +1344,7 @@ pub struct OrderIntentRow {
     pub recharge_markup_bps: Option<i32>,
     pub recharge_fixed_minor: Option<i64>,
     pub recharge_currency: Option<String>,
+    pub weight_unit: Option<String>,
 }
 
 /// One line's intent, as the checked projections select it.
@@ -1301,7 +1355,7 @@ pub struct LineIntentRow {
     pub destination_class: Option<String>,
     pub asset_layout_id: Option<Uuid>,
     pub serial_expected: bool,
-    pub weight_g: Option<i32>,
+    pub weight_ng: Option<i64>,
     pub sell_price_minor: Option<i64>,
     pub billable: Option<bool>,
 }
@@ -1314,7 +1368,7 @@ where
         OrderIntentRow,
         r#"SELECT id, acquired_for, client_id, ticket_id, project_id, ownership,
                   delivery_mode, recharge_rule_kind, recharge_markup_bps,
-                  recharge_fixed_minor, recharge_currency
+                  recharge_fixed_minor, recharge_currency, weight_unit
            FROM purchase_orders WHERE org_id = $1 AND id = $2"#,
         org_id,
         id,
@@ -1339,7 +1393,7 @@ pub async fn list_order_intents(
         OrderIntentRow,
         r#"SELECT id, acquired_for, client_id, ticket_id, project_id, ownership,
                   delivery_mode, recharge_rule_kind, recharge_markup_bps,
-                  recharge_fixed_minor, recharge_currency
+                  recharge_fixed_minor, recharge_currency, weight_unit
            FROM purchase_orders WHERE org_id = $1 AND id = ANY($2)"#,
         org_id,
         ids,
@@ -1365,7 +1419,8 @@ where
         r#"UPDATE purchase_orders SET
              acquired_for = $3, client_id = $4, ticket_id = $5, ownership = $6,
              delivery_mode = $7, recharge_rule_kind = $8, recharge_markup_bps = $9,
-             recharge_fixed_minor = $10, recharge_currency = $11, updated_at = now()
+             recharge_fixed_minor = $10, recharge_currency = $11, weight_unit = $12,
+             updated_at = now()
            WHERE org_id = $1 AND id = $2"#,
         org_id,
         id,
@@ -1378,6 +1433,7 @@ where
         rule.and_then(|r| r.markup_bps),
         rule.and_then(|r| r.fixed_minor),
         rule.and_then(|r| r.currency.as_deref()),
+        intent.weight_unit.map(WeightUnit::as_str),
     )
     .execute(executor)
     .await?;
@@ -1395,7 +1451,7 @@ pub async fn list_line_intents(
     let rows = sqlx::query_as!(
         LineIntentRow,
         r#"SELECT id, line_kind, destination_class, asset_layout_id,
-                  serial_expected, weight_g, sell_price_minor, billable
+                  serial_expected, weight_ng, sell_price_minor, billable
            FROM purchase_order_lines
            WHERE org_id = $1 AND purchase_order_id = $2"#,
         org_id,
@@ -1420,7 +1476,7 @@ where
     let n = sqlx::query!(
         r#"UPDATE purchase_order_lines SET
              line_kind = $3, destination_class = $4, asset_layout_id = $5,
-             serial_expected = $6, weight_g = $7, sell_price_minor = $8,
+             serial_expected = $6, weight_ng = $7, sell_price_minor = $8,
              billable = $9, updated_at = now()
            WHERE org_id = $1 AND id = $2"#,
         org_id,
@@ -1429,7 +1485,7 @@ where
         intent.destination_class.map(CustodyClass::as_str),
         intent.asset_layout_id,
         intent.serial_expected,
-        intent.weight_g,
+        intent.weight_ng,
         intent.sell_price_minor,
         intent.billable,
     )
@@ -2053,6 +2109,11 @@ pub async fn upsert_bill(
     .ok_or_else(|| {
         DbError::Conflict("the bill for this purchase order is posted and cannot be edited".into())
     })?;
+    // The purchase_bills compatibility trigger snapshots the exact receipt
+    // lines this amount covers in the same statement. The caller holds the
+    // purchase-order row lock, so a concurrent receipt either committed before
+    // this write or waits until after it; posting never changes the snapshot
+    // and a later receipt's recharge stays outside it.
     Ok(bill_row(row))
 }
 
@@ -2122,14 +2183,18 @@ pub struct RollupBill {
     pub posted_at: Option<DateTime<Utc>>,
 }
 
-/// One ticket cost line that belongs to the project, as the rollup reports it.
-/// A consumption writes one of these; its reversal writes the negative twin, so
-/// the project total returns to where it was.
+/// One cost line that belongs to the project, as the rollup reports it. A
+/// ticket line reaches the project through `project_ticket_links`; a direct
+/// project draw carries `project_id` and no ticket. A consumption writes one
+/// of these; its reversal writes the negative twin, so the project total
+/// returns to where it was.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RollupCostLine {
     pub line_id: Uuid,
-    pub ticket_id: Uuid,
-    pub ticket_number: String,
+    pub ticket_id: Option<Uuid>,
+    pub ticket_number: Option<String>,
+    pub project_id: Option<Uuid>,
+    pub project_name: Option<String>,
     pub description: String,
     pub kind: String,
     pub amount_minor: i64,
@@ -2137,9 +2202,11 @@ pub struct RollupCostLine {
     pub base_amount_minor: Option<i64>,
 }
 
-/// The project material-cost read model: posted PO bills and the ticket cost
-/// lines on the project's linked tickets, base-currency sums (ADR 0002 locked),
-/// plus the project's budget for comparison.
+/// The project material-cost read model: posted PO bills and the ticket and
+/// direct project cost lines, base-currency sums (ADR 0002 locked), plus the
+/// project's budget for comparison. A receipt-backed recharge whose purchase
+/// order already has a posted bill on the project is left to that bill so the
+/// same spend is not counted twice.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProjectCostRollup {
     pub project_id: Uuid,
@@ -2148,12 +2215,13 @@ pub struct ProjectCostRollup {
     pub base_currency: String,
     pub po_bill_base_minor: i64,
     pub bills: Vec<RollupBill>,
-    /// Ticket cost lines summed in base currency: the same line and amount the
-    /// ticket shows, including parts drawn from stock.
+    /// Ticket and direct project cost lines summed in base currency: ticket
+    /// lines show the same amount the ticket shows, and direct project draws
+    /// include parts drawn from stock.
     pub ticket_cost_base_minor: i64,
     pub ticket_cost_lines: Vec<RollupCostLine>,
-    /// Ticket rows not in the base currency and with no locked snapshot. They
-    /// are listed and counted, never summed.
+    /// Ticket or project cost rows not in the base currency and with no locked
+    /// snapshot. They are listed and counted, never summed.
     pub unconverted_ticket_rows: i64,
 }
 
@@ -2213,25 +2281,66 @@ pub async fn project_cost_rollup(
             posted_at: row.posted_at,
         });
     }
-    // The project's material cost also includes what its tickets used, which is
-    // where a part drawn from stock lands. The client-visibility rule is the
-    // one the PO read applies: a hidden client's ticket cannot contribute.
+    // The project's material cost also includes what its tickets used and what
+    // was drawn directly to the project. A ticket line reaches the project
+    // through `project_ticket_links`; a direct line carries `project_id`.
+    // The two parent paths are disjoint by the tickets-cost-line CHECK, so one
+    // row can never be counted twice. The client-visibility rule is the one
+    // the PO read applies: a hidden client's line cannot contribute on either
+    // path. A receipt-backed recharge is excluded once its purchase order has
+    // a posted bill on this project and the receipt line was created at or
+    // before the bill's last record/update (its coverage cut-off): the bill
+    // already counts that purchase, while a receipt recorded after that cut
+    // is not covered by the bill and its recharge still contributes.
     let ticket_rows = sqlx::query!(
-        r#"SELECT c.id AS line_id, c.ticket_id, t.number AS ticket_number,
+        r#"SELECT c.id AS line_id, c.ticket_id, t.number AS "ticket_number?",
+                  c.project_id, p.name AS "project_name?",
                   c.description, c.kind,
                   round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!",
                   c.currency, c.base_amount_minor
              FROM ticket_cost_lines c
-             JOIN project_ticket_links l
-               ON l.org_id = c.org_id AND l.ticket_id = c.ticket_id
-             JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
-            WHERE c.org_id = $1 AND l.project_id = $2
-              AND ($4::boolean OR t.client_id IS NULL OR NOT EXISTS (
-                    SELECT 1 FROM clients cl
-                     WHERE cl.org_id = t.org_id
-                       AND cl.id = t.client_id
-                       AND cl.restricted_to <> '[]'::jsonb
-                       AND NOT (cl.restricted_to ? $3)))
+             LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
+             LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
+            WHERE c.org_id = $1
+              AND (
+                c.project_id = $2
+                OR (
+                  c.ticket_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM project_ticket_links l
+                     WHERE l.org_id = c.org_id
+                       AND l.ticket_id = c.ticket_id
+                       AND l.project_id = $2
+                  )
+                )
+              )
+              AND ($4::boolean
+                   OR COALESCE(t.client_id, p.client_id) IS NULL
+                   OR NOT EXISTS (
+                     SELECT 1 FROM clients cl
+                      WHERE cl.org_id = c.org_id
+                        AND cl.id = COALESCE(t.client_id, p.client_id)
+                        AND cl.restricted_to <> '[]'::jsonb
+                        AND NOT (cl.restricted_to ? $3)))
+              AND NOT (
+                c.source_kind = 'purchase_receipt_line'
+                AND EXISTS (
+                  SELECT 1
+                    FROM purchase_receipt_lines rl
+                    JOIN purchase_receipts r
+                      ON r.org_id = rl.org_id AND r.id = rl.receipt_id
+                    JOIN purchase_orders po
+                      ON po.org_id = r.org_id AND po.id = r.purchase_order_id
+                    JOIN purchase_bill_receipt_lines bl
+                      ON bl.org_id = rl.org_id AND bl.receipt_line_id = rl.id
+                    JOIN purchase_bills b
+                      ON b.org_id = bl.org_id AND b.id = bl.bill_id
+                   WHERE rl.org_id = c.org_id
+                     AND rl.id = c.source_id
+                     AND po.project_id = $2
+                     AND b.posted_at IS NOT NULL
+                )
+              )
             ORDER BY c.created_at, c.id"#,
         org_id,
         project_id,
@@ -2257,6 +2366,8 @@ pub async fn project_cost_rollup(
             line_id: row.line_id,
             ticket_id: row.ticket_id,
             ticket_number: row.ticket_number,
+            project_id: row.project_id,
+            project_name: row.project_name,
             description: row.description,
             kind: row.kind,
             amount_minor: row.amount_minor,

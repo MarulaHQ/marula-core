@@ -8,6 +8,7 @@
 //! registry; callers validate BEFORE persisting) and authorization.
 
 use crate::DbResult;
+use core_domain::mass::WeightUnit;
 use sqlx::Postgres;
 use uuid::Uuid;
 
@@ -116,6 +117,25 @@ pub async fn list_user_overrides(
             value: r.value,
         })
         .collect())
+}
+
+/// The organisation's display/entry weight unit. A missing or unreadable
+/// stored override follows the registry default; the canonical stored value is
+/// always nanograms, so a bad override can only affect display.
+pub async fn org_weight_unit(
+    executor: impl sqlx::Executor<'_, Database = Postgres>,
+    org_id: Uuid,
+) -> DbResult<WeightUnit> {
+    let stored = get_org_value(
+        executor,
+        org_id,
+        core_domain::settings::INVENTORY_WEIGHT_UNIT,
+    )
+    .await?;
+    Ok(match stored {
+        Some(serde_json::Value::String(raw)) => WeightUnit::parse(&raw).unwrap_or_default(),
+        _ => WeightUnit::default(),
+    })
 }
 
 /// One org-scope override's JSONB value, if stored (defaults are the

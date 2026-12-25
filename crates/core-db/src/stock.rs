@@ -16,6 +16,7 @@
 
 use crate::{DbError, DbResult};
 use core_domain::entities::{StockItem, StockLevel, StockLocation, StockMovement, StockSerial};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 // Row shapes -----------------------------------------------------------------
@@ -32,6 +33,7 @@ struct ItemRow {
     unit: String,
     currency: String,
     last_unit_cost_minor: Option<i64>,
+    weight_ng: Option<i64>,
     active: bool,
     created_by: Option<Uuid>,
     created_at: chrono::DateTime<chrono::Utc>,
@@ -51,6 +53,7 @@ fn item_row(r: ItemRow) -> StockItem {
         unit: r.unit,
         currency: r.currency,
         last_unit_cost_minor: r.last_unit_cost_minor,
+        weight_ng: r.weight_ng,
         active: r.active,
         created_by: r.created_by,
         created_at: r.created_at,
@@ -128,8 +131,8 @@ where
     sqlx::query!(
         r#"INSERT INTO stock_items (id, org_id, name, sku, catalog_item_id, part_number,
                                     kind, is_tool, unit, currency, last_unit_cost_minor,
-                                    active, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+                                    weight_ng, active, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
         item.id,
         item.org_id,
         item.name.trim(),
@@ -141,6 +144,7 @@ where
         item.unit.trim(),
         item.currency,
         item.last_unit_cost_minor,
+        item.weight_ng,
         item.active,
         item.created_by,
     )
@@ -156,7 +160,7 @@ where
     let row = sqlx::query_as!(
         ItemRow,
         r#"SELECT id, org_id, name, sku, catalog_item_id, part_number, kind, is_tool, unit,
-                  currency, last_unit_cost_minor, active, created_by, created_at, updated_at
+                  currency, last_unit_cost_minor, weight_ng, active, created_by, created_at, updated_at
            FROM stock_items WHERE org_id = $1 AND id = $2"#,
         org_id,
         id
@@ -180,7 +184,7 @@ pub async fn list_stock_items(
     let rows = sqlx::query_as!(
         ItemRow,
         r#"SELECT id, org_id, name, sku, catalog_item_id, part_number, kind, is_tool, unit,
-                  currency, last_unit_cost_minor, active, created_by, created_at, updated_at
+                  currency, last_unit_cost_minor, weight_ng, active, created_by, created_at, updated_at
            FROM stock_items
            WHERE org_id = $1
              AND ($2::text IS NULL
@@ -209,7 +213,7 @@ where
     let n = sqlx::query!(
         r#"UPDATE stock_items
              SET name = $3, sku = $4, catalog_item_id = $5, part_number = $6,
-                 kind = $7, is_tool = $8, unit = $9, updated_at = now()
+                 kind = $7, is_tool = $8, unit = $9, weight_ng = $10, updated_at = now()
            WHERE org_id = $1 AND id = $2"#,
         item.org_id,
         item.id,
@@ -220,6 +224,7 @@ where
         item.kind,
         item.is_tool,
         item.unit.trim(),
+        item.weight_ng,
     )
     .execute(executor)
     .await?;
@@ -590,10 +595,10 @@ async fn run_ledger_step(
         r#"INSERT INTO stock_movements
              (id, org_id, stock_item_id, kind, from_location_id, to_location_id, qty_milli,
               cost_minor, currency, fx_rate_used, fx_rate_date, fx_source, base_cost_minor,
-              serial_id, client_id, ticket_id, carrier, tracking_ref, note, created_by,
+              serial_id, client_id, ticket_id, project_id, carrier, tracking_ref, note, created_by,
               ticket_cost_line_id, reverses_movement_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   $15, $16, $17, $18, $19, $20, $21, $22)"#,
+                   $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
         m.id,
         m.org_id,
         m.stock_item_id,
@@ -610,6 +615,7 @@ async fn run_ledger_step(
         m.serial_id,
         m.client_id,
         m.ticket_id,
+        m.project_id,
         m.carrier,
         m.tracking_ref,
         m.note,
@@ -790,6 +796,37 @@ pub async fn list_movements_for_ticket(
     movement_rows(executor, org_id, None, Some(ticket_id), limit).await
 }
 
+/// Projects among `project_ids` whose restricted client hides them from this
+/// caller. Used to redact the project anchor from a per-item stock ledger when
+/// the caller has commercial view but not project visibility.
+pub async fn hidden_projects_for_scope(
+    executor: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    scope: crate::purchasing::ClientScope,
+    project_ids: &[Uuid],
+) -> DbResult<HashSet<Uuid>> {
+    let rows = sqlx::query_scalar!(
+        r#"SELECT p.id
+             FROM projects p
+            WHERE p.org_id = $1 AND p.id = ANY($2)
+              AND NOT ($3::boolean
+                       OR p.client_id IS NULL
+                       OR NOT EXISTS (
+                         SELECT 1 FROM clients cl
+                          WHERE cl.org_id = p.org_id
+                            AND cl.id = p.client_id
+                            AND cl.restricted_to <> '[]'::jsonb
+                            AND NOT (cl.restricted_to ? $4)))"#,
+        org_id,
+        project_ids,
+        scope.sees_every_client,
+        scope.viewer_id.to_string(),
+    )
+    .fetch_all(&mut *executor)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 struct MovementRow {
     id: Uuid,
     org_id: Uuid,
@@ -807,6 +844,7 @@ struct MovementRow {
     serial_id: Option<Uuid>,
     client_id: Option<Uuid>,
     ticket_id: Option<Uuid>,
+    project_id: Option<Uuid>,
     carrier: Option<String>,
     tracking_ref: Option<String>,
     note: Option<String>,
@@ -832,6 +870,7 @@ fn mv(r: MovementRow) -> StockMovement {
         serial_id: r.serial_id,
         client_id: r.client_id,
         ticket_id: r.ticket_id,
+        project_id: r.project_id,
         carrier: r.carrier,
         tracking_ref: r.tracking_ref,
         note: r.note,
@@ -851,11 +890,12 @@ pub async fn movement_rows(
         MovementRow,
         r#"SELECT id, org_id, stock_item_id, kind, from_location_id, to_location_id, qty_milli,
                   cost_minor, currency, fx_rate_used, fx_rate_date, fx_source, base_cost_minor,
-                  serial_id, client_id, ticket_id, carrier, tracking_ref, note, created_by, created_at
+                  serial_id, client_id, ticket_id, project_id, carrier, tracking_ref, note,
+                  created_by, created_at
            FROM stock_movements
            WHERE org_id = $1
              AND ($2::uuid IS NULL OR stock_item_id = $2)
-             AND ($3::uuid IS NULL OR ticket_id = $3)
+             AND ($3::uuid IS NULL OR ticket_id IS NOT NULL AND ticket_id = $3)
            ORDER BY created_at DESC
            LIMIT $4"#,
         org_id,

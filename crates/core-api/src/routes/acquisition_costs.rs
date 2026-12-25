@@ -206,9 +206,12 @@ fn split_error(e: SplitError) -> ApiError {
     match e {
         // The caller asked for a basis the receipt cannot provide: a 422 that
         // names the line to fix.
-        SplitError::EmptyBasis(_) | SplitError::MissingWeight { .. } | SplitError::NoLines => {
-            ApiError::Validation(e.to_string())
-        }
+        SplitError::EmptyBasis(_)
+        | SplitError::MissingWeight { .. }
+        | SplitError::MissingStockUnit { .. }
+        | SplitError::MixedStockUnits { .. }
+        | SplitError::NoLines
+        | SplitError::BasisTooLarge => ApiError::Validation(e.to_string()),
         // Arithmetic that did not reconcile is our bug, not the caller's.
         SplitError::Unbalanced => ApiError::Internal(anyhow::anyhow!(e.to_string())),
     }
@@ -871,6 +874,8 @@ pub async fn reverse(
                 allocated_minor: -allocation.allocated_minor,
                 allocated_base_minor: allocation.allocated_base_minor.map(|amount| -amount),
                 basis_value: allocation.basis_value,
+                basis_value_exact: allocation.basis_value_exact.clone(),
+                basis_unit: allocation.basis_unit.clone(),
             })
             .collect();
 
