@@ -119,4 +119,31 @@ async fn rls_coverage_gate_passes_on_migrations_and_detects_policy_less_tables()
         oids_before, oids_after,
         "valid existing indexes must be preserved, not rebuilt"
     );
+
+    // 5. If a repair is interrupted after the drop and the migration is
+    //    already recorded, the next run restores the missing index.
+    for name in index_names {
+        let sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {name}");
+        sqlx::query(&sql)
+            .execute(&db.admin)
+            .await
+            .expect("drop index for missing-index retry");
+    }
+    core_db::run_migrations(&db.admin)
+        .await
+        .expect("missing applied indexes must be recreated");
+    for name in index_names {
+        let (valid, ready): (bool, bool) = sqlx::query_as(
+            "SELECT i.indisvalid, i.indisready FROM pg_index i \
+              WHERE i.indexrelid = $1::regclass",
+        )
+        .bind(name)
+        .fetch_one(&db.admin)
+        .await
+        .expect("recreated index state");
+        assert!(
+            valid && ready,
+            "{name} must exist and be valid after recovery"
+        );
+    }
 }

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO purchase_order_lines (id, org_id, purchase_order_id, description, qty_ordered_milli, unit_cost_minor, stock_item_id, weight_ng) VALUES ($1, $2, $3, 'Gigantic', 1000, 1000, $4, 2147483648000000000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9d2514ac6409a0d7c394378e615489b6d192f8e682e13ba36d13b549091dc139"
+}

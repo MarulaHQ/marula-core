@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO purchase_bills (id, org_id, purchase_order_id, bill_number, amount_minor, currency) VALUES ($1, $2, $3, 'BILL-FALLBACK', 2000, 'USD')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6423d96a0a537b2ab2b01e7369d05a15c257f081ad34828772f717cfd4ad7538"
+}

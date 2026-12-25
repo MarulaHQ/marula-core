@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM purchase_bill_receipt_lines WHERE org_id = $1 AND bill_id = $2",
+  "query": "INSERT INTO vendors (id, org_id, name) VALUES ($1, $2, 'Fallback vendor')",
   "describe": {
     "columns": [],
     "parameters": {
@@ -11,5 +11,5 @@
     },
     "nullable": []
   },
-  "hash": "493d1927b1c088e4af2dd014b8541466dfe3f56e5dcab60edddabd1aace9953c"
+  "hash": "8570890bf201559169a7aafe6c60cb3cb859c2bf040fe6d0b988929c23a16f78"
 }

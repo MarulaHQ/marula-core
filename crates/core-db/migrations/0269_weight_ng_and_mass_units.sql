@@ -765,6 +765,64 @@ CREATE TRIGGER a_purchase_receipt_lines_weight_compat
   BEFORE INSERT OR UPDATE ON purchase_receipt_lines
   FOR EACH ROW EXECUTE FUNCTION weight_columns_compat();
 
+-- A rolled-back receipt writer inserts no canonical weight, weight unit or
+-- stock unit. Restore the receipt snapshot from the order line and stock item
+-- at insert time so returning to head still has an exact weight basis and the
+-- count unit quantity allocation needs.
+CREATE FUNCTION purchase_receipt_lines_snapshot_compat() RETURNS trigger AS $$
+DECLARE
+  v_po_weight bigint;
+  v_item_weight bigint;
+  v_item_unit text;
+  v_order_unit text;
+  v_org_unit text;
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    RETURN NEW;
+  END IF;
+  SELECT pol.weight_ng, si.weight_ng, si.unit, po.weight_unit
+    INTO v_po_weight, v_item_weight, v_item_unit, v_order_unit
+    FROM purchase_order_lines pol
+    JOIN purchase_orders po
+      ON po.org_id = pol.org_id AND po.id = pol.purchase_order_id
+    LEFT JOIN stock_items si
+      ON si.org_id = pol.org_id AND si.id = pol.stock_item_id
+   WHERE pol.org_id = NEW.org_id AND pol.id = NEW.po_line_id;
+  IF COALESCE(v_po_weight, v_item_weight) IS NOT NULL THEN
+    NEW.weight_ng := COALESCE(v_po_weight, v_item_weight);
+  END IF;
+  IF NEW.stock_unit IS NULL THEN
+    NEW.stock_unit := v_item_unit;
+  END IF;
+  IF NEW.weight_unit = 'g' THEN
+    IF v_order_unit IS NOT NULL THEN
+      NEW.weight_unit := v_order_unit;
+    ELSE
+      SELECT value #>> '{}'
+        INTO v_org_unit
+        FROM settings
+       WHERE org_id = NEW.org_id AND scope = 'org'
+         AND key = 'inventory.weight_unit';
+      IF v_org_unit IN ('g', 'kg', 'lb') THEN
+        NEW.weight_unit := v_org_unit;
+      END IF;
+    END IF;
+  END IF;
+  IF NEW.weight_g IS NULL AND NEW.weight_ng IS NOT NULL THEN
+    NEW.weight_g := CASE
+      WHEN NEW.weight_ng / 1000000000 BETWEEN 1 AND 2147483647
+        THEN (NEW.weight_ng / 1000000000)::integer
+      ELSE NULL
+    END;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER b_purchase_receipt_lines_snapshot_compat
+  BEFORE INSERT ON purchase_receipt_lines
+  FOR EACH ROW EXECUTE FUNCTION purchase_receipt_lines_snapshot_compat();
+
 -- E-waste mirrors are NOT NULL bigint grams. The line mirror is the legible
 -- whole-gram ceiling the previous binary displays; the disposition trigger
 -- keeps `line.weight_g = sum(disposition.weight_g) + ceil(remaining_ng / 1e9)`
@@ -811,7 +869,7 @@ DECLARE
   v_display_before bigint;
   v_display_after bigint;
   v_new_mirror bigint;
-  v_line_mirror bigint;
+  v_line_mirror numeric;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF NEW.weight_ng IS DISTINCT FROM OLD.weight_ng
@@ -866,11 +924,18 @@ BEGIN
       v_new_mirror := GREATEST(1, CEIL(v_remaining / 1000000000) - v_display_after);
       NEW.weight_g := v_new_mirror;
     END IF;
-    v_line_mirror := v_disposed_legacy + NEW.weight_g + v_display_after;
+    -- Mirror arithmetic can exceed the legacy bigint ceiling when a
+    -- fractional partial write sits at that ceiling. Cap the mirror there;
+    -- the exact nanogram balance stays authoritative and a legacy full-clear
+    -- still equals the displayed balance below the cap.
+    v_line_mirror := LEAST(
+      v_disposed_legacy::numeric + NEW.weight_g::numeric + v_display_after::numeric,
+      9223372036854775807::numeric
+    );
     IF v_line_mirror <> v_line_legacy THEN
       PERFORM set_config('marula.ewaste_balance', 'on', true);
       UPDATE ewaste_intake_lines
-         SET weight_g = v_line_mirror
+         SET weight_g = v_line_mirror::bigint
        WHERE id = NEW.line_id AND org_id = NEW.org_id;
       PERFORM set_config('marula.ewaste_balance', '', true);
     END IF;

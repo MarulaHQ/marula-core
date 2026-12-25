@@ -52,6 +52,10 @@ pub fn routes(gen: crate::routes::ApiGeneration) -> Router<AppState> {
         )
         .route(&format!("{base}/invoice-candidates"), get(list_candidates))
         .route(
+            &format!("{base}/project-invoice-candidates"),
+            get(list_project_candidates),
+        )
+        .route(
             &format!("{base}/invoice-candidates/bill"),
             post(bill_candidates),
         )
@@ -1136,11 +1140,9 @@ pub async fn remove_expense(
 
 // --- invoicing candidate feed ------------------------------------------------------
 
-/// GET /api/invoice-candidates — every billable, not-yet-billed cost line
-/// and expense the caller can see, oldest first. Restricted clients hidden
-/// from the caller contribute no candidate, on either a ticket or a direct
-/// project line. The invoicing run consumes rows by writing
-/// `invoice_line_id` through the costs module's marker.
+/// GET /api/invoice-candidates — every billable, not-yet-billed ticket cost
+/// line and expense the caller can see, oldest first. The v1 response keeps
+/// its non-null ticket identity; direct project lines have their own feed.
 #[utoipa::path(operation_id = "invoice_candidates_list", get, path = "/api/invoice-candidates", tag = "ticket-costs", security(("bearer" = [])),
     responses((status = 200, body = [InvoiceCandidateView])))]
 pub async fn list_candidates(
@@ -1166,6 +1168,39 @@ pub async fn list_candidates(
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         rows.into_iter().map(InvoiceCandidateView::from).collect(),
+    ))
+}
+
+/// GET /api/project-invoice-candidates — billable, not-yet-billed direct
+/// project cost lines the caller can see, oldest first. Kept separate so the
+/// v1 `/api/invoice-candidates` ticket contract stays non-null.
+#[utoipa::path(operation_id = "project_invoice_candidates_list", get, path = "/api/project-invoice-candidates", tag = "ticket-costs", security(("bearer" = [])),
+    responses((status = 200, body = [ProjectInvoiceCandidateView])))]
+pub async fn list_project_candidates(
+    State(state): State<AppState>,
+    extensions: Extensions,
+) -> ApiResult<Json<Vec<ProjectInvoiceCandidateView>>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(&authed.principal, view_financials())?;
+    let org_id = authed.principal.user.org_id;
+    let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
+    core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
+        .await
+        .map_err(ApiError::from)?;
+    let rows = core_db::costs::list_project_invoice_candidates(
+        &mut tx,
+        org_id,
+        core_db::purchasing::ClientScope {
+            viewer_id: authed.principal.user.id,
+            sees_every_client: authed.principal.is_owner_or_admin(),
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(ApiError::from)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(ProjectInvoiceCandidateView::from)
+            .collect(),
     ))
 }
 
@@ -1401,23 +1436,11 @@ pub async fn bill_candidates(
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct InvoiceCandidateView {
-    /// The ticket a ticket line or expense belongs to; `None` for a direct
-    /// project cost line.
-    #[schema(value_type = Option<uuid::Uuid>, nullable = true)]
-    pub ticket_id: Option<uuid::Uuid>,
+    #[schema(value_type = uuid::Uuid)]
+    pub ticket_id: uuid::Uuid,
     /// The ticket's human number and title. Present so the ledger can name it.
-    #[schema(nullable = true)]
-    pub ticket_number: Option<String>,
-    #[schema(nullable = true)]
-    pub ticket_title: Option<String>,
-    /// The project a direct project cost line belongs to; `None` for a
-    /// ticket line or expense.
-    #[schema(value_type = Option<uuid::Uuid>, nullable = true)]
-    pub project_id: Option<uuid::Uuid>,
-    /// The project's name for a direct project line, so the ledger can name
-    /// the project instead of printing an id prefix.
-    #[schema(nullable = true)]
-    pub project_name: Option<String>,
+    pub ticket_number: String,
+    pub ticket_title: String,
     #[schema(value_type = Option<uuid::Uuid>, nullable = true)]
     pub client_id: Option<uuid::Uuid>,
     /// "cost" | "expense"
@@ -1435,10 +1458,39 @@ impl From<core_db::costs::InvoiceCandidateLine> for InvoiceCandidateView {
             ticket_id: c.ticket_id,
             ticket_number: c.ticket_number,
             ticket_title: c.ticket_title,
+            client_id: c.client_id,
+            source: c.source.to_string(),
+            line_id: c.line_id,
+            description: c.description,
+            amount_minor: c.amount_minor,
+            currency: c.currency,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectInvoiceCandidateView {
+    #[schema(value_type = uuid::Uuid)]
+    pub project_id: uuid::Uuid,
+    pub project_name: String,
+    #[schema(value_type = Option<uuid::Uuid>, nullable = true)]
+    pub client_id: Option<uuid::Uuid>,
+    /// "cost"
+    pub source: String,
+    #[schema(value_type = uuid::Uuid)]
+    pub line_id: uuid::Uuid,
+    pub description: String,
+    pub amount_minor: i64,
+    pub currency: String,
+}
+
+impl From<core_db::costs::ProjectInvoiceCandidateLine> for ProjectInvoiceCandidateView {
+    fn from(c: core_db::costs::ProjectInvoiceCandidateLine) -> Self {
+        Self {
             project_id: c.project_id,
             project_name: c.project_name,
             client_id: c.client_id,
-            source: c.source.to_string(),
+            source: "cost".into(),
             line_id: c.line_id,
             description: c.description,
             amount_minor: c.amount_minor,

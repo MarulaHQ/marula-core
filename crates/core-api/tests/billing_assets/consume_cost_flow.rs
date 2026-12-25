@@ -1327,16 +1327,25 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
     assert_eq!(rollup_lines[0]["ticket_id"], Value::Null);
     assert_eq!(rollup_lines[0]["amount_minor"], json!(200));
 
-    // The candidate feed carries the nullable ticket identity plus the project.
-    let candidates = get(&app, &token, "/api/v1/invoice-candidates").await;
+    // The v1 candidate feed stays ticket-only; direct project lines appear in
+    // the separate project candidate feed with the project identity.
+    let ticket_candidates = get(&app, &token, "/api/v1/invoice-candidates").await;
+    assert!(
+        ticket_candidates
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["line_id"] != json!(line_id)),
+        "v1 ticket candidates do not carry a direct project draw"
+    );
+    let candidates = get(&app, &token, "/api/v1/project-invoice-candidates").await;
     let row = candidates
         .as_array()
         .unwrap()
         .iter()
         .find(|row| row["line_id"] == json!(line_id))
-        .expect("direct project line is a candidate");
-    assert_eq!(row["ticket_id"], Value::Null);
-    assert_eq!(row["ticket_number"], Value::Null);
+        .expect("direct project line is a project candidate");
+    assert!(row.get("ticket_id").is_none());
     assert_eq!(row["project_id"], json!(project_id));
     assert_eq!(row["project_name"], json!("Direct draw project"));
     assert_eq!(row["client_id"], json!(client_id));
@@ -1404,15 +1413,20 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
         json!("ticket_cost_line")
     );
     assert_eq!(invoiced["lines"][0]["source_id"], json!(line_id));
-    let candidates = get(&app, &token, "/api/v1/invoice-candidates").await;
-    assert!(
-        candidates
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["line_id"] != json!(line_id)),
-        "a billed direct line leaves the candidate feed"
-    );
+    for path in [
+        "/api/v1/invoice-candidates",
+        "/api/v1/project-invoice-candidates",
+    ] {
+        let candidates = get(&app, &token, path).await;
+        assert!(
+            candidates
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["line_id"] != json!(line_id)),
+            "a billed direct line leaves {path}"
+        );
+    }
 
     // The credit-note source lookup belongs to the project's client, not
     // another client and not the ticket rule.
@@ -1796,9 +1810,20 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
     .await;
     assert_eq!(status, 200, "visible draw: {visible_draw}");
 
-    // The owner sees all three lines.
-    let all = get(&app, &owner, "/api/v1/invoice-candidates").await;
-    assert_eq!(all.as_array().unwrap().len(), 3, "owner sees every client");
+    // The owner sees the hidden ticket and both direct project lines across
+    // the ticket feed and the project feed.
+    let all_tickets = get(&app, &owner, "/api/v1/invoice-candidates").await;
+    assert_eq!(
+        all_tickets.as_array().unwrap().len(),
+        1,
+        "owner sees the hidden client's ticket line"
+    );
+    let all_projects = get(&app, &owner, "/api/v1/project-invoice-candidates").await;
+    assert_eq!(
+        all_projects.as_array().unwrap().len(),
+        2,
+        "owner sees every direct project draw"
+    );
 
     // A bookkeeper holds financial:read without owner/admin, so the hidden
     // client is the only thing keeping its two lines out of the feed.
@@ -1840,20 +1865,24 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
         .as_str()
         .unwrap()
         .to_string();
-    let seen = get(&app, &bookkeeper, "/api/v1/invoice-candidates").await;
-    let rows = seen.as_array().expect("candidate feed");
+    let seen_tickets = get(&app, &bookkeeper, "/api/v1/invoice-candidates").await;
+    assert!(
+        seen_tickets.as_array().unwrap().is_empty(),
+        "the hidden ticket line does not leak into the v1 feed: {seen_tickets}"
+    );
+    let seen_projects = get(&app, &bookkeeper, "/api/v1/project-invoice-candidates").await;
+    let rows = seen_projects.as_array().expect("project candidate feed");
     assert_eq!(
         rows.len(),
         1,
-        "only the visible client's line remains: {seen}"
+        "only the visible client's project line remains: {seen_projects}"
     );
     assert_eq!(rows[0]["project_id"], json!(visible_project));
-    assert_eq!(rows[0]["ticket_id"], Value::Null);
+    assert!(rows[0].get("ticket_id").is_none());
     assert!(
         rows.iter()
-            .all(|row| row["project_id"] != json!(hidden_project)
-                && row["ticket_id"] != json!(hidden_ticket_id)),
-        "neither the hidden ticket line nor the hidden project line leaks"
+            .all(|row| row["project_id"] != json!(hidden_project)),
+        "the hidden project line does not leak"
     );
     let ledger = get(
         &app,
@@ -1874,4 +1903,205 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
             .any(|row| row["project_id"] == json!(visible_project)),
         "the visible project anchor still renders"
     );
+}
+
+/// A project anchor disappears from both the replayed movement and the
+/// stored mutation snapshot when the caller can no longer see the client.
+#[tokio::test]
+async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
+    let (state, app) =
+        boot_with(|config| config.secret_key = core_api::config::SecretKey::new([47; 32])).await;
+    let slug = format!("replay-mask-{}", Uuid::now_v7().simple());
+    let owner = register_org_token(&app, "Replay Mask Co", &slug).await;
+    let me = get(&app, &owner, "/api/me").await;
+    let owner_id: Uuid = serde_json::from_value(me["user_id"].clone()).expect("owner id");
+    let org_id: Uuid = serde_json::from_value(me["org_id"].clone()).expect("org id");
+
+    let (_, client) = post(
+        &app,
+        &owner,
+        "/api/v1/clients",
+        json!({ "name": "Replay Client", "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    let client_id = client["id"].as_str().unwrap().to_string();
+    let (_, project) = post(
+        &app,
+        &owner,
+        "/api/v1/projects",
+        json!({
+            "name": "Replay project",
+            "client_id": client_id,
+            "currency": "USD",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (_, item) = post(
+        &app,
+        &owner,
+        "/api/v1/stock-items",
+        json!({
+            "name": "Replay cable",
+            "kind": "consumable",
+            "unit": "each",
+            "currency": "USD",
+            "last_unit_cost_minor": 3,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    let item_id = item["id"].as_str().unwrap().to_string();
+    let (_, location) = post(
+        &app,
+        &owner,
+        "/api/v1/stock-locations",
+        json!({ "name": "Replay Shelf", "kind": "warehouse", "idempotency_key": Uuid::now_v7().to_string() }),
+    )
+    .await;
+    let location_id = location["id"].as_str().unwrap().to_string();
+    let (_, received) = post(
+        &app,
+        &owner,
+        "/api/v1/stock/receive",
+        json!({
+            "item_id": item_id,
+            "location_id": location_id,
+            "qty_milli": 20_000,
+            "unit_cost_minor": 3,
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(received["movement"]["kind"], json!("receive"));
+
+    // A dispatcher can draw stock and has Project View, but is not an admin.
+    let dispatcher_id = Uuid::now_v7();
+    let email = format!("dispatcher@{slug}.test");
+    let password = "correct-horse-battery";
+    let hash = core_api::auth::password::hash(password).expect("hash");
+    core_db::users::create_user(
+        &state.pool,
+        dispatcher_id,
+        org_id,
+        &email,
+        "Dispatcher",
+        &hash,
+        "UTC",
+    )
+    .await
+    .expect("dispatcher user");
+    let mut role_permissions = core_domain::policy::BuiltinRole::Dispatcher.permissions();
+    role_permissions.push(core_domain::policy::Permission::ViewFinancials);
+    let mut conn = state.pool.acquire().await.expect("role connection");
+    let replay_role = core_db::roles::insert_forked_role(
+        &mut conn,
+        Uuid::now_v7(),
+        org_id,
+        "Replay editor",
+        None,
+        &serde_json::to_value(&role_permissions).expect("role permissions json"),
+    )
+    .await
+    .expect("custom replay role");
+    drop(conn);
+    core_db::users::assign_role(&state.pool, dispatcher_id, replay_role.id)
+        .await
+        .expect("assign replay role");
+    let login = send(
+        &app,
+        axum::http::Method::POST,
+        "/api/auth/login",
+        &[],
+        Some(json!({ "email": email, "password": password })),
+    )
+    .await;
+    assert_eq!(login.status().as_u16(), 200, "dispatcher login");
+    let dispatcher = body_json(login).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let consume_key = Uuid::now_v7().to_string();
+    let consume_body = json!({
+        "item_id": item_id,
+        "location_id": location_id,
+        "qty_milli": 1_000,
+        "project_id": project_id,
+        "idempotency_key": consume_key,
+    });
+    let (status, draw_one) = post(
+        &app,
+        &dispatcher,
+        "/api/v1/stock/consume",
+        consume_body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "draw one: {draw_one}");
+    assert_eq!(draw_one["movement"]["project_id"], json!(project_id));
+    let movement_one = draw_one["movement"]["id"].as_str().unwrap().to_string();
+
+    let reverse_key = Uuid::now_v7().to_string();
+    let reverse_body = json!({ "idempotency_key": reverse_key });
+    let reverse_path = format!("/api/v1/stock/consume/{movement_one}/reverse");
+    let (status, reversed) = post(&app, &dispatcher, &reverse_path, reverse_body.clone()).await;
+    assert_eq!(status, 200, "reverse: {reversed}");
+    assert_eq!(reversed["movement"]["project_id"], json!(project_id));
+
+    let draw_key = Uuid::now_v7().to_string();
+    let draw_body = json!({
+        "item_id": item_id,
+        "location_id": location_id,
+        "qty_milli": 1_000,
+        "project_id": project_id,
+        "idempotency_key": draw_key,
+    });
+    let (status, draw_two) = post(
+        &app,
+        &dispatcher,
+        "/api/v1/stock/consume",
+        draw_body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "draw two: {draw_two}");
+    let movement_two = draw_two["movement"]["id"].as_str().unwrap().to_string();
+
+    // Restricting the client to the owner hides the project from the dispatcher.
+    sqlx::query!(
+        "UPDATE clients SET restricted_to = $1::text::jsonb WHERE org_id = $2 AND id = $3",
+        json!([owner_id]).to_string(),
+        org_id,
+        Uuid::parse_str(&client_id).unwrap(),
+    )
+    .execute(&state.pool)
+    .await
+    .expect("restrict client");
+
+    let (status, replayed_draw) = post(&app, &dispatcher, "/api/v1/stock/consume", draw_body).await;
+    assert_eq!(status, 200, "replayed draw: {replayed_draw}");
+    assert_eq!(replayed_draw["movement"]["project_id"], Value::Null);
+    assert_eq!(
+        replayed_draw["mutation"]["after"]["project_id"],
+        Value::Null
+    );
+
+    let (status, replayed_reverse) = post(&app, &dispatcher, &reverse_path, reverse_body).await;
+    assert_eq!(status, 200, "replayed reverse: {replayed_reverse}");
+    assert_eq!(replayed_reverse["movement"]["project_id"], Value::Null);
+    assert_eq!(
+        replayed_reverse["mutation"]["after"]["project_id"],
+        Value::Null
+    );
+
+    // The committed rows keep their real anchors; only the replay is masked.
+    let stored: Option<Uuid> = sqlx::query_scalar!(
+        "SELECT project_id FROM stock_movements WHERE org_id = $1 AND id = $2",
+        org_id,
+        Uuid::parse_str(&movement_two).unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("stored movement anchor");
+    assert_eq!(stored.map(|id| id.to_string()), Some(project_id));
 }

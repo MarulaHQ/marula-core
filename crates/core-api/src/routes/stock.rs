@@ -1594,6 +1594,64 @@ async fn project_for_stock_draw(
     Ok(project)
 }
 
+/// Masks a replayed movement's project anchor when the caller can no longer
+/// see that project (permission or client restriction). The stored mutation
+/// snapshot is masked alongside the response movement; the write is not
+/// reapplied.
+async fn mask_replay_project_anchor(
+    conn: &mut sqlx::PgConnection,
+    principal: &core_domain::entities::Principal,
+    org_id: Uuid,
+    mut stored: Value,
+) -> ApiResult<Value> {
+    let Some(project_id) = stored
+        .pointer("/movement/project_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    else {
+        return Ok(stored);
+    };
+    let can_view = check(
+        &principal.permissions,
+        Permission::Matrix {
+            module: Module::Projects,
+            action: Action::View,
+        },
+    )
+    .is_allowed();
+    let hidden = if !can_view {
+        true
+    } else {
+        let hidden = core_db::stock::hidden_projects_for_scope(
+            conn,
+            org_id,
+            core_db::purchasing::ClientScope {
+                viewer_id: principal.user.id,
+                sees_every_client: principal.is_owner_or_admin(),
+            },
+            &[project_id],
+        )
+        .await?;
+        hidden.contains(&project_id)
+    };
+    if !hidden {
+        return Ok(stored);
+    }
+    if let Some(movement) = stored.get_mut("movement").and_then(Value::as_object_mut) {
+        movement.insert("project_id".into(), Value::Null);
+    }
+    if let Some(mutation) = stored.get_mut("mutation").and_then(Value::as_object_mut) {
+        for key in ["before", "after"] {
+            if let Some(snapshot) = mutation.get_mut(key).and_then(Value::as_object_mut) {
+                if snapshot.contains_key("project_id") {
+                    snapshot.insert("project_id".into(), Value::Null);
+                }
+            }
+        }
+    }
+    Ok(stored)
+}
+
 /// The single parent a consumption charges, resolved before the movement is
 /// written so the ledger row and the cost line land in one transaction.
 #[derive(Debug, Clone, Copy)]
@@ -1673,6 +1731,7 @@ async fn ledger_apply(
         )
         .await?
         {
+            let stored = mask_replay_project_anchor(&mut ctx.tx, &authed.principal, org_id, stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
@@ -3381,6 +3440,7 @@ pub async fn reverse_consume(
         )
         .await?
         {
+            let stored = mask_replay_project_anchor(&mut ctx.tx, &authed.principal, org_id, stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 

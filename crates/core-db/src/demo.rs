@@ -5808,20 +5808,6 @@ you go, because the escalation record is what the SLA credit claim is read from 
         .bind(bookkeeper)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO purchase_bill_receipt_lines (org_id, bill_id, receipt_line_id)
-             SELECT $1, $2, rl.id
-               FROM purchase_receipt_lines rl
-               JOIN purchase_receipts r
-                 ON r.org_id = rl.org_id AND r.id = rl.receipt_id
-              WHERE rl.org_id = $1 AND r.purchase_order_id = $3
-             ON CONFLICT (bill_id, receipt_line_id) DO NOTHING",
-        )
-        .bind(DEMO_ORG_ID)
-        .bind(demo_uuid(1360 + index as u64))
-        .bind(po_id)
-        .execute(&mut *tx)
-        .await?;
         bill_count += 1;
     }
 

@@ -2109,33 +2109,12 @@ pub async fn upsert_bill(
     .ok_or_else(|| {
         DbError::Conflict("the bill for this purchase order is posted and cannot be edited".into())
     })?;
-    let bill = bill_row(row);
-    // Snapshot exactly the receipt lines this amount covers. The caller holds
-    // the purchase-order row lock, so a concurrent receipt either committed
-    // before this snapshot or waits until after it; posting never changes the
-    // snapshot and a later receipt's recharge stays outside it.
-    sqlx::query!(
-        "DELETE FROM purchase_bill_receipt_lines WHERE org_id = $1 AND bill_id = $2",
-        org_id,
-        bill.id,
-    )
-    .execute(&mut *executor)
-    .await?;
-    sqlx::query!(
-        r#"INSERT INTO purchase_bill_receipt_lines (org_id, bill_id, receipt_line_id)
-           SELECT $1, $2, rl.id
-             FROM purchase_receipt_lines rl
-             JOIN purchase_receipts r
-               ON r.org_id = rl.org_id AND r.id = rl.receipt_id
-            WHERE rl.org_id = $1 AND r.purchase_order_id = $3
-           ON CONFLICT (bill_id, receipt_line_id) DO NOTHING"#,
-        org_id,
-        bill.id,
-        purchase_order_id,
-    )
-    .execute(&mut *executor)
-    .await?;
-    Ok(bill)
+    // The purchase_bills compatibility trigger snapshots the exact receipt
+    // lines this amount covers in the same statement. The caller holds the
+    // purchase-order row lock, so a concurrent receipt either committed before
+    // this write or waits until after it; posting never changes the snapshot
+    // and a later receipt's recharge stays outside it.
+    Ok(bill_row(row))
 }
 
 pub async fn get_bill(

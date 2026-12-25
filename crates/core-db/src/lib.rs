@@ -407,6 +407,7 @@ async fn normalise_comment_only_checksums(conn: &mut sqlx::PgConnection) -> DbRe
 /// sqlx runs its migration list, using concurrent drop and rebuild so valid
 /// existing indexes are untouched and neither step blocks table traffic.
 struct ConcurrentIndex {
+    version: i64,
     name: &'static str,
     table: &'static str,
     definition: &'static str,
@@ -414,11 +415,13 @@ struct ConcurrentIndex {
 
 const CONCURRENT_INDEXES: &[ConcurrentIndex] = &[
     ConcurrentIndex {
+        version: 272,
         name: "idx_ticket_cost_lines_project",
         table: "ticket_cost_lines",
         definition: "ON ticket_cost_lines (org_id, project_id) WHERE project_id IS NOT NULL",
     },
     ConcurrentIndex {
+        version: 273,
         name: "idx_stock_movements_project",
         table: "stock_movements",
         definition: "ON stock_movements (org_id, project_id) WHERE project_id IS NOT NULL",
@@ -438,12 +441,52 @@ async fn repair_invalid_concurrent_indexes(conn: &mut sqlx::PgConnection) -> DbR
         .bind(index.name)
         .fetch_optional(&mut *conn)
         .await?;
-        if !matches!(found, Some((false, ref table)) if table == index.table) {
-            continue;
+        match found {
+            Some((false, ref table)) if table == index.table => {
+                sqlx::query(&format!("DROP INDEX CONCURRENTLY IF EXISTS {}", index.name))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            Some(_) => continue,
+            None => {
+                // An interruption between the concurrent drop and create can
+                // leave no index while the migration is already recorded. Only
+                // recreate in that case; on a fresh database the pending
+                // migration creates its own index.
+                let migrations_table: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                       SELECT 1
+                         FROM information_schema.tables t
+                        WHERE t.table_schema = current_schema()
+                          AND t.table_name = '_sqlx_migrations'
+                     )",
+                )
+                .fetch_one(&mut *conn)
+                .await?;
+                if !migrations_table {
+                    continue;
+                }
+                let migration_recorded: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                       SELECT 1 FROM _sqlx_migrations
+                        WHERE version = $1 AND success
+                     )",
+                )
+                .bind(index.version)
+                .fetch_one(&mut *conn)
+                .await?;
+                if !migration_recorded {
+                    continue;
+                }
+                let table_exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                    .bind(index.table)
+                    .fetch_one(&mut *conn)
+                    .await?;
+                if !table_exists {
+                    continue;
+                }
+            }
         }
-        sqlx::query(&format!("DROP INDEX CONCURRENTLY IF EXISTS {}", index.name))
-            .execute(&mut *conn)
-            .await?;
         sqlx::query(&format!(
             "CREATE INDEX CONCURRENTLY IF NOT EXISTS {} {}",
             index.name, index.definition

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO purchase_receipt_lines (id, org_id, receipt_id, po_line_id, qty_milli, weight_g) VALUES ($1, $2, $3, $4, 1000, 2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "419905d9dd9ea1f89449605854bd7da93d6e86d23abd2b2556cc3870934de27a"
+}

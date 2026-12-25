@@ -346,18 +346,12 @@ pub async fn remove_expense(
 /// sweep. `source` distinguishes the construct that produced it.
 #[derive(Debug, Clone)]
 pub struct InvoiceCandidateLine {
-    /// The ticket a ticket line or expense belongs to; `None` for a direct
-    /// project cost line.
-    pub ticket_id: Option<Uuid>,
+    pub ticket_id: Uuid,
     /// The ticket's human number and title, so a ledger can name the ticket a
     /// candidate belongs to instead of printing an id prefix. A person reads
     /// `#18402`; they do not read `6d657269…`.
-    pub ticket_number: Option<String>,
-    pub ticket_title: Option<String>,
-    /// The project a direct project cost line belongs to; `None` for a
-    /// ticket line or expense.
-    pub project_id: Option<Uuid>,
-    pub project_name: Option<String>,
+    pub ticket_number: String,
+    pub ticket_title: String,
     pub client_id: Option<Uuid>,
     pub source: &'static str,
     pub line_id: Uuid,
@@ -366,35 +360,40 @@ pub struct InvoiceCandidateLine {
     pub currency: String,
 }
 
-/// Every billable, not-yet-billed cost line + expense in the org the caller
-/// may see, oldest first — the invoicing candidate feed. Consumption writes
-/// `invoice_line_id` via [`mark_candidates_billed`]. Client visibility is
-/// the same rule the purchasing reads apply: a restricted client hidden from
-/// this viewer contributes no candidate on either parent path.
+/// One billable direct-project cost line, kept separate from the v1 ticket
+/// candidate contract. The v1 feed's non-null ticket identity stays intact.
+pub struct ProjectInvoiceCandidateLine {
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub client_id: Option<Uuid>,
+    pub line_id: Uuid,
+    pub description: String,
+    pub amount_minor: i64,
+    pub currency: String,
+}
+
+/// Every billable, not-yet-billed ticket cost line + expense in the org the
+/// caller may see, oldest first — the v1 invoicing candidate feed. Direct
+/// project draws are exposed through [`list_project_invoice_candidates`] so a
+/// v1 consumer always receives a ticket candidate.
 pub async fn list_invoice_candidates(
     executor: &mut sqlx::PgConnection,
     org_id: Uuid,
     scope: crate::purchasing::ClientScope,
 ) -> DbResult<Vec<InvoiceCandidateLine>> {
-    // Two straight selects instead of one UNION ALL: sqlx's compile-time
-    // checker conservatively NULLs every UNION output column, and the
-    // candidate contract keeps its parent columns nullable per row kind.
     let cost_rows = sqlx::query!(
-        r#"SELECT c.ticket_id, t.number AS "ticket_number?", t.title AS "ticket_title?",
-                  c.project_id, p.name AS "project_name?",
-                  COALESCE(t.client_id, p.client_id) AS client_id,
-                  c.id AS line_id, c.description,
-                  round(c.quantity * c.unit_cost_minor)::bigint AS amount_minor, c.currency
+        r#"SELECT t.id AS ticket_id, t.number AS ticket_number, t.title AS ticket_title,
+                  t.client_id, c.id AS line_id, c.description,
+                  round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!", c.currency
            FROM ticket_cost_lines c
-           LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
-           LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
+           JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
            WHERE c.org_id = $1 AND c.billable AND c.invoice_line_id IS NULL
              AND ($3::boolean
-                  OR COALESCE(t.client_id, p.client_id) IS NULL
+                  OR t.client_id IS NULL
                   OR NOT EXISTS (
                     SELECT 1 FROM clients cl
                      WHERE cl.org_id = c.org_id
-                       AND cl.id = COALESCE(t.client_id, p.client_id)
+                       AND cl.id = t.client_id
                        AND cl.restricted_to <> '[]'::jsonb
                        AND NOT (cl.restricted_to ? $2)))"#,
         org_id,
@@ -429,22 +428,18 @@ pub async fn list_invoice_candidates(
             ticket_id: r.ticket_id,
             ticket_number: r.ticket_number,
             ticket_title: r.ticket_title,
-            project_id: r.project_id,
-            project_name: r.project_name,
             client_id: r.client_id,
             source: "cost",
             line_id: r.line_id,
             description: r.description,
-            amount_minor: r.amount_minor.unwrap_or(0),
+            amount_minor: r.amount_minor,
             currency: r.currency,
         })
         .collect();
     out.extend(expense_rows.into_iter().map(|r| InvoiceCandidateLine {
-        ticket_id: Some(r.ticket_id),
-        ticket_number: Some(r.ticket_number),
-        ticket_title: Some(r.ticket_title),
-        project_id: None,
-        project_name: None,
+        ticket_id: r.ticket_id,
+        ticket_number: r.ticket_number,
+        ticket_title: r.ticket_title,
         client_id: r.client_id,
         source: "expense",
         line_id: r.line_id,
@@ -453,6 +448,49 @@ pub async fn list_invoice_candidates(
         currency: r.currency,
     }));
     Ok(out)
+}
+
+/// Every billable, not-yet-billed direct project cost line the caller may
+/// see, oldest first. A separate feed preserves the v1 ticket-candidate shape.
+pub async fn list_project_invoice_candidates(
+    executor: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    scope: crate::purchasing::ClientScope,
+) -> DbResult<Vec<ProjectInvoiceCandidateLine>> {
+    let rows = sqlx::query!(
+        r#"SELECT p.id AS project_id, p.name AS project_name, p.client_id,
+                  c.id AS line_id, c.description,
+                  round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!", c.currency
+           FROM ticket_cost_lines c
+           JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
+           WHERE c.org_id = $1 AND c.billable AND c.invoice_line_id IS NULL
+             AND c.project_id IS NOT NULL
+             AND ($3::boolean
+                  OR p.client_id IS NULL
+                  OR NOT EXISTS (
+                    SELECT 1 FROM clients cl
+                     WHERE cl.org_id = c.org_id
+                       AND cl.id = p.client_id
+                       AND cl.restricted_to <> '[]'::jsonb
+                       AND NOT (cl.restricted_to ? $2)))"#,
+        org_id,
+        scope.viewer_id.to_string(),
+        scope.sees_every_client,
+    )
+    .fetch_all(&mut *executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| ProjectInvoiceCandidateLine {
+            project_id: r.project_id,
+            project_name: r.project_name,
+            client_id: r.client_id,
+            line_id: r.line_id,
+            description: r.description,
+            amount_minor: r.amount_minor,
+            currency: r.currency,
+        })
+        .collect())
 }
 
 /// Marks the named candidate lines consumed by one invoice line id

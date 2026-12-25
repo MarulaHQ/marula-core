@@ -11356,15 +11356,20 @@ async fn legacy_gram_writes_sync_canonical_mass_and_keep_huge_ewaste_values() {
     .execute(&mut *tx)
     .await
     .expect("canonical fractional partial");
-    let (frac_part_g, frac_line_g): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT weight_g FROM ewaste_dispositions WHERE id = $1), \
-                (SELECT weight_g FROM ewaste_intake_lines WHERE id = $2)",
+    let frac_part_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_dispositions WHERE id = $1",
+        frac_part,
     )
-    .bind(frac_part)
-    .bind(frac_line)
     .fetch_one(&mut *tx)
     .await
-    .expect("fractional balance mirrors");
+    .expect("fractional partial mirror");
+    let frac_line_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_intake_lines WHERE id = $1",
+        frac_line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("fractional line mirror");
     assert_eq!((frac_part_g, frac_line_g), (1, 3));
 
     let frac_clear = fixed_uuid(9_781);
@@ -11397,5 +11402,323 @@ async fn legacy_gram_writes_sync_canonical_mass_and_keep_huge_ewaste_values() {
     .expect("final fractional line mirror");
     assert_eq!(frac_line_g, 3);
 
+    // Fractional partial writes at the legacy bigint mirror ceiling must not
+    // overflow: the line mirror caps, canonical weight stays exact, and the
+    // rolled-back writer can still clear at its displayed remainder.
+    let ceiling_line = fixed_uuid(9_782);
+    sqlx::query!(
+        "INSERT INTO ewaste_intake_lines \
+           (id, org_id, intake_id, line_kind, category, weight_ng) \
+         VALUES ($1, $2, $3, 'lot', 'Ceiling lot', 9223372036854775807000000000)",
+        ceiling_line,
+        org,
+        intake,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("ceiling canonical line");
+    let ceiling_line_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_intake_lines WHERE id = $1",
+        ceiling_line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("ceiling line mirror");
+    assert_eq!(ceiling_line_g, i64::MAX);
+
+    let ceiling_part = fixed_uuid(9_783);
+    sqlx::query!(
+        "INSERT INTO ewaste_dispositions \
+           (id, org_id, intake_id, line_id, pathway, disposed_at, weight_ng) \
+         VALUES ($1, $2, $3, $4, 'returned_to_client', current_date, 1)",
+        ceiling_part,
+        org,
+        intake,
+        ceiling_line,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("one-nanogram ceiling disposition");
+    let ceiling_part_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_dispositions WHERE id = $1",
+        ceiling_part,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("ceiling partial mirror");
+    assert_eq!(ceiling_part_g, 1);
+    let ceiling_line_g: i64 = sqlx::query_scalar!(
+        "SELECT weight_g FROM ewaste_intake_lines WHERE id = $1",
+        ceiling_line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("capped ceiling line mirror");
+    assert_eq!(ceiling_line_g, i64::MAX);
+
+    let ceiling_clear = fixed_uuid(9_784);
+    sqlx::query!(
+        "INSERT INTO ewaste_dispositions \
+           (id, org_id, intake_id, line_id, pathway, disposed_at, weight_g) \
+         VALUES ($1, $2, $3, $4, 'returned_to_client', current_date, 9223372036854775806)",
+        ceiling_clear,
+        org,
+        intake,
+        ceiling_line,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("legacy ceiling remainder clear");
+    let ceiling_clear_ng: String = sqlx::query_scalar!(
+        r#"SELECT weight_ng::text AS "legacy!" FROM ewaste_dispositions WHERE id = $1"#,
+        ceiling_clear,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("ceiling exact remainder");
+    assert_eq!(ceiling_clear_ng, "9223372036854775806999999999");
+
     tx.commit().await.expect("commit compatibility checks");
+}
+
+/// A rolled-back receipt writer leaves no canonical weight, unit or stock
+/// count snapshot; compatibility fills them from the PO line and item. A
+/// rolled-back bill writer refreshes receipt coverage at the amount write,
+/// and posting never rewrites it.
+#[tokio::test]
+async fn fallback_receipt_and_bill_writers_keep_snapshots_and_coverage() {
+    let db = test_db().await;
+    let seeded = seed_org(&db.app, 9_801).await;
+    let org = seeded.org;
+    let mut tx = org_tx(&db.app, org).await;
+
+    let item = fixed_uuid(9_802);
+    sqlx::query!(
+        "INSERT INTO stock_items (id, org_id, name, currency, unit, weight_ng) \
+         VALUES ($1, $2, 'Fallback cable', 'USD', 'box', 1500000000)",
+        item,
+        org,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("stock item");
+    let location = fixed_uuid(9_803);
+    sqlx::query!(
+        "INSERT INTO stock_locations (id, org_id, name, kind) \
+         VALUES ($1, $2, 'Shelf', 'warehouse')",
+        location,
+        org,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("location");
+    let vendor = fixed_uuid(9_804);
+    sqlx::query!(
+        "INSERT INTO vendors (id, org_id, name) VALUES ($1, $2, 'Fallback vendor')",
+        vendor,
+        org,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("vendor");
+    let order = fixed_uuid(9_805);
+    sqlx::query!(
+        "INSERT INTO purchase_orders (id, org_id, vendor_id, number, currency, weight_unit) \
+         VALUES ($1, $2, $3, 'PO-FALLBACK-1', 'USD', 'kg')",
+        order,
+        org,
+        vendor,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("order");
+    let line_fraction = fixed_uuid(9_806);
+    sqlx::query!(
+        "INSERT INTO purchase_order_lines \
+           (id, org_id, purchase_order_id, description, qty_ordered_milli, \
+            unit_cost_minor, stock_item_id, weight_ng) \
+         VALUES ($1, $2, $3, 'Fractional', 1000, 1000, $4, 1500000000)",
+        line_fraction,
+        org,
+        order,
+        item,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("fractional line");
+    let line_gigantic = fixed_uuid(9_807);
+    sqlx::query!(
+        "INSERT INTO purchase_order_lines \
+           (id, org_id, purchase_order_id, description, qty_ordered_milli, \
+            unit_cost_minor, stock_item_id, weight_ng) \
+         VALUES ($1, $2, $3, 'Gigantic', 1000, 1000, $4, 2147483648000000000)",
+        line_gigantic,
+        org,
+        order,
+        item,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("gigantic line");
+    let receipt = fixed_uuid(9_808);
+    sqlx::query!(
+        "INSERT INTO purchase_receipts (id, org_id, purchase_order_id, location_id) \
+         VALUES ($1, $2, $3, $4)",
+        receipt,
+        org,
+        order,
+        location,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("receipt");
+
+    // Old routed insert writes only weight_g from the PO gram mirror.
+    let fallback_line = fixed_uuid(9_809);
+    sqlx::query!(
+        "INSERT INTO purchase_receipt_lines \
+           (id, org_id, receipt_id, po_line_id, qty_milli, weight_g) \
+         VALUES ($1, $2, $3, $4, 1000, 2)",
+        fallback_line,
+        org,
+        receipt,
+        line_fraction,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("fallback fractional receipt line");
+    let row = sqlx::query!(
+        "SELECT weight_ng, weight_unit, stock_unit, weight_g \
+           FROM purchase_receipt_lines WHERE id = $1",
+        fallback_line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("fallback snapshot");
+    assert_eq!(row.weight_ng, Some(1_500_000_000));
+    assert_eq!(row.weight_unit, "kg");
+    assert_eq!(row.stock_unit.as_deref(), Some("box"));
+    assert_eq!(row.weight_g, Some(2));
+
+    // A null gram mirror on the PO line (above integer grams) still recovers
+    // the exact canonical weight from the line and item.
+    let gigantic_line = fixed_uuid(9_810);
+    sqlx::query!(
+        "INSERT INTO purchase_receipt_lines \
+           (id, org_id, receipt_id, po_line_id, qty_milli) \
+         VALUES ($1, $2, $3, $4, 1000)",
+        gigantic_line,
+        org,
+        receipt,
+        line_gigantic,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("fallback gigantic receipt line");
+    let row = sqlx::query!(
+        "SELECT weight_ng, weight_unit, stock_unit \
+           FROM purchase_receipt_lines WHERE id = $1",
+        gigantic_line,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("gigantic snapshot");
+    assert_eq!(row.weight_ng, Some(2_147_483_648_000_000_000));
+    assert_eq!(row.weight_unit, "kg");
+    assert_eq!(row.stock_unit.as_deref(), Some("box"));
+
+    // A bill inserted by the old writer snapshots both current receipt lines.
+    let bill = fixed_uuid(9_811);
+    sqlx::query!(
+        "INSERT INTO purchase_bills \
+           (id, org_id, purchase_order_id, bill_number, amount_minor, currency) \
+         VALUES ($1, $2, $3, 'BILL-FALLBACK', 2000, 'USD')",
+        bill,
+        org,
+        order,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("old-writer bill");
+    let covered: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM purchase_bill_receipt_lines
+            WHERE org_id = $1 AND bill_id = $2"#,
+        org,
+        bill,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("covered count");
+    assert_eq!(covered, 2);
+
+    // Another old-writer receipt and draft amount update refresh coverage.
+    let third_line = fixed_uuid(9_812);
+    sqlx::query!(
+        "INSERT INTO purchase_receipt_lines \
+           (id, org_id, receipt_id, po_line_id, qty_milli) \
+         VALUES ($1, $2, $3, $4, 1000)",
+        third_line,
+        org,
+        receipt,
+        line_fraction,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("third receipt line");
+    sqlx::query!(
+        "UPDATE purchase_bills SET amount_minor = 3000, updated_at = now() \
+          WHERE id = $1 AND org_id = $2",
+        bill,
+        org,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("old-writer draft update");
+    let covered: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM purchase_bill_receipt_lines
+            WHERE org_id = $1 AND bill_id = $2"#,
+        org,
+        bill,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("updated covered count");
+    assert_eq!(covered, 3);
+
+    // Posting stamps posted_at without refreshing coverage; a receipt after
+    // posting stays outside the snapshot.
+    sqlx::query!(
+        "UPDATE purchase_bills SET posted_at = now(), updated_at = now() \
+          WHERE id = $1 AND org_id = $2",
+        bill,
+        org,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("post bill");
+    let fourth_line = fixed_uuid(9_813);
+    sqlx::query!(
+        "INSERT INTO purchase_receipt_lines \
+           (id, org_id, receipt_id, po_line_id, qty_milli) \
+         VALUES ($1, $2, $3, $4, 1000)",
+        fourth_line,
+        org,
+        receipt,
+        line_fraction,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("post-posting receipt line");
+    let covered: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM purchase_bill_receipt_lines
+            WHERE org_id = $1 AND bill_id = $2"#,
+        org,
+        bill,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("posted covered count");
+    assert_eq!(covered, 3);
+
+    tx.commit().await.expect("commit fallback compatibility");
 }

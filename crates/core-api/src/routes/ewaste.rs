@@ -1231,7 +1231,7 @@ pub async fn add_line(
                 "intake_id": id,
                 "line_kind": line.line_kind,
                 "weight_g": legacy_whole_grams(line.weight_ng),
-                "weight_ng": line.weight_ng,
+                "weight_ng": line.weight_ng.to_string(),
             }),
         )
         .await?;
@@ -1594,7 +1594,7 @@ pub async fn record_disposition(
                 "disposition_id": disposition.id,
                 "pathway": input.pathway,
                 "weight_g": legacy_whole_grams(input.weight_ng),
-                "weight_ng": input.weight_ng,
+                "weight_ng": input.weight_ng.to_string(),
                 "certificate_reference": input.certificate_reference,
             }),
         )

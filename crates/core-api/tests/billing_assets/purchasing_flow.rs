@@ -1287,20 +1287,20 @@ async fn bill_coverage_keeps_a_recharge_from_a_receipt_recorded_after_posting() 
         (first_line_id, "Covered receipt recharge", 100i64),
         (second_line_id, "Uncovered receipt recharge", 200i64),
     ] {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO ticket_cost_lines \
                (id, org_id, project_id, kind, description, quantity, unit_cost_minor, \
                 currency, billable, reporting_class, source_kind, source_id) \
              SELECT $1, o.org_id, $2, 'parts', $3, 1, $4, 'USD', false, 'inventory', \
                     'purchase_receipt_line', $5 \
                FROM purchase_orders o WHERE o.id = $6",
+            Uuid::now_v7(),
+            project_id,
+            description,
+            amount,
+            source_line,
+            order_id,
         )
-        .bind(Uuid::now_v7())
-        .bind(project_id)
-        .bind(description)
-        .bind(amount)
-        .bind(source_line)
-        .bind(order_id)
         .execute(&state.pool)
         .await
         .expect("receipt recharge line");

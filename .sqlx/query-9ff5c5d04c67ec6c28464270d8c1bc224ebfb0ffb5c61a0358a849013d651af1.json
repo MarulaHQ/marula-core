@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT weight_ng, weight_unit, stock_unit, weight_g FROM purchase_receipt_lines WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "weight_ng",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "weight_unit",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "stock_unit",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "weight_g",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "9ff5c5d04c67ec6c28464270d8c1bc224ebfb0ffb5c61a0358a849013d651af1"
+}

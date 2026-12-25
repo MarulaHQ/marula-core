@@ -1061,12 +1061,13 @@ async fn legacy_ewaste_replay_payload_upgrades_to_the_mass_shape() {
 
     // Simulate a response stored by the previous binary: gram-only detail
     // shape without the additive mass views.
-    let stored_text: String =
-        sqlx::query_scalar("SELECT response::text FROM idempotency_keys WHERE key = $1")
-            .bind(&replay_key)
-            .fetch_one(&state.pool)
-            .await
-            .expect("stored replay");
+    let stored_text: String = sqlx::query_scalar!(
+        r#"SELECT response::text AS "stored!" FROM idempotency_keys WHERE key = $1"#,
+        &replay_key,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("stored replay");
     let mut stored: Value = serde_json::from_str(&stored_text).expect("stored json");
     for line in stored["lines"].as_array_mut().expect("lines") {
         let line = line.as_object_mut().expect("line object");
@@ -1087,12 +1088,14 @@ async fn legacy_ewaste_replay_payload_upgrades_to_the_mass_shape() {
     for pathway in balance["by_pathway"].as_array_mut().expect("by_pathway") {
         pathway.as_object_mut().expect("pathway").remove("weight");
     }
-    sqlx::query("UPDATE idempotency_keys SET response = $1::jsonb WHERE key = $2")
-        .bind(&stored)
-        .bind(&replay_key)
-        .execute(&state.pool)
-        .await
-        .expect("rewrite stored replay");
+    sqlx::query!(
+        "UPDATE idempotency_keys SET response = $1 WHERE key = $2",
+        &stored,
+        &replay_key,
+    )
+    .execute(&state.pool)
+    .await
+    .expect("rewrite stored replay");
 
     let (status, replayed) = mutate(
         &app,

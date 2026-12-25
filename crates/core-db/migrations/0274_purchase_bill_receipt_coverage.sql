@@ -18,32 +18,34 @@ ALTER TABLE purchase_bill_receipt_lines ENABLE ROW LEVEL SECURITY;
 CREATE POLICY purchase_bill_receipt_lines_org ON purchase_bill_receipt_lines
   USING (org_id = current_setting('app.org_id', true)::uuid);
 
--- Historical bills have no recorded coverage snapshot. Backfill only where
--- the last amount-setting operation is identifiable: the latest
--- `purchase.bill_recorded` audit event for the bill, or for an unposted draft
--- with no audit history its `updated_at`. A posted bill with no history (audit
--- retention purge or seed) covers no receipt lines, which preserves every
--- historical recharge exactly as the base rollup counted it. Posting never
--- creates coverage rows, so a receipt committed after the last amount-setting
--- operation stays uncovered.
-INSERT INTO purchase_bill_receipt_lines (org_id, bill_id, receipt_line_id)
-SELECT b.org_id, b.id, rl.id
-FROM purchase_bills b
-JOIN purchase_receipts r
-  ON r.org_id = b.org_id AND r.purchase_order_id = b.purchase_order_id
-JOIN purchase_receipt_lines rl
-  ON rl.org_id = r.org_id AND rl.receipt_id = r.id
-CROSS JOIN LATERAL (
-  SELECT COALESCE(
-    (SELECT max(a.occurred_at)
-       FROM audit_events a
-      WHERE a.org_id = b.org_id
-        AND a.action = 'purchase.bill_recorded'
-        AND a.entity_type = 'purchase_bill'
-        AND a.entity_id = b.id::text),
-    CASE WHEN b.posted_at IS NULL THEN b.updated_at ELSE NULL END
-  ) AS cutoff
-) last_amount
-WHERE last_amount.cutoff IS NOT NULL
-  AND rl.created_at <= last_amount.cutoff
-ON CONFLICT (bill_id, receipt_line_id) DO NOTHING;
+-- Historical bills recorded before this migration have no exact coverage
+-- snapshot. The chosen default is that they cover no receipt lines: receipt
+-- transaction start timestamps cannot prove membership (a receipt can start
+-- before the amount was set and commit after it), so every historical
+-- recharge stays in project spend exactly as the base rollup counted it.
+-- New bills and draft updates snapshot their receipt lines explicitly through
+-- this trigger, which also keeps bills written by a rolled-back binary in
+-- step with their receipt set at the moment the amount is written. Posting
+-- changes none of these columns and never refreshes the snapshot, so a
+-- receipt arriving after the amount is set stays uncovered.
+CREATE FUNCTION purchase_bill_coverage_compat() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'INSERT' OR OLD.posted_at IS NULL THEN
+    DELETE FROM purchase_bill_receipt_lines
+     WHERE org_id = NEW.org_id AND bill_id = NEW.id;
+    INSERT INTO purchase_bill_receipt_lines (org_id, bill_id, receipt_line_id)
+    SELECT NEW.org_id, NEW.id, rl.id
+      FROM purchase_receipt_lines rl
+      JOIN purchase_receipts r
+        ON r.org_id = rl.org_id AND r.id = rl.receipt_id
+     WHERE rl.org_id = NEW.org_id
+       AND r.purchase_order_id = NEW.purchase_order_id
+    ON CONFLICT (bill_id, receipt_line_id) DO NOTHING;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER a_purchase_bills_coverage_compat
+  AFTER INSERT OR UPDATE OF bill_number, amount_minor, currency ON purchase_bills
+  FOR EACH ROW EXECUTE FUNCTION purchase_bill_coverage_compat();
