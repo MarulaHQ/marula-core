@@ -352,7 +352,7 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
     let (status, reversed) = post(
         &app,
         &token,
-        &format!("/api/v1/stock/consume/{movement_uuid}/reverse"),
+        &format!("/api/v1/stock/consume/{movement_uuid}/reverse-recorded"),
         json!({
             "reason": "wrong quantity recorded",
             "idempotency_key": Uuid::now_v7().to_string(),
@@ -383,12 +383,13 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
     .await
     .expect("reversal audit row");
     assert_eq!(audit_reason.as_deref(), Some("wrong quantity recorded"));
-    let outbox_payload: Value = sqlx::query_scalar(
-        "SELECT payload FROM outbox_events \
-          WHERE org_id = $1 AND event_type = 'stock.movement_recorded' AND entity_id = $2",
+    let outbox_payload: Value = sqlx::query_scalar!(
+        r#"SELECT payload AS "payload!" FROM outbox_events
+            WHERE org_id = $1 AND event_type = 'stock.movement_recorded'
+              AND entity_id = $2"#,
+        org_id,
+        &reversal_id,
     )
-    .bind(org_id)
-    .bind(&reversal_id)
     .fetch_one(&state.pool)
     .await
     .expect("reversal outbox event");
@@ -403,13 +404,14 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
             .contains("wrong quantity recorded"),
         "free-text reason stays off the org-wide stream"
     );
-    let stored_note: Option<String> =
-        sqlx::query_scalar("SELECT note FROM stock_movements WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(reversal_id.parse::<Uuid>().unwrap())
-            .fetch_one(&state.pool)
-            .await
-            .expect("stored reversal note");
+    let stored_note: Option<String> = sqlx::query_scalar!(
+        r#"SELECT note FROM stock_movements WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        reversal_id.parse::<Uuid>().unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("stored reversal note");
     assert!(
         stored_note
             .as_deref()
@@ -2241,8 +2243,11 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     let movement_one = draw_one["movement"]["id"].as_str().unwrap().to_string();
 
     let reverse_key = Uuid::now_v7().to_string();
-    let reverse_body = json!({ "idempotency_key": reverse_key });
-    let reverse_path = format!("/api/v1/stock/consume/{movement_one}/reverse");
+    let reverse_body = json!({
+        "reason": "hidden project explanation",
+        "idempotency_key": reverse_key,
+    });
+    let reverse_path = format!("/api/v1/stock/consume/{movement_one}/reverse-recorded");
     let (status, reversed) = post(&app, &dispatcher, &reverse_path, reverse_body.clone()).await;
     assert_eq!(status, 200, "reverse: {reversed}");
     assert_eq!(reversed["movement"]["project_id"], json!(project_id));
@@ -2302,4 +2307,29 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     .await
     .expect("stored movement anchor");
     assert_eq!(stored.map(|id| id.to_string()), Some(project_id));
+
+    // The item ledger masks the hidden project and must not leak the free-text
+    // reversal explanation either; the generated movement reference remains.
+    let ledger = get(
+        &app,
+        &dispatcher,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let reversal_id = reversed["movement"]["id"].as_str().unwrap();
+    let reversal_row = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(reversal_id))
+        .expect("hidden-project reversal stays on the ledger");
+    assert_eq!(
+        reversal_row["note"],
+        json!(format!("reversal of movement {movement_one}")),
+        "the hidden parent's reason is not returned"
+    );
+    assert!(
+        !ledger.to_string().contains("hidden project explanation"),
+        "the free-text reason is redacted from the item ledger"
+    );
 }

@@ -162,7 +162,8 @@ describe("error-copy — stock correction conflicts", () => {
     const reversed = reasonCopy("consumption_already_reversed");
     const credited = reasonCopy("unit_already_credited");
     expect(reversed).toContain("already been reversed");
-    expect(credited).toContain("already been credited");
+    expect(credited).toContain("already has a credit");
+    expect(credited).toContain("new charge");
     expect(reversed).not.toBe(credited);
   });
 });

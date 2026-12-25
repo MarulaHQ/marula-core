@@ -1128,6 +1128,11 @@ pub async fn bill_candidates(
                  FROM ticket_cost_lines c
                  LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
                 WHERE c.org_id = $1 AND c.id = $2 AND c.billable
+                  AND NOT EXISTS (
+                    SELECT 1 FROM credit_line_dispositions d
+                     WHERE d.org_id = c.org_id
+                       AND d.source_kind = 'ticket_cost_line'
+                       AND d.source_id = c.id)
                 FOR UPDATE OF c"#,
             org_id,
             id,

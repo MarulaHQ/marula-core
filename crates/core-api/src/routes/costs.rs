@@ -523,6 +523,12 @@ pub async fn update_cost_line(
                         .into(),
                 ));
             }
+            if core_db::credit_notes::cost_line_credited(&mut ctx.tx, org_id, line_id).await? {
+                return Err(ApiError::Conflict(
+                    "this consumption has a physical credit disposition; its charge cannot be made billable again"
+                        .into(),
+                ));
+            }
         }
         // Snapshot doctrine (ADR 0002): a fact that already locked an FX
         // snapshot cannot have its amount edited in place — the locked

@@ -430,27 +430,29 @@ pub async fn invoice_line_binding(
 pub struct PhysicalCreditSource {
     pub cost_line_id: Uuid,
     pub invoice_line_id: Option<Uuid>,
+    pub ticket_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
     pub stock_movement_id: Option<Uuid>,
 }
 
 /// Reads the cost line and its linked stock movement (when one exists), so the
 /// route can attach the corrected invoice line before the credit line is
-/// inserted and can refuse a physical credit with no stock source.
+/// inserted, check the ticket/project access the stock reversal would apply,
+/// and refuse a physical credit with no stock source. The movement is locked
+/// before the cost line (the same order reversal and the physical writer use),
+/// then the cost line is read under its own lock so a concurrent invoice claim
+/// cannot slip between the binding read and the credit-line insert.
 pub async fn physical_source(
     conn: &mut PgConnection,
     org_id: Uuid,
     source_id: Uuid,
 ) -> DbResult<Option<PhysicalCreditSource>> {
-    struct SourceRow {
-        cost_line_id: Uuid,
-        invoice_line_id: Option<Uuid>,
+    struct MovementLinkRow {
         stock_movement_id: Option<Uuid>,
     }
-    let row = sqlx::query_as!(
-        SourceRow,
-        r#"SELECT c.id AS "cost_line_id!",
-                  c.invoice_line_id,
-                  m.id AS stock_movement_id
+    let link = sqlx::query_as!(
+        MovementLinkRow,
+        r#"SELECT m.id AS stock_movement_id
              FROM ticket_cost_lines c
              LEFT JOIN stock_movements m
                ON m.org_id = c.org_id
@@ -462,14 +464,14 @@ pub async fn physical_source(
     )
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(row) = row else {
+    let Some(link) = link else {
         return Ok(None);
     };
     // Serialize two credits of the same charge against each other and against
     // a reversal: every writer locks the consumption row before reading or
     // writing its disposition state. Holding it here means the caller's
     // `cost_line_credited` check sees a rival that committed while we waited.
-    if let Some(movement_id) = row.stock_movement_id {
+    if let Some(movement_id) = link.stock_movement_id {
         let locked = sqlx::query_scalar!(
             r#"SELECT kind FROM stock_movements
                 WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
@@ -482,10 +484,32 @@ pub async fn physical_source(
             return Ok(None);
         }
     }
+    struct SourceRow {
+        cost_line_id: Uuid,
+        invoice_line_id: Option<Uuid>,
+        ticket_id: Option<Uuid>,
+        project_id: Option<Uuid>,
+    }
+    let row = sqlx::query_as!(
+        SourceRow,
+        r#"SELECT id AS "cost_line_id!", invoice_line_id, ticket_id, project_id
+             FROM ticket_cost_lines
+            WHERE org_id = $1 AND id = $2
+            FOR UPDATE"#,
+        org_id,
+        source_id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
     Ok(Some(PhysicalCreditSource {
         cost_line_id: row.cost_line_id,
         invoice_line_id: row.invoice_line_id,
-        stock_movement_id: row.stock_movement_id,
+        ticket_id: row.ticket_id,
+        project_id: row.project_id,
+        stock_movement_id: link.stock_movement_id,
     }))
 }
 

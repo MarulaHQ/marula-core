@@ -926,30 +926,6 @@ async fn credit_lines_name_sources_and_physical_ones_need_a_disposition() {
     .await;
     assert_eq!(response.status(), 422, "service with disposition");
 
-    // A physical correction acts on a stock consumption; a contract line has
-    // no unit and is refused rather than recorded as an inert physical line.
-    let response = issue_credit(
-        &app,
-        &org,
-        json!({
-            "client_id": client_id,
-            "total_minor": 600,
-            "currency": "USD",
-            "lines": [{
-                "source_kind": "contract_line",
-                "source_id": source_a,
-                "description": "Rack rail kit",
-                "amount_minor": 600,
-                "physical": true,
-                "disposition": "sale_stock",
-                "location_id": Uuid::now_v7(),
-            }],
-            "idempotency_key": Uuid::now_v7().to_string(),
-        }),
-    )
-    .await;
-    assert_eq!(response.status(), 409, "physical contract line refused");
-
     // The valid document carries both lines and both sources.
     let response = issue_credit(
         &app,
@@ -958,13 +934,8 @@ async fn credit_lines_name_sources_and_physical_ones_need_a_disposition() {
             "client_id": client_id,
             "total_minor": 1_000,
             "currency": "USD",
-            "reason": "Goodwill labour",
-            "lines": [{
-                "source_kind": "contract_line",
-                "source_id": source_a,
-                "description": "Return visit",
-                "amount_minor": 600,
-            }, service_line],
+            "reason": "Returned goods and goodwill",
+            "lines": [physical_line(Some("sale_stock")), service_line],
             "idempotency_key": Uuid::now_v7().to_string(),
         }),
     )
@@ -991,7 +962,7 @@ async fn credit_lines_name_sources_and_physical_ones_need_a_disposition() {
     assert_eq!(lines.len(), 2, "both corrected lines are returned");
     assert_eq!(lines[0]["source_kind"], json!("contract_line"));
     assert_eq!(lines[0]["source_id"], json!(source_a));
-    assert_eq!(lines[0]["disposition"], json!(null));
+    assert_eq!(lines[0]["disposition"], json!("sale_stock"));
     assert_eq!(lines[1]["source_kind"], json!("contract_line"));
     assert_eq!(lines[1]["disposition"], json!(null));
 }

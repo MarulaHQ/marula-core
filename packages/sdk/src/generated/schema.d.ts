@@ -4319,7 +4319,9 @@ export interface paths {
         put?: never;
         /**
          * POST /api/credit-notes — issue a client credit through the
-         *     instant-first write path.
+         *     instant-first write path. Physical-line metadata stays a financial record
+         *     on this compatibility route; stock and custody effects are issued through
+         *     `POST /api/credit-notes/physical`.
          */
         post: operations["credit_notes_issue"];
         delete?: never;
@@ -14312,6 +14314,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stock/consume/{id}/reverse-recorded": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /api/stock/consume/{id}/reverse-recorded — the version-safe path for
+         *     a reversal whose reason must be retained. An older API instance has no
+         *     route here and answers 404 before writing, so the dialog never closes on a
+         *     generated-reference reversal that ignored the explanation.
+         */
+        post: operations["stock_consume_reverse_recorded"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stock/consumption-velocity": {
         parameters: {
             query?: never;
@@ -22886,6 +22910,11 @@ export interface components {
              *     `contract_line`.
              */
             source_kind: string;
+            /**
+             * @description Explicit answer for a `pool` credit: whether the returned unit stores
+             *     data. Required for that disposition, refused for the others.
+             */
+            stores_data?: boolean | null;
             weight?: components["schemas"]["MassInput"] | null;
             /** @description Deprecated whole-gram alias for an `ewaste` credit weight. */
             weight_g?: number | null;
@@ -49719,6 +49748,13 @@ export interface operations {
             };
             400: components["responses"]["MalformedRequest"];
             401: components["responses"]["Unauthorized"];
+            /** @description caller lacks stock:move or a disposition permission */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description client or invoice not visible in scope */
             404: {
                 headers: {
@@ -72453,6 +72489,55 @@ export interface operations {
         };
     };
     stock_consume_reverse: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReverseConsumeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MovementMutationResponse"];
+                };
+            };
+            400: components["responses"]["MalformedRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description the movement is not in scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description not a consumption, or already reversed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description validation failure */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    stock_consume_reverse_recorded: {
         parameters: {
             query?: never;
             header?: never;

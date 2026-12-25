@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.8.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**809 paths · 1070 operations · 1718 schemas.**
+**810 paths · 1071 operations · 1718 schemas.**
 
 ## accounting
 
@@ -451,13 +451,13 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
 | `GET` | `/api/v1/credit-notes` <a id="credit_notes_list"></a> | GET /api/credit-notes — newest first, client/status filters. | `200`, `400`, `401`, `422` | — |
-| `POST` | `/api/v1/credit-notes` <a id="credit_notes_issue"></a> | POST /api/credit-notes — issue a client credit through the instant-first write path. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [IssueCreditNoteRequest](#schema-issuecreditnoterequest) |
+| `POST` | `/api/v1/credit-notes` <a id="credit_notes_issue"></a> | POST /api/credit-notes — issue a client credit through the instant-first write path. Physical-line metadata stays a financial record on this compatibility route; stock and custody effects are issued through `POST /api/credit-notes/physical`. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [IssueCreditNoteRequest](#schema-issuecreditnoterequest) |
 | `GET` | `/api/v1/credit-notes/{id}` <a id="credit_notes_get"></a> | GET /api/credit-notes/{id} — the credit plus its application ledger. | `200`, `400`, `401`, `404`, `422` | — |
 | `POST` | `/api/v1/credit-notes/{id}/apply` <a id="credit_notes_apply"></a> | POST /api/credit-notes/{id}/apply — allocate part of the remaining credit onto an issued invoice. The allocation inserts a real payment receipt (provider `credit_note`) through the same apply path as ordinary payments, then moves the credit's counter in the SAME transaction (both compare-and-set: over-allocation is impossible). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ApplyCreditNoteRequest](#schema-applycreditnoterequest) |
 | `POST` | `/api/v1/credit-notes/{id}/export` <a id="credit_notes_export"></a> | POST /api/credit-notes/{id}/export — send one credit note to the connection that already holds its parent invoice. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ExportRequest](#schema-exportrequest) |
 | `POST` | `/api/v1/credit-notes/{id}/refund` <a id="credit_notes_refund"></a> | POST /api/credit-notes/{id}/refund — pay part of the remaining credit back to the client. v1 approves the refund locally (none-mode provider, exactly like charges); the amount may never exceed the remaining credit. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [RefundCreditNoteRequest](#schema-refundcreditnoterequest) |
 | `POST` | `/api/v1/credit-notes/{id}/void` <a id="credit_notes_void"></a> | POST /api/credit-notes/{id}/void — withdraw a note that has moved nothing. Terminal. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [VoidCreditNoteRequest](#schema-voidcreditnoterequest) |
-| `POST` | `/api/v1/credit-notes/physical` <a id="credit_notes_issue_physical"></a> | POST /api/credit-notes/physical — the version-safe path for issuing a credit that carries a physical disposition. An older API instance has no route here and answers 404 before writing, so a new Web client cannot mistake an ignored disposition for completion; this handler validates and writes both the credit and its physical consequence. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [IssueCreditNoteRequest](#schema-issuecreditnoterequest) |
+| `POST` | `/api/v1/credit-notes/physical` <a id="credit_notes_issue_physical"></a> | POST /api/credit-notes/physical — the version-safe path for issuing a credit that carries a physical disposition. An older API instance has no route here and answers 404 before writing, so a new Web client cannot mistake an ignored disposition for completion; this handler validates and writes both the credit and its physical consequence. | `200`, `400`, `401`, `403`, `404`, `409`, `415`, `422` | [IssueCreditNoteRequest](#schema-issuecreditnoterequest) |
 
 ## dashboards
 
@@ -1448,6 +1448,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | `POST` | `/api/v1/stock/adjust` <a id="stock_adjust"></a> | POST /api/stock/adjust — the signed counter-fix (NO serialized items; move the unit instead). | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [AdjustRequest](#schema-adjustrequest) |
 | `POST` | `/api/v1/stock/consume` <a id="stock_consume"></a> | POST /api/stock/consume — the OUT leg charging a ticket's job or a project directly. Send at most one of `ticket_id` and `project_id`; neither keeps the stock-only, no-cost-line behaviour. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ConsumeRequest](#schema-consumerequest) |
 | `POST` | `/api/v1/stock/consume/{id}/reverse` <a id="stock_consume_reverse"></a> | POST /api/stock/consume/{id}/reverse — undo a consumption on both sides. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ReverseConsumeRequest](#schema-reverseconsumerequest) |
+| `POST` | `/api/v1/stock/consume/{id}/reverse-recorded` <a id="stock_consume_reverse_recorded"></a> | POST /api/stock/consume/{id}/reverse-recorded — the version-safe path for a reversal whose reason must be retained. An older API instance has no route here and answers 404 before writing, so the dialog never closes on a generated-reference reversal that ignored the explanation. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ReverseConsumeRequest](#schema-reverseconsumerequest) |
 | `GET` | `/api/v1/stock/consumption-velocity` <a id="stock_consumption_velocity"></a> | GET /api/stock/consumption-velocity — the outbound-rate read model. | `200`, `400`, `401`, `422` | — |
 | `POST` | `/api/v1/stock/levels/thresholds` <a id="stock_thresholds_set"></a> | POST /api/stock/levels/thresholds — min/max/reorder per (item, location); NULL clears. Creates the level row on first touch, without moving stock. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [ThresholdsRequest](#schema-thresholdsrequest) |
 | `GET` | `/api/v1/stock/on-hand` <a id="stock_on_hand"></a> | GET /api/stock/on-hand — the stock-on-hand read model. | `200`, `400`, `401`, `422` | — |

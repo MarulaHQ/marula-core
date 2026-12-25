@@ -83,7 +83,7 @@ export function ReverseUseDialog({
       optimistic: () => {},
       revert: () => {},
       request: (client, body) =>
-        client.POST("/api/v1/stock/consume/{id}/reverse", {
+        client.POST("/api/v1/stock/consume/{id}/reverse-recorded", {
           params: { path: { id: movementId } },
           body,
         }),
@@ -91,9 +91,11 @@ export function ReverseUseDialog({
     setBusy(false);
     if (!result.ok) {
       const message =
-        result.friendly !== undefined && result.friendly !== reasonCopy("conflict")
-          ? result.friendly
-          : rejectionText(result, "The use could not be reversed.");
+        result.status === 404 || result.status === 405 || result.reason === "not_found"
+          ? "This server cannot record a reversal reason yet. Nothing was changed — retry after the API has been updated."
+          : result.friendly !== undefined && result.friendly !== reasonCopy("conflict")
+            ? result.friendly
+            : rejectionText(result, "The use could not be reversed.");
       setError(message);
       return;
     }

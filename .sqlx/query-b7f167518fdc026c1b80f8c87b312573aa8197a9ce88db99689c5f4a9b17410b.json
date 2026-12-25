@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.id AS project_id, p.name AS project_name, p.client_id,\n                  c.id AS line_id, c.description,\n                  round(c.quantity * c.unit_cost_minor)::bigint AS \"amount_minor!\", c.currency\n           FROM ticket_cost_lines c\n           JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id\n           WHERE c.org_id = $1 AND c.billable AND c.invoice_line_id IS NULL\n             AND c.project_id IS NOT NULL\n             AND NOT EXISTS (\n               SELECT 1 FROM credit_line_dispositions d\n                WHERE d.org_id = c.org_id\n                  AND d.source_kind = 'ticket_cost_line'\n                  AND d.source_id = c.id)\n             AND ($3::boolean\n                  OR p.client_id IS NULL\n                  OR NOT EXISTS (\n                    SELECT 1 FROM clients cl\n                     WHERE cl.org_id = c.org_id\n                       AND cl.id = p.client_id\n                       AND cl.restricted_to <> '[]'::jsonb\n                       AND NOT (cl.restricted_to ? $2)))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "project_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "amount_minor!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "currency",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "b7f167518fdc026c1b80f8c87b312573aa8197a9ce88db99689c5f4a9b17410b"
+}

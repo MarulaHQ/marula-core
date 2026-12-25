@@ -131,6 +131,74 @@ CREATE TRIGGER credit_line_dispositions_no_delete
   BEFORE DELETE ON credit_line_dispositions
   FOR EACH ROW EXECUTE FUNCTION credit_line_dispositions_append_only();
 
+-- These database guards hold even when an older API writer is still serving
+-- the upgraded database: a credited use cannot be voided, made billable again
+-- or reversed by a path that predates the disposition checks.
+
+CREATE FUNCTION credit_notes_physical_void_guard() RETURNS trigger AS $$
+BEGIN
+  IF NEW.status = 'void'
+     AND EXISTS (
+       SELECT 1 FROM credit_line_dispositions d
+        WHERE d.org_id = NEW.org_id AND d.credit_note_id = NEW.id
+     )
+  THEN
+    RAISE EXCEPTION
+      'credit note % committed a physical disposition and cannot be voided',
+      NEW.id;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER credit_notes_physical_void_guard
+  BEFORE UPDATE OF status ON credit_notes
+  FOR EACH ROW EXECUTE FUNCTION credit_notes_physical_void_guard();
+
+CREATE FUNCTION ticket_cost_lines_credit_billable_guard() RETURNS trigger AS $$
+BEGIN
+  IF NEW.billable
+     AND EXISTS (
+       SELECT 1 FROM credit_line_dispositions d
+        WHERE d.org_id = NEW.org_id
+          AND d.source_kind = 'ticket_cost_line'
+          AND d.source_id = NEW.id
+     )
+  THEN
+    RAISE EXCEPTION
+      'ticket cost line % has a physical credit disposition and cannot be billable',
+      NEW.id;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER ticket_cost_lines_credit_billable_guard
+  BEFORE UPDATE OF billable ON ticket_cost_lines
+  FOR EACH ROW EXECUTE FUNCTION ticket_cost_lines_credit_billable_guard();
+
+CREATE FUNCTION stock_movements_credit_reversal_guard() RETURNS trigger AS $$
+BEGIN
+  IF NEW.kind = 'consume_reverse'
+     AND NEW.reverses_movement_id IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM credit_line_dispositions d
+        WHERE d.org_id = NEW.org_id
+          AND d.consumed_movement_id = NEW.reverses_movement_id
+     )
+  THEN
+    RAISE EXCEPTION
+      'stock movement % has a physical credit disposition and cannot be reversed',
+      NEW.reverses_movement_id;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER stock_movements_credit_reversal_guard
+  BEFORE INSERT ON stock_movements
+  FOR EACH ROW EXECUTE FUNCTION stock_movements_credit_reversal_guard();
+
 -- --- e-waste intake may carry an owned unit back through a credit -----------
 
 -- An ordinary e-waste intake still takes client goods only. A credit-note

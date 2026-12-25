@@ -134,6 +134,10 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
             &format!("{base}/stock/consume/{{id}}/reverse"),
             post(reverse_consume),
         )
+        .route(
+            &format!("{base}/stock/consume/{{id}}/reverse-recorded"),
+            post(reverse_consume_recorded),
+        )
         .route(&format!("{base}/stock/adjust"), post(adjust))
         .route(&format!("{base}/stock/transfer"), post(transfer))
         .route(&format!("{base}/stock/ship-out"), post(ship_out))
@@ -1635,7 +1639,7 @@ pub async fn archive_item(
 /// Resolves a project a direct stock draw names in this org and applies the
 /// caller's project/client visibility gate, the same restriction the project
 /// reads apply. A foreign or restricted project is invisible, not a leak.
-async fn project_for_stock_draw(
+pub(crate) async fn project_for_stock_draw(
     conn: &mut sqlx::PgConnection,
     principal: &core_domain::entities::Principal,
     org_id: Uuid,
@@ -2849,12 +2853,12 @@ pub async fn item_movements(
     )
     .is_allowed();
     // A reversal needs the same ticket visibility the reverse handler checks.
-    // Resolve it once for the consume rows on this page while the transaction
-    // is still open; a receipt or transfer can never be reversed.
-    let visible_tickets = if can_attempt {
+    // Resolve it once for every ticket on the page while the transaction is
+    // still open: it gates both reversal eligibility and whether the stored
+    // explanation can be returned (hidden parents get the generated reference).
+    let visible_tickets = {
         let ticket_ids: Vec<Uuid> = movements
             .iter()
-            .filter(|movement| movement.kind == "consume")
             .filter_map(|movement| movement.ticket_id)
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
@@ -2866,8 +2870,6 @@ pub async fn item_movements(
             &ticket_ids,
         )
         .await?
-    } else {
-        std::collections::HashSet::new()
     };
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
@@ -2879,6 +2881,9 @@ pub async fn item_movements(
                     .is_some_and(|project_id| hidden_projects.contains(&project_id));
                 let project_reversible =
                     mv.project_id.is_none_or(|_| can_view_projects) && !project_hidden;
+                let project_visible = mv
+                    .project_id
+                    .is_none_or(|_| can_view_projects && !project_hidden);
                 if project_hidden {
                     mv.project_id = None;
                 }
@@ -2886,12 +2891,18 @@ pub async fn item_movements(
                     .ticket_id
                     .is_none_or(|ticket_id| visible_tickets.contains(&ticket_id));
                 let state = reversal_states.get(&mv.id);
-                mv_view_with_reversal(
+                let mut view = mv_view_with_reversal(
                     mv,
                     financial,
                     state,
                     can_attempt && project_reversible && ticket_visible,
-                )
+                );
+                if (!project_visible || !ticket_visible) && view.kind == "consume_reverse" {
+                    view.note = view
+                        .reverses_movement_id
+                        .map(|id| format!("reversal of movement {id}"));
+                }
+                view
             })
             .collect(),
     ))
@@ -3551,6 +3562,44 @@ pub async fn reverse_consume(
     axum::extract::Path(movement_id): axum::extract::Path<Uuid>,
     axum::extract::Json(req): axum::extract::Json<ReverseConsumeRequest>,
 ) -> ApiResult<Json<MovementMutationResponse>> {
+    reverse_consume_inner(state, extensions, movement_id, req, false).await
+}
+
+/// POST /api/stock/consume/{id}/reverse-recorded — the version-safe path for
+/// a reversal whose reason must be retained. An older API instance has no
+/// route here and answers 404 before writing, so the dialog never closes on a
+/// generated-reference reversal that ignored the explanation.
+#[utoipa::path(
+    operation_id = "stock_consume_reverse_recorded",
+    post,
+    path = "/api/stock/consume/{id}/reverse-recorded",
+    tag = "commercial",
+    security(("bearer" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = ReverseConsumeRequest,
+    responses(
+        (status = 200, body = MovementMutationResponse),
+        (status = 404, description = "the movement is not in scope"),
+        (status = 409, description = "not a consumption, or already reversed"),
+        (status = 422, description = "validation failure")
+    )
+)]
+pub async fn reverse_consume_recorded(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    extensions: Extensions,
+    axum::extract::Path(movement_id): axum::extract::Path<Uuid>,
+    axum::extract::Json(req): axum::extract::Json<ReverseConsumeRequest>,
+) -> ApiResult<Json<MovementMutationResponse>> {
+    reverse_consume_inner(state, extensions, movement_id, req, true).await
+}
+
+async fn reverse_consume_inner(
+    state: AppState,
+    extensions: Extensions,
+    movement_id: Uuid,
+    req: ReverseConsumeRequest,
+    require_reason: bool,
+) -> ApiResult<Json<MovementMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, commercial(Action::Edit))?;
     require_permission(&authed.principal, Permission::ViewFinancials)?;
@@ -3563,6 +3612,11 @@ pub async fn reverse_consume(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
+    if require_reason && reason.is_none() {
+        return Err(ApiError::Validation(
+            "reason is required for this reversal".into(),
+        ));
+    }
     if reason
         .as_deref()
         .is_some_and(|value| value.chars().count() > 400)

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id AS stock_movement_id\n             FROM ticket_cost_lines c\n             LEFT JOIN stock_movements m\n               ON m.org_id = c.org_id\n              AND ((c.source_kind = 'stock_movement' AND m.id = c.source_id)\n                OR m.ticket_cost_line_id = c.id)\n            WHERE c.org_id = $1 AND c.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "stock_movement_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "12b06324c51c167cf6b987ebba1c9132bd76e5d6999931e3dad34fb9c1259dce"
+}

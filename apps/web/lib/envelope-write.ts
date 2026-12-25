@@ -45,6 +45,8 @@ export function withVersion(
 
 export interface EnvelopeResult {
   ok: boolean;
+  /** HTTP status of the resource response, when one was received. */
+  status?: number;
   /** IF3 machine reason on rejection, when the server sent one. */
   reason?: string;
   message?: string;
@@ -107,12 +109,14 @@ export async function runEnvelopeMutation<P extends { idempotency_key?: string |
   const body = options.buildBody({ idempotency_key: key, version: known });
   try {
     const result = await options.request(api.api, body);
-    if (result.error !== undefined) {
+    const status = result.response?.status;
+    if (result.response?.ok !== true || result.error !== undefined) {
       options.revert();
       const parsed = reasonOf(result.error);
       const friendly = friendlyMutationError(result.error);
       return {
         ok: false,
+        status,
         reason: parsed.reason,
         message: parsed.message,
         friendly: friendly.text,

@@ -17,6 +17,7 @@ export type CreditLineDraft = {
   weight_ng?: string | null;
   data_bearing?: boolean;
   data_destruction_required?: boolean;
+  stores_data?: boolean | null;
 };
 
 /** The sum of a draft's lines, in minor units. */

@@ -56,7 +56,7 @@ const REASON_COPY: Readonly<Record<string, string>> = {
   consumption_already_reversed:
     "That use has already been reversed — nothing was changed.",
   unit_already_credited:
-    "That unit has already been credited and disposed of — it cannot be credited or reversed again.",
+    "That stock use already has a credit or was reversed — this use cannot be credited or reversed again. A restocked unit can be used and corrected on a new charge.",
   time_entry_locked:
     "This time entry is locked — it's already on an invoice, so it can't be changed.",
   user_email_taken:

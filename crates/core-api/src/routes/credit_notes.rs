@@ -50,7 +50,7 @@ use core_domain::events::{
     types, CreditNoteApplied, CreditNoteIssued, CreditNoteRefunded, InvoicePaymentRecorded,
 };
 use core_domain::mass::MassInput;
-use core_domain::policy::{Action, Module, Permission};
+use core_domain::policy::{Action, BoardOp, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -185,6 +185,10 @@ pub struct CreditLineInput {
     /// Data-wipe evidence for a `pool` credit, when the unit stores data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_wipe_ref: Option<String>,
+    /// Explicit answer for a `pool` credit: whether the returned unit stores
+    /// data. Required for that disposition, refused for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stores_data: Option<bool>,
     /// Total e-waste weight for an `ewaste` credit, using the additive mass
     /// shape. When absent, the stock item's canonical weight is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,7 +294,9 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
 // --- handlers -----------------------------------------------------------------
 
 /// POST /api/credit-notes — issue a client credit through the
-/// instant-first write path.
+/// instant-first write path. Physical-line metadata stays a financial record
+/// on this compatibility route; stock and custody effects are issued through
+/// `POST /api/credit-notes/physical`.
 #[utoipa::path(
     operation_id = "credit_notes_issue",
     post,
@@ -310,7 +316,7 @@ pub async fn issue(
     extensions: Extensions,
     Json(req): Json<IssueCreditNoteRequest>,
 ) -> ApiResult<Json<CreditNoteMutationResponse>> {
-    issue_inner(state, extensions, req).await
+    issue_inner(state, extensions, req, false).await
 }
 
 /// POST /api/credit-notes/physical — the version-safe path for issuing a
@@ -327,6 +333,7 @@ pub async fn issue(
     request_body = IssueCreditNoteRequest,
     responses(
         (status = 200, body = CreditNoteMutationResponse),
+        (status = 403, description = "caller lacks stock:move or a disposition permission"),
         (status = 404, description = "client or invoice not visible in scope"),
         (status = 409, description = "idempotency key reused"),
         (status = 422, description = "validation failure")
@@ -342,13 +349,14 @@ pub async fn issue_physical(
             "the physical credit path needs at least one physical line".into(),
         ));
     }
-    issue_inner(state, extensions, req).await
+    issue_inner(state, extensions, req, true).await
 }
 
 async fn issue_inner(
     state: AppState,
     extensions: Extensions,
     req: IssueCreditNoteRequest,
+    apply_physical: bool,
 ) -> ApiResult<Json<CreditNoteMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, commercial(Action::Create))?;
@@ -513,6 +521,7 @@ async fn issue_inner(
                 && (line.location_id.is_some()
                     || line.condition_grade.is_some()
                     || line.data_wipe_ref.is_some()
+                    || line.stores_data.is_some()
                     || line.weight.is_some()
                     || line.weight_g.is_some()
                     || line.data_bearing.is_some()
@@ -525,7 +534,7 @@ async fn issue_inner(
             let line_id = Uuid::now_v7();
             let mut invoice_line_id = line.invoice_line_id;
             let mut physical_weight_ng: Option<i128> = None;
-            if line.physical {
+            if line.physical && apply_physical {
                 let disposition = line.disposition.as_deref().unwrap_or_default();
                 require_physical_permission(&authed.principal, disposition)?;
                 if line.source_kind != "ticket_cost_line" {
@@ -545,6 +554,25 @@ async fn issue_inner(
                         "a physical credit must correct a priced cost line that exists".into(),
                     )
                 })?;
+                if let Some(ticket_id) = source.ticket_id {
+                    crate::routes::costs::ticket_for_board_check(
+                        &mut ctx.tx,
+                        &authed.principal,
+                        ctx.org_id,
+                        ticket_id,
+                        BoardOp::View,
+                    )
+                    .await?;
+                }
+                if let Some(project_id) = source.project_id {
+                    crate::routes::stock::project_for_stock_draw(
+                        &mut ctx.tx,
+                        &authed.principal,
+                        ctx.org_id,
+                        project_id,
+                    )
+                    .await?;
+                }
                 let movement_id = source.stock_movement_id.ok_or_else(|| {
                     ApiError::Conflict(
                         "a physical credit must correct a stock consumption; this line did not come from stock"
@@ -598,13 +626,18 @@ async fn issue_inner(
                     "pool" | "refurbishment" | "parts" | "ewaste" => {}
                     _ => {}
                 }
-                if disposition != "pool"
-                    && (line.condition_grade.is_some() || line.data_wipe_ref.is_some())
-                {
-                    return Err(ApiError::Validation(
-                        "condition_grade and data_wipe_ref apply only to a pool credit line"
-                            .into(),
-                    ));
+                if disposition != "pool" {
+                    if line.stores_data.is_some() {
+                        return Err(ApiError::Validation(
+                            "stores_data applies only to a pool credit line".into(),
+                        ));
+                    }
+                    if line.condition_grade.is_some() || line.data_wipe_ref.is_some() {
+                        return Err(ApiError::Validation(
+                            "condition_grade and data_wipe_ref apply only to a pool credit line"
+                                .into(),
+                        ));
+                    }
                 }
                 if let Some(grade) = line.condition_grade.as_deref() {
                     let grade = grade.trim();
@@ -620,6 +653,24 @@ async fn issue_inner(
                     if wipe.chars().count() > 200 {
                         return Err(ApiError::Validation(
                             "data_wipe_ref must be at most 200 characters".into(),
+                        ));
+                    }
+                }
+                if disposition == "pool" {
+                    let Some(stores_data) = line.stores_data else {
+                        return Err(ApiError::Validation(
+                            "answer stores_data on a pool credit line: true or false decides whether the unit needs wipe evidence"
+                                .into(),
+                        ));
+                    };
+                    let has_wipe = line
+                        .data_wipe_ref
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|wipe| !wipe.is_empty());
+                    if stores_data && !has_wipe {
+                        return Err(ApiError::Validation(
+                            "a device that stores data needs its wipe evidence before it returns to the pool".into(),
                         ));
                     }
                 }
@@ -1450,6 +1501,7 @@ mod tests {
             "location_id",
             "condition_grade",
             "data_wipe_ref",
+            "stores_data",
             "weight",
             "weight_g",
             "data_bearing",

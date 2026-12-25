@@ -212,6 +212,8 @@ function CreditNotesInner() {
   const [lineAmount, setLineAmount] = useState("");
   const [lineDisposition, setLineDisposition] = useState("none");
   const [lineLocation, setLineLocation] = useState("");
+  const [lineStoresData, setLineStoresData] = useState("");
+  const [lineWipeRef, setLineWipeRef] = useState("");
   const [lineWeight, setLineWeight] = useState("");
   const [lineDataBearing, setLineDataBearing] = useState(false);
   const [lineDataDestruction, setLineDataDestruction] = useState(false);
@@ -319,6 +321,16 @@ function CreditNotesInner() {
       setIssueError("Choose the location the credited goods return to.");
       return;
     }
+    if (disposition === "pool") {
+      if (lineStoresData === "") {
+        setIssueError("Answer whether the returned unit stores data.");
+        return;
+      }
+      if (lineStoresData === "true" && lineWipeRef.trim() === "") {
+        setIssueError("Record the data-wipe reference before returning it to the pool.");
+        return;
+      }
+    }
     let weightNg: string | null = null;
     if (disposition === "ewaste" && lineWeight.trim() !== "") {
       if (weightStatus === "loading") {
@@ -348,6 +360,10 @@ function CreditNotesInner() {
         physical: disposition !== null,
         disposition,
         location_id: disposition === "sale_stock" ? lineLocation : null,
+        condition_grade: disposition === "pool" ? "good" : null,
+        stores_data: disposition === "pool" ? lineStoresData === "true" : null,
+        data_wipe_ref:
+          disposition === "pool" && lineStoresData === "true" ? lineWipeRef.trim() : null,
         weight_ng: weightNg,
         data_bearing: dataBearing,
         data_destruction_required: dataDestruction,
@@ -358,6 +374,8 @@ function CreditNotesInner() {
     setLineAmount("");
     setLineDisposition("none");
     setLineLocation("");
+    setLineStoresData("");
+    setLineWipeRef("");
     setLineWeight("");
     setLineDataBearing(false);
     setLineDataDestruction(false);
@@ -422,6 +440,7 @@ function CreditNotesInner() {
           location_id: line.location_id ?? null,
           condition_grade: line.condition_grade ?? null,
           data_wipe_ref: line.data_wipe_ref ?? null,
+          stores_data: line.disposition === "pool" ? (line.stores_data ?? null) : null,
           weight: line.weight_ng != null ? { weight_ng: line.weight_ng } : null,
           weight_g: null,
           data_bearing: line.disposition === "ewaste" ? (line.data_bearing ?? false) : null,
@@ -436,7 +455,10 @@ function CreditNotesInner() {
     });
     setIssueBusy(false);
     if (!result.ok) {
-      if (hasPhysical && result.reason === "not_found") {
+      if (
+        hasPhysical &&
+        (result.status === 404 || result.status === 405 || result.reason === "not_found")
+      ) {
         setIssueError(
           "This server does not support physical credit dispositions yet. Nothing was saved — retry after the API has been updated.",
         );
@@ -1082,6 +1104,10 @@ function CreditNotesInner() {
                       onValueChange={(value) => {
                         setLineDisposition(value);
                         if (value !== "sale_stock") setLineLocation("");
+                        if (value !== "pool") {
+                          setLineStoresData("");
+                          setLineWipeRef("");
+                        }
                         if (value !== "ewaste") {
                           setLineWeight("");
                           setLineDataBearing(false);
@@ -1139,6 +1165,40 @@ function CreditNotesInner() {
                         >
                           Retry locations
                         </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                {lineDisposition === "pool" ? (
+                  <div className="grid gap-2">
+                    <div className="grid gap-1">
+                      <Label htmlFor="credit-line-stores-data">
+                        Does the unit store data?
+                      </Label>
+                      <Select value={lineStoresData} onValueChange={setLineStoresData}>
+                        <SelectTrigger
+                          id="credit-line-stores-data"
+                          data-testid="credit-line-stores-data"
+                        >
+                          <SelectValue placeholder="Choose yes or no" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="true">Yes — wipe required</SelectItem>
+                          <SelectItem value="false">No</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {lineStoresData === "true" ? (
+                      <div className="grid gap-1">
+                        <Label htmlFor="credit-line-wipe-ref">Data wipe reference</Label>
+                        <Input
+                          id="credit-line-wipe-ref"
+                          value={lineWipeRef}
+                          onChange={(event) => setLineWipeRef(event.target.value)}
+                          maxLength={200}
+                          placeholder="Wipe certificate or ticket ref"
+                          data-testid="credit-line-wipe-ref"
+                        />
                       </div>
                     ) : null}
                   </div>

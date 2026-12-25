@@ -10,7 +10,7 @@ import { ReverseUseDialog } from "../../components/stock/reverse-use-dialog";
 import { MockApi, ME_FIXTURE, seedAuthTokens } from "../helpers/mock-api";
 
 const MOVEMENT_ID = "00000000-0000-4000-8000-000000000077";
-const REVERSE_PATH = `/api/v1/stock/consume/${MOVEMENT_ID}/reverse`;
+const REVERSE_PATH = `/api/v1/stock/consume/${MOVEMENT_ID}/reverse-recorded`;
 
 function mockBackend(handler: () => { status?: number; json?: unknown }): MockApi {
   const mock = new MockApi();
@@ -100,6 +100,20 @@ describe("ReverseUseDialog", () => {
     const error = await screen.findByTestId("reverse-use-error");
     expect(error.textContent).toContain("issue a credit note");
     expect(onReversed).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dialog open when an older server answers an empty 405", async () => {
+    mockBackend(() => ({ status: 405 }));
+    const { onReversed, onOpenChange } = renderDialog();
+    fireEvent.change(screen.getByTestId("reverse-use-reason"), {
+      target: { value: "wrong quantity" },
+    });
+    fireEvent.click(screen.getByTestId("reverse-use-confirm"));
+
+    const error = await screen.findByTestId("reverse-use-error");
+    expect(error.textContent).toContain("cannot record a reversal reason");
+    expect(onReversed).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
   it("uses the typed conflict copy for a repeated reversal", async () => {

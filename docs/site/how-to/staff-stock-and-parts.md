@@ -107,7 +107,8 @@ no cost line. A serialized unit is reversible only while it is still out on
 that consumption; if it has since been received or moved, the action is
 unavailable and the API rejects the reversal. A use that is already invoiced
 cannot be reversed. The row says so and points to a credit note as the
-correction.
+correction. A use already corrected by a physical credit, including before
+invoicing, is not reversible either; its credit is the correction.
 
 ## 4. Dispatch stock to a ticket or a project from the stockroom
 
@@ -142,7 +143,8 @@ credit note.
 
 When a credit note corrects a stock use, mark the line as physical and name
 what happened to the unit. Back to sale stock restocks it at the location you
-pick. Back to the rental pool commissions it out of sale stock. Pool,
+pick. Back to the rental pool commissions it out of sale stock; answer whether
+the unit stores data and supply a wipe reference when it does. Pool,
 refurbishment and used for parts need a serialized unit; choosing any of them
 for consumable stock is refused. Refurbishment and used for parts record the
 hold or parts state without adding sale stock. To e-waste opens a custody

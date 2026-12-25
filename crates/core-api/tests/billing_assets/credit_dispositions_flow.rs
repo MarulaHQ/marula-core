@@ -433,10 +433,22 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     .await
     .expect("note status");
     assert_eq!(note_status, "issued");
+    let raw_void = sqlx::query!(
+        r#"UPDATE credit_notes SET status = 'void' WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        credit_id,
+    )
+    .execute(&state.pool)
+    .await;
+    assert!(
+        raw_void.is_err(),
+        "the database guard also blocks an older writer voiding a physical credit"
+    );
 
     // A second credit note for the same use is the typed conflict.
     credit_body["idempotency_key"] = json!(key());
-    let (status, duplicate) = post(&app, &token, "/api/v1/credit-notes", credit_body).await;
+    let (status, duplicate) =
+        post(&app, &token, "/api/v1/credit-notes/physical", credit_body).await;
     assert_eq!(status, 409, "second disposition refused: {duplicate}");
     assert_eq!(duplicate["error"]["reason"], json!("unit_already_credited"));
     assert_eq!(
@@ -518,7 +530,7 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     let (status, missing_location) = post(
         &app,
         &token,
-        "/api/v1/credit-notes",
+        "/api/v1/credit-notes/physical",
         json!({
             "client_id": client_id,
             "total_minor": 50,
@@ -542,7 +554,7 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     let (status, unknown_location) = post(
         &app,
         &token,
-        "/api/v1/credit-notes",
+        "/api/v1/credit-notes/physical",
         json!({
             "client_id": client_id,
             "total_minor": 50,
@@ -582,7 +594,7 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     let (status, pool_refused) = post(
         &app,
         &token,
-        "/api/v1/credit-notes",
+        "/api/v1/credit-notes/physical",
         json!({
             "client_id": client_id,
             "total_minor": 50,
@@ -594,6 +606,7 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
                 "amount_minor": 50,
                 "physical": true,
                 "disposition": "pool",
+                "stores_data": false,
             }],
             "idempotency_key": key(),
         }),
@@ -689,7 +702,7 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     let (status, fractional) = post(
         &app,
         &token,
-        "/api/v1/credit-notes",
+        "/api/v1/credit-notes/physical",
         json!({
             "client_id": client_id,
             "total_minor": 25,
@@ -848,6 +861,57 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
     }
 
     // Replay is inert for the commission: one disposition, one class movement.
+    let pool_line_id = lines[0].4;
+    let (status, no_answer) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes/physical",
+        json!({
+            "client_id": client_id,
+            "total_minor": 100_000,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "ticket_cost_line",
+                "source_id": pool_line_id,
+                "description": "Pool without the data answer",
+                "amount_minor": 100_000,
+                "physical": true,
+                "disposition": "pool",
+            }],
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 422,
+        "pool commissioning must answer stores_data: {no_answer}"
+    );
+    let (status, no_wipe) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes/physical",
+        json!({
+            "client_id": client_id,
+            "total_minor": 100_000,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "ticket_cost_line",
+                "source_id": pool_line_id,
+                "description": "Pool data-bearing without wipe evidence",
+                "amount_minor": 100_000,
+                "physical": true,
+                "disposition": "pool",
+                "stores_data": true,
+            }],
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 422,
+        "a data-bearing pool return needs wipe evidence: {no_wipe}"
+    );
+
     let mut pool_replay: Option<Value> = None;
     for (disposition, serial_id, serial, movement_id, line_id) in &lines {
         let mut credit_line = json!({
@@ -859,6 +923,7 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
             "disposition": *disposition,
         });
         if *disposition == "pool" {
+            credit_line["stores_data"] = json!(true);
             credit_line["condition_grade"] = json!("fair");
             credit_line["data_wipe_ref"] = json!("wipe-record-77");
         }
@@ -874,7 +939,8 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
             "lines": [credit_line],
             "idempotency_key": credit_key,
         });
-        let (status, credit) = post(&app, &token, "/api/v1/credit-notes", body.clone()).await;
+        let (status, credit) =
+            post(&app, &token, "/api/v1/credit-notes/physical", body.clone()).await;
         assert_eq!(status, 200, "{disposition} credit for {serial}: {credit}");
         let billable: bool = sqlx::query_scalar!(
             r#"SELECT billable FROM ticket_cost_lines WHERE org_id = $1 AND id = $2"#,
@@ -1055,9 +1121,36 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
     .unwrap();
     assert_eq!(restocks, 0);
 
+    // The database also keeps the credited charge non-billable even when an
+    // older writer tries to set the flag directly, and the candidate feed
+    // excludes every credited draw.
+    let credited_line_id = lines[0].4;
+    let raw_reenable = sqlx::query!(
+        r#"UPDATE ticket_cost_lines SET billable = true WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        credited_line_id,
+    )
+    .execute(&state.pool)
+    .await;
+    assert!(
+        raw_reenable.is_err(),
+        "a physically credited charge cannot be made billable again"
+    );
+    let (candidates_status, candidates) =
+        get(&app, &token, "/api/v1/project-invoice-candidates").await;
+    assert_eq!(candidates_status, 200, "candidates: {candidates}");
+    assert!(
+        candidates.as_array().unwrap().iter().all(|row| {
+            !lines
+                .iter()
+                .any(|(_, _, _, _, line_id)| row["line_id"] == json!(line_id.to_string()))
+        }),
+        "credited project draws leave the candidate feed: {candidates}"
+    );
+
     // Replaying the commission is inert.
     if let Some(body) = pool_replay {
-        let (status, replay) = post(&app, &token, "/api/v1/credit-notes", body).await;
+        let (status, replay) = post(&app, &token, "/api/v1/credit-notes/physical", body).await;
         assert_eq!(status, 200, "pool credit replay: {replay}");
         let disposed: i64 = sqlx::query_scalar!(
             r#"SELECT count(*) FROM credit_line_dispositions WHERE org_id = $1"#,
@@ -1085,7 +1178,7 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
     let (status, duplicate) = post(
         &app,
         &token,
-        "/api/v1/credit-notes",
+        "/api/v1/credit-notes/physical",
         json!({
             "client_id": client_id,
             "total_minor": 100_000,
@@ -1240,7 +1333,8 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
         }],
         "idempotency_key": sale_credit_key,
     });
-    let (status, sale_credit) = post(&app, &token, "/api/v1/credit-notes", sale_body).await;
+    let (status, sale_credit) =
+        post(&app, &token, "/api/v1/credit-notes/physical", sale_body).await;
     assert_eq!(status, 200, "serialized sale-stock credit: {sale_credit}");
     let sale_credit_id: Uuid = sale_credit["id"].as_str().unwrap().parse().unwrap();
     let sale_credit_line_id: Uuid = sqlx::query_scalar!(
@@ -1456,6 +1550,10 @@ async fn physical_credit_requires_stock_move_and_pool_edit() {
             },
             Permission::ViewFinancials,
             Permission::MoveStock,
+            Permission::Matrix {
+                module: Module::Projects,
+                action: Action::View,
+            },
         ],
     )
     .await;

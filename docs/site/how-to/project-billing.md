@@ -125,7 +125,10 @@ candidate list; billing refuses it until a contract is linked. Each draw
 reverses once from the project money tab or through the stock reversal API. A
 zero-rated draw writes no cost line, so it does not appear in the project
 money tab and reverses from the stock item ledger or the API. Once a line is
-on an invoice, correct it with a credit note instead.
+on an invoice, correct it with a credit note instead. A draw already corrected
+by a physical credit, including before invoicing, is not reversible; the
+reversal API refuses it with `unit_already_credited` and the credit is its
+correction.
 
 ## What this does not do
 
