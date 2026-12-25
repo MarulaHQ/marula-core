@@ -451,6 +451,19 @@ pub async fn issue(
                 }
                 (false, None) => {}
             }
+            if !line.physical
+                && (line.location_id.is_some()
+                    || line.condition_grade.is_some()
+                    || line.data_wipe_ref.is_some()
+                    || line.weight.is_some()
+                    || line.weight_g.is_some()
+                    || line.data_bearing.is_some()
+                    || line.data_destruction_required.is_some())
+            {
+                return Err(ApiError::Validation(
+                    "disposition details apply only to a physical credit line".into(),
+                ));
+            }
             let line_id = Uuid::now_v7();
             let mut invoice_line_id = line.invoice_line_id;
             let mut physical_weight_ng: Option<i128> = None;
@@ -525,6 +538,14 @@ pub async fn issue(
                     }
                     "pool" | "refurbishment" | "parts" | "ewaste" => {}
                     _ => {}
+                }
+                if disposition != "pool"
+                    && (line.condition_grade.is_some() || line.data_wipe_ref.is_some())
+                {
+                    return Err(ApiError::Validation(
+                        "condition_grade and data_wipe_ref apply only to a pool credit line"
+                            .into(),
+                    ));
                 }
                 if let Some(grade) = line.condition_grade.as_deref() {
                     let grade = grade.trim();

@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id AS \"movement_id!\",\n                  m.reverses_movement_id,\n                  r.id AS \"reversed_by_movement_id?\",\n                  COALESCE(c.invoice_line_id IS NOT NULL, false) AS \"cost_line_invoiced!\",\n                  EXISTS(\n                    SELECT 1 FROM credit_line_dispositions d\n                     WHERE d.org_id = m.org_id\n                       AND d.source_kind = 'ticket_cost_line'\n                       AND d.source_id = m.ticket_cost_line_id\n                  ) AS \"cost_line_credited!\",\n                  (m.serial_id IS NULL\n                   OR (s.status = 'out' AND s.movement_out_id = m.id)) AS \"unit_reversible!\"\n             FROM stock_movements m\n             LEFT JOIN stock_movements r\n               ON r.org_id = m.org_id AND r.reverses_movement_id = m.id\n             LEFT JOIN ticket_cost_lines c\n               ON c.org_id = m.org_id AND c.id = m.ticket_cost_line_id\n             LEFT JOIN stock_serials s\n               ON s.org_id = m.org_id AND s.id = m.serial_id\n            WHERE m.org_id = $1 AND m.id = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "movement_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "reverses_movement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "reversed_by_movement_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "cost_line_invoiced!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "cost_line_credited!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "unit_reversible!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "0e46a2530793398f50db3d08913da34c2c90076e40f773e756a402350cab220a"
+}

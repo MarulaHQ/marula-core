@@ -807,6 +807,9 @@ pub struct MovementReversalState {
     pub reversed_by_movement_id: Option<Uuid>,
     pub cost_line_invoiced: bool,
     pub cost_line_credited: bool,
+    /// False when a serialized consumption's unit has since been received or
+    /// moved again, so reversing would not restore the unit it names.
+    pub unit_reversible: bool,
 }
 
 /// Reversal state for a page of movements, in one query. A reversal is
@@ -826,6 +829,7 @@ pub async fn movement_reversal_states(
         reversed_by_movement_id: Option<Uuid>,
         cost_line_invoiced: bool,
         cost_line_credited: bool,
+        unit_reversible: bool,
     }
     let rows = sqlx::query_as!(
         ReversalStateRow,
@@ -838,12 +842,16 @@ pub async fn movement_reversal_states(
                      WHERE d.org_id = m.org_id
                        AND d.source_kind = 'ticket_cost_line'
                        AND d.source_id = m.ticket_cost_line_id
-                  ) AS "cost_line_credited!"
+                  ) AS "cost_line_credited!",
+                  (m.serial_id IS NULL
+                   OR (s.status = 'out' AND s.movement_out_id = m.id)) AS "unit_reversible!"
              FROM stock_movements m
              LEFT JOIN stock_movements r
                ON r.org_id = m.org_id AND r.reverses_movement_id = m.id
              LEFT JOIN ticket_cost_lines c
                ON c.org_id = m.org_id AND c.id = m.ticket_cost_line_id
+             LEFT JOIN stock_serials s
+               ON s.org_id = m.org_id AND s.id = m.serial_id
             WHERE m.org_id = $1 AND m.id = ANY($2)"#,
         org_id,
         movement_ids,
@@ -860,6 +868,7 @@ pub async fn movement_reversal_states(
                     reversed_by_movement_id: row.reversed_by_movement_id,
                     cost_line_invoiced: row.cost_line_invoiced,
                     cost_line_credited: row.cost_line_credited,
+                    unit_reversible: row.unit_reversible,
                 },
             )
         })

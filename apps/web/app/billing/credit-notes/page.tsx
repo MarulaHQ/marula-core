@@ -150,7 +150,7 @@ function CreditNotesInner() {
   const prefillClient = params.get("client") ?? "";
   const prefillInvoice = params.get("invoice") ?? "";
   const canSee = (auth.me?.permissions ?? []).includes(VIEW_FINANCIALS) ?? false;
-  const { unit: weightUnit } = useOrgWeightUnit(auth.status === "authed");
+  const { unit: weightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
 
   const [notes, setNotes] = useState<CreditNote[] | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
@@ -321,6 +321,10 @@ function CreditNotesInner() {
     }
     let weightNg: string | null = null;
     if (disposition === "ewaste" && lineWeight.trim() !== "") {
+      if (weightStatus === "loading") {
+        setIssueError("Wait for the organization weight unit to load before entering a weight.");
+        return;
+      }
       const parsed = parseWeightToNg(lineWeight, weightUnit);
       if (!parsed.ok) {
         setIssueError(parsed.error);
@@ -1142,6 +1146,7 @@ function CreditNotesInner() {
                       value={lineWeight}
                       onChange={setLineWeight}
                       placeholder={weightUnit}
+                      disabled={weightStatus === "loading"}
                       testId="credit-line-weight"
                     />
                     <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">

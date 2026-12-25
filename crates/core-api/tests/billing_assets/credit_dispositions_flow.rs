@@ -560,6 +560,32 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
         88_000
     );
 
+    // Disposition details on a service credit are refused rather than silently
+    // discarded.
+    let (status, service_detail) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes",
+        json!({
+            "client_id": client_id,
+            "total_minor": 50,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "ticket_cost_line",
+                "source_id": line_two,
+                "description": "Service credit with disposition detail",
+                "amount_minor": 50,
+                "location_id": location_a,
+            }],
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 422,
+        "service credit rejects disposition details: {service_detail}"
+    );
+
     // A fractional consumable e-waste credit scales the canonical weight by
     // the quantity drawn (1.5 units of a 100 g item is 150 g), not by rounding
     // the quantity up to whole units first.

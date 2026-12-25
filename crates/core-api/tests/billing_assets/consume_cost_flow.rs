@@ -759,6 +759,23 @@ async fn serialized_consumption_names_the_unit_on_the_line() {
     .await;
     assert_eq!(status, 200, "received elsewhere");
     let second_movement = second["movement"]["id"].as_str().unwrap().to_string();
+    let ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let moved_row = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(second_movement))
+        .expect("the second consumption is on the ledger");
+    assert_eq!(
+        moved_row["can_reverse"],
+        json!(false),
+        "a unit received again is not reversible from the old consumption"
+    );
     let (status, conflict) = post(
         &app,
         &token,

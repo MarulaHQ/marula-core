@@ -635,6 +635,7 @@ fn mv_view_with_reversal(
             && state.reversed_by_movement_id.is_none()
             && !state.cost_line_invoiced
             && !state.cost_line_credited
+            && state.unit_reversible
             && can_attempt;
     } else {
         view.can_reverse = false;

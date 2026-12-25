@@ -2312,7 +2312,9 @@ pub async fn project_cost_rollup(
                   m.kind AS "source_movement_kind?",
                   rev.id AS "reversed_by_movement_id?",
                   (c.invoice_line_id IS NOT NULL) AS "cost_line_invoiced!",
-                  (d.id IS NOT NULL) AS "cost_line_credited!"
+                  (d.id IS NOT NULL) AS "cost_line_credited!",
+                  (m.serial_id IS NULL
+                   OR (s.status = 'out' AND s.movement_out_id = m.id)) AS "unit_reversible!"
              FROM ticket_cost_lines c
              LEFT JOIN stock_movements m
                ON m.org_id = c.org_id
@@ -2320,6 +2322,8 @@ pub async fn project_cost_rollup(
               AND m.id = c.source_id
              LEFT JOIN stock_movements rev
                ON rev.org_id = c.org_id AND rev.reverses_movement_id = m.id
+             LEFT JOIN stock_serials s
+               ON s.org_id = m.org_id AND s.id = m.serial_id
              LEFT JOIN credit_line_dispositions d
                ON d.org_id = c.org_id
               AND d.source_kind = 'ticket_cost_line'
@@ -2391,7 +2395,8 @@ pub async fn project_cost_rollup(
             && row.source_movement_kind.as_deref() == Some("consume")
             && row.reversed_by_movement_id.is_none()
             && !row.cost_line_invoiced
-            && !row.cost_line_credited;
+            && !row.cost_line_credited
+            && row.unit_reversible;
         ticket_cost_lines.push(RollupCostLine {
             line_id: row.line_id,
             ticket_id: row.ticket_id,
