@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT from_class, to_class, source_kind, source_id, condition_grade,\n                      data_wipe_ref, reason\n                 FROM inventory_class_movements\n                WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "from_class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "to_class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "source_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "source_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "condition_grade",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "data_wipe_ref",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "reason",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "a192ed8b841996cdd58e858fb64c75a3b691ced3e4688deede810b8bbb3a9b26"
+}

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT custody_class, ownership FROM device_assets WHERE org_id = $1 AND id = $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "custody_class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "ownership",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "802b427219ab08bf13b69d5acf1a6a379e17f60dea9ea31ec51795391014abd4"
+}

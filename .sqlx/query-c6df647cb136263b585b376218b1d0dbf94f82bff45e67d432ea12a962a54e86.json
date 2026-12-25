@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT detail->>'reason' FROM audit_events\n            WHERE org_id = $1 AND action = 'stock.consume_reverse'\n            ORDER BY occurred_at DESC, id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "?column?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c6df647cb136263b585b376218b1d0dbf94f82bff45e67d432ea12a962a54e86"
+}

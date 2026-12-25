@@ -5,7 +5,7 @@
 //! connector compatibility; typed behavior binds to the layout.
 
 use crate::{DbError, DbResult};
-use chrono::Utc;
+use chrono::{DateTime, NaiveDate, Utc};
 use core_domain::entities::DeviceAsset;
 use sqlx::{Postgres, Row};
 use uuid::Uuid;
@@ -18,6 +18,94 @@ pub(crate) const ASSET_COLUMNS: &str = "id, org_id, client_id, scope, site_id, t
      depreciation_method, useful_life_months, salvage_value_minor, depreciation_rate_bps, \
      identity_keys, observed_fields, curated_fields, field_sources, merged_into_id, \
      created_at, updated_at";
+
+struct AssetRow {
+    id: Uuid,
+    org_id: Uuid,
+    client_id: Option<Uuid>,
+    scope: String,
+    site_id: Option<Uuid>,
+    tag: String,
+    name: String,
+    kind: String,
+    status: String,
+    layout_id: Option<Uuid>,
+    fields: serde_json::Value,
+    ownership: String,
+    rental_vendor: Option<String>,
+    rental_start: Option<NaiveDate>,
+    rental_end: Option<NaiveDate>,
+    rental_cost_minor: Option<i64>,
+    rental_currency: Option<String>,
+    rental_cycle: Option<String>,
+    purchase_date: Option<NaiveDate>,
+    purchase_cost_minor: Option<i64>,
+    purchase_currency: Option<String>,
+    purchase_fx_rate_used: Option<String>,
+    purchase_fx_rate_date: Option<NaiveDate>,
+    purchase_fx_source: Option<String>,
+    base_purchase_cost_minor: Option<i64>,
+    depreciation_method: String,
+    useful_life_months: Option<i32>,
+    salvage_value_minor: Option<i64>,
+    depreciation_rate_bps: Option<i32>,
+    identity_keys: serde_json::Value,
+    observed_fields: serde_json::Value,
+    curated_fields: serde_json::Value,
+    field_sources: serde_json::Value,
+    merged_into_id: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl From<AssetRow> for DeviceAsset {
+    fn from(row: AssetRow) -> Self {
+        DeviceAsset {
+            id: row.id,
+            org_id: row.org_id,
+            client_id: row.client_id,
+            scope: row.scope,
+            site_id: row.site_id,
+            tag: row.tag,
+            name: row.name,
+            kind: row.kind,
+            status: row.status,
+            layout_id: row.layout_id,
+            fields: row.fields.clone(),
+            ownership: row.ownership,
+            rental_vendor: row.rental_vendor,
+            rental_start: row.rental_start,
+            rental_end: row.rental_end,
+            rental_cost_minor: row.rental_cost_minor,
+            rental_currency: row.rental_currency,
+            rental_cycle: row.rental_cycle,
+            purchase_date: row.purchase_date,
+            purchase_cost_minor: row.purchase_cost_minor,
+            purchase_currency: row.purchase_currency,
+            purchase_fx_rate_used: row.purchase_fx_rate_used,
+            purchase_fx_rate_date: row.purchase_fx_rate_date,
+            purchase_fx_source: row.purchase_fx_source,
+            base_purchase_cost_minor: row.base_purchase_cost_minor,
+            depreciation_method: row.depreciation_method,
+            useful_life_months: row.useful_life_months,
+            salvage_value_minor: row.salvage_value_minor,
+            depreciation_rate_bps: row.depreciation_rate_bps,
+            warranty: core_domain::entities::client::asset_warranty_from_fields(
+                &row.fields,
+                row.purchase_date,
+                row.useful_life_months,
+                Utc::now().date_naive(),
+            ),
+            identity_keys: row.identity_keys,
+            observed_fields: row.observed_fields,
+            curated_fields: row.curated_fields,
+            field_sources: row.field_sources,
+            merged_into_id: row.merged_into_id,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
 
 pub(crate) fn row_to_asset(row: sqlx::postgres::PgRow) -> DeviceAsset {
     DeviceAsset {
@@ -91,61 +179,79 @@ where
 {
     // A client-restricted row is filtered before the result set, never after:
     // this list is not paginated today, but an unqualified read here becomes a
-    // short page the moment it grows one.
-    let visibility_clause = if visibility.is_some() {
-        r#"AND (client_id IS NULL OR NOT EXISTS (
-                 SELECT 1 FROM clients c
-                  WHERE c.id = device_assets.client_id
-                    AND c.org_id = device_assets.org_id
-                    AND jsonb_array_length(c.restricted_to) > 0
-                    AND NOT (c.restricted_to ? $6::text)
-                    AND NOT $7))"#
-    } else {
-        ""
+    // short page the moment it grows one. The three visibility parameters make
+    // the predicate static, so the query stays a checked macro.
+    let q = q.map(str::trim).filter(|s| !s.is_empty());
+    let (viewer, is_admin, no_visibility_gate) = match visibility {
+        Some(visibility) => (visibility.user_id.to_string(), visibility.is_admin, false),
+        None => (Uuid::nil().to_string(), true, true),
     };
-    let rows = {
-        let sql = format!(
-            r#"SELECT {ASSET_COLUMNS}
-               FROM device_assets
-               WHERE org_id = $1
-                 AND ($2::uuid IS NULL OR client_id = $2)
-                 AND ($3::text IS NULL OR scope = $3)
-                 AND ($4::uuid IS NULL OR layout_id = $4)
-                 AND ($5::text IS NULL OR
-                      tag ILIKE '%' || $5 || '%' OR name ILIKE '%' || $5 || '%' OR
-                      fields::text ILIKE '%' || $5 || '%')
-                 {visibility_clause}
-               ORDER BY tag, name"#
-        );
-        let mut query = sqlx::query(&sql)
-            .bind(org_id)
-            .bind(client_id)
-            .bind(scope)
-            .bind(layout_id)
-            .bind(q.map(|s| s.trim()).filter(|s| !s.is_empty()));
-        if let Some(visibility) = visibility {
-            query = query
-                .bind(visibility.user_id.to_string())
-                .bind(visibility.is_admin);
-        }
-        query.fetch_all(executor).await?
-    };
-    Ok(rows.into_iter().map(row_to_asset).collect())
+    let rows = sqlx::query_as!(
+        AssetRow,
+        r#"SELECT id, org_id, client_id, scope, site_id, tag, name, kind, status,
+                  layout_id, fields, ownership, rental_vendor, rental_start, rental_end,
+                  rental_cost_minor, rental_currency, rental_cycle, purchase_date,
+                  purchase_cost_minor, purchase_currency,
+                  purchase_fx_rate_used::text AS purchase_fx_rate_used,
+                  purchase_fx_rate_date, purchase_fx_source, base_purchase_cost_minor,
+                  depreciation_method, useful_life_months, salvage_value_minor,
+                  depreciation_rate_bps, identity_keys, observed_fields, curated_fields,
+                  field_sources, merged_into_id, created_at, updated_at
+             FROM device_assets
+            WHERE org_id = $1
+              AND ($2::uuid IS NULL OR client_id = $2)
+              AND ($3::text IS NULL OR scope = $3)
+              AND ($4::uuid IS NULL OR layout_id = $4)
+              AND ($5::text IS NULL OR
+                   tag ILIKE '%' || $5 || '%' OR name ILIKE '%' || $5 || '%' OR
+                   fields::text ILIKE '%' || $5 || '%')
+              AND ($8::boolean
+                   OR client_id IS NULL
+                   OR NOT EXISTS (
+                     SELECT 1 FROM clients c
+                      WHERE c.id = device_assets.client_id
+                        AND c.org_id = device_assets.org_id
+                        AND jsonb_array_length(c.restricted_to) > 0
+                        AND NOT (c.restricted_to ? $6::text)
+                        AND NOT $7))
+            ORDER BY tag, name"#,
+        org_id,
+        client_id,
+        scope,
+        layout_id,
+        q,
+        viewer,
+        is_admin,
+        no_visibility_gate,
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(DeviceAsset::from).collect())
 }
 
 pub async fn get_asset<'e, E>(executor: E, org_id: Uuid, id: Uuid) -> DbResult<DeviceAsset>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    sqlx::query(&format!(
-        r#"SELECT {ASSET_COLUMNS} FROM device_assets WHERE org_id = $1 AND id = $2"#
-    ))
-    .bind(org_id)
-    .bind(id)
+    let row = sqlx::query_as!(
+        AssetRow,
+        r#"SELECT id, org_id, client_id, scope, site_id, tag, name, kind, status,
+                  layout_id, fields, ownership, rental_vendor, rental_start, rental_end,
+                  rental_cost_minor, rental_currency, rental_cycle, purchase_date,
+                  purchase_cost_minor, purchase_currency,
+                  purchase_fx_rate_used::text AS purchase_fx_rate_used,
+                  purchase_fx_rate_date, purchase_fx_source, base_purchase_cost_minor,
+                  depreciation_method, useful_life_months, salvage_value_minor,
+                  depreciation_rate_bps, identity_keys, observed_fields, curated_fields,
+                  field_sources, merged_into_id, created_at, updated_at
+             FROM device_assets WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        id,
+    )
     .fetch_optional(executor)
     .await?
-    .map(row_to_asset)
-    .ok_or(DbError::NotFound)
+    .ok_or(DbError::NotFound)?;
+    Ok(row.into())
 }
 
 /// Creates a typed asset instance. `fields` is validated against the
@@ -206,28 +312,37 @@ pub async fn create_asset_with_ownership<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query_as!(
+        AssetRow,
         r#"INSERT INTO device_assets
              (id, org_id, client_id, scope, site_id, tag, name, kind, status, layout_id, fields,
               ownership)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12, 'owned'))
-           RETURNING {ASSET_COLUMNS}"#
-    ))
-    .bind(id)
-    .bind(org_id)
-    .bind(client_id)
-    .bind(scope)
-    .bind(site_id)
-    .bind(tag)
-    .bind(name)
-    .bind(kind)
-    .bind(status)
-    .bind(layout_id)
-    .bind(fields)
-    .bind(ownership)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::text, 'owned'))
+           RETURNING id, org_id, client_id, scope, site_id, tag, name, kind, status,
+                     layout_id, fields, ownership, rental_vendor, rental_start, rental_end,
+                     rental_cost_minor, rental_currency, rental_cycle, purchase_date,
+                     purchase_cost_minor, purchase_currency,
+                     purchase_fx_rate_used::text AS purchase_fx_rate_used,
+                     purchase_fx_rate_date, purchase_fx_source, base_purchase_cost_minor,
+                     depreciation_method, useful_life_months, salvage_value_minor,
+                     depreciation_rate_bps, identity_keys, observed_fields, curated_fields,
+                     field_sources, merged_into_id, created_at, updated_at"#,
+        id,
+        org_id,
+        client_id,
+        scope,
+        site_id,
+        tag,
+        name,
+        kind,
+        status,
+        layout_id,
+        fields,
+        ownership,
+    )
     .fetch_one(executor)
     .await?;
-    Ok(row_to_asset(row))
+    Ok(row.into())
 }
 
 /// Patch semantics: absent = keep (no un-set in v1). A layout change
@@ -247,36 +362,47 @@ pub async fn update_asset<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query_as!(
+        AssetRow,
         r#"UPDATE device_assets SET
              name = COALESCE($3, name),
              status = COALESCE($4, status),
-             site_id = COALESCE($5, site_id),
-             layout_id = COALESCE($6, layout_id),
-             fields = COALESCE($7, fields),
+             site_id = COALESCE($5::uuid, site_id),
+             layout_id = COALESCE($6::uuid, layout_id),
+             fields = COALESCE($7::jsonb, fields),
              updated_at = now()
            WHERE org_id = $1 AND id = $2
-           RETURNING {ASSET_COLUMNS}"#
-    ))
-    .bind(org_id)
-    .bind(id)
-    .bind(name)
-    .bind(status)
-    .bind(site_id)
-    .bind(layout_id)
-    .bind(fields)
+           RETURNING id, org_id, client_id, scope, site_id, tag, name, kind, status,
+                     layout_id, fields, ownership, rental_vendor, rental_start, rental_end,
+                     rental_cost_minor, rental_currency, rental_cycle, purchase_date,
+                     purchase_cost_minor, purchase_currency,
+                     purchase_fx_rate_used::text AS purchase_fx_rate_used,
+                     purchase_fx_rate_date, purchase_fx_source, base_purchase_cost_minor,
+                     depreciation_method, useful_life_months, salvage_value_minor,
+                     depreciation_rate_bps, identity_keys, observed_fields, curated_fields,
+                     field_sources, merged_into_id, created_at, updated_at"#,
+        org_id,
+        id,
+        name,
+        status,
+        site_id.flatten(),
+        layout_id.flatten(),
+        fields,
+    )
     .fetch_optional(executor)
     .await?
     .ok_or(DbError::NotFound)?;
-    Ok(row_to_asset(row))
+    Ok(row.into())
 }
 
 pub async fn delete_asset(conn: &mut sqlx::PgConnection, org_id: Uuid, id: Uuid) -> DbResult<()> {
-    let r = sqlx::query("DELETE FROM device_assets WHERE org_id = $1 AND id = $2")
-        .bind(org_id)
-        .bind(id)
-        .execute(&mut *conn)
-        .await?;
+    let r = sqlx::query!(
+        "DELETE FROM device_assets WHERE org_id = $1 AND id = $2",
+        org_id,
+        id,
+    )
+    .execute(&mut *conn)
+    .await?;
     if r.rows_affected() == 0 {
         return Err(DbError::NotFound);
     }
@@ -351,18 +477,26 @@ pub async fn update_asset_lifecycle(
     // read the same class and each write a movement from it. The lock is also
     // what lets the ownership write and the class movement run in the order the
     // `rental_in` shape constraint needs.
-    let current = sqlx::query(
+    struct LifecycleCurrent {
+        scope: String,
+        ownership: String,
+        custody_class: String,
+    }
+    let current = sqlx::query_as!(
+        LifecycleCurrent,
         "SELECT scope, ownership, custody_class FROM device_assets \
           WHERE org_id = $1 AND id = $2 FOR UPDATE",
+        org_id,
+        id,
     )
-    .bind(org_id)
-    .bind(id)
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
-    let scope: String = current.try_get("scope")?;
-    let ownership: String = current.try_get("ownership")?;
-    let custody_class: String = current.try_get("custody_class")?;
+    let LifecycleCurrent {
+        scope,
+        ownership,
+        custody_class,
+    } = current;
 
     // An ownership change moves the derived class. That is a movement row, not
     // a column edit: the 0232 trigger applies it and its open-agreement guard
@@ -451,7 +585,8 @@ async fn apply_lifecycle_patch(
     id: Uuid,
     p: &AssetLifecyclePatch,
 ) -> DbResult<DeviceAsset> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query_as!(
+        AssetRow,
         r#"UPDATE device_assets SET
              ownership = COALESCE($3, ownership),
              rental_vendor = COALESCE($4, rental_vendor),
@@ -463,7 +598,7 @@ async fn apply_lifecycle_patch(
              purchase_date = COALESCE($10, purchase_date),
              purchase_cost_minor = COALESCE($11, purchase_cost_minor),
              purchase_currency = COALESCE($12, purchase_currency),
-             purchase_fx_rate_used = COALESCE($13::numeric, purchase_fx_rate_used),
+             purchase_fx_rate_used = COALESCE($13::text::numeric, purchase_fx_rate_used),
              purchase_fx_rate_date = COALESCE($14, purchase_fx_rate_date),
              purchase_fx_source = COALESCE($15::text, purchase_fx_source),
              base_purchase_cost_minor = COALESCE($16, base_purchase_cost_minor),
@@ -473,32 +608,40 @@ async fn apply_lifecycle_patch(
              depreciation_rate_bps = COALESCE($20, depreciation_rate_bps),
              updated_at = now()
            WHERE org_id = $1 AND id = $2
-           RETURNING {ASSET_COLUMNS}"#
-    ))
-    .bind(org_id)
-    .bind(id)
-    .bind(p.ownership.as_deref())
-    .bind(p.rental_vendor.as_deref())
-    .bind(p.rental_start)
-    .bind(p.rental_end)
-    .bind(p.rental_cost_minor)
-    .bind(p.rental_currency.as_deref())
-    .bind(p.rental_cycle.as_deref())
-    .bind(p.purchase_date)
-    .bind(p.purchase_cost_minor)
-    .bind(p.purchase_currency.as_deref())
-    .bind(p.purchase_fx_rate_used.clone())
-    .bind(p.purchase_fx_rate_date)
-    .bind(p.purchase_fx_source.clone())
-    .bind(p.base_purchase_cost_minor)
-    .bind(p.depreciation_method.as_deref())
-    .bind(p.useful_life_months)
-    .bind(p.salvage_value_minor)
-    .bind(p.depreciation_rate_bps)
+           RETURNING id, org_id, client_id, scope, site_id, tag, name, kind, status,
+                     layout_id, fields, ownership, rental_vendor, rental_start, rental_end,
+                     rental_cost_minor, rental_currency, rental_cycle, purchase_date,
+                     purchase_cost_minor, purchase_currency,
+                     purchase_fx_rate_used::text AS purchase_fx_rate_used,
+                     purchase_fx_rate_date, purchase_fx_source, base_purchase_cost_minor,
+                     depreciation_method, useful_life_months, salvage_value_minor,
+                     depreciation_rate_bps, identity_keys, observed_fields, curated_fields,
+                     field_sources, merged_into_id, created_at, updated_at"#,
+        org_id,
+        id,
+        p.ownership.as_deref(),
+        p.rental_vendor.as_deref(),
+        p.rental_start,
+        p.rental_end,
+        p.rental_cost_minor,
+        p.rental_currency.as_deref(),
+        p.rental_cycle.as_deref(),
+        p.purchase_date,
+        p.purchase_cost_minor,
+        p.purchase_currency.as_deref(),
+        p.purchase_fx_rate_used.as_deref(),
+        p.purchase_fx_rate_date,
+        p.purchase_fx_source.as_deref(),
+        p.base_purchase_cost_minor,
+        p.depreciation_method.as_deref(),
+        p.useful_life_months,
+        p.salvage_value_minor,
+        p.depreciation_rate_bps,
+    )
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(DbError::NotFound)?;
-    Ok(row_to_asset(row))
+    Ok(row.into())
 }
 
 /// The class-movement trigger raises `P0001` with a sentence naming the unit

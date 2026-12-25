@@ -46,6 +46,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { CheckInDialog } from "../../../components/stock/check-in-dialog";
 import { MassField } from "../../../components/stock/mass-field";
 import { MovementDialog, type MovementKind } from "../../../components/stock/movement-dialog";
+import { ReverseUseDialog } from "../../../components/stock/reverse-use-dialog";
 import {
   DueSoonMark,
   NeutralMark,
@@ -69,6 +70,7 @@ import {
   formatSignedQty,
   movementLabel,
   parseQtyToMilli,
+  reversalBlockedLabel,
   serialStatusLabel,
   serialStatusTone,
 } from "../../../lib/stock-format";
@@ -137,6 +139,7 @@ export default function StockItemDetailPage(): ReactNode {
 
   const [movementOpen, setMovementOpen] = useState(false);
   const [movementKind, setMovementKind] = useState<MovementKind>("receive");
+  const [reverseMovement, setReverseMovement] = useState<StockMovementView | null>(null);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editBefore, setEditBefore] = useState<StockItemView | null>(null);
@@ -804,6 +807,7 @@ export default function StockItemDetailPage(): ReactNode {
               <Th>Carrier / tracking</Th>
               <Th>Links</Th>
               <Th className="text-right">Cost</Th>
+              <Th className="text-right">Action</Th>
             </tr>
           </thead>
           <tbody>
@@ -872,6 +876,27 @@ export default function StockItemDetailPage(): ReactNode {
                     <span style={{ color: "var(--m-text-muted)" }}>—</span>
                   ) : (
                     money(movement.cost_minor, movement.currency ?? itemValue.currency)
+                  )}
+                </Td>
+                <Td className="text-right text-xs">
+                  {movement.can_reverse ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setReverseMovement(movement)}
+                      data-testid={`stock-reverse-${movement.id}`}
+                    >
+                      Reverse use
+                    </Button>
+                  ) : reversalBlockedLabel(movement) !== null ? (
+                    <span
+                      style={{ color: "var(--m-text-muted)" }}
+                      data-testid={`stock-reverse-status-${movement.id}`}
+                    >
+                      {reversalBlockedLabel(movement)}
+                    </span>
+                  ) : (
+                    <span style={{ color: "var(--m-text-muted)" }}>—</span>
                   )}
                 </Td>
               </Tr>
@@ -967,6 +992,25 @@ export default function StockItemDetailPage(): ReactNode {
         scanSurface="stock-locations"
         onRecorded={() => {
           setNotice("Movement recorded.");
+          void refresh();
+        }}
+      />
+
+      <ReverseUseDialog
+        open={reverseMovement !== null}
+        onOpenChange={(open) => {
+          if (!open) setReverseMovement(null);
+        }}
+        movementId={reverseMovement?.id ?? null}
+        qtyLabel={
+          reverseMovement === null
+            ? undefined
+            : formatSignedQty(Math.abs(reverseMovement.qty_milli), itemValue.unit)
+        }
+        itemName={itemValue.name}
+        onReversed={() => {
+          setReverseMovement(null);
+          setNotice("Use reversed — the shelf and cost line are restored.");
           void refresh();
         }}
       />

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT line_kind, serial_id, weight_ng::text AS \"weight_ng!\", quantity\n                         FROM ewaste_intake_lines WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "line_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "serial_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "weight_ng!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "quantity",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "812845bade920e2ffd9fb8ccf5fbf70ddb576784ca7d54c94a80e9e537762122"
+}

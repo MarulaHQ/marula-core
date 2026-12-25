@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT custody_class, device_asset_id, status, movement_out_id,\n                      stock_item_id, location_id\n                 FROM stock_serials\n                WHERE org_id = $1 AND id = $2\n                FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "custody_class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "device_asset_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "movement_out_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "stock_item_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "location_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "a8fb10cf3c27a6e06f53fc2554b0748817799b65fd64a9c92c219e8c2b913f8e"
+}

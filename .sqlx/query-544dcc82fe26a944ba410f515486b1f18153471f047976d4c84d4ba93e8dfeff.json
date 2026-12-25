@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ewaste_intake_lines\n              SET destruction_status = $1::text,\n                  destruction_completed_at = CASE WHEN $1::text = 'completed' THEN now() ELSE NULL END,\n                  destruction_completed_by = CASE WHEN $1::text = 'completed' THEN $2::uuid ELSE NULL END,\n                  destruction_document_id = CASE WHEN $1::text = 'completed' THEN $3::uuid ELSE NULL END,\n                  updated_at = now()\n            WHERE id = $4::uuid AND org_id = $5::uuid AND intake_id = $6::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "544dcc82fe26a944ba410f515486b1f18153471f047976d4c84d4ba93e8dfeff"
+}

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT disposition, unit_state, stock_movement_id, class_movement_id\n             FROM credit_line_dispositions\n            WHERE org_id = $1 AND source_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "disposition",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "stock_movement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "class_movement_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "bc69b5344b7454fe144112fbb7dde9681ade0e63ded201bc99e1131441adc842"
+}

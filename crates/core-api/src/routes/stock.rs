@@ -567,9 +567,28 @@ pub struct StockMovementView {
     pub created_by: Option<Uuid>,
     #[schema(value_type = String)]
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// The movement this row reverses, when this row is a reversal.
+    #[serde(default)]
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub reverses_movement_id: Option<Uuid>,
+    /// The reversal that undid this consumption, when one exists.
+    #[serde(default)]
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub reversed_by_movement_id: Option<Uuid>,
+    /// Whether the cost line this movement wrote is already on an invoice.
+    #[serde(default)]
+    pub cost_line_invoiced: bool,
+    /// Whether a physical credit disposition already acted on the cost line.
+    #[serde(default)]
+    pub cost_line_credited: bool,
+    /// True only for an un-reversed, un-invoiced, un-credited consumption the
+    /// caller may reverse.
+    #[serde(default)]
+    pub can_reverse: bool,
 }
 
 fn mv_view(m: core_domain::entities::StockMovement, financial: bool) -> StockMovementView {
+    let can_reverse = m.kind == "consume";
     StockMovementView {
         id: m.id,
         stock_item_id: m.stock_item_id,
@@ -592,7 +611,35 @@ fn mv_view(m: core_domain::entities::StockMovement, financial: bool) -> StockMov
         note: m.note,
         created_by: m.created_by,
         created_at: m.created_at,
+        reverses_movement_id: None,
+        reversed_by_movement_id: None,
+        cost_line_invoiced: false,
+        cost_line_credited: false,
+        can_reverse,
     }
+}
+
+fn mv_view_with_reversal(
+    m: core_domain::entities::StockMovement,
+    financial: bool,
+    state: Option<&core_db::stock::MovementReversalState>,
+    can_attempt: bool,
+) -> StockMovementView {
+    let mut view = mv_view(m, financial);
+    if let Some(state) = state {
+        view.reverses_movement_id = state.reverses_movement_id;
+        view.reversed_by_movement_id = state.reversed_by_movement_id;
+        view.cost_line_invoiced = state.cost_line_invoiced;
+        view.cost_line_credited = state.cost_line_credited;
+        view.can_reverse = view.kind == "consume"
+            && state.reversed_by_movement_id.is_none()
+            && !state.cost_line_invoiced
+            && !state.cost_line_credited
+            && can_attempt;
+    } else {
+        view.can_reverse = false;
+    }
+    view
 }
 
 /// Instant-first mutation response for ledger legs.
@@ -1036,7 +1083,10 @@ pub(crate) async fn emit_movement_side_effects(
     // consume legs are new, so their unit cost stays off the broadcast and is
     // read through the permission-gated movement and cost-line endpoints.
     let mut event_movement = movement.clone();
-    if matches!(movement.kind.as_str(), "consume" | "consume_reverse") {
+    if matches!(
+        movement.kind.as_str(),
+        "consume" | "consume_reverse" | "credit_restock"
+    ) {
         event_movement.cost_minor = None;
         event_movement.base_cost_minor = None;
     }
@@ -1930,6 +1980,7 @@ async fn ledger_apply(
             core_db::stock::MovementLinks {
                 cost_line_id: line_id,
                 reverses_movement_id: None,
+                credit_line_id: None,
             },
         )
         .await?;
@@ -1970,7 +2021,10 @@ async fn ledger_apply(
         // The replay payload is the response body without `mutation` (the
         // framework injects that), so a same-key retry deserializes back into
         // `MovementMutationResponse` instead of failing on a missing `movement`.
-        let response_movement = mv_view(movement.clone(), financial);
+        let mut response_movement = mv_view(movement.clone(), financial);
+        response_movement.can_reverse = movement.kind == "consume"
+            && financial
+            && check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
         let payload = serde_json::json!({ "movement": &response_movement });
         // `mutation.after` is the entity snapshot, and it reaches the caller
         // and the replay store. Money stays out of it for a caller without the
@@ -2747,6 +2801,13 @@ pub async fn item_movements(
         q.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT),
     )
     .await?;
+    let movement_ids: Vec<Uuid> = movements.iter().map(|movement| movement.id).collect();
+    let reversal_states = core_db::stock::movement_reversal_states(
+        &mut tx,
+        authed.principal.user.org_id,
+        &movement_ids,
+    )
+    .await?;
     let project_ids: Vec<Uuid> = movements
         .iter()
         .filter_map(|movement| movement.project_id)
@@ -2766,6 +2827,8 @@ pub async fn item_movements(
         .await?
     };
     tx.commit().await.map_err(ApiError::from)?;
+    let can_attempt =
+        financial && check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
     Ok(Json(
         movements
             .into_iter()
@@ -2776,7 +2839,8 @@ pub async fn item_movements(
                 {
                     mv.project_id = None;
                 }
-                mv_view(mv, financial)
+                let state = reversal_states.get(&mv.id);
+                mv_view_with_reversal(mv, financial, state, can_attempt)
             })
             .collect(),
     ))
@@ -2835,11 +2899,23 @@ pub async fn ticket_movements(
         q.limit.unwrap_or(LIST_LIMIT).clamp(1, LIST_LIMIT),
     )
     .await?;
+    let movement_ids: Vec<Uuid> = movements.iter().map(|movement| movement.id).collect();
+    let reversal_states = core_db::stock::movement_reversal_states(
+        &mut tx,
+        authed.principal.user.org_id,
+        &movement_ids,
+    )
+    .await?;
     tx.commit().await.map_err(ApiError::from)?;
+    let can_attempt =
+        financial && check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
     Ok(Json(
         movements
             .into_iter()
-            .map(|mv| mv_view(mv, financial))
+            .map(|mv| {
+                let state = reversal_states.get(&mv.id);
+                mv_view_with_reversal(mv, financial, state, can_attempt)
+            })
             .collect(),
     ))
 }
@@ -3385,9 +3461,14 @@ pub async fn class_movements(
     ))
 }
 
-/// POST /api/stock/consume/{id}/reverse body (idempotency only).
+/// POST /api/stock/consume/{id}/reverse body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct ReverseConsumeRequest {
+    /// Why the use is being reversed. Stored on the reversal movement and the
+    /// audit row; the UI requires it and the API accepts it optionally so an
+    /// existing caller that sends only the idempotency key keeps working.
+    #[serde(default)]
+    pub reason: Option<String>,
     #[serde(flatten, default)]
     pub instant: instant::MutationParams,
 }
@@ -3425,7 +3506,24 @@ pub async fn reverse_consume(
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
     let financial = financial_read(&authed);
-    let fingerprint = serde_json::json!({ "reverses": movement_id });
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if reason
+        .as_deref()
+        .is_some_and(|value| value.chars().count() > 400)
+    {
+        return Err(ApiError::Validation(
+            "reason must be at most 400 characters".into(),
+        ));
+    }
+    let mut fingerprint = serde_json::json!({ "reverses": movement_id });
+    if let Some(reason) = reason.as_deref() {
+        fingerprint["reason"] = serde_json::json!(reason);
+    }
     let key = req.instant.idempotency_key.clone();
 
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
@@ -3519,7 +3617,10 @@ pub async fn reverse_consume(
             project_id: original.project_id,
             carrier: None,
             tracking_ref: None,
-            note: Some(format!("reversal of movement {movement_id}")),
+            note: Some(match reason.as_deref() {
+                Some(reason) => format!("{reason} (reversal of movement {movement_id})"),
+                None => format!("reversal of movement {movement_id}"),
+            }),
             created_by: Some(user_id),
             created_at: Utc::now(),
         };
@@ -3539,6 +3640,14 @@ pub async fn reverse_consume(
         } else {
             None
         };
+        if let Some(line) = original_line.as_ref() {
+            if core_db::credit_notes::cost_line_credited(&mut ctx.tx, org_id, line.id).await? {
+                return Err(ApiError::UniqueConflict {
+                    kind: "unit_already_credited",
+                    message: "that use already has a physical credit disposition; it cannot also be reversed",
+                });
+            }
+        }
         if original_line
             .as_ref()
             .is_some_and(|line| line.invoice_line_id.is_some())
@@ -3619,6 +3728,7 @@ pub async fn reverse_consume(
             core_db::stock::MovementLinks {
                 cost_line_id: new_line_id,
                 reverses_movement_id: Some(movement_id),
+                credit_line_id: None,
             },
         )
         .await?;
@@ -3676,6 +3786,7 @@ pub async fn reverse_consume(
                     "reverses": movement_id,
                     "stock_item_id": movement.stock_item_id,
                     "qty_milli": movement.qty_milli,
+                    "reason": reason,
                 }),
                 ip: None,
                 occurred_at: Utc::now(),
@@ -3694,7 +3805,12 @@ pub async fn reverse_consume(
         .await?;
         // The replay payload is the response body without `mutation`, as in the
         // pool reversal, so a same-key retry replays the original response.
-        let response_movement = mv_view(movement.clone(), financial);
+        let mut response_movement = mv_view(movement.clone(), financial);
+        response_movement.reverses_movement_id = Some(movement_id);
+        response_movement.reversed_by_movement_id = None;
+        response_movement.cost_line_invoiced = false;
+        response_movement.cost_line_credited = false;
+        response_movement.can_reverse = false;
         let payload = serde_json::json!({ "movement": &response_movement });
         let mutation = instant::record(
             &mut ctx,

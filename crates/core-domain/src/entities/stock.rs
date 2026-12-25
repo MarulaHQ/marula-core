@@ -42,7 +42,9 @@ pub fn is_valid_location_kind(kind: &str) -> bool {
 /// legs, `loan`/`loan_return` are client-loan legs (both carry the client).
 /// `consume_reverse` puts a consumed unit back and names the movement it
 /// reverses, so a restore reads differently from a fresh consumption.
-pub const MOVEMENT_KINDS: [&str; 10] = [
+/// `credit_restock` is the same restore caused by a physical credit's
+/// sale-stock disposition and cites the credit line too.
+pub const MOVEMENT_KINDS: [&str; 11] = [
     "receive",
     "consume",
     "adjust",
@@ -53,6 +55,7 @@ pub const MOVEMENT_KINDS: [&str; 10] = [
     "loan",
     "loan_return",
     "consume_reverse",
+    "credit_restock",
 ];
 
 /// One org-owned stock item: a catalog-linked SKU or a free-form part.
@@ -302,7 +305,11 @@ impl StockMovement {
                 "a movement names a ticket or a project, never both".into(),
             ));
         }
-        if self.project_id.is_some() && !matches!(self.kind.as_str(), "consume" | "consume_reverse")
+        if self.project_id.is_some()
+            && !matches!(
+                self.kind.as_str(),
+                "consume" | "consume_reverse" | "credit_restock"
+            )
         {
             return Err(DomainError::Validation(
                 "a project anchor is allowed only on a consume or its reversal".into(),
@@ -329,13 +336,13 @@ impl StockMovement {
                         .into(),
                 ));
             }
-            "checkin" | "loan_return" | "consume_reverse"
+            "checkin" | "loan_return" | "consume_reverse" | "credit_restock"
                 if self.from_location_id.is_some()
                     || self.to_location_id.is_none()
                     || self.qty_milli <= 0 =>
             {
                 return Err(DomainError::Validation(
-                    "checkin/loan_return/consume_reverse require a destination location and positive quantity"
+                    "checkin/loan_return/consume_reverse/credit_restock require a destination location and positive quantity"
                         .into(),
                 ));
             }
@@ -738,7 +745,9 @@ pub fn initial_serial_class(is_tool: bool, has_client: bool) -> CustodyClass {
 /// these helpers so milli math never branches on floats.
 pub fn signed_delta(kind: &str, abs_qty_milli: i64) -> Option<i64> {
     match kind {
-        "receive" | "transfer" | "checkin" | "loan_return" => Some(abs_qty_milli.max(0)),
+        "receive" | "transfer" | "checkin" | "loan_return" | "credit_restock" => {
+            Some(abs_qty_milli.max(0))
+        }
         "consume" | "ship_out" | "checkout" | "loan" => Some(-abs_qty_milli.max(0)),
         "adjust" => Some(abs_qty_milli),
         _ => None,

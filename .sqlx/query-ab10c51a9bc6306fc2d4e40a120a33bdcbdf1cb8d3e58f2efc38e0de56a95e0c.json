@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_serials\n                          SET status = 'in_stock', location_id = $3, ticket_id = NULL,\n                              client_id = NULL, updated_at = now()\n                        WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab10c51a9bc6306fc2d4e40a120a33bdcbdf1cb8d3e58f2efc38e0de56a95e0c"
+}

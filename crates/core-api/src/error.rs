@@ -514,6 +514,12 @@ fn map_unique_constraint(constraint: &str) -> Option<(&'static str, &'static str
             "consumption_already_reversed",
             "that consumption has already been reversed",
         )),
+        // Migration 0275: one physical credit disposition per corrected cost
+        // line. The route checks first; this arm covers a racing pair.
+        "uq_credit_line_dispositions_source" | "uq_credit_line_dispositions_note_line" => Some((
+            "unit_already_credited",
+            "that unit has already been credited and disposed of",
+        )),
         "uq_acquisition_costs_reversal" => Some((
             "layer_already_reversed",
             "that layer has already been reversed",
@@ -1500,6 +1506,9 @@ mod tests {
             "uq_ai_model_picks_surface",
             "uq_ai_surfaces_key",
             "uq_ai_usage_ledger_edge_request",
+            // Migration 0275: one physical credit disposition per charge.
+            "uq_credit_line_dispositions_source",
+            "uq_credit_line_dispositions_note_line",
             // Wave 19 lane 2 (signing-key rotation, migration 0095).
             "plugin_signing_keys_key_id_key",
             // Wave 54 lane S3e (migration 0159): the pre-auth SSO names are
@@ -1518,14 +1527,15 @@ mod tests {
             assert!(!message.is_empty());
             seen.insert(kind);
         }
-        // Three pairs deliberately SHARE one reason code each: the two
-        // taxonomy constraints (`category_name_taken` — root-name and
-        // child-name collisions are the same UX problem), and the two SSO
-        // name pairs (`oidc_provider_name_taken`, `edge_source_name_taken` —
-        // a per-org and a deployment-wide collision of the same name are the
-        // same answer to the admin). So 29 constraints map to 26 distinct
-        // codes.
-        assert_eq!(seen.len(), 26, "unexpected reason-code fan-out: {seen:?}");
+        // Pairs deliberately SHARE one reason code each: the two taxonomy
+        // constraints (`category_name_taken` — root-name and child-name
+        // collisions are the same UX problem), the two SSO name pairs
+        // (`oidc_provider_name_taken`, `edge_source_name_taken` — a per-org and
+        // a deployment-wide collision of the same name are the same answer to
+        // the admin), and the two credit-disposition indexes (same promise: one
+        // physical disposition per charge). So 32 constraints map to 27
+        // distinct codes.
+        assert_eq!(seen.len(), 27, "unexpected reason-code fan-out: {seen:?}");
         assert_eq!(
             map_unique_constraint("uq_ticket_categories_root_name").map(|(k, _)| k),
             map_unique_constraint("uq_ticket_categories_child_name").map(|(k, _)| k)
@@ -1537,6 +1547,10 @@ mod tests {
         assert_eq!(
             map_unique_constraint("edge_assertion_configs_global_name_key").map(|(k, _)| k),
             map_unique_constraint("edge_assertion_configs_org_id_name_key").map(|(k, _)| k)
+        );
+        assert_eq!(
+            map_unique_constraint("uq_credit_line_dispositions_source").map(|(k, _)| k),
+            map_unique_constraint("uq_credit_line_dispositions_note_line").map(|(k, _)| k)
         );
         // Unknown constraints degrade, never map.
         assert_eq!(map_unique_constraint("some_future_constraint_key"), None);

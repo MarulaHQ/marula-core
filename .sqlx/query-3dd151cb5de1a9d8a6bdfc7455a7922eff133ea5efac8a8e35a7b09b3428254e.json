@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM ticket_cost_lines\n            WHERE org_id = $1 AND source_kind = 'stock_movement' AND source_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3dd151cb5de1a9d8a6bdfc7455a7922eff133ea5efac8a8e35a7b09b3428254e"
+}

@@ -71,6 +71,9 @@ import {
   MoneyStatPill,
 } from "../../../components/money";
 import { getClients } from "../../../lib/directory-cache";
+import { MassField } from "../../../components/stock/mass-field";
+import { parseWeightToNg } from "../../../lib/mass";
+import { useOrgWeightUnit } from "../../../lib/use-org-weight-unit";
 
 type CreditNote = components["schemas"]["CreditNote"];
 type CreditNoteDetail = components["schemas"]["CreditNoteDetail"];
@@ -93,6 +96,7 @@ const LINE_DISPOSITIONS = [
   { value: "sale_stock", label: "Back to sale stock" },
   { value: "pool", label: "Back to the rental pool" },
   { value: "refurbishment", label: "For refurbishment" },
+  { value: "parts", label: "Used for parts" },
   { value: "ewaste", label: "To e-waste" },
 ] as const;
 
@@ -145,10 +149,14 @@ function CreditNotesInner() {
   const prefillClient = params.get("client") ?? "";
   const prefillInvoice = params.get("invoice") ?? "";
   const canSee = (auth.me?.permissions ?? []).includes(VIEW_FINANCIALS) ?? false;
+  const { unit: weightUnit } = useOrgWeightUnit(auth.status === "authed");
 
   const [notes, setNotes] = useState<CreditNote[] | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [stockLocations, setStockLocations] = useState<
+    components["schemas"]["StockLocationView"][]
+  >([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [clientFilter, setClientFilter] = useState<string>("all");
@@ -201,6 +209,8 @@ function CreditNotesInner() {
   const [lineDescription, setLineDescription] = useState("");
   const [lineAmount, setLineAmount] = useState("");
   const [lineDisposition, setLineDisposition] = useState("none");
+  const [lineLocation, setLineLocation] = useState("");
+  const [lineWeight, setLineWeight] = useState("");
 
   // Money action dialog (apply / refund)
   const [action, setAction] = useState<{ kind: "apply" | "refund"; note: CreditNote } | null>(null);
@@ -216,10 +226,11 @@ function CreditNotesInner() {
   const [rowNote, setRowNote] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const [n, c, i] = await Promise.all([
+    const [n, c, i, locs] = await Promise.all([
       api.api.GET("/api/v1/credit-notes"),
       getClients(),
       api.api.GET("/api/v1/invoices"),
+      api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
     ]);
     if (n.error !== undefined || n.data === undefined) {
       setLoadError("Failed to load credit notes.");
@@ -228,6 +239,7 @@ function CreditNotesInner() {
     setNotes(n.data);
     if (c.data !== undefined) setClients(c.data);
     if (i.data !== undefined) setInvoices(i.data);
+    if (locs.data !== undefined) setStockLocations(locs.data);
     setLoadError(null);
   }, []);
 
@@ -284,6 +296,19 @@ function CreditNotesInner() {
       return;
     }
     const disposition = lineDisposition === "none" ? null : lineDisposition;
+    if (disposition === "sale_stock" && lineLocation === "") {
+      setIssueError("Choose the location the credited goods return to.");
+      return;
+    }
+    let weightNg: string | null = null;
+    if (disposition === "ewaste" && lineWeight.trim() !== "") {
+      const parsed = parseWeightToNg(lineWeight, weightUnit);
+      if (!parsed.ok) {
+        setIssueError(parsed.error);
+        return;
+      }
+      weightNg = parsed.weightNg.toString();
+    }
     setIssueLines((prev) => [
       ...prev,
       {
@@ -293,12 +318,16 @@ function CreditNotesInner() {
         amount_minor: amount,
         physical: disposition !== null,
         disposition,
+        location_id: disposition === "sale_stock" ? lineLocation : null,
+        weight_ng: weightNg,
       },
     ]);
     setLineSource("");
     setLineDescription("");
     setLineAmount("");
     setLineDisposition("none");
+    setLineLocation("");
+    setLineWeight("");
   };
 
   const issueLinesTotal = creditLinesTotal(issueLines);
@@ -356,6 +385,11 @@ function CreditNotesInner() {
           base_amount_minor: null,
           physical: line.physical,
           disposition: line.disposition,
+          location_id: line.location_id ?? null,
+          condition_grade: line.condition_grade ?? null,
+          data_wipe_ref: line.data_wipe_ref ?? null,
+          weight: line.weight_ng != null ? { weight_ng: line.weight_ng } : null,
+          weight_g: null,
         })),
       }),
       request: (client, body) => client.POST("/api/v1/credit-notes", { body }),
@@ -1001,7 +1035,14 @@ function CreditNotesInner() {
                 </div>
                 <div className="flex items-end gap-2">
                   <div className="flex-1">
-                    <Select value={lineDisposition} onValueChange={setLineDisposition}>
+                    <Select
+                      value={lineDisposition}
+                      onValueChange={(value) => {
+                        setLineDisposition(value);
+                        if (value !== "sale_stock") setLineLocation("");
+                        if (value !== "ewaste") setLineWeight("");
+                      }}
+                    >
                       <SelectTrigger className="w-full" aria-label="What came back">
                         <SelectValue />
                       </SelectTrigger>
@@ -1018,6 +1059,36 @@ function CreditNotesInner() {
                     Add line
                   </Button>
                 </div>
+                {lineDisposition === "sale_stock" ? (
+                  <div className="grid gap-1">
+                    <Label htmlFor="credit-line-location">Restock location</Label>
+                    <Select value={lineLocation} onValueChange={setLineLocation}>
+                      <SelectTrigger id="credit-line-location" data-testid="credit-line-location">
+                        <SelectValue placeholder="Pick a stock location" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {stockLocations
+                          .filter((location) => location.active)
+                          .map((location) => (
+                            <SelectItem key={location.id} value={location.id}>
+                              {location.name}
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ) : null}
+                {lineDisposition === "ewaste" ? (
+                  <MassField
+                    id="credit-line-weight"
+                    label="E-waste weight (optional; defaults to the item weight)"
+                    unit={weightUnit}
+                    value={lineWeight}
+                    onChange={setLineWeight}
+                    placeholder={weightUnit}
+                    testId="credit-line-weight"
+                  />
+                ) : null}
               </div>
             </div>
             {issueError !== null ? (

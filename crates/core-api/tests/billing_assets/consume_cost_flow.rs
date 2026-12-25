@@ -227,6 +227,38 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
     .unwrap();
     assert_eq!(linked, Some(line_uuid));
 
+    // The ledger read names whether this use can still be reversed.
+    let ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let original_row = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(movement_uuid.to_string()))
+        .expect("the consumption is on the item ledger");
+    assert_eq!(original_row["can_reverse"], json!(true));
+    assert_eq!(original_row["cost_line_invoiced"], json!(false));
+    assert_eq!(original_row["cost_line_credited"], json!(false));
+    assert!(original_row["reversed_by_movement_id"].is_null());
+    assert!(original_row["reverses_movement_id"].is_null());
+    let ticket_ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/tickets/{ticket_id}/stock-movements"),
+    )
+    .await;
+    let ticket_row = ticket_ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(movement_uuid.to_string()))
+        .expect("the consumption is on the ticket ledger");
+    assert_eq!(ticket_row["can_reverse"], json!(true));
+
     // The charge is offered to the invoice run, and the project sees it too.
     let candidates = get(&app, &token, "/api/v1/invoice-candidates").await;
     let offered = |body: &Value| {
@@ -302,19 +334,77 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
         "a zero-rated use leaves the project total alone"
     );
 
+    // A reason longer than the limit is refused before anything moves.
+    let (status, too_long) = post(
+        &app,
+        &token,
+        &format!("/api/v1/stock/consume/{movement_uuid}/reverse"),
+        json!({
+            "reason": "x".repeat(401),
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 422, "over-long reversal reason: {too_long}");
+    assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 99_000);
+
     // Reversal: shelf back, line negated, and only once.
     let (status, reversed) = post(
         &app,
         &token,
         &format!("/api/v1/stock/consume/{movement_uuid}/reverse"),
-        json!({ "idempotency_key": Uuid::now_v7().to_string() }),
+        json!({
+            "reason": "wrong quantity recorded",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
     )
     .await;
     assert_eq!(status, 200, "reverse: {reversed}");
     assert_eq!(reversed["movement"]["kind"], json!("consume_reverse"));
     assert_eq!(reversed["movement"]["qty_milli"], json!(100_000));
     assert_eq!(reversed["movement"]["cost_minor"], json!(2));
+    let reversal_note = reversed["movement"]["note"].as_str().unwrap_or_default();
+    assert!(
+        reversal_note.contains("wrong quantity recorded"),
+        "note: {reversal_note}"
+    );
+    let reversal_id = reversed["movement"]["id"].as_str().unwrap().to_string();
     assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 199_000);
+
+    // The reason is recorded in the audit trail, and the original row now
+    // reports its reversal and refuses the action.
+    let audit_reason: Option<String> = sqlx::query_scalar!(
+        r#"SELECT detail->>'reason' FROM audit_events
+            WHERE org_id = $1 AND action = 'stock.consume_reverse'
+            ORDER BY occurred_at DESC, id DESC LIMIT 1"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("reversal audit row");
+    assert_eq!(audit_reason.as_deref(), Some("wrong quantity recorded"));
+    let ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let rows = ledger.as_array().unwrap();
+    let original_row = rows
+        .iter()
+        .find(|row| row["id"] == json!(movement_uuid.to_string()))
+        .unwrap();
+    assert_eq!(original_row["can_reverse"], json!(false));
+    assert_eq!(original_row["reversed_by_movement_id"], json!(reversal_id));
+    let reversal_row = rows
+        .iter()
+        .find(|row| row["id"] == json!(reversal_id))
+        .expect("the reversal is on the ledger");
+    assert_eq!(
+        reversal_row["reverses_movement_id"],
+        json!(movement_uuid.to_string())
+    );
+    assert_eq!(reversal_row["can_reverse"], json!(false));
 
     let lines = get(
         &app,
@@ -470,6 +560,43 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
         delete.status().as_u16(),
         409,
         "a stock-sourced line is not deleted"
+    );
+
+    // A zero-rated use reverses through the same action and writes no line.
+    let lines_before = get(
+        &app,
+        &token,
+        &format!("/api/v1/tickets/{ticket_id}/cost-lines"),
+    )
+    .await
+    .as_array()
+    .unwrap()
+    .len();
+    let (status, free_reversed) = post(
+        &app,
+        &token,
+        &format!("/api/v1/stock/consume/{free_movement}/reverse"),
+        json!({
+            "reason": "not actually used",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "zero-rated reversal: {free_reversed}");
+    assert_eq!(free_reversed["movement"]["kind"], json!("consume_reverse"));
+    assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 199_000);
+    let lines_after = get(
+        &app,
+        &token,
+        &format!("/api/v1/tickets/{ticket_id}/cost-lines"),
+    )
+    .await
+    .as_array()
+    .unwrap()
+    .len();
+    assert_eq!(
+        lines_after, lines_before,
+        "a zero-rated reversal has no cost line to offset"
     );
 }
 
@@ -1326,6 +1453,13 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
     assert_eq!(rollup_lines[0]["project_id"], json!(project_id));
     assert_eq!(rollup_lines[0]["ticket_id"], Value::Null);
     assert_eq!(rollup_lines[0]["amount_minor"], json!(200));
+    assert_eq!(
+        rollup_lines[0]["stock_movement_id"],
+        json!(movement_uuid.to_string())
+    );
+    assert_eq!(rollup_lines[0]["can_reverse"], json!(true));
+    assert_eq!(rollup_lines[0]["cost_line_invoiced"], json!(false));
+    assert_eq!(rollup_lines[0]["cost_line_credited"], json!(false));
 
     // The v1 candidate feed stays ticket-only; direct project lines appear in
     // the separate project candidate feed with the project identity.
@@ -1408,6 +1542,20 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
     let (status, invoiced) = bill(contract_id.clone(), line_id, Uuid::now_v7().to_string()).await;
     assert_eq!(status, 200, "bill under project contract: {invoiced}");
     assert_eq!(invoiced["invoice"]["total_minor"], json!(200));
+    let invoiced_rollup = get(
+        &app,
+        &token,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+    )
+    .await;
+    let invoiced_line = invoiced_rollup["ticket_cost_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["line_id"] == json!(line_id))
+        .expect("billed line stays in the rollup");
+    assert_eq!(invoiced_line["can_reverse"], json!(false));
+    assert_eq!(invoiced_line["cost_line_invoiced"], json!(true));
     assert_eq!(
         invoiced["lines"][0]["source_kind"],
         json!("ticket_cost_line")

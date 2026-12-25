@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT from_class FROM inventory_class_movements\n            WHERE org_id = $1 AND source_kind = 'client_loan' AND source_id = $2\n              AND ((unit_kind = 'serial' AND serial_id = $3)\n                OR (unit_kind = 'asset' AND device_asset_id = $4))\n            ORDER BY created_at DESC, id DESC\n            LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "from_class",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ec7b6ec31210fa8fbdb2bb7123416f16fb2581227fa414150a082faf6577e811"
+}

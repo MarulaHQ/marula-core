@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ewaste_intakes\n              SET status = 'closed', closed_at = now(), closed_by = $1,\n                  updated_at = now()\n            WHERE id = $2 AND org_id = $3 AND status = 'open'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9a53bf8412245a70fc98c11c4f24947db8f92b82118f2cd0bf950616d46a5423"
+}

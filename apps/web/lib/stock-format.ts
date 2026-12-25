@@ -39,6 +39,8 @@ export const MOVEMENT_KIND_LABELS: Record<string, string> = {
   checkin: "Checked in",
   loan: "Loaned out",
   loan_return: "Loan returned",
+  consume_reverse: "Use reversed",
+  credit_restock: "Restocked by credit",
 };
 
 export function movementLabel(kind: string): string {
@@ -124,4 +126,20 @@ export function dateInputValue(offsetDays = 0): string {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
   return d.toISOString().slice(0, 10);
+}
+
+
+/** The status a consumption movement shows when it cannot be reversed. */
+export function reversalBlockedLabel(movement: {
+  kind: string;
+  can_reverse?: boolean;
+  reversed_by_movement_id?: string | null;
+  cost_line_invoiced?: boolean;
+  cost_line_credited?: boolean;
+}): string | null {
+  if (movement.kind !== "consume" || movement.can_reverse === true) return null;
+  if (movement.reversed_by_movement_id != null) return "Reversed";
+  if (movement.cost_line_credited === true) return "Credited — disposed";
+  if (movement.cost_line_invoiced === true) return "Invoiced — issue a credit note";
+  return null;
 }

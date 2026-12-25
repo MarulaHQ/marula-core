@@ -1,0 +1,251 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_assets SET\n             ownership = COALESCE($3, ownership),\n             rental_vendor = COALESCE($4, rental_vendor),\n             rental_start = COALESCE($5, rental_start),\n             rental_end = COALESCE($6, rental_end),\n             rental_cost_minor = COALESCE($7, rental_cost_minor),\n             rental_currency = COALESCE($8, rental_currency),\n             rental_cycle = COALESCE($9, rental_cycle),\n             purchase_date = COALESCE($10, purchase_date),\n             purchase_cost_minor = COALESCE($11, purchase_cost_minor),\n             purchase_currency = COALESCE($12, purchase_currency),\n             purchase_fx_rate_used = COALESCE($13::text::numeric, purchase_fx_rate_used),\n             purchase_fx_rate_date = COALESCE($14, purchase_fx_rate_date),\n             purchase_fx_source = COALESCE($15::text, purchase_fx_source),\n             base_purchase_cost_minor = COALESCE($16, base_purchase_cost_minor),\n             depreciation_method = COALESCE($17, depreciation_method),\n             useful_life_months = COALESCE($18, useful_life_months),\n             salvage_value_minor = COALESCE($19, salvage_value_minor),\n             depreciation_rate_bps = COALESCE($20, depreciation_rate_bps),\n             updated_at = now()\n           WHERE org_id = $1 AND id = $2\n           RETURNING id, org_id, client_id, scope, site_id, tag, name, kind, status,\n                     layout_id, fields, ownership, rental_vendor, rental_start, rental_end,\n                     rental_cost_minor, rental_currency, rental_cycle, purchase_date,\n                     purchase_cost_minor, purchase_currency,\n                     purchase_fx_rate_used::text AS purchase_fx_rate_used,\n                     purchase_fx_rate_date, purchase_fx_source, base_purchase_cost_minor,\n                     depreciation_method, useful_life_months, salvage_value_minor,\n                     depreciation_rate_bps, identity_keys, observed_fields, curated_fields,\n                     field_sources, merged_into_id, created_at, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "scope",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "site_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "tag",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "layout_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 11,
+        "name": "ownership",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "rental_vendor",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "rental_start",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 14,
+        "name": "rental_end",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 15,
+        "name": "rental_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "rental_currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 17,
+        "name": "rental_cycle",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 18,
+        "name": "purchase_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 19,
+        "name": "purchase_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 20,
+        "name": "purchase_currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 21,
+        "name": "purchase_fx_rate_used",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 22,
+        "name": "purchase_fx_rate_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 23,
+        "name": "purchase_fx_source",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 24,
+        "name": "base_purchase_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 25,
+        "name": "depreciation_method",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 26,
+        "name": "useful_life_months",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 27,
+        "name": "salvage_value_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 28,
+        "name": "depreciation_rate_bps",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 29,
+        "name": "identity_keys",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 30,
+        "name": "observed_fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 31,
+        "name": "curated_fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 32,
+        "name": "field_sources",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 33,
+        "name": "merged_into_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 34,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 35,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Date",
+        "Date",
+        "Int8",
+        "Text",
+        "Text",
+        "Date",
+        "Int8",
+        "Text",
+        "Text",
+        "Date",
+        "Text",
+        "Int8",
+        "Text",
+        "Int4",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "0e6bdeff14b8dc1147436d87e6eb9554c389b55e0b7470fa543aae0f6a791c38"
+}

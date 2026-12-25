@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_assets SET status = $3, updated_at = now()\n                            WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "48ad1612362aaa5dea8ddbf184b16274c2f299bba9b4c7944bbd776c120d0ffb"
+}

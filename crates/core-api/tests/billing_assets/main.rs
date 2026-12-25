@@ -21,6 +21,7 @@ mod accounting_package_flow;
 mod assets_flow;
 mod billing_verification_flow;
 mod consume_cost_flow;
+mod credit_dispositions_flow;
 mod custody_flow;
 mod export_flow;
 mod mass_flow;

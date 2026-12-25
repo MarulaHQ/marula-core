@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO credit_line_dispositions\n             (id, org_id, credit_note_id, credit_note_line_id, source_kind, source_id,\n              disposition, location_id, condition_grade, data_wipe_ref, unit_state,\n              stock_item_id, serial_id, device_asset_id, stock_movement_id, class_movement_id,\n              ewaste_intake_id, ewaste_line_id, weight_ng, created_by)\n           VALUES ($1, $2, $3, $4, 'ticket_cost_line', $5, $6, $7, $8, $9, $10,\n                   $11, $12, $13, $14, $15, $16, $17, $18::text::numeric, $19)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ef17ad1dc3f43cfa58deecdfbcf13df9b88be0d14835aaea63f995aae2a0824b"
+}

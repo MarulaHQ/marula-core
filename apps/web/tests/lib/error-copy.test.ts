@@ -156,3 +156,13 @@ describe("error-copy — rejectionText (WriteResult register)", () => {
     expect(rejectionText({}, "The tag was rejected.")).toBe("The tag was rejected.");
   });
 });
+
+describe("error-copy — stock correction conflicts", () => {
+  it("maps a repeated reversal and a credited unit to distinct copy", () => {
+    const reversed = reasonCopy("consumption_already_reversed");
+    const credited = reasonCopy("unit_already_credited");
+    expect(reversed).toContain("already been reversed");
+    expect(credited).toContain("already been credited");
+    expect(reversed).not.toBe(credited);
+  });
+});

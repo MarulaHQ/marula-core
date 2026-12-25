@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stock_serials SET device_asset_id = $3, updated_at = now()\n                           WHERE org_id = $1 AND id = $2 AND device_asset_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "847139901ee7661bfd6f29d02b6bdaca8da7c2bb01a0918cd43adc92ae006a6b"
+}

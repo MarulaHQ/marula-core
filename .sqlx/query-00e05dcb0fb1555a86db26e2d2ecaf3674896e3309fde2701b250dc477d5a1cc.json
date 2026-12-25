@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO inventory_class_movements\n             (id, org_id, unit_kind, serial_id, device_asset_id, from_class, to_class,\n              reason, source_kind, source_id, created_by, condition_grade, data_wipe_ref,\n              data_wipe_at)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,\n                   CASE WHEN $13::text IS NULL THEN NULL ELSE now() END)\n           RETURNING created_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "00e05dcb0fb1555a86db26e2d2ecaf3674896e3309fde2701b250dc477d5a1cc"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(sum(qty_milli), 0)::bigint FROM stock_levels\n            WHERE org_id = $1 AND stock_item_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "coalesce",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e8badaa05f4b4827a1986b138e8b46a8e25a00b01339ee34b6efcc9492c9bfa0"
+}

@@ -54,6 +54,7 @@ import {
   ReturnedMark,
 } from "../../components/assets-stock/ledger-marks";
 import { MovementDialog, type MovementKind } from "../../components/stock/movement-dialog";
+import { ReverseUseDialog } from "../../components/stock/reverse-use-dialog";
 import { MassField } from "../../components/stock/mass-field";
 import { ScanBar, type ScanEvent } from "../../components/scan/scan-bar";
 import { api, useRequireAuth } from "../../lib/api";
@@ -75,6 +76,7 @@ type StockLocationView = components["schemas"]["StockLocationView"];
 type OnHandRow = components["schemas"]["OnHandRow"];
 type CatalogItemView = components["schemas"]["CatalogItemView"];
 type TicketRow = components["schemas"]["TicketWithFields"];
+type StockMovementView = components["schemas"]["StockMovementView"];
 
 const STOCK_VIEWS = [
   { id: "ledger", label: "Ledger" },
@@ -194,6 +196,8 @@ export default function StockPage(): ReactNode {
   const [formError, setFormError] = useState<string | null>(null);
   const [formBusy, setFormBusy] = useState(false);
   const [lastMovement, setLastMovement] = useState<string | null>(null);
+  const [lastMovementRow, setLastMovementRow] = useState<StockMovementView | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<StockMovementView | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   async function refresh(): Promise<void> {
@@ -573,8 +577,18 @@ export default function StockPage(): ReactNode {
             </p>
           )}
           {lastMovement !== null && (
-            <p className="text-xs" role="status" style={{ color: "var(--m-status-success-fg)" }} data-testid="stock-movement-recorded">
-              {lastMovement}
+            <p className="flex items-center gap-2 text-xs" role="status" style={{ color: "var(--m-status-success-fg)" }} data-testid="stock-movement-recorded">
+              <span>{lastMovement}</span>
+              {lastMovementRow?.kind === "consume" && lastMovementRow.can_reverse ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setReverseTarget(lastMovementRow)}
+                  data-testid="stock-reverse-last"
+                >
+                  Reverse use
+                </Button>
+              ) : null}
             </p>
           )}
           {scanNotice !== null && (
@@ -682,9 +696,33 @@ export default function StockPage(): ReactNode {
         ticketOptions={ticketOptions}
         scanSurface="stock-locations"
         searchableItems
-        onRecorded={() => {
+        onRecorded={(movement, kind) => {
           setLastMovement("Movement recorded.");
-          window.setTimeout(() => setLastMovement(null), 6000);
+          setLastMovementRow(kind === "consume" ? movement : null);
+          window.setTimeout(() => {
+            setLastMovement(null);
+            setLastMovementRow(null);
+          }, 6000);
+          void refresh();
+        }}
+      />
+
+      <ReverseUseDialog
+        open={reverseTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setReverseTarget(null);
+        }}
+        movementId={reverseTarget?.id ?? null}
+        qtyLabel={
+          reverseTarget === null
+            ? undefined
+            : formatQtyMilli(Math.abs(reverseTarget.qty_milli), items?.find((item) => item.id === reverseTarget.stock_item_id)?.unit ?? "")
+        }
+        itemName={items?.find((item) => item.id === reverseTarget?.stock_item_id)?.name}
+        onReversed={() => {
+          setReverseTarget(null);
+          setLastMovement("Use reversed — the shelf and cost line are restored.");
+          setLastMovementRow(null);
           void refresh();
         }}
       />

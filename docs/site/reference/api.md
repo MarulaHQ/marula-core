@@ -2987,7 +2987,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-retryrunrequest"></a>`RetryRunRequest` | composite | POST /api/workflows/runs/{id}/retry — the operator action. |
 | <a id="schema-returnloanrequest"></a>`ReturnLoanRequest` | composite | POST /api/client-loans/{id}/return. |
 | <a id="schema-reverseacquisitioncostrequest"></a>`ReverseAcquisitionCostRequest` | composite | POST /api/acquisition-costs/{id}/reverse. |
-| <a id="schema-reverseconsumerequest"></a>`ReverseConsumeRequest` | composite | POST /api/stock/consume/{id}/reverse body (idempotency only). |
+| <a id="schema-reverseconsumerequest"></a>`ReverseConsumeRequest` | composite | POST /api/stock/consume/{id}/reverse body. |
 | <a id="schema-revertdetail"></a>`RevertDetail` | object | What the revert restored. |
 | <a id="schema-revertticketrequest"></a>`RevertTicketRequest` | composite | POST /api/tickets/{id}/revert body. |
 | <a id="schema-revokecatalogentryrequest"></a>`RevokeCatalogEntryRequest` | object |  |

@@ -11,6 +11,10 @@ export type CreditLineDraft = {
   amount_minor: number;
   physical: boolean;
   disposition: string | null;
+  location_id?: string | null;
+  condition_grade?: string | null;
+  data_wipe_ref?: string | null;
+  weight_ng?: string | null;
 };
 
 /** The sum of a draft's lines, in minor units. */

@@ -22827,15 +22827,24 @@ export interface components {
              */
             amount_minor: number;
             base_amount_minor?: number | null;
+            /** @description Condition grade for a `pool` credit (defaults to good). */
+            condition_grade?: string | null;
+            /** @description Data-wipe evidence for a `pool` credit, when the unit stores data. */
+            data_wipe_ref?: string | null;
             description: string;
             /**
              * @description What happened to the unit, when the correction gives one back:
-             *     `sale_stock`, `pool`, `refurbishment` or `ewaste`. Required when
-             *     `physical`, refused when not.
+             *     `sale_stock`, `pool`, `refurbishment`, `parts` or `ewaste`. Required
+             *     when `physical`, refused when not.
              */
             disposition?: string | null;
             /** @description The invoice line this credit corrects, when the caller knows it. */
             invoice_line_id?: string | null;
+            /**
+             * @description Where a `sale_stock` credit restocks the item. Required for that
+             *     disposition and refused for the others.
+             */
+            location_id?: string | null;
             /** @description Whether this correction gives a physical unit back. */
             physical?: boolean;
             /** Format: int64 */
@@ -22847,6 +22856,9 @@ export interface components {
              *     `contract_line`.
              */
             source_kind: string;
+            weight?: components["schemas"]["MassInput"] | null;
+            /** @description Deprecated whole-gram alias for an `ewaste` credit weight. */
+            weight_g?: number | null;
         };
         /**
          * @description The credit document. `issued_against_invoice_id` is the issuing
@@ -34774,8 +34786,15 @@ export interface components {
             reference: string;
             vendor_reference?: string | null;
         };
-        /** @description POST /api/stock/consume/{id}/reverse body (idempotency only). */
-        ReverseConsumeRequest: components["schemas"]["MutationParams"];
+        /** @description POST /api/stock/consume/{id}/reverse body. */
+        ReverseConsumeRequest: components["schemas"]["MutationParams"] & {
+            /**
+             * @description Why the use is being reversed. Stored on the reversal movement and the
+             *     audit row; the UI requires it and the API accepts it optionally so an
+             *     existing caller that sends only the idempotency key keeps working.
+             */
+            reason?: string | null;
+        };
         /** @description What the revert restored. */
         RevertDetail: {
             /** @description Record fields whose values were restored. */
@@ -34899,6 +34918,12 @@ export interface components {
             amount_minor: number;
             /** Format: int64 */
             base_amount_minor?: number | null;
+            /** @description True only for an un-reversed, un-invoiced stock consumption. */
+            can_reverse: boolean;
+            /** @description Whether a physical credit disposition already acted on the line. */
+            cost_line_credited: boolean;
+            /** @description Whether the underlying cost line is already on an invoice. */
+            cost_line_invoiced: boolean;
             currency: string;
             description: string;
             kind: string;
@@ -34910,6 +34935,16 @@ export interface components {
              */
             project_id?: string | null;
             project_name?: string | null;
+            /**
+             * Format: uuid
+             * @description The reversal that undid the consumption, when one exists.
+             */
+            reversed_by_movement_id?: string | null;
+            /**
+             * Format: uuid
+             * @description The stock consumption behind this line, when the line came from stock.
+             */
+            stock_movement_id?: string | null;
             /**
              * Format: uuid
              * @description The ticket a ticket line belongs to; absent for a direct project draw.
@@ -36997,9 +37032,18 @@ export interface components {
         StockMovementView: {
             /** Format: int64 */
             base_cost_minor?: number | null;
+            /**
+             * @description True only for an un-reversed, un-invoiced, un-credited consumption the
+             *     caller may reverse.
+             */
+            can_reverse?: boolean;
             carrier?: string | null;
             /** Format: uuid */
             client_id?: string | null;
+            /** @description Whether a physical credit disposition already acted on the cost line. */
+            cost_line_credited?: boolean;
+            /** @description Whether the cost line this movement wrote is already on an invoice. */
+            cost_line_invoiced?: boolean;
             /**
              * Format: int64
              * @description `null` without `financial:read` (RB2).
@@ -37023,6 +37067,16 @@ export interface components {
             project_id?: string | null;
             /** Format: int64 */
             qty_milli: number;
+            /**
+             * Format: uuid
+             * @description The reversal that undid this consumption, when one exists.
+             */
+            reversed_by_movement_id?: string | null;
+            /**
+             * Format: uuid
+             * @description The movement this row reverses, when this row is a reversal.
+             */
+            reverses_movement_id?: string | null;
             /** Format: uuid */
             serial_id?: string | null;
             /** Format: uuid */
