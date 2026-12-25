@@ -877,6 +877,62 @@ pub async fn movement_reversal_states(
         .collect())
 }
 
+/// Records the operator's explanation for a reversal in its own table, kept
+/// out of the backward-compatible `stock_movements.note` column so an older
+/// reader cannot disclose it across a parent visibility boundary.
+pub async fn record_reversal_reason(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    movement_id: Uuid,
+    reason: &str,
+    user_id: Option<Uuid>,
+) -> DbResult<()> {
+    sqlx::query!(
+        r#"INSERT INTO stock_reversal_reasons
+             (movement_id, org_id, reason, created_by)
+           VALUES ($1, $2, $3, $4)"#,
+        movement_id,
+        org_id,
+        reason,
+        user_id,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The operator explanations for a page of reversal movements, keyed by the
+/// reversal movement id. Readers apply parent visibility before merging one
+/// back into the returned note.
+pub async fn reversal_reasons(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    movement_ids: &[Uuid],
+) -> DbResult<HashMap<Uuid, String>> {
+    if movement_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query_as!(
+        ReversalReasonRow,
+        r#"SELECT movement_id, reason
+             FROM stock_reversal_reasons
+            WHERE org_id = $1 AND movement_id = ANY($2)"#,
+        org_id,
+        movement_ids,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.movement_id, row.reason))
+        .collect())
+}
+
+struct ReversalReasonRow {
+    movement_id: Uuid,
+    reason: String,
+}
+
 /// Projects among `project_ids` whose restricted client hides them from this
 /// caller. Used to redact the project anchor from a per-item stock ledger when
 /// the caller has commercial view but not project visibility.

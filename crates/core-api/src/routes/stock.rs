@@ -1678,6 +1678,20 @@ async fn refresh_replay_movement(
     else {
         return Ok(stored);
     };
+    let kind = stored
+        .pointer("/movement/kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let reverses_movement_id = stored
+        .pointer("/movement/reverses_movement_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let reasons = if kind == "consume_reverse" {
+        core_db::stock::reversal_reasons(conn, org_id, &[movement_id]).await?
+    } else {
+        std::collections::HashMap::new()
+    };
     let project_id = stored
         .pointer("/movement/project_id")
         .and_then(Value::as_str)
@@ -1725,6 +1739,7 @@ async fn refresh_replay_movement(
     let financial = check(&principal.permissions, Permission::ViewFinancials).is_allowed();
     let can_attempt =
         financial && check(&principal.permissions, commercial(Action::Edit)).is_allowed();
+    let parent_visible = !hidden_project && ticket_visible;
     if let Some(movement) = stored.get_mut("movement").and_then(Value::as_object_mut) {
         if let Some(state) = state {
             movement.insert(
@@ -1750,11 +1765,30 @@ async fn refresh_replay_movement(
                 serde_json::json!(state.cost_line_credited),
             );
         }
-        let kind = movement
+        if kind == "consume_reverse" {
+            let reverse_id = state
+                .and_then(|state| state.reverses_movement_id)
+                .or(reverses_movement_id);
+            if !parent_visible {
+                movement.insert(
+                    "note".into(),
+                    reverse_id
+                        .map(|id| Value::String(format!("reversal of movement {id}")))
+                        .unwrap_or(Value::Null),
+                );
+            } else if let (Some(reason), Some(reverse_id)) = (reasons.get(&movement_id), reverse_id)
+            {
+                movement.insert(
+                    "note".into(),
+                    Value::String(format!("{reason} (reversal of movement {reverse_id})")),
+                );
+            }
+        }
+        let current_kind = movement
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let can_reverse = kind == "consume"
+        let can_reverse = current_kind == "consume"
             && can_attempt
             && state.is_some_and(|state| {
                 state.reversed_by_movement_id.is_none()
@@ -1766,15 +1800,30 @@ async fn refresh_replay_movement(
             && ticket_visible;
         movement.insert("can_reverse".into(), serde_json::json!(can_reverse));
     }
-    if hidden_project {
+    if !parent_visible {
+        let generated = reverses_movement_id.map(|id| format!("reversal of movement {id}"));
         if let Some(movement) = stored.get_mut("movement").and_then(Value::as_object_mut) {
-            movement.insert("project_id".into(), Value::Null);
+            if hidden_project {
+                movement.insert("project_id".into(), Value::Null);
+            }
+            if kind == "consume_reverse" {
+                movement.insert(
+                    "note".into(),
+                    generated.clone().map(Value::String).unwrap_or(Value::Null),
+                );
+            }
         }
         if let Some(mutation) = stored.get_mut("mutation").and_then(Value::as_object_mut) {
             for key in ["before", "after"] {
                 if let Some(snapshot) = mutation.get_mut(key).and_then(Value::as_object_mut) {
-                    if snapshot.contains_key("project_id") {
+                    if hidden_project && snapshot.contains_key("project_id") {
                         snapshot.insert("project_id".into(), Value::Null);
+                    }
+                    if kind == "consume_reverse" && snapshot.contains_key("note") {
+                        snapshot.insert(
+                            "note".into(),
+                            generated.clone().map(Value::String).unwrap_or(Value::Null),
+                        );
                     }
                 }
             }
@@ -1941,19 +1990,12 @@ async fn ledger_apply(
         if let Some(bill) = &extras.bill {
             match bill.parent {
                 ConsumeParent::Ticket(ticket_id) => {
-                    let ticket = crate::routes::costs::ticket_for_board_check(
+                    crate::routes::costs::ticket_for_board_check(
                         &mut ctx.tx,
                         &authed.principal,
                         org_id,
                         ticket_id,
                         BoardOp::View,
-                    )
-                    .await?;
-                    crate::routes::tickets::require_ticket_visible(
-                        &mut ctx.tx,
-                        org_id,
-                        &ticket,
-                        &authed.principal,
                     )
                     .await?;
                 }
@@ -2109,10 +2151,22 @@ async fn ledger_apply(
         // The replay payload is the response body without `mutation` (the
         // framework injects that), so a same-key retry deserializes back into
         // `MovementMutationResponse` instead of failing on a missing `movement`.
+        let ticket_visible = match movement.ticket_id {
+            Some(ticket_id) => crate::routes::board_access::visible_ticket_ids(
+                &mut ctx.tx,
+                &authed.principal,
+                org_id,
+                &[ticket_id],
+            )
+            .await?
+            .contains(&ticket_id),
+            None => true,
+        };
         let mut response_movement = mv_view(movement.clone(), financial);
         response_movement.can_reverse = movement.kind == "consume"
             && financial
-            && check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
+            && check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed()
+            && ticket_visible;
         let payload = serde_json::json!({ "movement": &response_movement });
         // `mutation.after` is the entity snapshot, and it reaches the caller
         // and the replay store. Money stays out of it for a caller without the
@@ -2896,6 +2950,9 @@ pub async fn item_movements(
         &movement_ids,
     )
     .await?;
+    let reversal_reasons =
+        core_db::stock::reversal_reasons(&mut tx, authed.principal.user.org_id, &movement_ids)
+            .await?;
     let project_ids: Vec<Uuid> = movements
         .iter()
         .filter_map(|movement| movement.project_id)
@@ -2962,6 +3019,7 @@ pub async fn item_movements(
                 let ticket_visible = mv
                     .ticket_id
                     .is_none_or(|ticket_id| visible_tickets.contains(&ticket_id));
+                let movement_id = mv.id;
                 let state = reversal_states.get(&mv.id);
                 let mut view = mv_view_with_reversal(
                     mv,
@@ -2969,10 +3027,20 @@ pub async fn item_movements(
                     state,
                     can_attempt && project_reversible && ticket_visible,
                 );
-                if (!project_visible || !ticket_visible) && view.kind == "consume_reverse" {
-                    view.note = view
-                        .reverses_movement_id
-                        .map(|id| format!("reversal of movement {id}"));
+                if view.kind == "consume_reverse" {
+                    if project_visible && ticket_visible {
+                        if let (Some(reason), Some(reversed_id)) = (
+                            reversal_reasons.get(&movement_id),
+                            view.reverses_movement_id,
+                        ) {
+                            view.note =
+                                Some(format!("{reason} (reversal of movement {reversed_id})"));
+                        }
+                    } else {
+                        view.note = view
+                            .reverses_movement_id
+                            .map(|id| format!("reversal of movement {id}"));
+                    }
                 }
                 view
             })
@@ -3047,6 +3115,9 @@ pub async fn ticket_movements(
         &movement_ids,
     )
     .await?;
+    let reversal_reasons =
+        core_db::stock::reversal_reasons(&mut tx, authed.principal.user.org_id, &movement_ids)
+            .await?;
     tx.commit().await.map_err(ApiError::from)?;
     let can_attempt =
         financial && check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
@@ -3054,8 +3125,18 @@ pub async fn ticket_movements(
         movements
             .into_iter()
             .map(|mv| {
+                let movement_id = mv.id;
                 let state = reversal_states.get(&mv.id);
-                mv_view_with_reversal(mv, financial, state, can_attempt)
+                let mut view = mv_view_with_reversal(mv, financial, state, can_attempt);
+                if view.kind == "consume_reverse" {
+                    if let (Some(reason), Some(reversed_id)) = (
+                        reversal_reasons.get(&movement_id),
+                        view.reverses_movement_id,
+                    ) {
+                        view.note = Some(format!("{reason} (reversal of movement {reversed_id})"));
+                    }
+                }
+                view
             })
             .collect(),
     ))
@@ -3808,10 +3889,7 @@ async fn reverse_consume_inner(
             project_id: original.project_id,
             carrier: None,
             tracking_ref: None,
-            note: Some(match reason.as_deref() {
-                Some(reason) => format!("{reason} (reversal of movement {movement_id})"),
-                None => format!("reversal of movement {movement_id}"),
-            }),
+            note: Some(format!("reversal of movement {movement_id}")),
             created_by: Some(user_id),
             created_at: Utc::now(),
         };
@@ -3922,6 +4000,16 @@ async fn reverse_consume_inner(
         )
         .await?;
         let core_db::stock::LedgerOutcome { mut movement, low } = ledger_out;
+        if let Some(reason) = reason.as_deref() {
+            core_db::stock::record_reversal_reason(
+                &mut ctx.tx,
+                org_id,
+                movement.id,
+                reason,
+                Some(user_id),
+            )
+            .await?;
+        }
 
         // A serialized consumption took one unit out; putting it back is the
         // serial row's consequence, so it happens in this transaction too. The
@@ -3995,6 +4083,11 @@ async fn reverse_consume_inner(
         // The replay payload is the response body without `mutation`, as in the
         // pool reversal, so a same-key retry replays the original response.
         let mut response_movement = mv_view(movement.clone(), financial);
+        if let Some(reason) = reason.as_deref() {
+            response_movement.note = Some(format!(
+                "{reason} (reversal of movement {movement_id})"
+            ));
+        }
         response_movement.reverses_movement_id = Some(movement_id);
         response_movement.reversed_by_movement_id = None;
         response_movement.cost_line_invoiced = false;

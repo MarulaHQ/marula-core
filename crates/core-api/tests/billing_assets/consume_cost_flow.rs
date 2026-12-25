@@ -412,11 +412,23 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
     .fetch_one(&state.pool)
     .await
     .expect("stored reversal note");
-    assert!(
-        stored_note
-            .as_deref()
-            .is_some_and(|note| note.contains("wrong quantity recorded")),
-        "the movement row keeps the recorded reason"
+    assert_eq!(
+        stored_note.as_deref(),
+        Some(format!("reversal of movement {movement_uuid}").as_str()),
+        "the backward-compatible movement note carries only the reference"
+    );
+    let stored_reason: Option<String> = sqlx::query_scalar!(
+        r#"SELECT reason FROM stock_reversal_reasons WHERE org_id = $1 AND movement_id = $2"#,
+        org_id,
+        reversal_id.parse::<Uuid>().unwrap(),
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .expect("stored reversal reason");
+    assert_eq!(
+        stored_reason.as_deref(),
+        Some("wrong quantity recorded"),
+        "the reason lives in the parent-authorized reversal reason table"
     );
     let ledger = get(
         &app,
@@ -440,6 +452,12 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
         json!(movement_uuid.to_string())
     );
     assert_eq!(reversal_row["can_reverse"], json!(false));
+    assert!(
+        reversal_row["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("wrong quantity recorded")),
+        "a parent-authorized ledger read still shows the recorded reason"
+    );
 
     let lines = get(
         &app,
@@ -2350,6 +2368,11 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     let (status, replayed_reverse) = post(&app, &dispatcher, &reverse_path, reverse_body).await;
     assert_eq!(status, 200, "replayed reverse: {replayed_reverse}");
     assert_eq!(replayed_reverse["movement"]["project_id"], Value::Null);
+    assert_eq!(
+        replayed_reverse["movement"]["note"],
+        json!(format!("reversal of movement {movement_one}")),
+        "the hidden parent redacts the replay's reversal reason"
+    );
     assert_eq!(
         replayed_reverse["mutation"]["after"]["project_id"],
         Value::Null

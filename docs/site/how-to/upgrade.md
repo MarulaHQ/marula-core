@@ -126,9 +126,13 @@ billing, automation, or reporting behavior.
 
 ## If you are stuck
 
-Roll back to your backup, then open an issue with your customization
-manifest attached. The manifest is a canonical, versioned export of
-everything your org customized — it doubles as backup documentation.
+If an upgrade fails after migrations have committed, restoring the previous
+application files is not a complete rollback: the previous release can refuse
+to start against the newer schema. Restore the pre-upgrade database backup as
+well, and reconcile any inventory, custody, or credit corrections recorded
+after that backup was taken. Then roll back to your backup and open an issue with
+your customization manifest attached. The manifest is a canonical, versioned
+export of everything your org customized — it doubles as backup documentation.
 
 ## Transport TLS after an update
 
