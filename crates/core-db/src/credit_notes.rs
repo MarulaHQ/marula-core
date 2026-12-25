@@ -1014,10 +1014,14 @@ pub async fn apply_physical_disposition(
                     .await?;
                 }
             }
-            if serial_after || state_label == "in_repair" {
-                // A refurbished unit goes back on its origin shelf and is held
-                // from issue by the paired asset's `in_repair` status (the same
-                // release path a loan return uses: clear the asset status).
+            // A paired refurbishment unit goes back on its origin shelf and is
+            // held from issue by the asset's `in_repair` status (the release is
+            // clearing that status). An unpaired serial has no asset status to
+            // carry the hold, so it stays out of stock until received back after
+            // repair; putting it back in stock would make it immediately
+            // issuable.
+            let held_by_asset = state_label == "in_repair" && device_asset_id.is_some();
+            if serial_after || held_by_asset {
                 sqlx::query!(
                     r#"UPDATE stock_serials
                           SET status = 'in_stock', location_id = $3, ticket_id = NULL,

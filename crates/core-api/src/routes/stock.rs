@@ -1941,12 +1941,19 @@ async fn ledger_apply(
         if let Some(bill) = &extras.bill {
             match bill.parent {
                 ConsumeParent::Ticket(ticket_id) => {
-                    crate::routes::costs::ticket_for_board_check(
+                    let ticket = crate::routes::costs::ticket_for_board_check(
                         &mut ctx.tx,
                         &authed.principal,
                         org_id,
                         ticket_id,
                         BoardOp::View,
+                    )
+                    .await?;
+                    crate::routes::tickets::require_ticket_visible(
+                        &mut ctx.tx,
+                        org_id,
+                        &ticket,
+                        &authed.principal,
                     )
                     .await?;
                 }

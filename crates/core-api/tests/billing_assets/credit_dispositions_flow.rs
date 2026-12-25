@@ -1113,10 +1113,10 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
                 assert_eq!(class_move.to_class, "internal_fleet");
                 assert_eq!(serial_row.custody_class, "internal_fleet");
                 assert_eq!(
-                    serial_row.status, "in_stock",
-                    "the refurbished unit is on its origin shelf, held by repair state"
+                    serial_row.status, "out",
+                    "an unpaired refurbished serial stays unavailable without an asset hold"
                 );
-                assert_eq!(serial_row.location_id, Some(location_uuid));
+                assert_eq!(serial_row.location_id, None);
                 assert_eq!(disp.ewaste_intake_id, None);
             }
             "parts" => {
