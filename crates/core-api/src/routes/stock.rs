@@ -2946,12 +2946,19 @@ pub async fn ticket_movements(
     .map_err(ApiError::from)?;
     // The ledger hangs off one ticket; an absent or out-of-scope ticket is
     // 404, not an empty movement list.
-    crate::routes::costs::ticket_for_board_check(
+    let ticket = crate::routes::costs::ticket_for_board_check(
         &mut tx,
         &authed.principal,
         authed.principal.user.org_id,
         id,
         BoardOp::View,
+    )
+    .await?;
+    crate::routes::tickets::require_ticket_visible(
+        &mut tx,
+        authed.principal.user.org_id,
+        &ticket,
+        &authed.principal,
     )
     .await?;
     let movements = core_db::stock::list_movements_for_ticket(
@@ -3686,12 +3693,19 @@ async fn reverse_consume_inner(
         // passes the same board or project gate the cost routes do, not just
         // org + financial scope.
         if let Some(ticket_id) = original.ticket_id {
-            crate::routes::costs::ticket_for_board_check(
+            let ticket = crate::routes::costs::ticket_for_board_check(
                 &mut ctx.tx,
                 &authed.principal,
                 org_id,
                 ticket_id,
                 BoardOp::View,
+            )
+            .await?;
+            crate::routes::tickets::require_ticket_visible(
+                &mut ctx.tx,
+                org_id,
+                &ticket,
+                &authed.principal,
             )
             .await?;
         }

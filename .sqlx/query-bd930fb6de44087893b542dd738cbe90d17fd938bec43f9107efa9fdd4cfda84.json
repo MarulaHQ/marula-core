@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id, t.board_id,\n                  (cl.id IS NOT NULL\n                   AND jsonb_array_length(cl.restricted_to) > 0\n                   AND NOT (cl.restricted_to ? $3::text)\n                   AND NOT $4::boolean) AS \"client_hidden!\"\n             FROM tickets t\n             LEFT JOIN clients cl ON cl.org_id = t.org_id AND cl.id = t.client_id\n            WHERE t.org_id = $1 AND t.id = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "board_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_hidden!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "bd930fb6de44087893b542dd738cbe90d17fd938bec43f9107efa9fdd4cfda84"
+}

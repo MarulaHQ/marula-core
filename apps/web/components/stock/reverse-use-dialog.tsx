@@ -24,7 +24,7 @@ import {
 import type { components } from "@marula-core/sdk";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { runEnvelopeMutation } from "../../lib/envelope-write";
+import { isUnsupportedEndpoint, runEnvelopeMutation } from "../../lib/envelope-write";
 import { reasonCopy, rejectionText } from "../../lib/error-copy";
 
 type ReverseConsumeBody = components["schemas"]["ReverseConsumeRequest"] & {
@@ -90,12 +90,11 @@ export function ReverseUseDialog({
     });
     setBusy(false);
     if (!result.ok) {
-      const message =
-        result.status === 404 || result.status === 405 || result.reason === "not_found"
-          ? "This server cannot record a reversal reason yet. Nothing was changed — retry after the API has been updated."
-          : result.friendly !== undefined && result.friendly !== reasonCopy("conflict")
-            ? result.friendly
-            : rejectionText(result, "The use could not be reversed.");
+      const message = isUnsupportedEndpoint(result)
+        ? "This server cannot record a reversal reason yet. Nothing was changed — retry after the API has been updated."
+        : result.friendly !== undefined && result.friendly !== reasonCopy("conflict")
+          ? result.friendly
+          : rejectionText(result, "The use could not be reversed.");
       setError(message);
       return;
     }
@@ -124,7 +123,10 @@ export function ReverseUseDialog({
               value={reason}
               maxLength={400}
               placeholder="Recorded against the wrong job, or the wrong quantity."
-              onChange={(event) => setReason(event.target.value)}
+              onChange={(event) => {
+                setReason(event.target.value);
+                if (error !== null) setError(null);
+              }}
               data-testid="reverse-use-reason"
               aria-required="true"
             />

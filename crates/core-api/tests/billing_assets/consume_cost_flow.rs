@@ -1980,6 +1980,7 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
     .await;
     assert_eq!(status, 200, "receive");
 
+    let mut hidden_ticket_movement = String::new();
     for (parent, id) in [
         ("ticket", hidden_ticket_id.as_str()),
         ("project", hidden_project.as_str()),
@@ -1994,6 +1995,9 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
         body[field.as_str()] = json!(id);
         let (status, drew) = post(&app, &owner, "/api/v1/stock/consume", body).await;
         assert_eq!(status, 200, "{parent} draw: {drew}");
+        if parent == "ticket" {
+            hidden_ticket_movement = drew["movement"]["id"].as_str().unwrap().to_string();
+        }
     }
     let (status, visible_draw) = post(
         &app,
@@ -2102,6 +2106,44 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
             .iter()
             .any(|row| row["project_id"] == json!(visible_project)),
         "the visible project anchor still renders"
+    );
+
+    // A reversal on the hidden client's ticket must not disclose its reason to
+    // the bookkeeper: board access alone does not cross the client restriction.
+    let (status, reversed) = post(
+        &app,
+        &owner,
+        &format!("/api/v1/stock/consume/{hidden_ticket_movement}/reverse-recorded"),
+        json!({
+            "reason": "hidden restricted-ticket explanation",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "hidden ticket reversal: {reversed}");
+    let reversal_id = reversed["movement"]["id"].as_str().unwrap();
+    let after = get(
+        &app,
+        &bookkeeper,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let reversal_row = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(reversal_id))
+        .expect("reversal stays on the item ledger");
+    assert_eq!(
+        reversal_row["note"],
+        json!(format!("reversal of movement {hidden_ticket_movement}")),
+        "the restricted client's ticket hides the reversal reason"
+    );
+    assert!(
+        !after
+            .to_string()
+            .contains("hidden restricted-ticket explanation"),
+        "the free-text reason is not returned to a caller who cannot see the ticket"
     );
 }
 

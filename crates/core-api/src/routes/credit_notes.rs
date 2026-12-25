@@ -366,7 +366,15 @@ async fn issue_inner(
     }
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = match (apply_physical, serde_json::to_value(&req)) {
+        // The compatibility route keeps the original request fingerprint. The
+        // physical route namespaces its fingerprint so the same key and payload
+        // submitted on the other route is a typed 409, never a financial-only
+        // replay that silently skipped the stock disposition.
+        (true, Ok(request)) => serde_json::json!({ "route": "physical", "request": request }),
+        (false, request) => request.unwrap_or(Value::Null),
+        (true, Err(_)) => Value::Null,
+    };
     let key = req.instant.idempotency_key.clone();
 
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
@@ -445,6 +453,10 @@ async fn issue_inner(
                 }
             }
         }
+        // Reserve the credit-note number before the physical-source row locks:
+        // candidate invoicing takes the org sequence first and the cost line
+        // second, so the reverse order here would form a lock cycle.
+        let number = core_db::invoices::next_number(&mut *ctx.tx, ctx.org_id, "CRN-").await?;
         let id = Uuid::now_v7();
         let mut lines: Vec<CreditNoteLine> = Vec::with_capacity(req.lines.len());
         let mut physical_work: Vec<core_db::credit_notes::PhysicalCreditDisposition> =
@@ -555,12 +567,19 @@ async fn issue_inner(
                     )
                 })?;
                 if let Some(ticket_id) = source.ticket_id {
-                    crate::routes::costs::ticket_for_board_check(
+                    let ticket = crate::routes::costs::ticket_for_board_check(
                         &mut ctx.tx,
                         &authed.principal,
                         ctx.org_id,
                         ticket_id,
                         BoardOp::View,
+                    )
+                    .await?;
+                    crate::routes::tickets::require_ticket_visible(
+                        &mut ctx.tx,
+                        ctx.org_id,
+                        &ticket,
+                        &authed.principal,
                     )
                     .await?;
                 }
@@ -755,7 +774,6 @@ async fn issue_inner(
             });
         }
 
-        let number = core_db::invoices::next_number(&mut *ctx.tx, ctx.org_id, "CRN-").await?;
         let note = CreditNote {
             id,
             org_id: ctx.org_id,

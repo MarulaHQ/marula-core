@@ -934,16 +934,17 @@ pub async fn apply_physical_disposition(
                         .condition_grade
                         .as_deref()
                         .map(str::trim)
-                        .filter(|g| !g.is_empty())
-                        .unwrap_or("good");
-                    if !core_domain::entities::is_valid_return_condition(grade) {
-                        return Err(DbError::Conflict(
-                            "condition_grade must be one of: good, fair, damaged".into(),
-                        ));
+                        .filter(|g| !g.is_empty());
+                    if let Some(grade) = grade {
+                        if !core_domain::entities::is_valid_return_condition(grade) {
+                            return Err(DbError::Conflict(
+                                "condition_grade must be one of: good, fair, damaged".into(),
+                            ));
+                        }
                     }
                     (
                         "rental_out",
-                        Some(grade),
+                        grade,
                         input.data_wipe_ref.as_deref(),
                         "in_pool",
                         true,

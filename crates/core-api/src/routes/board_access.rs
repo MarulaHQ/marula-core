@@ -77,10 +77,18 @@ pub async fn visible_ticket_ids(
         return Ok(std::collections::HashSet::new());
     }
     let tickets = sqlx::query!(
-        r#"SELECT id, board_id FROM tickets
-            WHERE org_id = $1 AND id = ANY($2)"#,
+        r#"SELECT t.id, t.board_id,
+                  (cl.id IS NOT NULL
+                   AND jsonb_array_length(cl.restricted_to) > 0
+                   AND NOT (cl.restricted_to ? $3::text)
+                   AND NOT $4::boolean) AS "client_hidden!"
+             FROM tickets t
+             LEFT JOIN clients cl ON cl.org_id = t.org_id AND cl.id = t.client_id
+            WHERE t.org_id = $1 AND t.id = ANY($2)"#,
         org_id,
         ticket_ids,
+        principal.user.id.to_string(),
+        principal.is_owner_or_admin(),
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -109,6 +117,9 @@ pub async fn visible_ticket_ids(
     let org_decision = policy::check(&principal.permissions, org_permission_for(BoardOp::View));
     let mut visible = std::collections::HashSet::new();
     for ticket in tickets {
+        if ticket.client_hidden {
+            continue;
+        }
         let role = roles.get(&ticket.board_id).copied();
         if policy::authorize_board_scoped(org_decision.clone(), role, BoardOp::View).is_allowed() {
             visible.insert(ticket.id);

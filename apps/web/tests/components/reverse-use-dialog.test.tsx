@@ -62,6 +62,7 @@ describe("ReverseUseDialog", () => {
     fireEvent.change(screen.getByTestId("reverse-use-reason"), {
       target: { value: "wrong quantity recorded" },
     });
+    expect(screen.queryByTestId("reverse-use-error")).toBeNull();
     fireEvent.click(screen.getByTestId("reverse-use-confirm"));
 
     await waitFor(() => {
@@ -114,6 +115,29 @@ describe("ReverseUseDialog", () => {
     expect(error.textContent).toContain("cannot record a reversal reason");
     expect(onReversed).not.toHaveBeenCalled();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it("renders a structured 404 as a missing record, not an old server", async () => {
+    mockBackend(() => ({
+      status: 404,
+      json: {
+        error: {
+          code: 404,
+          reason: "not_found",
+          message: "not found",
+        },
+      },
+    }));
+    const { onReversed } = renderDialog();
+    fireEvent.change(screen.getByTestId("reverse-use-reason"), {
+      target: { value: "wrong quantity" },
+    });
+    fireEvent.click(screen.getByTestId("reverse-use-confirm"));
+
+    const error = await screen.findByTestId("reverse-use-error");
+    expect(error.textContent).toContain("no longer exists");
+    expect(error.textContent).not.toContain("cannot record a reversal reason");
+    expect(onReversed).not.toHaveBeenCalled();
   });
 
   it("uses the typed conflict copy for a repeated reversal", async () => {

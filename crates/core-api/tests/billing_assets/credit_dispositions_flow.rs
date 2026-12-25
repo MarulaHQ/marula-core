@@ -912,6 +912,63 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
         "a data-bearing pool return needs wipe evidence: {no_wipe}"
     );
 
+    // The compatibility route stores physical-line metadata only. Its
+    // idempotency namespace cannot replay as the physical action: the same
+    // key and payload on the physical route is refused before any stock moves.
+    let cross_route_body = json!({
+        "client_id": client_id,
+        "total_minor": 100_000,
+        "currency": "USD",
+        "lines": [{
+            "source_kind": "ticket_cost_line",
+            "source_id": pool_line_id,
+            "description": "Legacy physical metadata",
+            "amount_minor": 100_000,
+            "physical": true,
+            "disposition": "pool",
+            "condition_grade": "good",
+            "stores_data": false,
+        }],
+        "idempotency_key": key(),
+    });
+    let (status, legacy_note) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes",
+        cross_route_body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "legacy metadata credit: {legacy_note}");
+    let (status, cross_refused) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes/physical",
+        cross_route_body,
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "physical route refuses a legacy idempotency key: {cross_refused}"
+    );
+    assert_eq!(
+        cross_refused["error"]["reason"],
+        json!("idempotency_key_reused")
+    );
+    let cross_dispositions: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) FROM credit_line_dispositions
+            WHERE org_id = $1 AND source_id = $2"#,
+        org_id,
+        pool_line_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("cross-route disposition count")
+    .unwrap_or(0);
+    assert_eq!(
+        cross_dispositions, 0,
+        "the refused cross-route replay leaves the unit unused"
+    );
+
     let mut pool_replay: Option<Value> = None;
     for (disposition, serial_id, serial, movement_id, line_id) in &lines {
         let mut credit_line = json!({

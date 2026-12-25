@@ -55,7 +55,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { api, useRequireAuth } from "../../../lib/api";
-import { runEnvelopeMutation } from "../../../lib/envelope-write";
+import { runEnvelopeMutation, isUnsupportedEndpoint } from "../../../lib/envelope-write";
 import { money } from "../../../lib/format";
 import { perCurrencySum } from "../../../lib/money-summary";
 import { downloadRowsCsv } from "../../../lib/csv-download";
@@ -212,6 +212,7 @@ function CreditNotesInner() {
   const [lineAmount, setLineAmount] = useState("");
   const [lineDisposition, setLineDisposition] = useState("none");
   const [lineLocation, setLineLocation] = useState("");
+  const [lineCondition, setLineCondition] = useState("");
   const [lineStoresData, setLineStoresData] = useState("");
   const [lineWipeRef, setLineWipeRef] = useState("");
   const [lineWeight, setLineWeight] = useState("");
@@ -360,7 +361,7 @@ function CreditNotesInner() {
         physical: disposition !== null,
         disposition,
         location_id: disposition === "sale_stock" ? lineLocation : null,
-        condition_grade: disposition === "pool" ? "good" : null,
+        condition_grade: disposition === "pool" && lineCondition !== "" ? lineCondition : null,
         stores_data: disposition === "pool" ? lineStoresData === "true" : null,
         data_wipe_ref:
           disposition === "pool" && lineStoresData === "true" ? lineWipeRef.trim() : null,
@@ -374,6 +375,7 @@ function CreditNotesInner() {
     setLineAmount("");
     setLineDisposition("none");
     setLineLocation("");
+    setLineCondition("");
     setLineStoresData("");
     setLineWipeRef("");
     setLineWeight("");
@@ -455,10 +457,7 @@ function CreditNotesInner() {
     });
     setIssueBusy(false);
     if (!result.ok) {
-      if (
-        hasPhysical &&
-        (result.status === 404 || result.status === 405 || result.reason === "not_found")
-      ) {
+      if (hasPhysical && isUnsupportedEndpoint(result)) {
         setIssueError(
           "This server does not support physical credit dispositions yet. Nothing was saved — retry after the API has been updated.",
         );
@@ -1105,6 +1104,7 @@ function CreditNotesInner() {
                         setLineDisposition(value);
                         if (value !== "sale_stock") setLineLocation("");
                         if (value !== "pool") {
+                          setLineCondition("");
                           setLineStoresData("");
                           setLineWipeRef("");
                         }
@@ -1171,6 +1171,22 @@ function CreditNotesInner() {
                 ) : null}
                 {lineDisposition === "pool" ? (
                   <div className="grid gap-2">
+                    <div className="grid gap-1">
+                      <Label htmlFor="credit-line-condition">Condition</Label>
+                      <Select value={lineCondition} onValueChange={setLineCondition}>
+                        <SelectTrigger
+                          id="credit-line-condition"
+                          data-testid="credit-line-condition"
+                        >
+                          <SelectValue placeholder="Choose the returned unit's condition" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="good">Good</SelectItem>
+                          <SelectItem value="fair">Fair</SelectItem>
+                          <SelectItem value="damaged">Damaged</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
                     <div className="grid gap-1">
                       <Label htmlFor="credit-line-stores-data">
                         Does the unit store data?
