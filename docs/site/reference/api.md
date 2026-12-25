@@ -7,7 +7,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 **Marula Core API 0.8.0** — The single write surface for Project Marula. All mutations flow through this API and emit domain events. Generated from the committed [OpenAPI pin](openapi.md) (`packages/sdk/openapi.json`), which is byte-identical to `fixtures/openapi/v1/openapi.json`. License: AGPL-3.0-or-later.
 
-**807 paths · 1068 operations · 1717 schemas.**
+**808 paths · 1069 operations · 1718 schemas.**
 
 ## accounting
 
@@ -672,7 +672,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
-| `GET` | `/api/v1/invoice-candidates` <a id="invoice_candidates_list"></a> | GET /api/invoice-candidates — every billable, not-yet-billed cost line and expense the caller can see, oldest first. Restricted clients hidden from the caller contribute no candidate, on either a ticket or a direct project line. The invoicing run consumes rows by writing `invoice_line_id` through the costs module's marker. | `200`, `401` | — |
+| `GET` | `/api/v1/invoice-candidates` <a id="invoice_candidates_list"></a> | GET /api/invoice-candidates — every billable, not-yet-billed ticket cost line and expense the caller can see, oldest first. The v1 response keeps its non-null ticket identity; direct project lines have their own feed. | `200`, `401` | — |
 | `POST` | `/api/v1/invoice-candidates/bill` <a id="invoice_candidates_bill"></a> | POST /api/invoice-candidates/bill — issue one invoice for the named candidates, under one contract. Ticket lines and expenses bill to their ticket's client; a direct project line bills only under the project's linked contract and for the project's client, and a project with no linked contract is refused. The lines keep their source, the candidates are marked billed in the same transaction, and an already-billed candidate refuses the request. Totals move only by this issued document. | `200`, `400`, `401`, `404`, `409`, `415`, `422` | [BillCandidatesRequest](#schema-billcandidatesrequest) |
 
 ## invoices
@@ -1052,6 +1052,12 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | Method | Path | Operation | Statuses | Request body |
 |---|---|---|---|---|
 | `POST` | `/api/v1/presence/heartbeat` <a id="presence_heartbeat"></a> | POST /api/presence/heartbeat — keep this viewer's presence alive on {entity, entity_id}; flips the editing flag when it changed. Returns the current roster so the caller can paint it immediately. | `200`, `400`, `401`, `415`, `422` | [HeartbeatRequest](#schema-heartbeatrequest) |
+
+## project-invoice-candidates
+
+| Method | Path | Operation | Statuses | Request body |
+|---|---|---|---|---|
+| `GET` | `/api/v1/project-invoice-candidates` <a id="project_invoice_candidates_list"></a> | GET /api/project-invoice-candidates — billable, not-yet-billed direct project cost lines the caller can see, oldest first. Kept separate so the v1 `/api/invoice-candidates` ticket contract stays non-null. | `200`, `401` | — |
 
 ## project-pods
 
@@ -2780,6 +2786,7 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-projectcostrollupview"></a>`ProjectCostRollupView` | object |  |
 | <a id="schema-projectganttview"></a>`ProjectGanttView` | object | The project's Gantt: dated phases as bars, undated ones as list items. |
 | <a id="schema-projectinstantiateresponse"></a>`ProjectInstantiateResponse` | composite | The instantiation result: the applied project plus the expansion counts (clients render "created N phases, M tasks" without refetching). |
+| <a id="schema-projectinvoicecandidateview"></a>`ProjectInvoiceCandidateView` | object |  |
 | <a id="schema-projectlistquery"></a>`ProjectListQuery` | object |  |
 | <a id="schema-projectmutationresponse"></a>`ProjectMutationResponse` | composite | Instant-first mutation response for the project entity (IF2): applied snapshot at the top level plus the additive `mutation` metadata. |
 | <a id="schema-projectphase"></a>`ProjectPhase` | object | A phase groups tasks into a delivery stage. A phase flagged `is_milestone` is itself a billing milestone. |
@@ -3444,4 +3451,4 @@ description: "Marula Core API reference: endpoints, operations, response statuse
 | <a id="schema-worktypemaprowwire"></a>`WorkTypeMapRowWire` | object |  |
 | <a id="schema-worktypeslice"></a>`WorkTypeSlice` | object |  |
 
-*Tagged 35 operation groups; schema count 1717 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*
+*Tagged 35 operation groups; schema count 1718 matches the pin. Regenerate with `node docs/site/scripts/generate-api-reference.mjs` after any OpenAPI regen.*

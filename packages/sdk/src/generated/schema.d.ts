@@ -6416,11 +6416,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /api/invoice-candidates — every billable, not-yet-billed cost line
-         *     and expense the caller can see, oldest first. Restricted clients hidden
-         *     from the caller contribute no candidate, on either a ticket or a direct
-         *     project line. The invoicing run consumes rows by writing
-         *     `invoice_line_id` through the costs module's marker.
+         * GET /api/invoice-candidates — every billable, not-yet-billed ticket cost
+         *     line and expense the caller can see, oldest first. The v1 response keeps
+         *     its non-null ticket identity; direct project lines have their own feed.
          */
         get: operations["invoice_candidates_list"];
         put?: never;
@@ -10415,6 +10413,27 @@ export interface paths {
          *     the current roster so the caller can paint it immediately.
          */
         post: operations["presence_heartbeat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/project-invoice-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /api/project-invoice-candidates — billable, not-yet-billed direct
+         *     project cost lines the caller can see, oldest first. Kept separate so the
+         *     v1 `/api/invoice-candidates` ticket contract stays non-null.
+         */
+        get: operations["project_invoice_candidates_list"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -27329,28 +27348,13 @@ export interface components {
             description: string;
             /** Format: uuid */
             line_id: string;
-            /**
-             * Format: uuid
-             * @description The project a direct project cost line belongs to; `None` for a
-             *     ticket line or expense.
-             */
-            project_id?: string | null;
-            /**
-             * @description The project's name for a direct project line, so the ledger can name
-             *     the project instead of printing an id prefix.
-             */
-            project_name?: string | null;
             /** @description "cost" | "expense" */
             source: string;
-            /**
-             * Format: uuid
-             * @description The ticket a ticket line or expense belongs to; `None` for a direct
-             *     project cost line.
-             */
-            ticket_id?: string | null;
+            /** Format: uuid */
+            ticket_id: string;
             /** @description The ticket's human number and title. Present so the ledger can name it. */
-            ticket_number?: string | null;
-            ticket_title?: string | null;
+            ticket_number: string;
+            ticket_title: string;
         };
         /** @description The invoice aggregate: document, lines, and payment receipts. */
         InvoiceDetail: components["schemas"]["Invoice"] & {
@@ -31835,6 +31839,21 @@ export interface components {
             phase_count: number;
             /** Format: int64 */
             task_count: number;
+        };
+        ProjectInvoiceCandidateView: {
+            /** Format: int64 */
+            amount_minor: number;
+            /** Format: uuid */
+            client_id?: string | null;
+            currency: string;
+            description: string;
+            /** Format: uuid */
+            line_id: string;
+            /** Format: uuid */
+            project_id: string;
+            project_name: string;
+            /** @description "cost" */
+            source: string;
         };
         ProjectListQuery: {
             /** Format: uuid */
@@ -62785,6 +62804,26 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    project_invoice_candidates_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInvoiceCandidateView"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
     project_pod_prefs: {
