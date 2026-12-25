@@ -1736,6 +1736,9 @@ async fn refresh_replay_movement(
     };
     let states = core_db::stock::movement_reversal_states(conn, org_id, &[movement_id]).await?;
     let state = states.get(&movement_id);
+    let reverse_id = state
+        .and_then(|state| state.reverses_movement_id)
+        .or(reverses_movement_id);
     let financial = check(&principal.permissions, Permission::ViewFinancials).is_allowed();
     let can_attempt =
         financial && check(&principal.permissions, commercial(Action::Edit)).is_allowed();
@@ -1766,9 +1769,6 @@ async fn refresh_replay_movement(
             );
         }
         if kind == "consume_reverse" {
-            let reverse_id = state
-                .and_then(|state| state.reverses_movement_id)
-                .or(reverses_movement_id);
             if !parent_visible {
                 movement.insert(
                     "note".into(),
@@ -1801,7 +1801,7 @@ async fn refresh_replay_movement(
         movement.insert("can_reverse".into(), serde_json::json!(can_reverse));
     }
     if !parent_visible {
-        let generated = reverses_movement_id.map(|id| format!("reversal of movement {id}"));
+        let generated = reverse_id.map(|id| format!("reversal of movement {id}"));
         if let Some(movement) = stored.get_mut("movement").and_then(Value::as_object_mut) {
             if hidden_project {
                 movement.insert("project_id".into(), Value::Null);
