@@ -239,12 +239,14 @@ export default function BillingPage() {
   const refresh = useCallback(async () => {
     setLoadError(null);
     try {
-      const [invoiceRes, runRes, candidateRes, clientRes] = await Promise.all([
-        api.api.GET("/api/v1/invoices"),
-        api.api.GET("/api/v1/billing/invoice-runs"),
-        api.api.GET("/api/v1/invoice-candidates"),
-        getClients(),
-      ]);
+      const [invoiceRes, runRes, candidateRes, projectCandidateRes, clientRes] =
+        await Promise.all([
+          api.api.GET("/api/v1/invoices"),
+          api.api.GET("/api/v1/billing/invoice-runs"),
+          api.api.GET("/api/v1/invoice-candidates"),
+          api.api.GET("/api/v1/project-invoice-candidates"),
+          getClients(),
+        ]);
       if (invoiceRes.response?.status === 403) {
         setForbidden(true);
         return;
@@ -259,7 +261,9 @@ export default function BillingPage() {
       setForbidden(false);
       setInvoices(invoiceRes.data ?? []);
       setRuns(runRes.data ?? []);
-      setCandidates((candidateRes.data ?? []) as unknown as InvoiceCandidateRow[]);
+      const ticketCandidates = (candidateRes.data ?? []) as unknown as InvoiceCandidateRow[];
+      const projectCandidates = (projectCandidateRes.data ?? []) as unknown as InvoiceCandidateRow[];
+      setCandidates([...ticketCandidates, ...projectCandidates]);
       setClients(clientRes.data ?? []);
     } catch {
       setLoadError("Could not load the invoices — try reloading.");

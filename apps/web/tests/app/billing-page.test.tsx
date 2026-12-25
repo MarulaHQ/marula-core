@@ -93,6 +93,7 @@ function setupApi(permissions: readonly string[] = OWNER_PERMISSIONS): MockApi {
     ],
   }));
   mock.on("GET", "/api/v1/billing/invoice-runs", () => ({ json: runRows }));
+  mock.on("GET", "/api/v1/project-invoice-candidates", () => ({ json: [] }));
   mock.on("GET", "/api/v1/billing/preview", ({ query }) => ({
     json: {
       from: query.from ?? "2026-08-01",
@@ -228,6 +229,7 @@ describe("/billing integration", () => {
     expect(mock.callsTo("GET", "/api/v1/invoices")).toHaveLength(0);
     expect(mock.callsTo("GET", "/api/v1/billing/invoice-runs")).toHaveLength(0);
     expect(mock.callsTo("GET", "/api/v1/invoice-candidates")).toHaveLength(0);
+    expect(mock.callsTo("GET", "/api/v1/project-invoice-candidates")).toHaveLength(0);
     expect(mock.callsTo("GET", "/api/v1/clients")).toHaveLength(0);
     // The run control follows the route's gate: absent, not disabled.
     expect(screen.queryByRole("button", { name: "New invoice run" })).toBeNull();
@@ -263,8 +265,6 @@ describe("/billing integration", () => {
           ticket_id: "00000000-0000-4000-8000-0000000000t1",
           ticket_number: "T-42",
           ticket_title: "Printer down",
-          project_id: null,
-          project_name: null,
           client_id: "c1",
           source: "cost",
           line_id: "00000000-0000-4000-8000-0000000000a1",
@@ -272,10 +272,11 @@ describe("/billing integration", () => {
           amount_minor: 100,
           currency: "USD",
         },
+      ],
+    }));
+    mock.on("GET", "/api/v1/project-invoice-candidates", () => ({
+      json: [
         {
-          ticket_id: null,
-          ticket_number: null,
-          ticket_title: null,
           project_id: "00000000-0000-4000-8000-0000000000p1",
           project_name: "Office rollout",
           client_id: "c1",
@@ -300,6 +301,7 @@ describe("/billing integration", () => {
     const projectLink = within(card).getByTestId("candidate-project-00000000-0000-4000-8000-0000000000a2");
     expect(projectLink).toHaveTextContent("Office rollout");
     expect(projectLink).toHaveAttribute("href", "/projects/00000000-0000-4000-8000-0000000000p1");
+    expect(mock.callsTo("GET", "/api/v1/project-invoice-candidates")).toHaveLength(1);
     cleanup();
   });
 });
