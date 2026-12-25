@@ -98,7 +98,7 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Connector admin | Enable, disable, test and read the sync ledger | Web, API | Shipped | `crates/core-api/src/routes/connector.rs` |
 | Assets | Asset records and taxonomy with a client scope | Web, API | Shipped | `crates/core-api/src/routes/assets.rs` |
 | Stock | Items, locations, movements, consumables | Web, Native, API | Shipped | `crates/core-api/src/routes/stock.rs` |
-| Stock consumption costs | A part drawn from stock writes the cost in the same commit and reverses once; a ticket draw bills to the ticket's client, and a direct project draw rolls up on the project money tab and invoices only under the project's linked contract | Web, API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-api/src/routes/costs.rs`, `crates/core-db/migrations/0270_project_stock_draws.sql` |
+| Stock consumption costs | A part drawn from stock writes the cost in the same commit and reverses once, with an optional reason recorded; a ticket draw bills to the ticket's client, and a direct project draw rolls up on the project money tab and invoices only under the project's linked contract | Web, API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-api/src/routes/costs.rs`, `crates/core-db/migrations/0270_project_stock_draws.sql` |
 | Unit-aware weight and landed costs | Stock, purchase order and e-waste weights in grams, kilograms or pounds stored as exact nanograms, receipt weight snapshots, and weight splits for landed costs | Web, API | Built | `crates/core-api/src/routes/stock.rs`, `crates/core-domain/src/mass.rs`, `crates/core-db/migrations/0269_weight_ng_and_mass_units.sql` |
 | Tools and kits | Tool catalog, kits, check-out and return | Web, Native, API | Shipped | `crates/core-api/src/routes/tools.rs` |
 | Client loans | Devices on loan to a client, with return tracking | Web, API | Shipped | `crates/core-api/src/routes/loans.rs` |
@@ -107,7 +107,7 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 | Purchase intent and recharges | A purchase declares what it is for and where it lands, and a client purchase resolves its recharge rule at cost, markup, fixed or none | API | Built | `crates/core-api/src/routes/purchasing.rs` |
 | Rentals | An owned rental pool, client leases billed through invoice runs, and vendor rentals with returns | API | Built | `crates/core-api/src/routes/loans.rs` |
 | E-waste custody | Client e-waste intake and disposition, with certificates where required and a destruction state | API | Built | `crates/core-api/src/routes/ewaste.rs` |
-| Invoice sourcing and credit lines | Every invoice line names the source it bills; selected ticket cost lines and expenses bill onto one invoice; a credit can name the invoice line it corrects, with a disposition when goods come back | API | Built | `crates/core-api/src/routes/costs.rs`, `crates/core-api/src/routes/credit_notes.rs` |
+| Invoice sourcing and credit lines | Every invoice line names the source it bills; selected ticket cost lines and expenses bill onto one invoice; a credit can name the invoice line it corrects, and a physical credit line restocks sale stock, commissions the pool, holds for refurbishment, records a parts use or opens an e-waste intake once, with the line, movement or custody record and invoice line citing each other | Web, API | Built | `crates/core-api/src/routes/costs.rs`, `crates/core-api/src/routes/credit_notes.rs`, `crates/core-db/migrations/0275_credit_line_dispositions.sql` |
 | Labels and printing | Templates, preview and ZPL through the desktop shell | Web, Desktop, API | Shipped | `crates/core-api/src/routes/labels.rs`, `desktop/src/printers.rs` |
 | Scanning | Keyboard-wedge and camera scans resolved to records | Web, Native, API | Shipped | `crates/core-api/src/routes/labels.rs`, `native/app/(tabs)/scan.tsx` |
 | Imports | Dry run, chunked staging, saved templates and finish | Web, API | Shipped | `crates/core-api/src/routes/imports.rs` |
@@ -321,7 +321,7 @@ surface: 794 paths in 66 groups, pinned in `fixtures/openapi/v1/openapi.json`.
 |---|---|---|
 | AI-drafted commercial documents | Draft a quote or contract from the catalogue, pricing and terms, as a proposal a person edits and approves | Later |
 | Reports and dashboards from a description | Build a report or dashboard from existing views and charts, run it against real data, then hand it over as an editable proposal | Later |
-| Localization | Interface, email and portal copy in the reader's language, with en-GB and en-US as separate locales and French, Spanish, Mandarin and Arabic next | Later |
+| Localization | Interface, email and portal copy in the reader's language, with en-GB and en-US as separate locales and next packs for French, Spanish, Mandarin and Arabic | Later |
 
 ## Keeping this current
 

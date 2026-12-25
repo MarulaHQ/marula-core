@@ -1307,11 +1307,13 @@ async function changeStatus(statusId: string): Promise<void> {
         >
           {activeTab === "activity" && (
             <WbTimeline
+              key={`activity-${ticket.id}`}
               ticketId={ticket.id}
               comments={model?.comments ?? []}
               attachments={model?.attachments ?? []}
               namesByUser={namesByUser}
               reloadToken={partsReload}
+              onPartsReversed={() => setPartsReload((n) => n + 1)}
             />
           )}
           {activeTab === "details" && (
@@ -1403,10 +1405,13 @@ async function changeStatus(statusId: string): Promise<void> {
           {activeTab === "time" && (
             <div>
               <WbTimeline
+                key={`time-${ticket.id}`}
                 ticketId={ticket.id}
                 comments={[]}
                 attachments={[]}
                 namesByUser={namesByUser}
+                reloadToken={partsReload}
+                onPartsReversed={() => setPartsReload((n) => n + 1)}
               />
               <p className="mt-2 text-[11px]" style={{ color: "var(--m-text-muted)" }}>
                 Showing the time entries from the unified stream; filter with the Time chip on the Activity tab for full context.

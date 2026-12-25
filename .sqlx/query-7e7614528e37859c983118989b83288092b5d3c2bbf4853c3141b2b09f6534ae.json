@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM inventory_class_movements\n                        WHERE org_id = $1 AND source_kind = 'credit_line' AND source_id = $2\n                          AND unit_kind = 'serial' AND serial_id = $3\n                        ORDER BY created_at DESC, id DESC\n                        LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7e7614528e37859c983118989b83288092b5d3c2bbf4853c3141b2b09f6534ae"
+}

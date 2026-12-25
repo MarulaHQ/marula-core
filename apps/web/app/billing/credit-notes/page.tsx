@@ -20,6 +20,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   ColumnChooser,
   DataToolbar,
   DensitySwitch,
@@ -54,7 +55,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { api, useRequireAuth } from "../../../lib/api";
-import { runEnvelopeMutation } from "../../../lib/envelope-write";
+import { runEnvelopeMutation, isUnsupportedEndpoint } from "../../../lib/envelope-write";
 import { money } from "../../../lib/format";
 import { perCurrencySum } from "../../../lib/money-summary";
 import { downloadRowsCsv } from "../../../lib/csv-download";
@@ -71,6 +72,9 @@ import {
   MoneyStatPill,
 } from "../../../components/money";
 import { getClients } from "../../../lib/directory-cache";
+import { MassField } from "../../../components/stock/mass-field";
+import { parseWeightToNg } from "../../../lib/mass";
+import { useOrgWeightUnit } from "../../../lib/use-org-weight-unit";
 
 type CreditNote = components["schemas"]["CreditNote"];
 type CreditNoteDetail = components["schemas"]["CreditNoteDetail"];
@@ -93,6 +97,7 @@ const LINE_DISPOSITIONS = [
   { value: "sale_stock", label: "Back to sale stock" },
   { value: "pool", label: "Back to the rental pool" },
   { value: "refurbishment", label: "For refurbishment" },
+  { value: "parts", label: "Used for parts" },
   { value: "ewaste", label: "To e-waste" },
 ] as const;
 
@@ -145,10 +150,15 @@ function CreditNotesInner() {
   const prefillClient = params.get("client") ?? "";
   const prefillInvoice = params.get("invoice") ?? "";
   const canSee = (auth.me?.permissions ?? []).includes(VIEW_FINANCIALS) ?? false;
+  const { unit: weightUnit, status: weightStatus } = useOrgWeightUnit(auth.status === "authed");
 
   const [notes, setNotes] = useState<CreditNote[] | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [stockLocations, setStockLocations] = useState<
+    components["schemas"]["StockLocationView"][]
+  >([]);
+  const [stockLocationsError, setStockLocationsError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [clientFilter, setClientFilter] = useState<string>("all");
@@ -201,6 +211,13 @@ function CreditNotesInner() {
   const [lineDescription, setLineDescription] = useState("");
   const [lineAmount, setLineAmount] = useState("");
   const [lineDisposition, setLineDisposition] = useState("none");
+  const [lineLocation, setLineLocation] = useState("");
+  const [lineCondition, setLineCondition] = useState("");
+  const [lineStoresData, setLineStoresData] = useState("");
+  const [lineWipeRef, setLineWipeRef] = useState("");
+  const [lineWeight, setLineWeight] = useState("");
+  const [lineDataBearing, setLineDataBearing] = useState(false);
+  const [lineDataDestruction, setLineDataDestruction] = useState(false);
 
   // Money action dialog (apply / refund)
   const [action, setAction] = useState<{ kind: "apply" | "refund"; note: CreditNote } | null>(null);
@@ -216,10 +233,11 @@ function CreditNotesInner() {
   const [rowNote, setRowNote] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const [n, c, i] = await Promise.all([
+    const [n, c, i, locs] = await Promise.all([
       api.api.GET("/api/v1/credit-notes"),
       getClients(),
       api.api.GET("/api/v1/invoices"),
+      api.api.GET("/api/v1/stock-locations", { params: { query: {} } }),
     ]);
     if (n.error !== undefined || n.data === undefined) {
       setLoadError("Failed to load credit notes.");
@@ -228,8 +246,24 @@ function CreditNotesInner() {
     setNotes(n.data);
     if (c.data !== undefined) setClients(c.data);
     if (i.data !== undefined) setInvoices(i.data);
+    if (locs.data !== undefined) {
+      setStockLocations(locs.data);
+      setStockLocationsError(null);
+    } else {
+      setStockLocationsError("Could not load stock locations — retry before restocking sale stock.");
+    }
     setLoadError(null);
   }, []);
+
+  async function reloadStockLocations(): Promise<void> {
+    const locs = await api.api.GET("/api/v1/stock-locations", { params: { query: {} } });
+    if (locs.data !== undefined) {
+      setStockLocations(locs.data);
+      setStockLocationsError(null);
+    } else {
+      setStockLocationsError("Could not load stock locations — retry before restocking sale stock.");
+    }
+  }
 
   useEffect(() => {
     if (auth.status === "authed" && canSee) void refresh();
@@ -284,6 +318,39 @@ function CreditNotesInner() {
       return;
     }
     const disposition = lineDisposition === "none" ? null : lineDisposition;
+    if (disposition === "sale_stock" && lineLocation === "") {
+      setIssueError("Choose the location the credited goods return to.");
+      return;
+    }
+    if (disposition === "pool") {
+      if (lineStoresData === "") {
+        setIssueError("Answer whether the returned unit stores data.");
+        return;
+      }
+      if (lineStoresData === "true" && lineWipeRef.trim() === "") {
+        setIssueError("Record the data-wipe reference before returning it to the pool.");
+        return;
+      }
+    }
+    let weightNg: string | null = null;
+    if (disposition === "ewaste" && lineWeight.trim() !== "") {
+      if (weightStatus === "loading") {
+        setIssueError("Wait for the organization weight unit to load before entering a weight.");
+        return;
+      }
+      const parsed = parseWeightToNg(lineWeight, weightUnit);
+      if (!parsed.ok) {
+        setIssueError(parsed.error);
+        return;
+      }
+      weightNg = parsed.weightNg.toString();
+    }
+    const dataBearing = disposition === "ewaste" && lineDataBearing;
+    const dataDestruction = disposition === "ewaste" && lineDataDestruction;
+    if (dataDestruction && !dataBearing) {
+      setIssueError("Turn on Contains data before requiring data destruction.");
+      return;
+    }
     setIssueLines((prev) => [
       ...prev,
       {
@@ -293,12 +360,27 @@ function CreditNotesInner() {
         amount_minor: amount,
         physical: disposition !== null,
         disposition,
+        location_id: disposition === "sale_stock" ? lineLocation : null,
+        condition_grade: disposition === "pool" && lineCondition !== "" ? lineCondition : null,
+        stores_data: disposition === "pool" ? lineStoresData === "true" : null,
+        data_wipe_ref:
+          disposition === "pool" && lineStoresData === "true" ? lineWipeRef.trim() : null,
+        weight_ng: weightNg,
+        data_bearing: dataBearing,
+        data_destruction_required: dataDestruction,
       },
     ]);
     setLineSource("");
     setLineDescription("");
     setLineAmount("");
     setLineDisposition("none");
+    setLineLocation("");
+    setLineCondition("");
+    setLineStoresData("");
+    setLineWipeRef("");
+    setLineWeight("");
+    setLineDataBearing(false);
+    setLineDataDestruction(false);
   };
 
   const issueLinesTotal = creditLinesTotal(issueLines);
@@ -332,6 +414,7 @@ function CreditNotesInner() {
       setIssueBusy(false);
       return;
     }
+    const hasPhysical = issueLines.some((line) => line.physical);
     const result = await runEnvelopeMutation<
       components["schemas"]["IssueCreditNoteRequest"],
       components["schemas"]["CreditNoteMutationResponse"]
@@ -356,16 +439,33 @@ function CreditNotesInner() {
           base_amount_minor: null,
           physical: line.physical,
           disposition: line.disposition,
+          location_id: line.location_id ?? null,
+          condition_grade: line.condition_grade ?? null,
+          data_wipe_ref: line.data_wipe_ref ?? null,
+          stores_data: line.disposition === "pool" ? (line.stores_data ?? null) : null,
+          weight: line.weight_ng != null ? { weight_ng: line.weight_ng } : null,
+          weight_g: null,
+          data_bearing: line.disposition === "ewaste" ? (line.data_bearing ?? false) : null,
+          data_destruction_required:
+            line.disposition === "ewaste" ? (line.data_destruction_required ?? false) : null,
         })),
       }),
-      request: (client, body) => client.POST("/api/v1/credit-notes", { body }),
+      request: (client, body) =>
+        hasPhysical
+          ? client.POST("/api/v1/credit-notes/physical", { body })
+          : client.POST("/api/v1/credit-notes", { body }),
     });
     setIssueBusy(false);
     if (!result.ok) {
+      // An older API instance answers the physical path with an empty 404/405.
+      // runEnvelopeMutation turns every non-2xx into a failure (including an
+      // empty body), and isUnsupportedEndpoint maps that unstructured answer
+      // to the upgrade message without clearing the draft.
+      const unsupportedPhysical = hasPhysical && isUnsupportedEndpoint(result);
       setIssueError(
-        result.message?.includes("already in org") || result.reason === "forbidden"
-          ? (rejectionText(result, "The credit note was rejected."))
-          : (rejectionText(result, "The credit note was rejected.")),
+        unsupportedPhysical
+          ? "This server does not support physical credit dispositions yet. Nothing was saved — retry after the API has been updated."
+          : rejectionText(result, "The credit note was rejected."),
       );
       return;
     }
@@ -1001,7 +1101,23 @@ function CreditNotesInner() {
                 </div>
                 <div className="flex items-end gap-2">
                   <div className="flex-1">
-                    <Select value={lineDisposition} onValueChange={setLineDisposition}>
+                    <Select
+                      value={lineDisposition}
+                      onValueChange={(value) => {
+                        setLineDisposition(value);
+                        if (value !== "sale_stock") setLineLocation("");
+                        if (value !== "pool") {
+                          setLineCondition("");
+                          setLineStoresData("");
+                          setLineWipeRef("");
+                        }
+                        if (value !== "ewaste") {
+                          setLineWeight("");
+                          setLineDataBearing(false);
+                          setLineDataDestruction(false);
+                        }
+                      }}
+                    >
                       <SelectTrigger className="w-full" aria-label="What came back">
                         <SelectValue />
                       </SelectTrigger>
@@ -1018,6 +1134,132 @@ function CreditNotesInner() {
                     Add line
                   </Button>
                 </div>
+                {lineDisposition === "sale_stock" ? (
+                  <div className="grid gap-1">
+                    <Label htmlFor="credit-line-location">Restock location</Label>
+                    <Select value={lineLocation} onValueChange={setLineLocation}>
+                      <SelectTrigger id="credit-line-location" data-testid="credit-line-location">
+                        <SelectValue placeholder="Pick a stock location" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {stockLocations
+                          .filter((location) => location.active)
+                          .map((location) => (
+                            <SelectItem key={location.id} value={location.id}>
+                              {location.name}
+                            </SelectItem>
+                          ))}
+                      </SelectContent>
+                    </Select>
+                    {stockLocationsError !== null ? (
+                      <div
+                        className="flex items-center gap-2 text-xs"
+                        role="alert"
+                        data-testid="credit-line-locations-error"
+                      >
+                        <span style={{ color: "var(--m-status-danger-fg)" }}>
+                          {stockLocationsError}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void reloadStockLocations()}
+                          data-testid="credit-line-locations-retry"
+                        >
+                          Retry locations
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                {lineDisposition === "pool" ? (
+                  <div className="grid gap-2">
+                    <div className="grid gap-1">
+                      <Label htmlFor="credit-line-condition">Condition</Label>
+                      <Select value={lineCondition} onValueChange={setLineCondition}>
+                        <SelectTrigger
+                          id="credit-line-condition"
+                          data-testid="credit-line-condition"
+                        >
+                          <SelectValue placeholder="Choose the returned unit's condition" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="good">Good</SelectItem>
+                          <SelectItem value="fair">Fair</SelectItem>
+                          <SelectItem value="damaged">Damaged</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="grid gap-1">
+                      <Label htmlFor="credit-line-stores-data">
+                        Does the unit store data?
+                      </Label>
+                      <Select value={lineStoresData} onValueChange={setLineStoresData}>
+                        <SelectTrigger
+                          id="credit-line-stores-data"
+                          data-testid="credit-line-stores-data"
+                        >
+                          <SelectValue placeholder="Choose yes or no" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="true">Yes — wipe required</SelectItem>
+                          <SelectItem value="false">No</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {lineStoresData === "true" ? (
+                      <div className="grid gap-1">
+                        <Label htmlFor="credit-line-wipe-ref">Data wipe reference</Label>
+                        <Input
+                          id="credit-line-wipe-ref"
+                          value={lineWipeRef}
+                          onChange={(event) => setLineWipeRef(event.target.value)}
+                          maxLength={200}
+                          placeholder="Wipe certificate or ticket ref"
+                          data-testid="credit-line-wipe-ref"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                {lineDisposition === "ewaste" ? (
+                  <div className="grid gap-2">
+                    <MassField
+                      id="credit-line-weight"
+                      label="E-waste weight (optional; defaults to the item weight)"
+                      unit={weightUnit}
+                      value={lineWeight}
+                      onChange={setLineWeight}
+                      placeholder={weightUnit}
+                      disabled={weightStatus === "loading"}
+                      testId="credit-line-weight"
+                    />
+                    <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={lineDataBearing}
+                        onCheckedChange={(next) => {
+                          const on = next === true;
+                          setLineDataBearing(on);
+                          if (!on) setLineDataDestruction(false);
+                        }}
+                        aria-label="Contains data"
+                        data-testid="credit-line-data-bearing"
+                      />
+                      <span>Contains data</span>
+                    </label>
+                    {lineDataBearing ? (
+                      <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                        <Checkbox
+                          checked={lineDataDestruction}
+                          onCheckedChange={(next) => setLineDataDestruction(next === true)}
+                          aria-label="Destroy data before disposal"
+                          data-testid="credit-line-data-destruction"
+                        />
+                        <span>Destroy data before disposal</span>
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             </div>
             {issueError !== null ? (

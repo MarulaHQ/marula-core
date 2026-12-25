@@ -227,6 +227,38 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
     .unwrap();
     assert_eq!(linked, Some(line_uuid));
 
+    // The ledger read names whether this use can still be reversed.
+    let ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let original_row = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(movement_uuid.to_string()))
+        .expect("the consumption is on the item ledger");
+    assert_eq!(original_row["can_reverse"], json!(true));
+    assert_eq!(original_row["cost_line_invoiced"], json!(false));
+    assert_eq!(original_row["cost_line_credited"], json!(false));
+    assert!(original_row["reversed_by_movement_id"].is_null());
+    assert!(original_row["reverses_movement_id"].is_null());
+    let ticket_ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/tickets/{ticket_id}/stock-movements"),
+    )
+    .await;
+    let ticket_row = ticket_ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(movement_uuid.to_string()))
+        .expect("the consumption is on the ticket ledger");
+    assert_eq!(ticket_row["can_reverse"], json!(true));
+
     // The charge is offered to the invoice run, and the project sees it too.
     let candidates = get(&app, &token, "/api/v1/invoice-candidates").await;
     let offered = |body: &Value| {
@@ -302,19 +334,130 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
         "a zero-rated use leaves the project total alone"
     );
 
+    // A reason longer than the limit is refused before anything moves.
+    let (status, too_long) = post(
+        &app,
+        &token,
+        &format!("/api/v1/stock/consume/{movement_uuid}/reverse"),
+        json!({
+            "reason": "x".repeat(401),
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 422, "over-long reversal reason: {too_long}");
+    assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 99_000);
+
     // Reversal: shelf back, line negated, and only once.
     let (status, reversed) = post(
         &app,
         &token,
-        &format!("/api/v1/stock/consume/{movement_uuid}/reverse"),
-        json!({ "idempotency_key": Uuid::now_v7().to_string() }),
+        &format!("/api/v1/stock/consume/{movement_uuid}/reverse-recorded"),
+        json!({
+            "reason": "wrong quantity recorded",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
     )
     .await;
     assert_eq!(status, 200, "reverse: {reversed}");
     assert_eq!(reversed["movement"]["kind"], json!("consume_reverse"));
     assert_eq!(reversed["movement"]["qty_milli"], json!(100_000));
     assert_eq!(reversed["movement"]["cost_minor"], json!(2));
+    let reversal_note = reversed["movement"]["note"].as_str().unwrap_or_default();
+    assert!(
+        reversal_note.contains("wrong quantity recorded"),
+        "note: {reversal_note}"
+    );
+    let reversal_id = reversed["movement"]["id"].as_str().unwrap().to_string();
     assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 199_000);
+
+    // The reason is recorded in the audit trail, and the original row now
+    // reports its reversal and refuses the action.
+    let audit_reason: Option<String> = sqlx::query_scalar!(
+        r#"SELECT detail->>'reason' FROM audit_events
+            WHERE org_id = $1 AND action = 'stock.consume_reverse'
+            ORDER BY occurred_at DESC, id DESC LIMIT 1"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("reversal audit row");
+    assert_eq!(audit_reason.as_deref(), Some("wrong quantity recorded"));
+    let outbox_payload: Value = sqlx::query_scalar!(
+        r#"SELECT payload AS "payload!" FROM outbox_events
+            WHERE org_id = $1 AND event_type = 'stock.movement_recorded'
+              AND entity_id = $2"#,
+        org_id,
+        &reversal_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("reversal outbox event");
+    assert_eq!(
+        outbox_payload["movement"]["note"],
+        json!(format!("reversal of movement {movement_uuid}")),
+        "the org-wide event carries a generated reference, not the operator's reason"
+    );
+    assert!(
+        !outbox_payload
+            .to_string()
+            .contains("wrong quantity recorded"),
+        "free-text reason stays off the org-wide stream"
+    );
+    let stored_note: Option<String> = sqlx::query_scalar!(
+        r#"SELECT note FROM stock_movements WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        reversal_id.parse::<Uuid>().unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("stored reversal note");
+    assert_eq!(
+        stored_note.as_deref(),
+        Some(format!("reversal of movement {movement_uuid}").as_str()),
+        "the backward-compatible movement note carries only the reference"
+    );
+    let stored_reason: Option<String> = sqlx::query_scalar!(
+        r#"SELECT reason FROM stock_reversal_reasons WHERE org_id = $1 AND movement_id = $2"#,
+        org_id,
+        reversal_id.parse::<Uuid>().unwrap(),
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .expect("stored reversal reason");
+    assert_eq!(
+        stored_reason.as_deref(),
+        Some("wrong quantity recorded"),
+        "the reason lives in the parent-authorized reversal reason table"
+    );
+    let ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let rows = ledger.as_array().unwrap();
+    let original_row = rows
+        .iter()
+        .find(|row| row["id"] == json!(movement_uuid.to_string()))
+        .unwrap();
+    assert_eq!(original_row["can_reverse"], json!(false));
+    assert_eq!(original_row["reversed_by_movement_id"], json!(reversal_id));
+    let reversal_row = rows
+        .iter()
+        .find(|row| row["id"] == json!(reversal_id))
+        .expect("the reversal is on the ledger");
+    assert_eq!(
+        reversal_row["reverses_movement_id"],
+        json!(movement_uuid.to_string())
+    );
+    assert_eq!(reversal_row["can_reverse"], json!(false));
+    assert!(
+        reversal_row["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("wrong quantity recorded")),
+        "a parent-authorized ledger read still shows the recorded reason"
+    );
 
     let lines = get(
         &app,
@@ -470,6 +613,43 @@ async fn consuming_bills_the_job_and_reverses_both_sides() {
         delete.status().as_u16(),
         409,
         "a stock-sourced line is not deleted"
+    );
+
+    // A zero-rated use reverses through the same action and writes no line.
+    let lines_before = get(
+        &app,
+        &token,
+        &format!("/api/v1/tickets/{ticket_id}/cost-lines"),
+    )
+    .await
+    .as_array()
+    .unwrap()
+    .len();
+    let (status, free_reversed) = post(
+        &app,
+        &token,
+        &format!("/api/v1/stock/consume/{free_movement}/reverse"),
+        json!({
+            "reason": "not actually used",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "zero-rated reversal: {free_reversed}");
+    assert_eq!(free_reversed["movement"]["kind"], json!("consume_reverse"));
+    assert_eq!(shelf(&state.pool, org_id, item_uuid).await, 199_000);
+    let lines_after = get(
+        &app,
+        &token,
+        &format!("/api/v1/tickets/{ticket_id}/cost-lines"),
+    )
+    .await
+    .as_array()
+    .unwrap()
+    .len();
+    assert_eq!(
+        lines_after, lines_before,
+        "a zero-rated reversal has no cost line to offset"
     );
 }
 
@@ -632,6 +812,23 @@ async fn serialized_consumption_names_the_unit_on_the_line() {
     .await;
     assert_eq!(status, 200, "received elsewhere");
     let second_movement = second["movement"]["id"].as_str().unwrap().to_string();
+    let ledger = get(
+        &app,
+        &token,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let moved_row = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(second_movement))
+        .expect("the second consumption is on the ledger");
+    assert_eq!(
+        moved_row["can_reverse"],
+        json!(false),
+        "a unit received again is not reversible from the old consumption"
+    );
     let (status, conflict) = post(
         &app,
         &token,
@@ -1326,6 +1523,13 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
     assert_eq!(rollup_lines[0]["project_id"], json!(project_id));
     assert_eq!(rollup_lines[0]["ticket_id"], Value::Null);
     assert_eq!(rollup_lines[0]["amount_minor"], json!(200));
+    assert_eq!(
+        rollup_lines[0]["stock_movement_id"],
+        json!(movement_uuid.to_string())
+    );
+    assert_eq!(rollup_lines[0]["can_reverse"], json!(true));
+    assert_eq!(rollup_lines[0]["cost_line_invoiced"], json!(false));
+    assert_eq!(rollup_lines[0]["cost_line_credited"], json!(false));
 
     // The v1 candidate feed stays ticket-only; direct project lines appear in
     // the separate project candidate feed with the project identity.
@@ -1408,6 +1612,20 @@ async fn direct_project_draw_rolls_up_bills_and_reverses_once() {
     let (status, invoiced) = bill(contract_id.clone(), line_id, Uuid::now_v7().to_string()).await;
     assert_eq!(status, 200, "bill under project contract: {invoiced}");
     assert_eq!(invoiced["invoice"]["total_minor"], json!(200));
+    let invoiced_rollup = get(
+        &app,
+        &token,
+        &format!("/api/v1/projects/{project_id}/cost-rollup"),
+    )
+    .await;
+    let invoiced_line = invoiced_rollup["ticket_cost_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["line_id"] == json!(line_id))
+        .expect("billed line stays in the rollup");
+    assert_eq!(invoiced_line["can_reverse"], json!(false));
+    assert_eq!(invoiced_line["cost_line_invoiced"], json!(true));
     assert_eq!(
         invoiced["lines"][0]["source_kind"],
         json!("ticket_cost_line")
@@ -1780,6 +1998,7 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
     .await;
     assert_eq!(status, 200, "receive");
 
+    let mut hidden_ticket_movement = String::new();
     for (parent, id) in [
         ("ticket", hidden_ticket_id.as_str()),
         ("project", hidden_project.as_str()),
@@ -1794,6 +2013,9 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
         body[field.as_str()] = json!(id);
         let (status, drew) = post(&app, &owner, "/api/v1/stock/consume", body).await;
         assert_eq!(status, 200, "{parent} draw: {drew}");
+        if parent == "ticket" {
+            hidden_ticket_movement = drew["movement"]["id"].as_str().unwrap().to_string();
+        }
     }
     let (status, visible_draw) = post(
         &app,
@@ -1902,6 +2124,44 @@ async fn restricted_client_hides_ticket_and_project_candidates() {
             .iter()
             .any(|row| row["project_id"] == json!(visible_project)),
         "the visible project anchor still renders"
+    );
+
+    // A reversal on the hidden client's ticket must not disclose its reason to
+    // the bookkeeper: board access alone does not cross the client restriction.
+    let (status, reversed) = post(
+        &app,
+        &owner,
+        &format!("/api/v1/stock/consume/{hidden_ticket_movement}/reverse-recorded"),
+        json!({
+            "reason": "hidden restricted-ticket explanation",
+            "idempotency_key": Uuid::now_v7().to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "hidden ticket reversal: {reversed}");
+    let reversal_id = reversed["movement"]["id"].as_str().unwrap();
+    let after = get(
+        &app,
+        &bookkeeper,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let reversal_row = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(reversal_id))
+        .expect("reversal stays on the item ledger");
+    assert_eq!(
+        reversal_row["note"],
+        json!(format!("reversal of movement {hidden_ticket_movement}")),
+        "the restricted client's ticket hides the reversal reason"
+    );
+    assert!(
+        !after
+            .to_string()
+            .contains("hidden restricted-ticket explanation"),
+        "the free-text reason is not returned to a caller who cannot see the ticket"
     );
 }
 
@@ -2043,11 +2303,25 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     let movement_one = draw_one["movement"]["id"].as_str().unwrap().to_string();
 
     let reverse_key = Uuid::now_v7().to_string();
-    let reverse_body = json!({ "idempotency_key": reverse_key });
-    let reverse_path = format!("/api/v1/stock/consume/{movement_one}/reverse");
+    let reverse_body = json!({
+        "reason": "hidden project explanation",
+        "idempotency_key": reverse_key,
+    });
+    let reverse_path = format!("/api/v1/stock/consume/{movement_one}/reverse-recorded");
     let (status, reversed) = post(&app, &dispatcher, &reverse_path, reverse_body.clone()).await;
     assert_eq!(status, 200, "reverse: {reversed}");
     assert_eq!(reversed["movement"]["project_id"], json!(project_id));
+
+    // Replaying the original consume after its reversal refreshes the view:
+    // the stored payload must not advertise the use as reversible again.
+    let (status, replayed_consumed) =
+        post(&app, &dispatcher, "/api/v1/stock/consume", consume_body).await;
+    assert_eq!(status, 200, "replayed consume: {replayed_consumed}");
+    assert_eq!(replayed_consumed["movement"]["can_reverse"], json!(false));
+    assert_eq!(
+        replayed_consumed["movement"]["reversed_by_movement_id"],
+        reversed["movement"]["id"]
+    );
 
     let draw_key = Uuid::now_v7().to_string();
     let draw_body = json!({
@@ -2082,6 +2356,11 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     assert_eq!(status, 200, "replayed draw: {replayed_draw}");
     assert_eq!(replayed_draw["movement"]["project_id"], Value::Null);
     assert_eq!(
+        replayed_draw["movement"]["can_reverse"],
+        json!(false),
+        "a hidden project is not offered for reversal on replay"
+    );
+    assert_eq!(
         replayed_draw["mutation"]["after"]["project_id"],
         Value::Null
     );
@@ -2089,6 +2368,11 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     let (status, replayed_reverse) = post(&app, &dispatcher, &reverse_path, reverse_body).await;
     assert_eq!(status, 200, "replayed reverse: {replayed_reverse}");
     assert_eq!(replayed_reverse["movement"]["project_id"], Value::Null);
+    assert_eq!(
+        replayed_reverse["movement"]["note"],
+        json!(format!("reversal of movement {movement_one}")),
+        "the hidden parent redacts the replay's reversal reason"
+    );
     assert_eq!(
         replayed_reverse["mutation"]["after"]["project_id"],
         Value::Null
@@ -2104,4 +2388,29 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     .await
     .expect("stored movement anchor");
     assert_eq!(stored.map(|id| id.to_string()), Some(project_id));
+
+    // The item ledger masks the hidden project and must not leak the free-text
+    // reversal explanation either; the generated movement reference remains.
+    let ledger = get(
+        &app,
+        &dispatcher,
+        &format!("/api/v1/stock-items/{item_id}/movements"),
+    )
+    .await;
+    let reversal_id = reversed["movement"]["id"].as_str().unwrap();
+    let reversal_row = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(reversal_id))
+        .expect("hidden-project reversal stays on the ledger");
+    assert_eq!(
+        reversal_row["note"],
+        json!(format!("reversal of movement {movement_one}")),
+        "the hidden parent's reason is not returned"
+    );
+    assert!(
+        !ledger.to_string().contains("hidden project explanation"),
+        "the free-text reason is redacted from the item ledger"
+    );
 }

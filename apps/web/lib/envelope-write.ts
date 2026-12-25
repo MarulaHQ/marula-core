@@ -45,11 +45,16 @@ export function withVersion(
 
 export interface EnvelopeResult {
   ok: boolean;
+  /** HTTP status of the resource response, when one was received. */
+  status?: number;
   /** IF3 machine reason on rejection, when the server sent one. */
   reason?: string;
   message?: string;
   /** Friendly user copy from the central reason-code map (error-copy). */
   friendly?: string;
+  /** False when the server answered with no JSON error envelope (an older
+   * server's empty 404/405 for a route that did not exist yet). */
+  structuredError?: boolean;
   /** True when the failure was offline/timeout (safe to retry later). */
   transient?: boolean;
 }
@@ -68,6 +73,18 @@ function reasonOf(error: unknown): { reason?: string; message?: string } {
     };
   }
   return {};
+}
+
+/**
+ * Whether the server answered a route it does not have. An older API instance
+ * returns an empty 404 (or 405) for a path added later; a structured JSON
+ * error envelope is this server refusing that record, not a missing route.
+ * Keep the two messages distinct.
+ */
+export function isUnsupportedEndpoint(result: EnvelopeResult): boolean {
+  if (result.structuredError === true) return false;
+  if (result.reason !== undefined || result.message !== undefined) return false;
+  return result.status === 404 || result.status === 405;
 }
 
 /** One gated mutation call — everything runEnvelopeMutation needs. */
@@ -107,15 +124,19 @@ export async function runEnvelopeMutation<P extends { idempotency_key?: string |
   const body = options.buildBody({ idempotency_key: key, version: known });
   try {
     const result = await options.request(api.api, body);
-    if (result.error !== undefined) {
+    const status = result.response?.status;
+    if (result.response?.ok !== true || result.error !== undefined) {
       options.revert();
       const parsed = reasonOf(result.error);
       const friendly = friendlyMutationError(result.error);
       return {
         ok: false,
+        status,
         reason: parsed.reason,
         message: parsed.message,
         friendly: friendly.text,
+        structuredError:
+          typeof result.error === "object" && result.error !== null,
         transient: friendly.transient,
       };
     }
@@ -146,6 +167,7 @@ export async function runEnvelopeMutation<P extends { idempotency_key?: string |
       reason: parsed.reason,
       message: parsed.message ?? friendly.text,
       friendly: friendly.text,
+      structuredError: false,
       transient: friendly.transient,
     };
   }

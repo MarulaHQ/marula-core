@@ -16,7 +16,7 @@
 
 use crate::{DbError, DbResult};
 use core_domain::entities::{StockItem, StockLevel, StockLocation, StockMovement, StockSerial};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 // Row shapes -----------------------------------------------------------------
@@ -463,13 +463,15 @@ pub struct LedgerInput {
     pub serial_number: Option<String>,
 }
 
-/// The two links a movement can carry to a cost line: the line it created and,
-/// for a reversal, the movement it reverses. Written with the append, because
-/// `stock_movements` is append-only and cannot be updated afterwards.
+/// The citations a movement can carry: the cost line it created, the movement
+/// it reverses, and the credit line whose physical disposition restocked stock.
+/// Written with the append, because `stock_movements` is append-only and cannot
+/// be updated afterwards.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MovementLinks {
     pub cost_line_id: Option<Uuid>,
     pub reverses_movement_id: Option<Uuid>,
+    pub credit_line_id: Option<Uuid>,
 }
 
 /// The deterministic consequence the read side + event consumers observe.
@@ -596,9 +598,9 @@ async fn run_ledger_step(
              (id, org_id, stock_item_id, kind, from_location_id, to_location_id, qty_milli,
               cost_minor, currency, fx_rate_used, fx_rate_date, fx_source, base_cost_minor,
               serial_id, client_id, ticket_id, project_id, carrier, tracking_ref, note, created_by,
-              ticket_cost_line_id, reverses_movement_id)
+              ticket_cost_line_id, reverses_movement_id, credit_line_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
+                   $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)"#,
         m.id,
         m.org_id,
         m.stock_item_id,
@@ -622,6 +624,7 @@ async fn run_ledger_step(
         m.created_by,
         links.cost_line_id,
         links.reverses_movement_id,
+        links.credit_line_id,
     )
     .execute(&mut *executor)
     .await?;
@@ -794,6 +797,140 @@ pub async fn list_movements_for_ticket(
     limit: i64,
 ) -> DbResult<Vec<StockMovement>> {
     movement_rows(executor, org_id, None, Some(ticket_id), limit).await
+}
+
+/// Reversal state for one ledger row: whether it is itself a reversal, the
+/// reversal that undid it, and whether its cost line is already on an invoice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovementReversalState {
+    pub reverses_movement_id: Option<Uuid>,
+    pub reversed_by_movement_id: Option<Uuid>,
+    pub cost_line_invoiced: bool,
+    pub cost_line_credited: bool,
+    /// False when a serialized consumption's unit has since been received or
+    /// moved again, so reversing would not restore the unit it names.
+    pub unit_reversible: bool,
+}
+
+/// Reversal state for a page of movements, in one query. A reversal is
+/// unique per original (`uq_stock_movements_reverses`), so the joins cannot
+/// duplicate a movement row.
+pub async fn movement_reversal_states(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    movement_ids: &[Uuid],
+) -> DbResult<HashMap<Uuid, MovementReversalState>> {
+    if movement_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    struct ReversalStateRow {
+        movement_id: Uuid,
+        reverses_movement_id: Option<Uuid>,
+        reversed_by_movement_id: Option<Uuid>,
+        cost_line_invoiced: bool,
+        cost_line_credited: bool,
+        unit_reversible: bool,
+    }
+    let rows = sqlx::query_as!(
+        ReversalStateRow,
+        r#"SELECT m.id AS "movement_id!",
+                  m.reverses_movement_id,
+                  r.id AS "reversed_by_movement_id?",
+                  COALESCE(c.invoice_line_id IS NOT NULL, false) AS "cost_line_invoiced!",
+                  EXISTS(
+                    SELECT 1 FROM credit_line_dispositions d
+                     WHERE d.org_id = m.org_id
+                       AND (d.consumed_movement_id = m.id
+                         OR (m.ticket_cost_line_id IS NOT NULL
+                             AND d.source_kind = 'ticket_cost_line'
+                             AND d.source_id = m.ticket_cost_line_id))
+                  ) AS "cost_line_credited!",
+                  (m.serial_id IS NULL
+                   OR (s.status = 'out' AND s.movement_out_id = m.id)) AS "unit_reversible!"
+             FROM stock_movements m
+             LEFT JOIN stock_movements r
+               ON r.org_id = m.org_id AND r.reverses_movement_id = m.id
+             LEFT JOIN ticket_cost_lines c
+               ON c.org_id = m.org_id AND c.id = m.ticket_cost_line_id
+             LEFT JOIN stock_serials s
+               ON s.org_id = m.org_id AND s.id = m.serial_id
+            WHERE m.org_id = $1 AND m.id = ANY($2)"#,
+        org_id,
+        movement_ids,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.movement_id,
+                MovementReversalState {
+                    reverses_movement_id: row.reverses_movement_id,
+                    reversed_by_movement_id: row.reversed_by_movement_id,
+                    cost_line_invoiced: row.cost_line_invoiced,
+                    cost_line_credited: row.cost_line_credited,
+                    unit_reversible: row.unit_reversible,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Records the operator's explanation for a reversal in its own table, kept
+/// out of the backward-compatible `stock_movements.note` column so an older
+/// reader cannot disclose it across a parent visibility boundary.
+pub async fn record_reversal_reason(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    movement_id: Uuid,
+    reason: &str,
+    user_id: Option<Uuid>,
+) -> DbResult<()> {
+    sqlx::query!(
+        r#"INSERT INTO stock_reversal_reasons
+             (movement_id, org_id, reason, created_by)
+           VALUES ($1, $2, $3, $4)"#,
+        movement_id,
+        org_id,
+        reason,
+        user_id,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The operator explanations for a page of reversal movements, keyed by the
+/// reversal movement id. Readers apply parent visibility before merging one
+/// back into the returned note.
+pub async fn reversal_reasons(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    movement_ids: &[Uuid],
+) -> DbResult<HashMap<Uuid, String>> {
+    if movement_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query_as!(
+        ReversalReasonRow,
+        r#"SELECT movement_id, reason
+             FROM stock_reversal_reasons
+            WHERE org_id = $1 AND movement_id = ANY($2)"#,
+        org_id,
+        movement_ids,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.movement_id, row.reason))
+        .collect())
+}
+
+struct ReversalReasonRow {
+    movement_id: Uuid,
+    reason: String,
 }
 
 /// Projects among `project_ids` whose restricted client hides them from this

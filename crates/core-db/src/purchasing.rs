@@ -2200,6 +2200,16 @@ pub struct RollupCostLine {
     pub amount_minor: i64,
     pub currency: String,
     pub base_amount_minor: Option<i64>,
+    /// The stock consumption behind this line, when the line came from stock.
+    pub stock_movement_id: Option<Uuid>,
+    /// True only for an un-reversed, un-invoiced stock consumption.
+    pub can_reverse: bool,
+    /// Whether the underlying cost line is already on an invoice.
+    pub cost_line_invoiced: bool,
+    /// The reversal that undid the consumption, when one exists.
+    pub reversed_by_movement_id: Option<Uuid>,
+    /// Whether a physical credit disposition already acted on the line.
+    pub cost_line_credited: bool,
 }
 
 /// The project material-cost read model: posted PO bills and the ticket and
@@ -2297,8 +2307,29 @@ pub async fn project_cost_rollup(
                   c.project_id, p.name AS "project_name?",
                   c.description, c.kind,
                   round(c.quantity * c.unit_cost_minor)::bigint AS "amount_minor!",
-                  c.currency, c.base_amount_minor
+                  c.currency, c.base_amount_minor,
+                  m.id AS "stock_movement_id?",
+                  m.kind AS "source_movement_kind?",
+                  rev.id AS "reversed_by_movement_id?",
+                  (c.invoice_line_id IS NOT NULL) AS "cost_line_invoiced!",
+                  EXISTS(
+                    SELECT 1 FROM credit_line_dispositions d
+                     WHERE d.org_id = c.org_id
+                       AND (d.consumed_movement_id = m.id
+                         OR (d.source_kind = 'ticket_cost_line'
+                             AND d.source_id = c.id))
+                  ) AS "cost_line_credited!",
+                  (m.serial_id IS NULL
+                   OR (s.status = 'out' AND s.movement_out_id = m.id)) AS "unit_reversible!"
              FROM ticket_cost_lines c
+             LEFT JOIN stock_movements m
+               ON m.org_id = c.org_id
+              AND c.source_kind = 'stock_movement'
+              AND m.id = c.source_id
+             LEFT JOIN stock_movements rev
+               ON rev.org_id = c.org_id AND rev.reverses_movement_id = m.id
+             LEFT JOIN stock_serials s
+               ON s.org_id = m.org_id AND s.id = m.serial_id
              LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
              LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
             WHERE c.org_id = $1
@@ -2362,6 +2393,12 @@ pub async fn project_cost_rollup(
             Some(amount) => ticket_cost_base_minor = ticket_cost_base_minor.saturating_add(amount),
             None => unconverted_ticket_rows += 1,
         }
+        let can_reverse = row.stock_movement_id.is_some()
+            && row.source_movement_kind.as_deref() == Some("consume")
+            && row.reversed_by_movement_id.is_none()
+            && !row.cost_line_invoiced
+            && !row.cost_line_credited
+            && row.unit_reversible;
         ticket_cost_lines.push(RollupCostLine {
             line_id: row.line_id,
             ticket_id: row.ticket_id,
@@ -2373,6 +2410,11 @@ pub async fn project_cost_rollup(
             amount_minor: row.amount_minor,
             currency: row.currency,
             base_amount_minor: row.base_amount_minor,
+            stock_movement_id: row.stock_movement_id,
+            can_reverse,
+            cost_line_invoiced: row.cost_line_invoiced,
+            reversed_by_movement_id: row.reversed_by_movement_id,
+            cost_line_credited: row.cost_line_credited,
         });
     }
     Ok(ProjectCostRollup {

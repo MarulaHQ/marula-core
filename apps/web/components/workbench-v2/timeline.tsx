@@ -15,13 +15,14 @@
 "use client";
 
 import type { components } from "@marula-core/sdk";
-import { Spinner, formatInTimeZone } from "@marula-core/ui";
+import { Button, Spinner, formatInTimeZone } from "@marula-core/ui";
 import { Icon } from "@marula-core/ui/kit";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { api, downloadAttachment } from "../../lib/api";
 import { useTimeFormat } from "../../lib/use-time-format";
-import { formatSignedQty } from "../../lib/stock-format";
+import { formatSignedQty, reversalBlockedLabel } from "../../lib/stock-format";
+import { ReverseUseDialog } from "../stock/reverse-use-dialog";
 import type { Attachment, TicketComment } from "../../lib/instant/read-models";
 import { getStockItems } from "../../lib/directory-cache";
 
@@ -52,6 +53,8 @@ interface WbEntry {
   /** Rendered as the time-entry summary line (minutes + billable). */
   timeLabel: string | null;
   billable: boolean | null;
+  /** The stock movement behind a parts row, for its reversal action. */
+  movement?: StockMovementView;
 }
 
 const FILTERS: { value: WbFilter; label: string }[] = [
@@ -97,10 +100,25 @@ export interface WbTimelineProps {
   namesByUser: Map<string, string>;
   /** Bumps when a parts-used write lands so the ledger read re-runs. */
   reloadToken?: number;
+  /** Notifies the surrounding ticket surface after a use is reversed. */
+  onPartsReversed?: () => void;
 }
 
-export function WbTimeline({ ticketId, comments, attachments, namesByUser, reloadToken = 0 }: WbTimelineProps): ReactNode {
+export function WbTimeline({
+  ticketId,
+  comments,
+  attachments,
+  namesByUser,
+  reloadToken = 0,
+  onPartsReversed,
+}: WbTimelineProps): ReactNode {
   const [filter, setFilter] = useState<WbFilter>("all");
+  const [localReload, setLocalReload] = useState(0);
+  const [reverseTarget, setReverseTarget] = useState<{
+    movement: StockMovementView;
+    name: string;
+    unit: string;
+  } | null>(null);
   const [events, setEvents] = useState<AuditEvent[] | null>(null);
   const [entries, setEntries] = useState<TimeEntry[] | null>(null);
   const [emails, setEmails] = useState<TicketEmailRow[] | null>(null);
@@ -109,6 +127,13 @@ export function WbTimeline({ ticketId, comments, attachments, namesByUser, reloa
   const [locationNames, setLocationNames] = useState<Map<string, string>>(new Map());
   const [loadError, setLoadError] = useState<string | null>(null);
   const { timeZone } = useTimeFormat();
+
+  useEffect(() => {
+    // A different ticket must not keep the prior ticket's movements or an
+    // open reversal target around while the new ledger loads.
+    setReverseTarget(null);
+    setMovements(null);
+  }, [ticketId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,7 +159,7 @@ export function WbTimeline({ ticketId, comments, attachments, namesByUser, reloa
     return () => {
       cancelled = true;
     };
-  }, [ticketId, reloadToken]);
+  }, [ticketId, reloadToken, localReload]);
 
   // Names for the parts rows, fetched lazily only when the ledger carries
   // movements so an untouched ticket pays nothing extra.
@@ -267,6 +292,7 @@ export function WbTimeline({ ticketId, comments, attachments, namesByUser, reloa
         attachments: [],
         timeLabel: null,
         billable: null,
+        movement: m,
       });
     }
     rows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
@@ -367,6 +393,32 @@ export function WbTimeline({ ticketId, comments, attachments, namesByUser, reloa
                         {row.meta !== null && (
                           <div className="mt-1 text-[10.5px]" style={{ color: "var(--m-text-muted)" }}>{row.meta}</div>
                         )}
+                        {row.movement !== undefined && row.movement.kind === "consume" ? (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10.5px]">
+                            {row.movement.can_reverse ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  const item = stockNames.get(row.movement!.stock_item_id);
+                                  setReverseTarget({
+                                    movement: row.movement!,
+                                    name: item?.name ?? `item ${row.movement!.stock_item_id.slice(0, 8)}`,
+                                    unit: item?.unit ?? "",
+                                  });
+                                }}
+                                data-testid={`wb-part-reverse-${row.movement.id}`}
+                              >
+                                Reverse use
+                              </Button>
+                            ) : null}
+                            {reversalBlockedLabel(row.movement) !== null ? (
+                              <span style={{ color: "var(--m-text-muted)" }} data-testid={`wb-part-reverse-status-${row.movement.id}`}>
+                                {reversalBlockedLabel(row.movement)}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                         {row.attachments.length > 0 && (
                           <div className="mt-2 flex flex-wrap gap-1.5">
                             {row.attachments.map((a) => (
@@ -393,6 +445,24 @@ export function WbTimeline({ ticketId, comments, attachments, namesByUser, reloa
           })}
         </ol>
       )}
+      <ReverseUseDialog
+        open={reverseTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setReverseTarget(null);
+        }}
+        movementId={reverseTarget?.movement.id ?? null}
+        qtyLabel={
+          reverseTarget === null
+            ? undefined
+            : formatSignedQty(Math.abs(reverseTarget.movement.qty_milli), reverseTarget.unit)
+        }
+        itemName={reverseTarget?.name}
+        onReversed={() => {
+          setReverseTarget(null);
+          setLocalReload((n) => n + 1);
+          onPartsReversed?.();
+        }}
+      />
     </section>
   );
 }

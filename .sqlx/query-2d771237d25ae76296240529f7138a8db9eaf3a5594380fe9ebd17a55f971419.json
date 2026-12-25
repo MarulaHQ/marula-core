@@ -1,0 +1,161 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT v.id, v.device_asset_id, v.vendor_id, v.vendor_name, v.agreement_ref,\n                  v.start_on, v.end_on, v.cost_minor, v.currency, v.cycle, v.deposit_minor,\n                  v.deposit_currency, v.base_cost_minor, v.status, v.returned_at,\n                  v.return_condition, v.damage_minor, v.lost, v.loss_minor, v.notes,\n                  v.created_at, v.updated_at, da.tag AS asset_tag, da.name AS asset_name\n             FROM vendor_rentals v\n             JOIN device_assets da ON da.org_id = v.org_id AND da.id = v.device_asset_id\n            WHERE v.org_id = $1 AND v.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "device_asset_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "vendor_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "vendor_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "agreement_ref",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "start_on",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 6,
+        "name": "end_on",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "cycle",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "deposit_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "deposit_currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "base_cost_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 13,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "returned_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 15,
+        "name": "return_condition",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "damage_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 17,
+        "name": "lost",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 18,
+        "name": "loss_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 19,
+        "name": "notes",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 20,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 21,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 22,
+        "name": "asset_tag",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 23,
+        "name": "asset_name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2d771237d25ae76296240529f7138a8db9eaf3a5594380fe9ebd17a55f971419"
+}

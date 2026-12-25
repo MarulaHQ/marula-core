@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ewaste_events (\n             id, org_id, intake_id, line_id, event_kind, occurred_at,\n             storage_class, location_note, partner_name, actor_user_id, notes\n           ) VALUES (\n             $1, $2, $3, $4, $5, coalesce($6, now()), $7, $8, $9, $10, $11\n           )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f82f6f7c98a64541478231ff6a52f9c9ddfb303d0d84fd1651ed907cd8875ed9"
+}

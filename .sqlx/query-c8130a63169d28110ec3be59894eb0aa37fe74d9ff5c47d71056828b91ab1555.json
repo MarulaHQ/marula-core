@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.id AS \"loan_id!\", l.contract_id AS \"contract_id!\",\n                  l.client_id AS \"client_id!\",\n                  l.lease_currency AS \"currency!\", l.lease_cycle AS \"cycle!\",\n                  l.lease_cost_minor AS \"cycle_amount_minor!\",\n                  COALESCE(NULLIF(btrim(l.agreement_ref), ''), 'lease for ' || c.name) AS \"label!\",\n                  l.out_at::date AS \"active_from!\",\n                  COALESCE(l.returned_at::date, l.expected_return_at) AS \"active_until!\"\n             FROM client_loans l\n             JOIN clients c ON c.org_id = l.org_id AND c.id = l.client_id\n            WHERE l.org_id = $1\n              AND l.is_lease\n              AND l.contract_id = ANY($2)\n              AND EXISTS (\n                  SELECT 1 FROM contracts k\n                   WHERE k.org_id = l.org_id AND k.id = l.contract_id\n                     AND k.status <> 'cancelled'\n              )\n              AND l.lease_cycle IS NOT NULL\n              AND l.lease_cost_minor IS NOT NULL\n              AND l.lease_currency IS NOT NULL\n            ORDER BY l.out_at, l.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "loan_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "contract_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "client_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "currency!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "cycle!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "cycle_amount_minor!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "label!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "active_from!",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 8,
+        "name": "active_until!",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c8130a63169d28110ec3be59894eb0aa37fe74d9ff5c47d71056828b91ab1555"
+}

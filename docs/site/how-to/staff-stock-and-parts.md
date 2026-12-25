@@ -97,12 +97,18 @@ billable. A not billable use moves the shelf and writes no line, so the job's
 costs stay where they were. API clients can send `billable: false` for the same
 result.
 
-A billable use can be reversed once, through the API operation
-`stock_consume_reverse`. The ticket screens do not offer the action yet. The
-reversal puts the quantity back on the shelf and adds a negative line, so the
-job's cost total returns to where it was. A zero-rated use also restores the
-shelf, with no line to offset. Once the cost line is on an invoice, reversal
-is refused and the correction is a credit note.
+Any recorded consumption can be reversed once. The action appears on the
+stock item ledger, the stock board's last-movement notice, the ticket parts
+timeline and the project money tab. It asks for a reason, which is stored on
+the reversal movement and in the audit trail. The reversal puts the quantity
+back on the shelf and adds a negative line, so the job's or project's cost
+total returns to where it was. A zero-rated use restores the shelf and writes
+no cost line. A serialized unit is reversible only while it is still out on
+that consumption; if it has since been received or moved, the action is
+unavailable and the API rejects the reversal. A use that is already invoiced
+cannot be reversed. The row says so and points to a credit note as the
+correction. A use already corrected by a physical credit, including before
+invoicing, is not reversible either; its credit is the correction.
 
 ## 4. Dispatch stock to a ticket or a project from the stockroom
 
@@ -129,9 +135,26 @@ the project's linked contract. A project with no linked contract keeps the
 cost in the rollup, and the candidate list still shows the row with its
 project link; billing refuses it until a contract is linked. Clear
 **Charge this part to the project** to make the draw zero-rated, or use
-`billable: false` in the API. A direct draw reverses once through
-`stock_consume_reverse`, and an already invoiced draw is corrected with a
+`billable: false` in the API. A direct draw reverses once from the project
+money tab or through the stock reversal API. A zero-rated direct draw writes
+no cost line, so it does not appear in the project money tab and reverses from
+the stock item ledger or the API. An already invoiced draw is corrected with a
 credit note.
+
+When a credit note corrects a stock use, mark the line as physical and name
+what happened to the unit. Back to sale stock restocks it at the location you
+pick. Back to the rental pool commissions it out of sale stock; answer whether
+the unit stores data and supply a wipe reference when it does. Pool,
+refurbishment and used for parts need a serialized unit; choosing any of them
+for consumable stock is refused. Refurbishment and used for parts record the
+hold or parts state without adding sale stock. To e-waste opens a custody
+intake with its own line. Mark whether the unit contains data; selecting the
+destruction requirement makes the line stay pending until that work is
+completed, and without it disposal is not blocked. A service credit carries no
+disposition and moves no stock. Each stock use can be corrected once:
+replaying the request changes nothing, and a second physical credit for the
+same use is refused. A unit restocked to sale stock can be used again and
+corrected against its new charge.
 
 ## 5. Move, adjust, or return stock
 

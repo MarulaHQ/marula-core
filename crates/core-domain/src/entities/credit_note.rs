@@ -161,9 +161,11 @@ pub const CREDIT_LINE_SOURCE_KINDS: [&str; 4] = [
     "contract_line",
 ];
 
-/// The dispositions a physical correction may record; the return path's
-/// vocabulary, so a credit and a return read the same.
-pub const CREDIT_LINE_DISPOSITIONS: [&str; 4] = ["sale_stock", "pool", "refurbishment", "ewaste"];
+/// The dispositions a physical correction may record. A physical credit can
+/// restock sale stock, commission the rental pool, hold for refurbishment,
+/// record the unit used for parts, or start an e-waste custody intake.
+pub const CREDIT_LINE_DISPOSITIONS: [&str; 5] =
+    ["sale_stock", "pool", "refurbishment", "parts", "ewaste"];
 
 /// Whether `kind` names something a credit line may correct.
 pub fn is_credit_line_source_kind(kind: &str) -> bool {

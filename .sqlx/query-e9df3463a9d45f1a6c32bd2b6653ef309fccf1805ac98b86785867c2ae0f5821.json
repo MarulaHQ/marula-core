@@ -1,0 +1,115 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id AS line_id, c.ticket_id, t.number AS \"ticket_number?\",\n                  c.project_id, p.name AS \"project_name?\",\n                  c.description, c.kind,\n                  round(c.quantity * c.unit_cost_minor)::bigint AS \"amount_minor!\",\n                  c.currency, c.base_amount_minor,\n                  m.id AS \"stock_movement_id?\",\n                  m.kind AS \"source_movement_kind?\",\n                  rev.id AS \"reversed_by_movement_id?\",\n                  (c.invoice_line_id IS NOT NULL) AS \"cost_line_invoiced!\",\n                  EXISTS(\n                    SELECT 1 FROM credit_line_dispositions d\n                     WHERE d.org_id = c.org_id\n                       AND (d.consumed_movement_id = m.id\n                         OR (d.source_kind = 'ticket_cost_line'\n                             AND d.source_id = c.id))\n                  ) AS \"cost_line_credited!\",\n                  (m.serial_id IS NULL\n                   OR (s.status = 'out' AND s.movement_out_id = m.id)) AS \"unit_reversible!\"\n             FROM ticket_cost_lines c\n             LEFT JOIN stock_movements m\n               ON m.org_id = c.org_id\n              AND c.source_kind = 'stock_movement'\n              AND m.id = c.source_id\n             LEFT JOIN stock_movements rev\n               ON rev.org_id = c.org_id AND rev.reverses_movement_id = m.id\n             LEFT JOIN stock_serials s\n               ON s.org_id = m.org_id AND s.id = m.serial_id\n             LEFT JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id\n             LEFT JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id\n            WHERE c.org_id = $1\n              AND (\n                c.project_id = $2\n                OR (\n                  c.ticket_id IS NOT NULL\n                  AND EXISTS (\n                    SELECT 1 FROM project_ticket_links l\n                     WHERE l.org_id = c.org_id\n                       AND l.ticket_id = c.ticket_id\n                       AND l.project_id = $2\n                  )\n                )\n              )\n              AND ($4::boolean\n                   OR COALESCE(t.client_id, p.client_id) IS NULL\n                   OR NOT EXISTS (\n                     SELECT 1 FROM clients cl\n                      WHERE cl.org_id = c.org_id\n                        AND cl.id = COALESCE(t.client_id, p.client_id)\n                        AND cl.restricted_to <> '[]'::jsonb\n                        AND NOT (cl.restricted_to ? $3)))\n              AND NOT (\n                c.source_kind = 'purchase_receipt_line'\n                AND EXISTS (\n                  SELECT 1\n                    FROM purchase_receipt_lines rl\n                    JOIN purchase_receipts r\n                      ON r.org_id = rl.org_id AND r.id = rl.receipt_id\n                    JOIN purchase_orders po\n                      ON po.org_id = r.org_id AND po.id = r.purchase_order_id\n                    JOIN purchase_bill_receipt_lines bl\n                      ON bl.org_id = rl.org_id AND bl.receipt_line_id = rl.id\n                    JOIN purchase_bills b\n                      ON b.org_id = bl.org_id AND b.id = bl.bill_id\n                   WHERE rl.org_id = c.org_id\n                     AND rl.id = c.source_id\n                     AND po.project_id = $2\n                     AND b.posted_at IS NOT NULL\n                )\n              )\n            ORDER BY c.created_at, c.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "ticket_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "ticket_number?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "project_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "amount_minor!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "base_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "stock_movement_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 11,
+        "name": "source_movement_kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "reversed_by_movement_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 13,
+        "name": "cost_line_invoiced!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 14,
+        "name": "cost_line_credited!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 15,
+        "name": "unit_reversible!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e9df3463a9d45f1a6c32bd2b6653ef309fccf1805ac98b86785867c2ae0f5821"
+}

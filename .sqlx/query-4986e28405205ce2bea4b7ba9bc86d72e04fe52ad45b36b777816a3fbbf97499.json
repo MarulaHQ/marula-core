@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rental_charges\n             (id, org_id, loan_id, contract_id, client_id, kind, source_line_id,\n              period_start, period_end, days_billed, period_days, unit_amount_minor,\n              amount_minor, currency, fx_rate_used, fx_rate_date, fx_source,\n              base_amount_minor, description, status, created_by)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,\n                   $15, $16, $17, $18, $19, 'pending', $20)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Date",
+        "Date",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Date",
+        "Text",
+        "Int8",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4986e28405205ce2bea4b7ba9bc86d72e04fe52ad45b36b777816a3fbbf97499"
+}

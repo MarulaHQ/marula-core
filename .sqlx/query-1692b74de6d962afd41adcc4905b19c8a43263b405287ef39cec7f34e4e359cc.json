@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT disposition, unit_state, serial_id, class_movement_id,\n                      stock_movement_id, ewaste_intake_id, ewaste_line_id,\n                      condition_grade, data_wipe_ref\n                 FROM credit_line_dispositions\n                WHERE org_id = $1 AND source_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "disposition",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "serial_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "class_movement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "stock_movement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "ewaste_intake_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "ewaste_line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "condition_grade",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "data_wipe_ref",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1692b74de6d962afd41adcc4905b19c8a43263b405287ef39cec7f34e4e359cc"
+}

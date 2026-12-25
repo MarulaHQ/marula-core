@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT credit_note_id, credit_note_line_id, source_kind, source_id, disposition,\n                  location_id, unit_state, stock_item_id, stock_movement_id,\n                  class_movement_id, ewaste_intake_id, ewaste_line_id\n             FROM credit_line_dispositions\n            WHERE org_id = $1 AND source_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "credit_note_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "credit_note_line_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "source_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "source_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "disposition",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "location_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "unit_state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "stock_item_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 8,
+        "name": "stock_movement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "class_movement_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 10,
+        "name": "ewaste_intake_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 11,
+        "name": "ewaste_line_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "767a08027b6a1d7d28a6e004b8b0c1f652cb6801b5cd724dc8ab1ac7997a7617"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE device_assets\n                             SET client_id = $3, scope = 'client', site_id = NULL,\n                                 updated_at = now()\n                           WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "782ddc85f71824aa88aaab91b6e498adadf1856c14f864f159fbe22075993800"
+}

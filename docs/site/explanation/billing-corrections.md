@@ -29,6 +29,15 @@ So the paths forward are all forward:
 - **Credit notes** derive from the invoice and live in their own
   lifecycle. Applying or refunding one leaves a usage trail, and voiding
   one is a recorded state on the note.
+- **Physical credits** name what happened to the returned unit: sale-stock
+  restock, pool commission, refurbishment hold, parts use or e-waste custody.
+  The credit line and its movement or custody record cite each other; when the
+  charge was already invoiced, the corrected invoice line is cited too. A
+  physical credit made before an invoice exists has no invoice line to cite
+  and retires the charge from the invoicing feed. Each stock use can be
+  credited once, while a unit returned to sale stock can be consumed again and
+  corrected against its new charge. A physical credit cannot be voided after
+  its disposition.
 - **Voiding** an issued invoice is a recorded state, not a deletion.
 - **Collections** advance through a ladder (current → reminder sent →
   payment overdue → final notice → in collections). Each step needs a

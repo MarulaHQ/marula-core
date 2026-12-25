@@ -1079,6 +1079,7 @@ pub async fn create(
         hazard_flags,
         notes: clean_text(req.notes.as_deref()),
         lines,
+        credit_note_line_id: None,
     };
 
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {

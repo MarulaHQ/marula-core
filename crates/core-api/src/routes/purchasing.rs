@@ -995,6 +995,20 @@ pub struct RollupCostLineView {
     pub currency: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_amount_minor: Option<i64>,
+    /// The stock consumption behind this line, when the line came from stock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub stock_movement_id: Option<Uuid>,
+    /// True only for an un-reversed, un-invoiced stock consumption.
+    pub can_reverse: bool,
+    /// Whether the underlying cost line is already on an invoice.
+    pub cost_line_invoiced: bool,
+    /// The reversal that undid the consumption, when one exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub reversed_by_movement_id: Option<Uuid>,
+    /// Whether a physical credit disposition already acted on the line.
+    pub cost_line_credited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1052,6 +1066,11 @@ impl From<ProjectCostRollup> for ProjectCostRollupView {
                     amount_minor: l.amount_minor,
                     currency: l.currency,
                     base_amount_minor: l.base_amount_minor,
+                    stock_movement_id: l.stock_movement_id,
+                    can_reverse: l.can_reverse,
+                    cost_line_invoiced: l.cost_line_invoiced,
+                    reversed_by_movement_id: l.reversed_by_movement_id,
+                    cost_line_credited: l.cost_line_credited,
                 })
                 .collect(),
             unconverted_ticket_rows: r.unconverted_ticket_rows,
@@ -1639,6 +1658,8 @@ async fn linked_order_of(
 /// statement had already decided they cannot see, so the reads that pair an
 /// order with its dependants run at REPEATABLE READ.
 async fn one_snapshot(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> ApiResult<()> {
+    // Runtime query: SET TRANSACTION is a utility statement PostgreSQL refuses
+    // to prepare, so the checked macro cannot express it.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut **tx)
         .await
@@ -5420,7 +5441,7 @@ pub async fn project_cost_rollup_route(
     core_db::set_org_and_user(&mut tx, org_id, authed.principal.user.id)
         .await
         .map_err(ApiError::from)?;
-    let rollup = core_db::purchasing::project_cost_rollup(
+    let mut rollup = core_db::purchasing::project_cost_rollup(
         &mut tx,
         org_id,
         id,
@@ -5430,6 +5451,35 @@ pub async fn project_cost_rollup_route(
         },
     )
     .await?;
+    let can_attempt = check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
+    let ticket_ids: Vec<Uuid> = rollup
+        .ticket_cost_lines
+        .iter()
+        .filter(|line| line.can_reverse)
+        .filter_map(|line| line.ticket_id)
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let visible_tickets = if can_attempt {
+        crate::routes::board_access::visible_ticket_ids(
+            &mut tx,
+            &authed.principal,
+            org_id,
+            &ticket_ids,
+        )
+        .await?
+    } else {
+        std::collections::HashSet::new()
+    };
+    for line in &mut rollup.ticket_cost_lines {
+        if !line.can_reverse {
+            continue;
+        }
+        let ticket_allowed = line
+            .ticket_id
+            .is_none_or(|ticket_id| visible_tickets.contains(&ticket_id));
+        line.can_reverse = can_attempt && ticket_allowed;
+    }
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(rollup.into()))
 }

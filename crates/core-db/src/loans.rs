@@ -20,16 +20,9 @@
 //! current_date`), never a stored flag. Every read/write carries an
 //! explicit `org_id` predicate on top of the migration's RLS policies.
 //!
-//! Query style in the rentals block (migration 0237): fixed SQL uses the
-//! checked macros. A runtime `sqlx::query` appears only where a macro cannot
-//! express the statement, and the reason is named at the statement:
-//!
-//!   * a column list assembled from a closed set of constants (the charge and
-//!     vendor row shapes), which `query_as!` cannot take as a parameter;
-//!   * a statement the branch's one `scripts/sqlx-prepare.sh` pass converts,
-//!     because adding its cache entry mid-lane would break every peer's offline
-//!     build.
-//!
+//! Query style: fixed SQL uses the checked macros and offline cache. A runtime
+//! `sqlx::query` would appear only where a macro cannot express the statement,
+//! with the reason named one line above it.
 //! Every statement binds `org_id` explicitly and is covered by the table's RLS
 //! policy.
 
@@ -216,13 +209,14 @@ async fn issue_unit_class(
     // that needs no movement (the unit is already `rental_out`) never reaches
     // it. A unit consumed on a ticket is on a job, not on a shelf to lend.
     if let Some(serial_id) = state.serial_id {
-        let on_ticket: Option<Uuid> =
-            sqlx::query_scalar("SELECT ticket_id FROM stock_serials WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(serial_id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .flatten();
+        let on_ticket: Option<Uuid> = sqlx::query_scalar!(
+            "SELECT ticket_id FROM stock_serials WHERE org_id = $1 AND id = $2",
+            org_id,
+            serial_id,
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
         if on_ticket.is_some() {
             return Err(DbError::Conflict(format!(
                 "{label} is consumed on a ticket and cannot be issued"
@@ -544,15 +538,15 @@ pub async fn issue_loan(
             //    linked (migration 0233 refuses a mismatched pair).
             let asset_id = match paired_asset {
                 Some(existing) => {
-                    sqlx::query(
+                    sqlx::query!(
                         r#"UPDATE device_assets
                              SET client_id = $3, scope = 'client', site_id = NULL,
                                  updated_at = now()
                            WHERE org_id = $1 AND id = $2"#,
+                        org_id,
+                        existing,
+                        loan.client_id,
                     )
-                    .bind(org_id)
-                    .bind(existing)
-                    .bind(loan.client_id)
                     .execute(&mut *conn)
                     .await?;
                     existing
@@ -561,28 +555,28 @@ pub async fn issue_loan(
                     let asset_id = Uuid::now_v7();
                     let tag = format!("LOAN-{}", asset_id.simple().to_string()[..8].to_uppercase());
                     let fields = serde_json::json!({ "serial_number": serial.serial_number });
-                    sqlx::query(
+                    sqlx::query!(
                         r#"INSERT INTO device_assets
                              (id, org_id, client_id, scope, tag, name, kind, status,
                               fields, custody_class)
                            VALUES ($1, $2, $3, 'client', $4, $5, 'device', 'active',
                                    $6, 'rental_out')"#,
+                        asset_id,
+                        org_id,
+                        loan.client_id,
+                        &tag,
+                        &stock_item.name,
+                        &fields,
                     )
-                    .bind(asset_id)
-                    .bind(org_id)
-                    .bind(loan.client_id)
-                    .bind(&tag)
-                    .bind(&stock_item.name)
-                    .bind(&fields)
                     .execute(&mut *conn)
                     .await?;
-                    sqlx::query(
+                    sqlx::query!(
                         r#"UPDATE stock_serials SET device_asset_id = $3, updated_at = now()
                            WHERE org_id = $1 AND id = $2 AND device_asset_id IS NULL"#,
+                        org_id,
+                        serial.id,
+                        asset_id,
                     )
-                    .bind(org_id)
-                    .bind(serial.id)
-                    .bind(asset_id)
                     .execute(&mut *conn)
                     .await?;
                     asset_id
@@ -677,15 +671,15 @@ pub async fn issue_loan(
             // derives the class from `scope`, so this must land before the
             // lease patch or a `leased` ownership derives `rental_in` for a
             // unit the client is holding.
-            sqlx::query(
+            sqlx::query!(
                 r#"UPDATE device_assets
                      SET client_id = $3, scope = 'client', site_id = NULL,
                          updated_at = now()
                    WHERE org_id = $1 AND id = $2"#,
+                org_id,
+                device_asset_id,
+                loan.client_id,
             )
-            .bind(org_id)
-            .bind(device_asset_id)
-            .bind(loan.client_id)
             .execute(&mut *conn)
             .await?;
             if loan.is_lease {
@@ -830,21 +824,21 @@ async fn loan_issue_origin(
     device_asset_id: Option<Uuid>,
     current: CustodyClass,
 ) -> DbResult<CustodyClass> {
-    let row: Option<(String,)> = sqlx::query_as(
+    let row = sqlx::query_scalar!(
         r#"SELECT from_class FROM inventory_class_movements
             WHERE org_id = $1 AND source_kind = 'client_loan' AND source_id = $2
               AND ((unit_kind = 'serial' AND serial_id = $3)
                 OR (unit_kind = 'asset' AND device_asset_id = $4))
             ORDER BY created_at DESC, id DESC
             LIMIT 1"#,
+        org_id,
+        loan_id,
+        serial_id,
+        device_asset_id,
     )
-    .bind(org_id)
-    .bind(loan_id)
-    .bind(serial_id)
-    .bind(device_asset_id)
     .fetch_optional(&mut *conn)
     .await?;
-    if let Some((class,)) = row {
+    if let Some(class) = row {
         return CustodyClass::parse(&class).map_err(|e| DbError::Conflict(e.to_string()));
     }
     // No movement means the loan predates the class ledger. The unit's current
@@ -1372,6 +1366,38 @@ pub async fn list_loans(
 // the unit is in, and, for a unit that stores data, the evidence of the wipe.
 // They ride the movement row because that is the record of the act.
 
+/// A class movement caused by a physical credit disposition. The credit line
+/// is the source document, so the credit line, its consequence row and this
+/// movement all cite each other.
+#[allow(clippy::too_many_arguments)]
+pub async fn record_credit_class_move(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    unit: PoolUnit,
+    from_class: &str,
+    to_class: &str,
+    reason: &str,
+    credit_line_id: Uuid,
+    condition_grade: Option<&str>,
+    data_wipe_ref: Option<&str>,
+) -> DbResult<PoolMove> {
+    record_class_move(
+        conn,
+        org_id,
+        user_id,
+        unit,
+        from_class,
+        to_class,
+        reason,
+        "credit_line",
+        Some(credit_line_id),
+        condition_grade,
+        data_wipe_ref,
+    )
+    .await
+}
+
 /// Which projection of the unit a pool move names. A caller names one, never
 /// both; the ledger's apply trigger keeps the pair in step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1620,7 +1646,7 @@ async fn record_class_move(
         UnitSide::Asset => (None, Some(unit.id)),
     };
     let id = Uuid::now_v7();
-    let row: (DateTime<Utc>,) = sqlx::query_as(
+    let created_at = sqlx::query_scalar!(
         r#"INSERT INTO inventory_class_movements
              (id, org_id, unit_kind, serial_id, device_asset_id, from_class, to_class,
               reason, source_kind, source_id, created_by, condition_grade, data_wipe_ref,
@@ -1628,20 +1654,20 @@ async fn record_class_move(
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                    CASE WHEN $13::text IS NULL THEN NULL ELSE now() END)
            RETURNING created_at"#,
+        id,
+        org_id,
+        unit.side.as_str(),
+        serial_id,
+        asset_id,
+        from_class,
+        to_class,
+        reason,
+        source_kind,
+        source_id,
+        user_id,
+        condition_grade,
+        data_wipe_ref,
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(unit.side.as_str())
-    .bind(serial_id)
-    .bind(asset_id)
-    .bind(from_class)
-    .bind(to_class)
-    .bind(reason)
-    .bind(source_kind)
-    .bind(source_id)
-    .bind(user_id)
-    .bind(condition_grade)
-    .bind(data_wipe_ref)
     .fetch_one(&mut *conn)
     .await
     .map_err(map_class_guard)?;
@@ -1654,7 +1680,7 @@ async fn record_class_move(
         to_class: to_class.to_string(),
         condition_grade: condition_grade.unwrap_or_default().to_string(),
         data_wipe_ref: data_wipe_ref.map(str::to_string),
-        created_at: row.0,
+        created_at,
     })
 }
 
@@ -1916,67 +1942,58 @@ pub async fn list_billable_leases(
     if contract_ids.is_empty() {
         return Ok(Vec::new());
     }
-    type LeaseChargeTuple = (
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        String,
-        i64,
-        String,
-        NaiveDate,
-        NaiveDate,
-    );
-    let rows: Vec<LeaseChargeTuple> = sqlx::query_as(
-        r#"SELECT l.id, l.contract_id, l.client_id, l.lease_currency, l.lease_cycle,
-                      l.lease_cost_minor,
-                      COALESCE(NULLIF(btrim(l.agreement_ref), ''), 'lease for ' || c.name) AS label,
-                      l.out_at::date AS active_from,
-                      COALESCE(l.returned_at::date, l.expected_return_at) AS active_until
-                 FROM client_loans l
-                 JOIN clients c ON c.org_id = l.org_id AND c.id = l.client_id
-                WHERE l.org_id = $1
-                  AND l.is_lease
-                  AND l.contract_id = ANY($2)
-                  AND EXISTS (
-                      SELECT 1 FROM contracts k
-                       WHERE k.org_id = l.org_id AND k.id = l.contract_id
-                         AND k.status <> 'cancelled'
-                  )
-                  AND l.lease_cycle IS NOT NULL
-                  AND l.lease_cost_minor IS NOT NULL
-                  AND l.lease_currency IS NOT NULL
-                ORDER BY l.out_at, l.id"#,
+    struct LeaseChargeRow {
+        loan_id: Uuid,
+        contract_id: Uuid,
+        client_id: Uuid,
+        currency: String,
+        cycle: String,
+        cycle_amount_minor: i64,
+        label: String,
+        active_from: NaiveDate,
+        active_until: NaiveDate,
+    }
+    let rows = sqlx::query_as!(
+        LeaseChargeRow,
+        r#"SELECT l.id AS "loan_id!", l.contract_id AS "contract_id!",
+                  l.client_id AS "client_id!",
+                  l.lease_currency AS "currency!", l.lease_cycle AS "cycle!",
+                  l.lease_cost_minor AS "cycle_amount_minor!",
+                  COALESCE(NULLIF(btrim(l.agreement_ref), ''), 'lease for ' || c.name) AS "label!",
+                  l.out_at::date AS "active_from!",
+                  COALESCE(l.returned_at::date, l.expected_return_at) AS "active_until!"
+             FROM client_loans l
+             JOIN clients c ON c.org_id = l.org_id AND c.id = l.client_id
+            WHERE l.org_id = $1
+              AND l.is_lease
+              AND l.contract_id = ANY($2)
+              AND EXISTS (
+                  SELECT 1 FROM contracts k
+                   WHERE k.org_id = l.org_id AND k.id = l.contract_id
+                     AND k.status <> 'cancelled'
+              )
+              AND l.lease_cycle IS NOT NULL
+              AND l.lease_cost_minor IS NOT NULL
+              AND l.lease_currency IS NOT NULL
+            ORDER BY l.out_at, l.id"#,
+        org_id,
+        contract_ids,
     )
-    .bind(org_id)
-    .bind(contract_ids)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
-        .map(
-            |(
-                loan_id,
-                contract_id,
-                client_id,
-                currency,
-                cycle,
-                cycle_amount_minor,
-                label,
-                active_from,
-                active_until,
-            )| BillableLease {
-                loan_id,
-                contract_id,
-                client_id,
-                currency,
-                cycle,
-                cycle_amount_minor,
-                label,
-                active_from,
-                active_until,
-            },
-        )
+        .map(|r| BillableLease {
+            loan_id: r.loan_id,
+            contract_id: r.contract_id,
+            client_id: r.client_id,
+            currency: r.currency,
+            cycle: r.cycle,
+            cycle_amount_minor: r.cycle_amount_minor,
+            label: r.label,
+            active_from: r.active_from,
+            active_until: r.active_until,
+        })
         .collect())
 }
 
@@ -2078,10 +2095,6 @@ fn charge_from_row(r: ChargeRow) -> RentalCharge {
     }
 }
 
-const CHARGE_COLS: &str = "id, loan_id, contract_id, client_id, kind, source_line_id,
-     period_start, period_end, days_billed, period_days, unit_amount_minor, amount_minor,
-     currency, description, status, invoice_id, invoice_line_id, billed_at, created_at";
-
 /// Writes one charge as `pending`. The run flips it to `billed` with the line it
 /// became; the append-only guard refuses anything else about it changing.
 pub async fn insert_rental_charge(
@@ -2090,7 +2103,7 @@ pub async fn insert_rental_charge(
     user_id: Uuid,
     c: &NewRentalCharge,
 ) -> DbResult<()> {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO rental_charges
              (id, org_id, loan_id, contract_id, client_id, kind, source_line_id,
               period_start, period_end, days_billed, period_days, unit_amount_minor,
@@ -2098,27 +2111,27 @@ pub async fn insert_rental_charge(
               base_amount_minor, description, status, created_by)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                    $15, $16, $17, $18, $19, 'pending', $20)"#,
+        c.id,
+        org_id,
+        c.loan_id,
+        c.contract_id,
+        c.client_id,
+        c.kind.as_str(),
+        c.source_line_id,
+        c.period_start,
+        c.period_end,
+        c.days_billed as i32,
+        c.period_days as i32,
+        c.unit_amount_minor,
+        c.amount_minor,
+        c.currency.as_str(),
+        c.fx_rate_used.as_deref(),
+        c.fx_rate_date,
+        c.fx_source.as_deref(),
+        c.base_amount_minor,
+        c.description.as_str(),
+        user_id,
     )
-    .bind(c.id)
-    .bind(org_id)
-    .bind(c.loan_id)
-    .bind(c.contract_id)
-    .bind(c.client_id)
-    .bind(&c.kind)
-    .bind(c.source_line_id)
-    .bind(c.period_start)
-    .bind(c.period_end)
-    .bind(c.days_billed as i32)
-    .bind(c.period_days as i32)
-    .bind(c.unit_amount_minor)
-    .bind(c.amount_minor)
-    .bind(&c.currency)
-    .bind(c.fx_rate_used.as_deref())
-    .bind(c.fx_rate_date)
-    .bind(c.fx_source.as_deref())
-    .bind(c.base_amount_minor)
-    .bind(&c.description)
-    .bind(user_id)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -2137,7 +2150,7 @@ pub async fn mark_rental_charges_billed(
     let ids: Vec<Uuid> = billed.iter().map(|b| b.0).collect();
     let invoices: Vec<Uuid> = billed.iter().map(|b| b.1).collect();
     let lines: Vec<Uuid> = billed.iter().map(|b| b.2).collect();
-    let n = sqlx::query(
+    let n = sqlx::query!(
         r#"UPDATE rental_charges c
               SET status = 'billed', invoice_id = v.invoice_id,
                   invoice_line_id = v.line_id, billed_at = now()
@@ -2145,11 +2158,11 @@ pub async fn mark_rental_charges_billed(
                           unnest($3::uuid[]) AS invoice_id,
                           unnest($4::uuid[]) AS line_id) v
             WHERE c.org_id = $1 AND c.id = v.id AND c.status = 'pending'"#,
+        org_id,
+        &ids,
+        &invoices,
+        &lines,
     )
-    .bind(org_id)
-    .bind(&ids)
-    .bind(&invoices)
-    .bind(&lines)
     .execute(&mut *conn)
     .await?;
     if n.rows_affected() as usize != ids.len() {
@@ -2172,15 +2185,34 @@ pub async fn existing_rental_charge_keys(
     if loan_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<(Uuid, String, NaiveDate, NaiveDate, Option<Uuid>)> = sqlx::query_as(
+    struct RentalChargeKeyRow {
+        loan_id: Uuid,
+        kind: String,
+        period_start: NaiveDate,
+        period_end: NaiveDate,
+        source_line_id: Option<Uuid>,
+    }
+    let rows = sqlx::query_as!(
+        RentalChargeKeyRow,
         r#"SELECT loan_id, kind, period_start, period_end, source_line_id
              FROM rental_charges WHERE org_id = $1 AND loan_id = ANY($2)"#,
+        org_id,
+        loan_ids,
     )
-    .bind(org_id)
-    .bind(loan_ids)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows)
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            (
+                r.loan_id,
+                r.kind,
+                r.period_start,
+                r.period_end,
+                r.source_line_id,
+            )
+        })
+        .collect())
 }
 
 /// Charges the run still owes a line for: every pending charge under these
@@ -2194,13 +2226,18 @@ pub async fn list_pending_rental_charges(
     if contract_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<ChargeRow> = sqlx::query_as(&format!(
-        r#"SELECT {CHARGE_COLS} FROM rental_charges
+    let rows = sqlx::query_as!(
+        ChargeRow,
+        r#"SELECT id, loan_id, contract_id, client_id, kind, source_line_id,
+                  period_start, period_end, days_billed, period_days, unit_amount_minor,
+                  amount_minor, currency, description, status, invoice_id, invoice_line_id,
+                  billed_at, created_at
+             FROM rental_charges
             WHERE org_id = $1 AND contract_id = ANY($2) AND status = 'pending'
-            ORDER BY period_start, id"#
-    ))
-    .bind(org_id)
-    .bind(contract_ids)
+            ORDER BY period_start, id"#,
+        org_id,
+        contract_ids,
+    )
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows.into_iter().map(charge_from_row).collect())
@@ -2248,12 +2285,17 @@ pub async fn list_all_pending_rental_charges(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
 ) -> DbResult<Vec<RentalCharge>> {
-    let rows: Vec<ChargeRow> = sqlx::query_as(&format!(
-        r#"SELECT {CHARGE_COLS} FROM rental_charges
+    let rows = sqlx::query_as!(
+        ChargeRow,
+        r#"SELECT id, loan_id, contract_id, client_id, kind, source_line_id,
+                  period_start, period_end, days_billed, period_days, unit_amount_minor,
+                  amount_minor, currency, description, status, invoice_id, invoice_line_id,
+                  billed_at, created_at
+             FROM rental_charges
             WHERE org_id = $1 AND status = 'pending'
-            ORDER BY period_start, id"#
-    ))
-    .bind(org_id)
+            ORDER BY period_start, id"#,
+        org_id,
+    )
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows.into_iter().map(charge_from_row).collect())
@@ -2265,13 +2307,18 @@ pub async fn list_rental_charges(
     org_id: Uuid,
     loan_id: Uuid,
 ) -> DbResult<Vec<RentalCharge>> {
-    let rows: Vec<ChargeRow> = sqlx::query_as(&format!(
-        r#"SELECT {CHARGE_COLS} FROM rental_charges
+    let rows = sqlx::query_as!(
+        ChargeRow,
+        r#"SELECT id, loan_id, contract_id, client_id, kind, source_line_id,
+                  period_start, period_end, days_billed, period_days, unit_amount_minor,
+                  amount_minor, currency, description, status, invoice_id, invoice_line_id,
+                  billed_at, created_at
+             FROM rental_charges
             WHERE org_id = $1 AND loan_id = $2
-            ORDER BY period_start DESC, id"#
-    ))
-    .bind(org_id)
-    .bind(loan_id)
+            ORDER BY period_start DESC, id"#,
+        org_id,
+        loan_id,
+    )
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows.into_iter().map(charge_from_row).collect())
@@ -2400,12 +2447,6 @@ fn vendor_from_row(r: VendorRow) -> VendorRental {
     }
 }
 
-const VENDOR_COLS: &str = "v.id, v.device_asset_id, v.vendor_id, v.vendor_name, v.agreement_ref,
-     v.start_on, v.end_on, v.cost_minor, v.currency, v.cycle, v.deposit_minor,
-     v.deposit_currency, v.base_cost_minor, v.status, v.returned_at,
-     v.return_condition, v.damage_minor, v.lost, v.loss_minor, v.notes,
-     v.created_at, v.updated_at, da.tag AS asset_tag, da.name AS asset_name";
-
 /// Creates the agreement, and the asset when the caller has none: a unit rented
 /// from a vendor is born in `rental_in` with `ownership = rented`, exactly the
 /// way the receipt path lands one. It is never created `owned` and converted,
@@ -2450,13 +2491,14 @@ pub async fn create_vendor_rental(
             "a deposit carries both its amount and its currency".into(),
         ));
     }
-    if req.vendor_id.is_some() {
-        let exists: Option<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM vendors WHERE org_id = $1 AND id = $2")
-                .bind(org_id)
-                .bind(req.vendor_id)
-                .fetch_optional(&mut *conn)
-                .await?;
+    if let Some(vendor_id) = req.vendor_id {
+        let exists = sqlx::query_scalar!(
+            "SELECT id FROM vendors WHERE org_id = $1 AND id = $2",
+            org_id,
+            vendor_id,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
         if exists.is_none() {
             return Err(DbError::NotFound);
         }
@@ -2468,15 +2510,24 @@ pub async fn create_vendor_rental(
             // plain read and the agreement insert, and the agreement would then
             // land on a unit that is no longer rented in. The lock makes the
             // class below the committed one.
-            let row: Option<(String, String)> = sqlx::query_as(
+            struct AssetOwnershipRow {
+                custody_class: String,
+                ownership: String,
+            }
+            let row = sqlx::query_as!(
+                AssetOwnershipRow,
                 "SELECT custody_class, ownership FROM device_assets \
                   WHERE org_id = $1 AND id = $2 FOR UPDATE",
+                org_id,
+                id,
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
-            .await?;
-            let (class, ownership) = row.ok_or(DbError::NotFound)?;
+            .await?
+            .ok_or(DbError::NotFound)?;
+            let AssetOwnershipRow {
+                custody_class: class,
+                ownership,
+            } = row;
             if class != "rental_in" || !matches!(ownership.as_str(), "leased" | "rented") {
                 return Err(DbError::Conflict(format!(
                     "asset {id} is {class} ({ownership}); a vendor rental is rental_in gear owned by the vendor"
@@ -2486,14 +2537,14 @@ pub async fn create_vendor_rental(
             // class stays rental_in because no terminal class names "lost", so
             // the record is the only thing that can stop a second agreement on
             // a unit nobody has.
-            let lost: Option<(Uuid,)> = sqlx::query_as(
+            let lost = sqlx::query_scalar!(
                 r#"SELECT id FROM vendor_rentals
                     WHERE org_id = $1 AND device_asset_id = $2 AND lost
                     ORDER BY created_at DESC
                     LIMIT 1"#,
+                org_id,
+                id,
             )
-            .bind(org_id)
-            .bind(id)
             .fetch_optional(&mut *conn)
             .await?;
             if lost.is_some() {
@@ -2505,18 +2556,18 @@ pub async fn create_vendor_rental(
         }
         (None, Some(asset)) => {
             let id = Uuid::now_v7();
-            sqlx::query(
+            sqlx::query!(
                 r#"INSERT INTO device_assets
                      (id, org_id, client_id, scope, tag, name, kind, status,
                       ownership, custody_class, depreciation_method)
                    VALUES ($1, $2, NULL, 'internal_org', $3, $4, $5, 'active',
                            'rented', 'rental_in', 'none')"#,
+                id,
+                org_id,
+                &asset.tag,
+                &asset.name,
+                &asset.kind,
             )
-            .bind(id)
-            .bind(org_id)
-            .bind(&asset.tag)
-            .bind(&asset.name)
-            .bind(&asset.kind)
             .execute(&mut *conn)
             .await?;
             id
@@ -2562,13 +2613,19 @@ pub async fn create_vendor_rental(
     )
     .execute(&mut *conn)
     .await?;
-    let row: VendorRow = sqlx::query_as(&format!(
-        r#"SELECT {VENDOR_COLS} FROM vendor_rentals v
+    let row = sqlx::query_as!(
+        VendorRow,
+        r#"SELECT v.id, v.device_asset_id, v.vendor_id, v.vendor_name, v.agreement_ref,
+                  v.start_on, v.end_on, v.cost_minor, v.currency, v.cycle, v.deposit_minor,
+                  v.deposit_currency, v.base_cost_minor, v.status, v.returned_at,
+                  v.return_condition, v.damage_minor, v.lost, v.loss_minor, v.notes,
+                  v.created_at, v.updated_at, da.tag AS asset_tag, da.name AS asset_name
+             FROM vendor_rentals v
              JOIN device_assets da ON da.org_id = v.org_id AND da.id = v.device_asset_id
-            WHERE v.org_id = $1 AND v.id = $2"#
-    ))
-    .bind(org_id)
-    .bind(id)
+            WHERE v.org_id = $1 AND v.id = $2"#,
+        org_id,
+        id,
+    )
     .fetch_one(&mut *conn)
     .await?;
     Ok(vendor_from_row(row))
@@ -2579,13 +2636,19 @@ pub async fn get_vendor_rental(
     org_id: Uuid,
     id: Uuid,
 ) -> DbResult<VendorRental> {
-    let row: Option<VendorRow> = sqlx::query_as(&format!(
-        r#"SELECT {VENDOR_COLS} FROM vendor_rentals v
+    let row = sqlx::query_as!(
+        VendorRow,
+        r#"SELECT v.id, v.device_asset_id, v.vendor_id, v.vendor_name, v.agreement_ref,
+                  v.start_on, v.end_on, v.cost_minor, v.currency, v.cycle, v.deposit_minor,
+                  v.deposit_currency, v.base_cost_minor, v.status, v.returned_at,
+                  v.return_condition, v.damage_minor, v.lost, v.loss_minor, v.notes,
+                  v.created_at, v.updated_at, da.tag AS asset_tag, da.name AS asset_name
+             FROM vendor_rentals v
              JOIN device_assets da ON da.org_id = v.org_id AND da.id = v.device_asset_id
-            WHERE v.org_id = $1 AND v.id = $2"#
-    ))
-    .bind(org_id)
-    .bind(id)
+            WHERE v.org_id = $1 AND v.id = $2"#,
+        org_id,
+        id,
+    )
     .fetch_optional(&mut *conn)
     .await?;
     row.map(vendor_from_row).ok_or(DbError::NotFound)
@@ -2597,16 +2660,22 @@ pub async fn list_vendor_rentals(
     status: Option<&str>,
     limit: i64,
 ) -> DbResult<Vec<VendorRental>> {
-    let rows: Vec<VendorRow> = sqlx::query_as(&format!(
-        r#"SELECT {VENDOR_COLS} FROM vendor_rentals v
+    let rows = sqlx::query_as!(
+        VendorRow,
+        r#"SELECT v.id, v.device_asset_id, v.vendor_id, v.vendor_name, v.agreement_ref,
+                  v.start_on, v.end_on, v.cost_minor, v.currency, v.cycle, v.deposit_minor,
+                  v.deposit_currency, v.base_cost_minor, v.status, v.returned_at,
+                  v.return_condition, v.damage_minor, v.lost, v.loss_minor, v.notes,
+                  v.created_at, v.updated_at, da.tag AS asset_tag, da.name AS asset_name
+             FROM vendor_rentals v
              JOIN device_assets da ON da.org_id = v.org_id AND da.id = v.device_asset_id
             WHERE v.org_id = $1 AND ($2::text IS NULL OR v.status = $2)
             ORDER BY v.start_on DESC, v.id
-            LIMIT $3"#
-    ))
-    .bind(org_id)
-    .bind(status)
-    .bind(limit)
+            LIMIT $3"#,
+        org_id,
+        status,
+        limit,
+    )
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows.into_iter().map(vendor_from_row).collect())
@@ -2642,11 +2711,13 @@ pub async fn return_vendor_rental(
     // The asset before the agreement row, the order every other path takes:
     // a create waiting on this asset blocks here, then reads the class the
     // return is about to change, instead of racing the agreement update.
-    sqlx::query("SELECT 1 FROM device_assets WHERE org_id = $1 AND id = $2 FOR UPDATE")
-        .bind(org_id)
-        .bind(rental.device_asset_id)
-        .execute(&mut *conn)
-        .await?;
+    let _locked: Option<Uuid> = sqlx::query_scalar!(
+        "SELECT id FROM device_assets WHERE org_id = $1 AND id = $2 FOR UPDATE",
+        org_id,
+        rental.device_asset_id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
     let condition = req.return_condition.as_deref().map(str::trim);
     if req.lost {
         if condition.is_some() {
@@ -2705,13 +2776,19 @@ pub async fn return_vendor_rental(
             "this vendor rental is already closed".into(),
         ));
     }
-    let row: VendorRow = sqlx::query_as(&format!(
-        r#"SELECT {VENDOR_COLS} FROM vendor_rentals v
+    let row = sqlx::query_as!(
+        VendorRow,
+        r#"SELECT v.id, v.device_asset_id, v.vendor_id, v.vendor_name, v.agreement_ref,
+                  v.start_on, v.end_on, v.cost_minor, v.currency, v.cycle, v.deposit_minor,
+                  v.deposit_currency, v.base_cost_minor, v.status, v.returned_at,
+                  v.return_condition, v.damage_minor, v.lost, v.loss_minor, v.notes,
+                  v.created_at, v.updated_at, da.tag AS asset_tag, da.name AS asset_name
+             FROM vendor_rentals v
              JOIN device_assets da ON da.org_id = v.org_id AND da.id = v.device_asset_id
-            WHERE v.org_id = $1 AND v.id = $2"#
-    ))
-    .bind(org_id)
-    .bind(id)
+            WHERE v.org_id = $1 AND v.id = $2"#,
+        org_id,
+        id,
+    )
     .fetch_one(&mut *conn)
     .await?;
     let rental = vendor_from_row(row);
@@ -2770,9 +2847,10 @@ pub async fn list_pool_units(
 ) -> DbResult<Vec<PoolUnitRow>> {
     // Availability is derived from the open agreements that hold a unit, never
     // stored: the moment an agreement closes, the unit is available again.
-    type PoolUnitTuple = (String, Uuid, String, Option<Uuid>, Option<Uuid>, bool);
-    let rows: Vec<PoolUnitTuple> = sqlx::query_as(
-        r#"SELECT unit_kind, id, label, stock_item_id, device_asset_id, available
+    let rows = sqlx::query_as!(
+        PoolUnitRow,
+        r#"SELECT unit_kind AS "unit_kind!", id AS "id!", label AS "label!",
+                  stock_item_id, device_asset_id, available AS "available!"
              FROM (
                SELECT 'serial'::text AS unit_kind, s.id, s.serial_number AS label,
                       s.stock_item_id, s.device_asset_id,
@@ -2811,21 +2889,11 @@ pub async fn list_pool_units(
             WHERE (NOT $2::boolean OR available)
             ORDER BY label
             LIMIT $3"#,
+        org_id,
+        available_only,
+        limit,
     )
-    .bind(org_id)
-    .bind(available_only)
-    .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| PoolUnitRow {
-            unit_kind: r.0,
-            id: r.1,
-            label: r.2,
-            stock_item_id: r.3,
-            device_asset_id: r.4,
-            available: r.5,
-        })
-        .collect())
+    Ok(rows)
 }

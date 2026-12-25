@@ -25,14 +25,11 @@
 //! custody, a disposed unit leaving it), and those are written by migration
 //! 0238's triggers rather than by a query here.
 //!
-//! Queries are runtime `sqlx::query`/`query_as` with explicit row mapping. This
-//! is a deliberate deviation from the `sqlx::query!` macro the `.coderabbit`
-//! path instruction asks for, and it follows the modules that are shaped the
-//! same way (`assets`, `document_links`, `document_layouts`): the list query's
-//! optional filter arms make its SQL text dynamic, and there is no compile-time
-//! cache entry to prepare for four tables that this lane's migration creates.
-//! The migration is the authority on every guard; a macro would check the
-//! column names and prove nothing about the triggers.
+//! Query style follows the repository rule: fixed statements use the checked
+//! macros, and the two list readers whose optional filters, keyset cursor and
+//! visibility predicate are assembled from static SQL fragments stay runtime
+//! queries with the reason named at the statement. The migration is the
+//! authority on every guard; a macro checks the column names, not the triggers.
 
 use crate::tickets::ClientVisibility;
 use crate::{DbError, DbResult};
@@ -327,6 +324,9 @@ pub struct NewIntake {
     pub hazard_flags: Vec<String>,
     pub notes: Option<String>,
     pub lines: Vec<NewIntakeLine>,
+    /// The physical credit line that caused this intake, when the intake is a
+    /// credit disposition. Ordinary receipts leave it None.
+    pub credit_note_line_id: Option<Uuid>,
 }
 
 /// A custody event a caller records.
@@ -411,6 +411,88 @@ fn visibility_binds(visibility: Option<ClientVisibility>) -> (bool, Uuid) {
 
 // Mapping --------------------------------------------------------------------
 
+struct IntakeRow {
+    id: Uuid,
+    client_id: Uuid,
+    site_id: Option<Uuid>,
+    ticket_id: Option<Uuid>,
+    reference: Option<String>,
+    received_at: DateTime<Utc>,
+    received_by_name: String,
+    received_by_user_id: Option<Uuid>,
+    signature_document_id: Option<Uuid>,
+    document_reference: Option<String>,
+    data_destruction_required: bool,
+    hazard_flags: Vec<String>,
+    notes: Option<String>,
+    status: String,
+    closed_at: Option<DateTime<Utc>>,
+    closed_by: Option<Uuid>,
+    created_by: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl From<IntakeRow> for EwasteIntake {
+    fn from(row: IntakeRow) -> Self {
+        EwasteIntake {
+            id: row.id,
+            client_id: row.client_id,
+            site_id: row.site_id,
+            ticket_id: row.ticket_id,
+            reference: row.reference,
+            received_at: row.received_at,
+            received_by_name: row.received_by_name,
+            received_by_user_id: row.received_by_user_id,
+            signature_document_id: row.signature_document_id,
+            document_reference: row.document_reference,
+            data_destruction_required: row.data_destruction_required,
+            hazard_flags: row.hazard_flags,
+            notes: row.notes,
+            status: row.status,
+            closed_at: row.closed_at,
+            closed_by: row.closed_by,
+            created_by: row.created_by,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+struct EventRow {
+    id: Uuid,
+    intake_id: Uuid,
+    line_id: Option<Uuid>,
+    event_kind: String,
+    occurred_at: DateTime<Utc>,
+    storage_class: Option<String>,
+    location_note: Option<String>,
+    partner_name: Option<String>,
+    disposition_id: Option<Uuid>,
+    actor_user_id: Option<Uuid>,
+    notes: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+impl From<EventRow> for EwasteEvent {
+    fn from(row: EventRow) -> Self {
+        EwasteEvent {
+            id: row.id,
+            intake_id: row.intake_id,
+            line_id: row.line_id,
+            event_kind: row.event_kind,
+            occurred_at: row.occurred_at,
+            storage_class: row.storage_class,
+            location_note: row.location_note,
+            partner_name: row.partner_name,
+            disposition_id: row.disposition_id,
+            actor_user_id: row.actor_user_id,
+            notes: row.notes,
+            created_at: row.created_at,
+        }
+    }
+}
+
 fn intake_from_row(row: &sqlx::postgres::PgRow) -> DbResult<EwasteIntake> {
     Ok(EwasteIntake {
         id: row.try_get("id").map_err(DbError::Sql)?,
@@ -457,23 +539,6 @@ fn disposition_from_row(row: &sqlx::postgres::PgRow) -> DbResult<EwasteDispositi
     })
 }
 
-fn event_from_row(row: &sqlx::postgres::PgRow) -> DbResult<EwasteEvent> {
-    Ok(EwasteEvent {
-        id: row.try_get("id").map_err(DbError::Sql)?,
-        intake_id: row.try_get("intake_id").map_err(DbError::Sql)?,
-        line_id: row.try_get("line_id").map_err(DbError::Sql)?,
-        event_kind: row.try_get("event_kind").map_err(DbError::Sql)?,
-        occurred_at: row_datetime(row, "occurred_at")?,
-        storage_class: row.try_get("storage_class").map_err(DbError::Sql)?,
-        location_note: row.try_get("location_note").map_err(DbError::Sql)?,
-        partner_name: row.try_get("partner_name").map_err(DbError::Sql)?,
-        disposition_id: row.try_get("disposition_id").map_err(DbError::Sql)?,
-        actor_user_id: row.try_get("actor_user_id").map_err(DbError::Sql)?,
-        notes: row.try_get("notes").map_err(DbError::Sql)?,
-        created_at: row_datetime(row, "created_at")?,
-    })
-}
-
 const INTAKE_COLUMNS: &str = "id, client_id, site_id, ticket_id, reference, \
     received_at, received_by_name, received_by_user_id, signature_document_id, \
     document_reference, data_destruction_required, hazard_flags, notes, status, \
@@ -491,31 +556,32 @@ pub async fn create_intake(
     intake_id: Uuid,
     input: &NewIntake,
 ) -> DbResult<EwasteIntake> {
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO ewaste_intakes (
              id, org_id, client_id, site_id, ticket_id, reference, received_at,
              received_by_name, received_by_user_id, signature_document_id,
              document_reference, data_destruction_required, hazard_flags, notes,
-             created_by
+             created_by, credit_note_line_id
            ) VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
            )"#,
+        intake_id,
+        org_id,
+        input.client_id,
+        input.site_id,
+        input.ticket_id,
+        input.reference.as_deref(),
+        input.received_at,
+        input.received_by_name.trim(),
+        input.received_by_user_id.or(Some(user_id)),
+        input.signature_document_id,
+        input.document_reference.as_deref(),
+        input.data_destruction_required,
+        &input.hazard_flags,
+        input.notes.as_deref(),
+        user_id,
+        input.credit_note_line_id,
     )
-    .bind(intake_id)
-    .bind(org_id)
-    .bind(input.client_id)
-    .bind(input.site_id)
-    .bind(input.ticket_id)
-    .bind(input.reference.as_deref())
-    .bind(input.received_at)
-    .bind(input.received_by_name.trim())
-    .bind(input.received_by_user_id.or(Some(user_id)))
-    .bind(input.signature_document_id)
-    .bind(input.document_reference.as_deref())
-    .bind(input.data_destruction_required)
-    .bind(input.hazard_flags.as_slice())
-    .bind(input.notes.as_deref())
-    .bind(user_id)
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?;
@@ -662,25 +728,25 @@ pub async fn record_event(
     input: &NewEvent,
 ) -> DbResult<Uuid> {
     let id = Uuid::now_v7();
-    sqlx::query(
+    sqlx::query!(
         r#"INSERT INTO ewaste_events (
              id, org_id, intake_id, line_id, event_kind, occurred_at,
              storage_class, location_note, partner_name, actor_user_id, notes
            ) VALUES (
              $1, $2, $3, $4, $5, coalesce($6, now()), $7, $8, $9, $10, $11
            )"#,
+        id,
+        org_id,
+        intake_id,
+        input.line_id,
+        input.event_kind.trim(),
+        input.occurred_at,
+        input.storage_class.as_deref().map(str::trim),
+        input.location_note.as_deref(),
+        input.partner_name.as_deref().map(str::trim),
+        input.actor_user_id,
+        input.notes.as_deref(),
     )
-    .bind(id)
-    .bind(org_id)
-    .bind(intake_id)
-    .bind(input.line_id)
-    .bind(input.event_kind.trim())
-    .bind(input.occurred_at)
-    .bind(input.storage_class.as_deref().map(str::trim))
-    .bind(input.location_note.as_deref())
-    .bind(input.partner_name.as_deref().map(str::trim))
-    .bind(input.actor_user_id)
-    .bind(input.notes.as_deref())
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?;
@@ -699,13 +765,13 @@ pub async fn set_destruction_state(
     state: &str,
     document_id: Option<Uuid>,
 ) -> DbResult<()> {
-    let data_bearing: Option<bool> = sqlx::query_scalar(
+    let data_bearing: Option<bool> = sqlx::query_scalar!(
         r#"SELECT data_bearing FROM ewaste_intake_lines
             WHERE id = $1 AND org_id = $2 AND intake_id = $3"#,
+        line_id,
+        org_id,
+        intake_id,
     )
-    .bind(line_id)
-    .bind(org_id)
-    .bind(intake_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(guard_error)?;
@@ -717,21 +783,21 @@ pub async fn set_destruction_state(
         ));
     }
 
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         r#"UPDATE ewaste_intake_lines
-              SET destruction_status = $1,
-                  destruction_completed_at = CASE WHEN $1 = 'completed' THEN now() ELSE NULL END,
-                  destruction_completed_by = CASE WHEN $1 = 'completed' THEN $2 ELSE NULL END,
-                  destruction_document_id = CASE WHEN $1 = 'completed' THEN $3 ELSE NULL END,
+              SET destruction_status = $1::text,
+                  destruction_completed_at = CASE WHEN $1::text = 'completed' THEN now() ELSE NULL END,
+                  destruction_completed_by = CASE WHEN $1::text = 'completed' THEN $2::uuid ELSE NULL END,
+                  destruction_document_id = CASE WHEN $1::text = 'completed' THEN $3::uuid ELSE NULL END,
                   updated_at = now()
-            WHERE id = $4 AND org_id = $5 AND intake_id = $6"#,
+            WHERE id = $4::uuid AND org_id = $5::uuid AND intake_id = $6::uuid"#,
+        state.trim(),
+        user_id,
+        document_id,
+        line_id,
+        org_id,
+        intake_id,
     )
-    .bind(state.trim())
-    .bind(user_id)
-    .bind(document_id)
-    .bind(line_id)
-    .bind(org_id)
-    .bind(intake_id)
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?
@@ -802,15 +868,15 @@ pub async fn close_intake(
     user_id: Uuid,
     intake_id: Uuid,
 ) -> DbResult<EwasteIntake> {
-    let affected = sqlx::query(
+    let affected = sqlx::query!(
         r#"UPDATE ewaste_intakes
               SET status = 'closed', closed_at = now(), closed_by = $1,
                   updated_at = now()
             WHERE id = $2 AND org_id = $3 AND status = 'open'"#,
+        user_id,
+        intake_id,
+        org_id,
     )
-    .bind(user_id)
-    .bind(intake_id)
-    .bind(org_id)
     .execute(&mut *conn)
     .await
     .map_err(guard_error)?
@@ -855,16 +921,21 @@ pub async fn get_intake(
     org_id: Uuid,
     intake_id: Uuid,
 ) -> DbResult<EwasteIntake> {
-    let row = sqlx::query(&format!(
-        "SELECT {INTAKE_COLUMNS} FROM ewaste_intakes WHERE org_id = $1 AND id = $2"
-    ))
-    .bind(org_id)
-    .bind(intake_id)
+    let row = sqlx::query_as!(
+        IntakeRow,
+        r#"SELECT id, client_id, site_id, ticket_id, reference,
+                  received_at, received_by_name, received_by_user_id, signature_document_id,
+                  document_reference, data_destruction_required, hazard_flags, notes, status,
+                  closed_at, closed_by, created_by, created_at, updated_at
+             FROM ewaste_intakes WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        intake_id,
+    )
     .fetch_optional(&mut *conn)
     .await
     .map_err(guard_error)?
     .ok_or(DbError::NotFound)?;
-    intake_from_row(&row)
+    Ok(row.into())
 }
 
 /// Intakes for the org, newest receipt first, with their weights aggregated in
@@ -879,6 +950,7 @@ pub async fn list_intakes(
         Some((received_at, id)) => (Some(received_at), Some(id)),
         None => (None, None),
     };
+    // Runtime query: optional filters, keyset cursor and visibility are assembled from static fragments, which a macro cannot express.
     let rows = sqlx::query(&format!(
         r#"SELECT {columns},
                   coalesce(l.line_count, 0)::bigint AS line_count,
@@ -1009,20 +1081,21 @@ pub async fn list_events(
     org_id: Uuid,
     intake_id: Uuid,
 ) -> DbResult<Vec<EwasteEvent>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query_as!(
+        EventRow,
         r#"SELECT id, intake_id, line_id, event_kind, occurred_at, storage_class,
                   location_note, partner_name, disposition_id, actor_user_id,
                   notes, created_at
              FROM ewaste_events
             WHERE org_id = $1 AND intake_id = $2
             ORDER BY occurred_at, created_at, id"#,
+        org_id,
+        intake_id,
     )
-    .bind(org_id)
-    .bind(intake_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(guard_error)?;
-    rows.iter().map(event_from_row).collect()
+    Ok(rows.into_iter().map(EwasteEvent::from).collect())
 }
 
 /// The dispositions of one intake.
@@ -1107,6 +1180,7 @@ pub async fn list_dispositions_for_org(
         Some((disposed_at, created_at, id)) => (Some(disposed_at), Some(created_at), Some(id)),
         None => (None, None, None),
     };
+    // Runtime query: optional filters, keyset cursor and visibility are assembled from static fragments, which a macro cannot express.
     let rows = sqlx::query(&format!(
         r#"SELECT d.id, d.intake_id, d.line_id, d.pathway, d.partner_name,
                   d.disposed_at, d.weight_ng::text AS weight_ng, d.certificate_reference, d.document_id,

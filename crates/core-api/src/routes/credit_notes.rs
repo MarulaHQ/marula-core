@@ -49,7 +49,8 @@ use core_domain::entities::{
 use core_domain::events::{
     types, CreditNoteApplied, CreditNoteIssued, CreditNoteRefunded, InvoicePaymentRecorded,
 };
-use core_domain::policy::{Action, Module, Permission};
+use core_domain::mass::MassInput;
+use core_domain::policy::{Action, BoardOp, Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -67,7 +68,64 @@ const ENTITY: &str = "credit_note";
 /// The invoice-payment provider name credit applications ride.
 const CREDIT_PROVIDER: &str = "credit_note";
 
+/// A physical disposition acts on stock or custody, so it carries the same
+/// movement grant the dedicated stock routes require; the class-changing
+/// dispositions also carry the commercial edit grant pool commissioning asks
+/// for. `ewaste` additionally has the commercial create grant the issue route
+/// already requires.
+fn require_physical_permission(
+    principal: &core_domain::entities::Principal,
+    disposition: &str,
+) -> ApiResult<()> {
+    require_permission(principal, Permission::MoveStock)?;
+    match disposition {
+        "pool" | "refurbishment" | "parts" => {
+            require_permission(principal, commercial(Action::Edit))
+        }
+        _ => Ok(()),
+    }
+}
+
 // --- wire structs ----------------------------------------------------------
+
+/// A credit line that names the invoice line it corrects must agree with that
+/// line: same client, same credit document when one is named, and the same
+/// source pair. Otherwise the credit would correct one charge while claiming
+/// another.
+#[allow(clippy::too_many_arguments)]
+async fn check_invoice_line_binding(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    client_id: Uuid,
+    credit_invoice_id: Option<Uuid>,
+    source_kind: &str,
+    source_id: Uuid,
+    invoice_line_id: Uuid,
+) -> ApiResult<()> {
+    let binding = core_db::credit_notes::invoice_line_binding(&mut *conn, org_id, invoice_line_id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::Validation("the corrected invoice line is not in this organisation".into())
+        })?;
+    if binding.client_id != client_id {
+        return Err(ApiError::Validation(
+            "the corrected invoice line is not this client's line".into(),
+        ));
+    }
+    if let Some(credit_invoice) = credit_invoice_id {
+        if binding.invoice_id != credit_invoice {
+            return Err(ApiError::Validation(
+                "the corrected invoice line belongs to another invoice".into(),
+            ));
+        }
+    }
+    if binding.source_kind != source_kind || binding.source_id != source_id {
+        return Err(ApiError::Validation(
+            "the line's source differs from the source of the invoice line it corrects".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// POST /api/credit-notes body.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -113,9 +171,38 @@ pub struct CreditLineInput {
     #[serde(default)]
     pub physical: bool,
     /// What happened to the unit, when the correction gives one back:
-    /// `sale_stock`, `pool`, `refurbishment` or `ewaste`. Required when
-    /// `physical`, refused when not.
+    /// `sale_stock`, `pool`, `refurbishment`, `parts` or `ewaste`. Required
+    /// when `physical`, refused when not.
     pub disposition: Option<String>,
+    /// Where a `sale_stock` credit restocks the item. Required for that
+    /// disposition and refused for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<uuid::Uuid>)]
+    pub location_id: Option<Uuid>,
+    /// Condition grade for a `pool` credit (defaults to good).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_grade: Option<String>,
+    /// Data-wipe evidence for a `pool` credit, when the unit stores data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_wipe_ref: Option<String>,
+    /// Explicit answer for a `pool` credit: whether the returned unit stores
+    /// data. Required for that disposition, refused for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stores_data: Option<bool>,
+    /// Total e-waste weight for an `ewaste` credit, using the additive mass
+    /// shape. When absent, the stock item's canonical weight is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<MassInput>,
+    /// Deprecated whole-gram alias for an `ewaste` credit weight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_g: Option<i64>,
+    /// Whether the returned unit stores data (an `ewaste` credit line).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_bearing: Option<bool>,
+    /// Whether the client requires data destruction before disposal (an
+    /// `ewaste` credit line; needs `data_bearing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_destruction_required: Option<bool>,
 }
 
 /// The credit document plus its allocation ledger (GET /{id}).
@@ -207,7 +294,9 @@ pub fn routes(gen: ApiGeneration) -> Router<AppState> {
 // --- handlers -----------------------------------------------------------------
 
 /// POST /api/credit-notes — issue a client credit through the
-/// instant-first write path.
+/// instant-first write path. Physical-line metadata stays a financial record
+/// on this compatibility route; stock and custody effects are issued through
+/// `POST /api/credit-notes/physical`.
 #[utoipa::path(
     operation_id = "credit_notes_issue",
     post,
@@ -227,6 +316,48 @@ pub async fn issue(
     extensions: Extensions,
     Json(req): Json<IssueCreditNoteRequest>,
 ) -> ApiResult<Json<CreditNoteMutationResponse>> {
+    issue_inner(state, extensions, req, false).await
+}
+
+/// POST /api/credit-notes/physical — the version-safe path for issuing a
+/// credit that carries a physical disposition. An older API instance has no
+/// route here and answers 404 before writing, so a new Web client cannot
+/// mistake an ignored disposition for completion; this handler validates and
+/// writes both the credit and its physical consequence.
+#[utoipa::path(
+    operation_id = "credit_notes_issue_physical",
+    post,
+    path = "/api/credit-notes/physical",
+    tag = "billing",
+    security(("bearer" = [])),
+    request_body = IssueCreditNoteRequest,
+    responses(
+        (status = 200, body = CreditNoteMutationResponse),
+        (status = 403, description = "caller lacks stock:move or a disposition permission"),
+        (status = 404, description = "client or invoice not visible in scope"),
+        (status = 409, description = "idempotency key reused"),
+        (status = 422, description = "validation failure")
+    )
+)]
+pub async fn issue_physical(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Json(req): Json<IssueCreditNoteRequest>,
+) -> ApiResult<Json<CreditNoteMutationResponse>> {
+    if !req.lines.iter().any(|line| line.physical) {
+        return Err(ApiError::Validation(
+            "the physical credit path needs at least one physical line".into(),
+        ));
+    }
+    issue_inner(state, extensions, req, true).await
+}
+
+async fn issue_inner(
+    state: AppState,
+    extensions: Extensions,
+    req: IssueCreditNoteRequest,
+    apply_physical: bool,
+) -> ApiResult<Json<CreditNoteMutationResponse>> {
     let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
     require_permission(&authed.principal, commercial(Action::Create))?;
     require_permission(&authed.principal, Permission::ViewFinancials)?;
@@ -235,7 +366,15 @@ pub async fn issue(
     }
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
-    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let fingerprint = match (apply_physical, serde_json::to_value(&req)) {
+        // The compatibility route keeps the original request fingerprint. The
+        // physical route namespaces its fingerprint so the same key and payload
+        // submitted on the other route is a typed 409, never a financial-only
+        // replay that silently skipped the stock disposition.
+        (true, Ok(request)) => serde_json::json!({ "route": "physical", "request": request }),
+        (false, request) => request.unwrap_or(Value::Null),
+        (true, Err(_)) => Value::Null,
+    };
     let key = req.instant.idempotency_key.clone();
 
     let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
@@ -253,10 +392,15 @@ pub async fn issue(
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
-        // Client must exist in scope.
-        core_db::clients::get_client(&mut *ctx.tx, ctx.org_id, req.client_id)
-            .await
-            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        // Client must exist in scope, including restricted-client visibility.
+        crate::routes::clients::require_client_visible(
+            &mut ctx.tx,
+            ctx.org_id,
+            req.client_id,
+            &authed.principal,
+        )
+        .await
+        .map_err(instant::mutation_scope_err)?;
 
         // Currency doctrine (ADR 0002): the credit never converts. A
         // credit riding an invoice adopts the invoice's currency; a
@@ -309,8 +453,16 @@ pub async fn issue(
                 }
             }
         }
+        // Reserve the credit-note number before the physical-source row locks:
+        // candidate invoicing takes the org sequence first and the cost line
+        // second, so the reverse order here would form a lock cycle.
+        let number = core_db::invoices::next_number(&mut *ctx.tx, ctx.org_id, "CRN-").await?;
         let id = Uuid::now_v7();
         let mut lines: Vec<CreditNoteLine> = Vec::with_capacity(req.lines.len());
+        let mut physical_work: Vec<core_db::credit_notes::PhysicalCreditDisposition> =
+            Vec::new();
+        let mut physical_sources: std::collections::HashSet<Uuid> =
+            std::collections::HashSet::new();
         for (position, line) in req.lines.iter().enumerate() {
             if !is_credit_line_source_kind(&line.source_kind) {
                 return Err(ApiError::Validation(format!(
@@ -347,39 +499,22 @@ pub async fn issue(
             // same source. Otherwise the credit would correct one charge while
             // claiming another.
             if let Some(invoice_line_id) = line.invoice_line_id {
-                let binding = core_db::credit_notes::invoice_line_binding(
+                check_invoice_line_binding(
                     &mut ctx.tx,
                     ctx.org_id,
+                    req.client_id,
+                    req.invoice_id,
+                    &line.source_kind,
+                    line.source_id,
                     invoice_line_id,
                 )
                 .await?;
-                let binding = binding.ok_or_else(|| {
-                    ApiError::Validation("the corrected invoice line is not in this organisation".into())
-                })?;
-                if binding.client_id != req.client_id {
-                    return Err(ApiError::Validation(
-                        "the corrected invoice line is not this client's line".into(),
-                    ));
-                }
-                if let Some(credit_invoice) = req.invoice_id {
-                    if binding.invoice_id != credit_invoice {
-                        return Err(ApiError::Validation(
-                            "the corrected invoice line belongs to another invoice".into(),
-                        ));
-                    }
-                }
-                if binding.source_kind != line.source_kind || binding.source_id != line.source_id {
-                    return Err(ApiError::Validation(
-                        "the line's source differs from the source of the invoice line it corrects"
-                            .into(),
-                    ));
-                }
             }
             match (line.physical, line.disposition.as_deref()) {
                 (true, Some(disposition)) if is_credit_line_disposition(disposition) => {}
                 (true, Some(disposition)) => {
                     return Err(ApiError::Validation(format!(
-                        "disposition must be one of sale_stock, pool, refurbishment, ewaste (got {disposition})"
+                        "disposition must be one of sale_stock, pool, refurbishment, parts, ewaste (got {disposition})"
                     )))
                 }
                 (true, None) => {
@@ -394,13 +529,240 @@ pub async fn issue(
                 }
                 (false, None) => {}
             }
+            if !line.physical
+                && (line.location_id.is_some()
+                    || line.condition_grade.is_some()
+                    || line.data_wipe_ref.is_some()
+                    || line.stores_data.is_some()
+                    || line.weight.is_some()
+                    || line.weight_g.is_some()
+                    || line.data_bearing.is_some()
+                    || line.data_destruction_required.is_some())
+            {
+                return Err(ApiError::Validation(
+                    "disposition details apply only to a physical credit line".into(),
+                ));
+            }
+            let line_id = Uuid::now_v7();
+            let mut invoice_line_id = line.invoice_line_id;
+            let mut physical_weight_ng: Option<i128> = None;
+            if line.physical && apply_physical {
+                let disposition = line.disposition.as_deref().unwrap_or_default();
+                require_physical_permission(&authed.principal, disposition)?;
+                if line.source_kind != "ticket_cost_line" {
+                    return Err(ApiError::Conflict(
+                        "a physical credit must correct a priced cost line (ticket_cost_line)"
+                            .into(),
+                    ));
+                }
+                let source = core_db::credit_notes::physical_source(
+                    &mut ctx.tx,
+                    ctx.org_id,
+                    line.source_id,
+                )
+                .await?
+                .ok_or_else(|| {
+                    ApiError::Conflict(
+                        "a physical credit must correct a priced cost line that exists".into(),
+                    )
+                })?;
+                if let Some(ticket_id) = source.ticket_id {
+                    let ticket = crate::routes::costs::ticket_for_board_check(
+                        &mut ctx.tx,
+                        &authed.principal,
+                        ctx.org_id,
+                        ticket_id,
+                        BoardOp::View,
+                    )
+                    .await?;
+                    crate::routes::tickets::require_ticket_visible(
+                        &mut ctx.tx,
+                        ctx.org_id,
+                        &ticket,
+                        &authed.principal,
+                    )
+                    .await?;
+                }
+                if let Some(project_id) = source.project_id {
+                    crate::routes::stock::project_for_stock_draw(
+                        &mut ctx.tx,
+                        &authed.principal,
+                        ctx.org_id,
+                        project_id,
+                    )
+                    .await?;
+                }
+                let movement_id = source.stock_movement_id.ok_or_else(|| {
+                    ApiError::Conflict(
+                        "a physical credit must correct a stock consumption; this line did not come from stock"
+                            .into(),
+                    )
+                })?;
+                if !physical_sources.insert(line.source_id)
+                    || core_db::credit_notes::cost_line_credited(
+                        &mut ctx.tx,
+                        ctx.org_id,
+                        line.source_id,
+                    )
+                    .await?
+                {
+                    return Err(ApiError::UniqueConflict {
+                        kind: "unit_already_credited",
+                        message: "that unit has already been credited and disposed of",
+                    });
+                }
+                if invoice_line_id.is_none() {
+                    if let Some(derived) = source.invoice_line_id {
+                        check_invoice_line_binding(
+                            &mut ctx.tx,
+                            ctx.org_id,
+                            req.client_id,
+                            req.invoice_id,
+                            &line.source_kind,
+                            line.source_id,
+                            derived,
+                        )
+                        .await?;
+                        invoice_line_id = Some(derived);
+                    }
+                }
+                match disposition {
+                    "sale_stock" => {
+                        if line.location_id.is_none() {
+                            return Err(ApiError::Validation(
+                                "a sale_stock credit line needs the location to restock into"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    "pool" | "refurbishment" | "parts" | "ewaste"
+                        if line.location_id.is_some() =>
+                    {
+                        return Err(ApiError::Validation(
+                            "location_id applies only to a sale_stock credit line".into(),
+                        ));
+                    }
+                    "pool" | "refurbishment" | "parts" | "ewaste" => {}
+                    _ => {}
+                }
+                if disposition != "pool" {
+                    if line.stores_data.is_some() {
+                        return Err(ApiError::Validation(
+                            "stores_data applies only to a pool credit line".into(),
+                        ));
+                    }
+                    if line.condition_grade.is_some() || line.data_wipe_ref.is_some() {
+                        return Err(ApiError::Validation(
+                            "condition_grade and data_wipe_ref apply only to a pool credit line"
+                                .into(),
+                        ));
+                    }
+                }
+                if let Some(grade) = line.condition_grade.as_deref() {
+                    let grade = grade.trim();
+                    if !grade.is_empty() && !core_domain::entities::is_valid_return_condition(grade)
+                    {
+                        return Err(ApiError::Validation(
+                            "condition_grade must be one of: good, fair, damaged".into(),
+                        ));
+                    }
+                }
+                if let Some(wipe) = line.data_wipe_ref.as_deref() {
+                    let wipe = wipe.trim();
+                    if wipe.chars().count() > 200 {
+                        return Err(ApiError::Validation(
+                            "data_wipe_ref must be at most 200 characters".into(),
+                        ));
+                    }
+                }
+                if disposition == "pool" {
+                    let Some(stores_data) = line.stores_data else {
+                        return Err(ApiError::Validation(
+                            "answer stores_data on a pool credit line: true or false decides whether the unit needs wipe evidence"
+                                .into(),
+                        ));
+                    };
+                    let has_wipe = line
+                        .data_wipe_ref
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|wipe| !wipe.is_empty());
+                    if stores_data && !has_wipe {
+                        return Err(ApiError::Validation(
+                            "a device that stores data needs its wipe evidence before it returns to the pool".into(),
+                        ));
+                    }
+                }
+                if line.weight.is_some() && line.weight_g.is_some() {
+                    return Err(ApiError::Validation(
+                        "send either weight or weight_g, not both".into(),
+                    ));
+                }
+                if disposition == "ewaste" {
+                    physical_weight_ng = crate::weight::resolve_mass_input_wide(
+                        line.weight.as_ref(),
+                        line.weight_g,
+                        "credit line weight",
+                    )?;
+                    if line.data_destruction_required == Some(true)
+                        && line.data_bearing != Some(true)
+                    {
+                        return Err(ApiError::Validation(
+                            "data_destruction_required needs data_bearing".into(),
+                        ));
+                    }
+                } else {
+                    if line.weight.is_some() || line.weight_g.is_some() {
+                        return Err(ApiError::Validation(
+                            "weight applies only to an ewaste credit line".into(),
+                        ));
+                    }
+                    if line.data_bearing == Some(true)
+                        || line.data_destruction_required == Some(true)
+                    {
+                        return Err(ApiError::Validation(
+                            "data-bearing flags apply only to an ewaste credit line".into(),
+                        ));
+                    }
+                }
+                let grade = line
+                    .condition_grade
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .map(str::to_string);
+                let wipe = line
+                    .data_wipe_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_string);
+                physical_work.push(core_db::credit_notes::PhysicalCreditDisposition {
+                    credit_note_id: id,
+                    credit_note_line_id: line_id,
+                    credit_note_number: String::new(),
+                    client_id: req.client_id,
+                    source_id: line.source_id,
+                    stock_movement_id: movement_id,
+                    disposition: disposition.to_string(),
+                    location_id: line.location_id,
+                    condition_grade: grade,
+                    data_wipe_ref: wipe,
+                    weight_ng: physical_weight_ng,
+                    data_bearing: disposition == "ewaste" && line.data_bearing == Some(true),
+                    data_destruction_required: disposition == "ewaste"
+                        && line.data_destruction_required == Some(true),
+                    user_id,
+                    user_display_name: authed.principal.user.display_name.clone(),
+                });
+            }
             lines.push(CreditNoteLine {
-                id: Uuid::now_v7(),
+                id: line_id,
                 org_id: ctx.org_id,
                 credit_note_id: id,
                 source_kind: line.source_kind.clone(),
                 source_id: line.source_id,
-                invoice_line_id: line.invoice_line_id,
+                invoice_line_id,
                 description: line.description.trim().to_string(),
                 quantity_minutes: line.quantity_minutes,
                 amount_minor: line.amount_minor,
@@ -412,7 +774,6 @@ pub async fn issue(
             });
         }
 
-        let number = core_db::invoices::next_number(&mut *ctx.tx, ctx.org_id, "CRN-").await?;
         let note = CreditNote {
             id,
             org_id: ctx.org_id,
@@ -432,6 +793,16 @@ pub async fn issue(
         note.validate().map_err(ApiError::from)?;
         core_db::credit_notes::insert_credit_note(&mut *ctx.tx, &note).await?;
         core_db::credit_notes::insert_lines(&mut ctx.tx, ctx.org_id, id, &lines).await?;
+        for work in &mut physical_work {
+            work.credit_note_number = note.number.clone();
+            let outcome =
+                core_db::credit_notes::apply_physical_disposition(&mut ctx.tx, ctx.org_id, work)
+                    .await?;
+            if let Some(movement) = outcome.stock_movement.as_ref() {
+                crate::routes::stock::emit_movement_side_effects(&mut ctx, org_id, movement, None)
+                    .await?;
+            }
+        }
         let write_seq = instant::entity_seq(
             &mut ctx,
             instant::SeqSpec {
@@ -1060,6 +1431,11 @@ pub async fn void(
                     .into(),
             ));
         }
+        if core_db::credit_notes::has_physical_disposition(&mut ctx.tx, org_id, id).await? {
+            return Err(ApiError::Conflict(
+                "a credit note that committed a physical disposition cannot be voided".into(),
+            ));
+        }
         let write_seq = instant::entity_seq(
             &mut ctx,
             instant::SeqSpec {
@@ -1116,4 +1492,44 @@ pub async fn void(
     .await?;
 
     Ok(Json(outcome.into_response()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_service_credit_serialization_omits_new_optional_fields() {
+        let req: IssueCreditNoteRequest = serde_json::from_value(serde_json::json!({
+            "client_id": Uuid::nil(),
+            "total_minor": 100,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "contract_line",
+                "source_id": Uuid::nil(),
+                "description": "Goodwill",
+                "amount_minor": 100
+            }],
+            "idempotency_key": "legacy-key"
+        }))
+        .expect("legacy request parses");
+        let serialized = serde_json::to_value(&req).expect("request serializes");
+        let line = &serialized["lines"][0];
+        for field in [
+            "location_id",
+            "condition_grade",
+            "data_wipe_ref",
+            "stores_data",
+            "weight",
+            "weight_g",
+            "data_bearing",
+            "data_destruction_required",
+        ] {
+            assert!(
+                line.get(field).is_none(),
+                "{field} must stay out of legacy request fingerprints"
+            );
+        }
+        assert_eq!(line["disposition"], Value::Null);
+    }
 }

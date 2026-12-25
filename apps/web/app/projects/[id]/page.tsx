@@ -66,6 +66,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, useAuth, useRequireAuth } from "../../../lib/api";
 import { ProjectTimelineSurface } from "../../../components/project-timeline-surface";
+import { ReverseUseDialog } from "../../../components/stock/reverse-use-dialog";
 import { dueLabel, money } from "../../../lib/format";
 import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import {
@@ -118,6 +119,11 @@ type RollupCostLineRow = {
   amount_minor: number;
   currency: string;
   base_amount_minor?: number | null;
+  stock_movement_id?: string | null;
+  can_reverse?: boolean;
+  cost_line_invoiced?: boolean;
+  cost_line_credited?: boolean;
+  reversed_by_movement_id?: string | null;
 };
 
 type ProjectRollup = Omit<
@@ -141,6 +147,10 @@ export default function ProjectDetailPage() {
   const { me } = useAuth();
   const params = useParams<{ id: string }>();
   const projectId = params.id;
+  const canReverseStock =
+    (me?.permissions ?? []).includes("commercial:edit") &&
+    (me?.permissions ?? []).includes("financial:read");
+  const [reverseLine, setReverseLine] = useState<RollupCostLineRow | null>(null);
 
   const [project, setProject] = useState<Project | null>(null);
   const [client, setClient] = useState<Client | null>(null);
@@ -1075,13 +1085,37 @@ export default function ProjectDetailPage() {
                     {line.description}
                   </span>
                 </span>
-                <span className="tabular-nums" style={{ color: "var(--m-text-secondary)" }}>
-                  {money(line.amount_minor, line.currency)}
-                  {line.base_amount_minor !== null &&
-                  line.base_amount_minor !== undefined &&
-                  line.currency !== rollup.base_currency
-                    ? ` · ${money(line.base_amount_minor, rollup.base_currency)} locked`
-                    : ""}
+                <span className="flex items-center gap-2 tabular-nums" style={{ color: "var(--m-text-secondary)" }}>
+                  <span>
+                    {money(line.amount_minor, line.currency)}
+                    {line.base_amount_minor !== null &&
+                    line.base_amount_minor !== undefined &&
+                    line.currency !== rollup.base_currency
+                      ? ` · ${money(line.base_amount_minor, rollup.base_currency)} locked`
+                      : ""}
+                  </span>
+                  {line.can_reverse === true && canReverseStock && line.stock_movement_id ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setReverseLine(line)}
+                      data-testid={`project-reverse-${line.stock_movement_id}`}
+                    >
+                      Reverse use
+                    </Button>
+                  ) : line.kind === "parts" && line.reversed_by_movement_id ? (
+                    <Badge tone="neutral" data-testid={`project-reversed-${line.line_id}`}>
+                      Reversed
+                    </Badge>
+                  ) : line.kind === "parts" && line.cost_line_credited ? (
+                    <Badge tone="neutral" data-testid={`project-credited-${line.line_id}`}>
+                      Credited
+                    </Badge>
+                  ) : line.kind === "parts" && line.cost_line_invoiced ? (
+                    <span style={{ color: "var(--m-text-muted)" }} data-testid={`project-invoiced-${line.line_id}`}>
+                      Invoiced — issue a credit note
+                    </span>
+                  ) : null}
                 </span>
               </li>
             ))}
@@ -1433,6 +1467,18 @@ export default function ProjectDetailPage() {
         setReason={setHoldReason}
         busy={busy}
         onHold={() => void putOnHold()}
+      />
+      <ReverseUseDialog
+        open={reverseLine !== null}
+        onOpenChange={(open) => {
+          if (!open) setReverseLine(null);
+        }}
+        movementId={reverseLine?.stock_movement_id ?? null}
+        itemName={reverseLine?.description}
+        onReversed={() => {
+          setReverseLine(null);
+          void refresh();
+        }}
       />
       </div>
   );

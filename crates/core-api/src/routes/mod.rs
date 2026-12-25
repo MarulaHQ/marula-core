@@ -1615,6 +1615,10 @@ fn api_surface(gen: ApiGeneration, state: AppState) -> Router<AppState> {
             &rp("/credit-notes"),
             get(credit_notes::list).post(credit_notes::issue),
         )
+        .route(
+            &rp("/credit-notes/physical"),
+            post(credit_notes::issue_physical),
+        )
         .route(&rp("/credit-notes/{id}"), get(credit_notes::get_one))
         .route(&rp("/credit-notes/{id}/apply"), post(credit_notes::apply))
         .route(&rp("/credit-notes/{id}/refund"), post(credit_notes::refund))

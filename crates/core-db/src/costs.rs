@@ -388,6 +388,11 @@ pub async fn list_invoice_candidates(
            FROM ticket_cost_lines c
            JOIN tickets t ON t.org_id = c.org_id AND t.id = c.ticket_id
            WHERE c.org_id = $1 AND c.billable AND c.invoice_line_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM credit_line_dispositions d
+                WHERE d.org_id = c.org_id
+                  AND d.source_kind = 'ticket_cost_line'
+                  AND d.source_id = c.id)
              AND ($3::boolean
                   OR t.client_id IS NULL
                   OR NOT EXISTS (
@@ -465,6 +470,11 @@ pub async fn list_project_invoice_candidates(
            JOIN projects p ON p.org_id = c.org_id AND p.id = c.project_id
            WHERE c.org_id = $1 AND c.billable AND c.invoice_line_id IS NULL
              AND c.project_id IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM credit_line_dispositions d
+                WHERE d.org_id = c.org_id
+                  AND d.source_kind = 'ticket_cost_line'
+                  AND d.source_id = c.id)
              AND ($3::boolean
                   OR p.client_id IS NULL
                   OR NOT EXISTS (

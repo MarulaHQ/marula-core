@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO device_assets\n                             (id, org_id, client_id, scope, tag, name, kind, status,\n                              fields, custody_class)\n                           VALUES ($1, $2, $3, 'client', $4, $5, 'device', 'active',\n                                   $6, 'rental_out')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ff2a7ebbe917fff63a26bfd641912ba9900e7c82ee508f94f13bd1e7fc59cedf"
+}

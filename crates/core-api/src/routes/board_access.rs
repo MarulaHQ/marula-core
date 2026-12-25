@@ -63,6 +63,71 @@ pub async fn authorize_board_op(
     decision.expect().map_err(ApiError::Forbidden)
 }
 
+/// The subset of `ticket_ids` whose ticket exists in the org and whose board
+/// the caller may view. One ticket query and one membership query cover the
+/// page, then the same org-plus-board policy runs in memory so this matches
+/// [`authorize_board_op`] without a round trip per ticket.
+pub async fn visible_ticket_ids(
+    conn: &mut sqlx::PgConnection,
+    principal: &core_domain::entities::Principal,
+    org_id: Uuid,
+    ticket_ids: &[Uuid],
+) -> ApiResult<std::collections::HashSet<Uuid>> {
+    if ticket_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let tickets = sqlx::query!(
+        r#"SELECT t.id, t.board_id,
+                  (cl.id IS NOT NULL
+                   AND jsonb_array_length(cl.restricted_to) > 0
+                   AND NOT (cl.restricted_to ? $3::text)
+                   AND NOT $4::boolean) AS "client_hidden!"
+             FROM tickets t
+             LEFT JOIN clients cl ON cl.org_id = t.org_id AND cl.id = t.client_id
+            WHERE t.org_id = $1 AND t.id = ANY($2)"#,
+        org_id,
+        ticket_ids,
+        principal.user.id.to_string(),
+        principal.is_owner_or_admin(),
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    if tickets.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let board_ids: Vec<Uuid> = tickets
+        .iter()
+        .map(|ticket| ticket.board_id)
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let memberships = sqlx::query!(
+        r#"SELECT board_id, role::text AS "role!" FROM board_members
+            WHERE org_id = $1 AND user_id = $2 AND board_id = ANY($3)"#,
+        org_id,
+        principal.user.id,
+        &board_ids,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let roles: std::collections::HashMap<Uuid, BoardRole> = memberships
+        .into_iter()
+        .filter_map(|row| BoardRole::parse(&row.role).map(|role| (row.board_id, role)))
+        .collect();
+    let org_decision = policy::check(&principal.permissions, org_permission_for(BoardOp::View));
+    let mut visible = std::collections::HashSet::new();
+    for ticket in tickets {
+        if ticket.client_hidden {
+            continue;
+        }
+        let role = roles.get(&ticket.board_id).copied();
+        if policy::authorize_board_scoped(org_decision.clone(), role, BoardOp::View).is_allowed() {
+            visible.insert(ticket.id);
+        }
+    }
+    Ok(visible)
+}
+
 // --- annotated nav list ----------------------------------------------------
 
 /// One left-nav entry: the board plus the CALLER's annotations.
