@@ -457,13 +457,16 @@ function CreditNotesInner() {
     });
     setIssueBusy(false);
     if (!result.ok) {
-      if (hasPhysical && isUnsupportedEndpoint(result)) {
-        setIssueError(
-          "This server does not support physical credit dispositions yet. Nothing was saved — retry after the API has been updated.",
-        );
-      } else {
-        setIssueError(rejectionText(result, "The credit note was rejected."));
-      }
+      // An older API instance answers the physical path with an empty 404/405.
+      // runEnvelopeMutation turns every non-2xx into a failure (including an
+      // empty body), and isUnsupportedEndpoint maps that unstructured answer
+      // to the upgrade message without clearing the draft.
+      const unsupportedPhysical = hasPhysical && isUnsupportedEndpoint(result);
+      setIssueError(
+        unsupportedPhysical
+          ? "This server does not support physical credit dispositions yet. Nothing was saved — retry after the API has been updated."
+          : rejectionText(result, "The credit note was rejected."),
+      );
       return;
     }
     setIssueOpen(false);
