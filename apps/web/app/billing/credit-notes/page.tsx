@@ -20,6 +20,7 @@ import {
   Badge,
   Button,
   Card,
+  Checkbox,
   ColumnChooser,
   DataToolbar,
   DensitySwitch,
@@ -157,6 +158,7 @@ function CreditNotesInner() {
   const [stockLocations, setStockLocations] = useState<
     components["schemas"]["StockLocationView"][]
   >([]);
+  const [stockLocationsError, setStockLocationsError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [clientFilter, setClientFilter] = useState<string>("all");
@@ -211,6 +213,8 @@ function CreditNotesInner() {
   const [lineDisposition, setLineDisposition] = useState("none");
   const [lineLocation, setLineLocation] = useState("");
   const [lineWeight, setLineWeight] = useState("");
+  const [lineDataBearing, setLineDataBearing] = useState(false);
+  const [lineDataDestruction, setLineDataDestruction] = useState(false);
 
   // Money action dialog (apply / refund)
   const [action, setAction] = useState<{ kind: "apply" | "refund"; note: CreditNote } | null>(null);
@@ -239,9 +243,24 @@ function CreditNotesInner() {
     setNotes(n.data);
     if (c.data !== undefined) setClients(c.data);
     if (i.data !== undefined) setInvoices(i.data);
-    if (locs.data !== undefined) setStockLocations(locs.data);
+    if (locs.data !== undefined) {
+      setStockLocations(locs.data);
+      setStockLocationsError(null);
+    } else {
+      setStockLocationsError("Could not load stock locations — retry before restocking sale stock.");
+    }
     setLoadError(null);
   }, []);
+
+  async function reloadStockLocations(): Promise<void> {
+    const locs = await api.api.GET("/api/v1/stock-locations", { params: { query: {} } });
+    if (locs.data !== undefined) {
+      setStockLocations(locs.data);
+      setStockLocationsError(null);
+    } else {
+      setStockLocationsError("Could not load stock locations — retry before restocking sale stock.");
+    }
+  }
 
   useEffect(() => {
     if (auth.status === "authed" && canSee) void refresh();
@@ -309,6 +328,12 @@ function CreditNotesInner() {
       }
       weightNg = parsed.weightNg.toString();
     }
+    const dataBearing = disposition === "ewaste" && lineDataBearing;
+    const dataDestruction = disposition === "ewaste" && lineDataDestruction;
+    if (dataDestruction && !dataBearing) {
+      setIssueError("Turn on Contains data before requiring data destruction.");
+      return;
+    }
     setIssueLines((prev) => [
       ...prev,
       {
@@ -320,6 +345,8 @@ function CreditNotesInner() {
         disposition,
         location_id: disposition === "sale_stock" ? lineLocation : null,
         weight_ng: weightNg,
+        data_bearing: dataBearing,
+        data_destruction_required: dataDestruction,
       },
     ]);
     setLineSource("");
@@ -328,6 +355,8 @@ function CreditNotesInner() {
     setLineDisposition("none");
     setLineLocation("");
     setLineWeight("");
+    setLineDataBearing(false);
+    setLineDataDestruction(false);
   };
 
   const issueLinesTotal = creditLinesTotal(issueLines);
@@ -390,6 +419,9 @@ function CreditNotesInner() {
           data_wipe_ref: line.data_wipe_ref ?? null,
           weight: line.weight_ng != null ? { weight_ng: line.weight_ng } : null,
           weight_g: null,
+          data_bearing: line.disposition === "ewaste" ? (line.data_bearing ?? false) : null,
+          data_destruction_required:
+            line.disposition === "ewaste" ? (line.data_destruction_required ?? false) : null,
         })),
       }),
       request: (client, body) => client.POST("/api/v1/credit-notes", { body }),
@@ -1040,7 +1072,11 @@ function CreditNotesInner() {
                       onValueChange={(value) => {
                         setLineDisposition(value);
                         if (value !== "sale_stock") setLineLocation("");
-                        if (value !== "ewaste") setLineWeight("");
+                        if (value !== "ewaste") {
+                          setLineWeight("");
+                          setLineDataBearing(false);
+                          setLineDataDestruction(false);
+                        }
                       }}
                     >
                       <SelectTrigger className="w-full" aria-label="What came back">
@@ -1076,18 +1112,63 @@ function CreditNotesInner() {
                           ))}
                       </SelectContent>
                     </Select>
+                    {stockLocationsError !== null ? (
+                      <div
+                        className="flex items-center gap-2 text-xs"
+                        role="alert"
+                        data-testid="credit-line-locations-error"
+                      >
+                        <span style={{ color: "var(--m-status-danger-fg)" }}>
+                          {stockLocationsError}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void reloadStockLocations()}
+                          data-testid="credit-line-locations-retry"
+                        >
+                          Retry locations
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
                 {lineDisposition === "ewaste" ? (
-                  <MassField
-                    id="credit-line-weight"
-                    label="E-waste weight (optional; defaults to the item weight)"
-                    unit={weightUnit}
-                    value={lineWeight}
-                    onChange={setLineWeight}
-                    placeholder={weightUnit}
-                    testId="credit-line-weight"
-                  />
+                  <div className="grid gap-2">
+                    <MassField
+                      id="credit-line-weight"
+                      label="E-waste weight (optional; defaults to the item weight)"
+                      unit={weightUnit}
+                      value={lineWeight}
+                      onChange={setLineWeight}
+                      placeholder={weightUnit}
+                      testId="credit-line-weight"
+                    />
+                    <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={lineDataBearing}
+                        onCheckedChange={(next) => {
+                          const on = next === true;
+                          setLineDataBearing(on);
+                          if (!on) setLineDataDestruction(false);
+                        }}
+                        aria-label="Contains data"
+                        data-testid="credit-line-data-bearing"
+                      />
+                      <span>Contains data</span>
+                    </label>
+                    {lineDataBearing ? (
+                      <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                        <Checkbox
+                          checked={lineDataDestruction}
+                          onCheckedChange={(next) => setLineDataDestruction(next === true)}
+                          aria-label="Destroy data before disposal"
+                          data-testid="credit-line-data-destruction"
+                        />
+                        <span>Destroy data before disposal</span>
+                      </label>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             </div>

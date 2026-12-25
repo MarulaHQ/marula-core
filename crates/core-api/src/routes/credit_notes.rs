@@ -174,6 +174,13 @@ pub struct CreditLineInput {
     /// Deprecated whole-gram alias for an `ewaste` credit weight.
     #[serde(default)]
     pub weight_g: Option<i64>,
+    /// Whether the returned unit stores data (an `ewaste` credit line).
+    #[serde(default)]
+    pub data_bearing: Option<bool>,
+    /// Whether the client requires data destruction before disposal (an
+    /// `ewaste` credit line; needs `data_bearing`).
+    #[serde(default)]
+    pub data_destruction_required: Option<bool>,
 }
 
 /// The credit document plus its allocation ledger (GET /{id}).
@@ -311,10 +318,15 @@ pub async fn issue(
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
-        // Client must exist in scope.
-        core_db::clients::get_client(&mut *ctx.tx, ctx.org_id, req.client_id)
-            .await
-            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        // Client must exist in scope, including restricted-client visibility.
+        crate::routes::clients::require_client_visible(
+            &mut ctx.tx,
+            ctx.org_id,
+            req.client_id,
+            &authed.principal,
+        )
+        .await
+        .map_err(instant::mutation_scope_err)?;
 
         // Currency doctrine (ADR 0002): the credit never converts. A
         // credit riding an invoice adopts the invoice's currency; a
@@ -542,10 +554,26 @@ pub async fn issue(
                         line.weight_g,
                         "credit line weight",
                     )?;
-                } else if line.weight.is_some() || line.weight_g.is_some() {
-                    return Err(ApiError::Validation(
-                        "weight applies only to an ewaste credit line".into(),
-                    ));
+                    if line.data_destruction_required == Some(true)
+                        && line.data_bearing != Some(true)
+                    {
+                        return Err(ApiError::Validation(
+                            "data_destruction_required needs data_bearing".into(),
+                        ));
+                    }
+                } else {
+                    if line.weight.is_some() || line.weight_g.is_some() {
+                        return Err(ApiError::Validation(
+                            "weight applies only to an ewaste credit line".into(),
+                        ));
+                    }
+                    if line.data_bearing == Some(true)
+                        || line.data_destruction_required == Some(true)
+                    {
+                        return Err(ApiError::Validation(
+                            "data-bearing flags apply only to an ewaste credit line".into(),
+                        ));
+                    }
                 }
                 let grade = line
                     .condition_grade
@@ -571,6 +599,9 @@ pub async fn issue(
                     condition_grade: grade,
                     data_wipe_ref: wipe,
                     weight_ng: physical_weight_ng,
+                    data_bearing: disposition == "ewaste" && line.data_bearing == Some(true),
+                    data_destruction_required: disposition == "ewaste"
+                        && line.data_destruction_required == Some(true),
                     user_id,
                     user_display_name: authed.principal.user.display_name.clone(),
                 });

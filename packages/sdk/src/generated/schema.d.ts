@@ -22829,6 +22829,13 @@ export interface components {
             base_amount_minor?: number | null;
             /** @description Condition grade for a `pool` credit (defaults to good). */
             condition_grade?: string | null;
+            /** @description Whether the returned unit stores data (an `ewaste` credit line). */
+            data_bearing?: boolean | null;
+            /**
+             * @description Whether the client requires data destruction before disposal (an
+             *     `ewaste` credit line; needs `data_bearing`).
+             */
+            data_destruction_required?: boolean | null;
             /** @description Data-wipe evidence for a `pool` credit, when the unit stores data. */
             data_wipe_ref?: string | null;
             description: string;

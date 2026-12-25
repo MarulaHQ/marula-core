@@ -2826,21 +2826,78 @@ pub async fn item_movements(
         )
         .await?
     };
-    tx.commit().await.map_err(ApiError::from)?;
     let can_attempt =
         financial && check(&authed.principal.permissions, commercial(Action::Edit)).is_allowed();
+    let can_view_projects = check(
+        &authed.principal.permissions,
+        Permission::Matrix {
+            module: Module::Projects,
+            action: Action::View,
+        },
+    )
+    .is_allowed();
+    // A reversal needs the same ticket visibility the reverse handler checks.
+    // Resolve it once for the consume rows on this page while the transaction
+    // is still open; a receipt or transfer can never be reversed.
+    let mut visible_tickets: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+    if can_attempt
+        && check(
+            &authed.principal.permissions,
+            Permission::Matrix {
+                module: Module::Tickets,
+                action: Action::View,
+            },
+        )
+        .is_allowed()
+    {
+        let ticket_ids: std::collections::HashSet<Uuid> = movements
+            .iter()
+            .filter(|movement| movement.kind == "consume")
+            .filter_map(|movement| movement.ticket_id)
+            .collect();
+        for ticket_id in ticket_ids {
+            let Ok(ticket) =
+                core_db::tickets::get_ticket(&mut *tx, authed.principal.user.org_id, ticket_id)
+                    .await
+            else {
+                continue;
+            };
+            if crate::routes::board_access::authorize_board_op(
+                &mut tx,
+                &authed.principal,
+                ticket.board_id,
+                BoardOp::View,
+            )
+            .await
+            .is_ok()
+            {
+                visible_tickets.insert(ticket_id);
+            }
+        }
+    }
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         movements
             .into_iter()
             .map(|mut mv| {
-                if mv
+                let project_hidden = mv
                     .project_id
-                    .is_some_and(|project_id| hidden_projects.contains(&project_id))
-                {
+                    .is_some_and(|project_id| hidden_projects.contains(&project_id));
+                let project_reversible =
+                    mv.project_id.is_none_or(|_| can_view_projects) && !project_hidden;
+                if project_hidden {
                     mv.project_id = None;
                 }
+                let ticket_visible = mv
+                    .ticket_id
+                    .is_none_or(|ticket_id| visible_tickets.contains(&ticket_id));
                 let state = reversal_states.get(&mv.id);
-                mv_view_with_reversal(mv, financial, state, can_attempt)
+                mv_view_with_reversal(
+                    mv,
+                    financial,
+                    state,
+                    can_attempt && project_reversible && ticket_visible,
+                )
             })
             .collect(),
     ))

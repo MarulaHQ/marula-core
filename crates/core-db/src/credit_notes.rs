@@ -527,6 +527,10 @@ pub struct PhysicalCreditDisposition {
     pub data_wipe_ref: Option<String>,
     /// E-waste line weight override; otherwise the item's canonical weight is used.
     pub weight_ng: Option<i128>,
+    /// Whether an e-waste credit's returned unit stores data.
+    pub data_bearing: bool,
+    /// Whether the client requires data destruction before disposal.
+    pub data_destruction_required: bool,
     pub user_id: Uuid,
     pub user_display_name: String,
 }
@@ -651,6 +655,33 @@ pub async fn apply_physical_disposition(
     // must be sale stock: a credit disposes of what a sale removed, not a unit
     // that has since been received or moved elsewhere.
     let serial = if let Some(sid) = serial_id {
+        // Lock a paired unit in the established asset-then-serial order: a
+        // concurrent loan or class movement may hold the asset while waiting
+        // for the serial. Re-read the serial under its lock and refuse if the
+        // pair changed while this transaction waited.
+        let initial_asset: Option<Option<Uuid>> = sqlx::query_scalar!(
+            r#"SELECT device_asset_id FROM stock_serials
+                WHERE org_id = $1 AND id = $2"#,
+            org_id,
+            sid,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(initial_asset) = initial_asset else {
+            return Err(DbError::Conflict(
+                "the consumed unit no longer exists".into(),
+            ));
+        };
+        if let Some(asset_id) = initial_asset {
+            let _locked: Option<Uuid> = sqlx::query_scalar!(
+                r#"SELECT id FROM device_assets
+                    WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+                org_id,
+                asset_id,
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+        }
         let row = sqlx::query_as!(
             SerialStateRow,
             r#"SELECT custody_class, device_asset_id, status, movement_out_id,
@@ -664,6 +695,11 @@ pub async fn apply_physical_disposition(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| DbError::Conflict("the consumed unit no longer exists".into()))?;
+        if row.device_asset_id != initial_asset {
+            return Err(DbError::Conflict(
+                "the unit was paired while the credit was recorded; retry".into(),
+            ));
+        }
         if row.status != "out" || row.movement_out_id != Some(movement.id) {
             return Err(DbError::Conflict(
                 "the unit is no longer out because of this consumption; it moved since".into(),
@@ -680,6 +716,16 @@ pub async fn apply_physical_disposition(
                 row.custody_class
             )));
         }
+        // The charge is being returned: release any ticket hold before the
+        // class-movement trigger (or the e-waste intake trigger) checks it.
+        sqlx::query!(
+            r#"UPDATE stock_serials SET ticket_id = NULL, updated_at = now()
+                WHERE org_id = $1 AND id = $2"#,
+            org_id,
+            sid,
+        )
+        .execute(&mut *conn)
+        .await?;
         device_asset_id = row.device_asset_id;
         Some(row)
     } else {
@@ -918,7 +964,16 @@ pub async fn apply_physical_disposition(
                                 .into(),
                         )
                     })?;
-                    i128::from(unit_weight) * i128::from(quantity)
+                    // A consumable can be drawn in fractional units; scale the
+                    // canonical per-unit weight by the exact quantity drawn
+                    // (rounded up to the next nanogram) rather than by the
+                    // whole-line count.
+                    let scaled = if serial_id.is_some() {
+                        i128::from(unit_weight)
+                    } else {
+                        (i128::from(unit_weight) * i128::from(qty_milli) + 999) / 1000
+                    };
+                    scaled.max(1)
                 }
             };
             if resolved_weight <= 0 {
@@ -945,7 +1000,7 @@ pub async fn apply_physical_disposition(
                 category: truncate_chars(item.name.clone(), 120),
                 weight_ng: resolved_weight,
                 quantity,
-                data_bearing: false,
+                data_bearing: input.data_bearing,
             };
             let intake = crate::ewaste::NewIntake {
                 client_id: input.client_id,
@@ -957,7 +1012,7 @@ pub async fn apply_physical_disposition(
                 received_by_user_id: Some(input.user_id),
                 signature_document_id: None,
                 document_reference: None,
-                data_destruction_required: false,
+                data_destruction_required: input.data_destruction_required,
                 hazard_flags: Vec::new(),
                 notes: Some(truncate_chars(
                     format!(

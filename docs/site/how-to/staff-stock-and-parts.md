@@ -139,10 +139,12 @@ When a credit note corrects a stock use, mark the line as physical and name
 what happened to the unit. Back to sale stock restocks it at the location you
 pick. Back to the rental pool commissions it out of sale stock. Refurbishment
 and used for parts record the hold or parts state without adding sale stock.
-To e-waste opens a custody intake with its own line. A service credit carries
-no disposition and moves no stock. A physical credit acts once: replaying the
-request changes nothing, and a second physical credit for the same use is
-refused.
+To e-waste opens a custody intake with its own line; mark the unit as
+containing data, and optionally require destruction before disposal, so the
+intake holds the line until that destruction is completed. A service credit
+carries no disposition and moves no stock. A physical credit acts once:
+replaying the request changes nothing, and a second physical credit for the
+same use is refused.
 
 ## 5. Move, adjust, or return stock
 

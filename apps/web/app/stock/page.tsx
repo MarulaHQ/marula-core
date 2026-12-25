@@ -40,7 +40,7 @@ import {
 import type { components } from "@marula-core/sdk";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { LedgerSurface, type LedgerColumn } from "../../components/assets-stock/ledger-surface";
 import { LedgerRow } from "../../components/assets-stock/ledger-row";
@@ -197,8 +197,29 @@ export default function StockPage(): ReactNode {
   const [formBusy, setFormBusy] = useState(false);
   const [lastMovement, setLastMovement] = useState<string | null>(null);
   const [lastMovementRow, setLastMovementRow] = useState<StockMovementView | null>(null);
+  const movementNoticeTimer = useRef<number | null>(null);
   const [reverseTarget, setReverseTarget] = useState<StockMovementView | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(
+    () => () => {
+      if (movementNoticeTimer.current !== null) {
+        window.clearTimeout(movementNoticeTimer.current);
+      }
+    },
+    [],
+  );
+
+  function scheduleMovementNoticeClear(): void {
+    if (movementNoticeTimer.current !== null) {
+      window.clearTimeout(movementNoticeTimer.current);
+    }
+    movementNoticeTimer.current = window.setTimeout(() => {
+      setLastMovement(null);
+      setLastMovementRow(null);
+      movementNoticeTimer.current = null;
+    }, 6000);
+  }
 
   async function refresh(): Promise<void> {
     const [itemsRes, onHandRes, locationsRes, serialsRes] = await Promise.all([
@@ -699,10 +720,7 @@ export default function StockPage(): ReactNode {
         onRecorded={(movement, kind) => {
           setLastMovement("Movement recorded.");
           setLastMovementRow(kind === "consume" ? movement : null);
-          window.setTimeout(() => {
-            setLastMovement(null);
-            setLastMovementRow(null);
-          }, 6000);
+          scheduleMovementNoticeClear();
           void refresh();
         }}
       />
@@ -723,6 +741,7 @@ export default function StockPage(): ReactNode {
           setReverseTarget(null);
           setLastMovement("Use reversed — the shelf and cost line are restored.");
           setLastMovementRow(null);
+          scheduleMovementNoticeClear();
           void refresh();
         }}
       />

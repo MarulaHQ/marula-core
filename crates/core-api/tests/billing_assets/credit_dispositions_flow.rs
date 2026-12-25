@@ -31,6 +31,16 @@ async fn get(app: &Router, token: &str, path: &str) -> (u16, Value) {
     (status, body_json(response).await)
 }
 
+async fn signed_in_org(app: &Router, token: &str) -> Uuid {
+    let (status, me) = get(app, token, "/api/v1/me").await;
+    assert_eq!(status, 200, "me: {me}");
+    me["org_id"]
+        .as_str()
+        .expect("org id in me")
+        .parse()
+        .expect("org uuid")
+}
+
 async fn shelf_level(pool: &sqlx::PgPool, org_id: Uuid, item_id: Uuid, location_id: Uuid) -> i64 {
     sqlx::query_scalar!(
         r#"SELECT qty_milli FROM stock_levels
@@ -140,11 +150,7 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     )
     .await;
     let project_uuid: Uuid = project_id.parse().unwrap();
-    let org_id: Uuid =
-        sqlx::query_scalar!(r#"SELECT org_id FROM projects WHERE id = $1"#, project_uuid,)
-            .fetch_one(&state.pool)
-            .await
-            .expect("project org");
+    let org_id = signed_in_org(&app, &token).await;
 
     let item_id = create_id(
         &app,
@@ -156,6 +162,7 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
             "unit": "each",
             "currency": "USD",
             "last_unit_cost_minor": 25,
+            "weight": { "value": "0.1", "unit": "kg" },
             "idempotency_key": key(),
         }),
     )
@@ -552,6 +559,74 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
         shelf_level(&state.pool, org_id, item_uuid, location_a_uuid).await,
         88_000
     );
+
+    // A fractional consumable e-waste credit scales the canonical weight by
+    // the quantity drawn (1.5 units of a 100 g item is 150 g), not by rounding
+    // the quantity up to whole units first.
+    let (_, fractional_line) = consume_line(
+        &app,
+        &token,
+        &item_id,
+        &location_a,
+        &project_id,
+        None,
+        1_500,
+        &state.pool,
+        org_id,
+    )
+    .await;
+    let (status, fractional) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes",
+        json!({
+            "client_id": client_id,
+            "total_minor": 25,
+            "currency": "USD",
+            "lines": [{
+                "source_kind": "ticket_cost_line",
+                "source_id": fractional_line,
+                "description": "E-waste the fractional draw",
+                "amount_minor": 25,
+                "physical": true,
+                "disposition": "ewaste",
+            }],
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "fractional e-waste credit: {fractional}");
+    let fractional_disp = sqlx::query!(
+        r#"SELECT ewaste_intake_id, ewaste_line_id FROM credit_line_dispositions
+            WHERE org_id = $1 AND source_id = $2"#,
+        org_id,
+        fractional_line,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("fractional disposition");
+    let fractional_intake = sqlx::query!(
+        r#"SELECT data_destruction_required FROM ewaste_intakes
+            WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        fractional_disp.ewaste_intake_id.unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("fractional intake");
+    assert!(!fractional_intake.data_destruction_required);
+    let fractional_ew_line = sqlx::query!(
+        r#"SELECT quantity, weight_ng::text AS "weight_ng!", data_bearing
+             FROM ewaste_intake_lines WHERE org_id = $1 AND id = $2"#,
+        org_id,
+        fractional_disp.ewaste_line_id.unwrap(),
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("fractional e-waste line");
+    assert_eq!(fractional_ew_line.quantity, 2);
+    assert_eq!(fractional_ew_line.weight_ng, "150000000000");
+    assert!(!fractional_ew_line.data_bearing);
 }
 
 #[tokio::test]
@@ -581,12 +656,7 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
         }),
     )
     .await;
-    let project_uuid: Uuid = project_id.parse().unwrap();
-    let org_id: Uuid =
-        sqlx::query_scalar!(r#"SELECT org_id FROM projects WHERE id = $1"#, project_uuid,)
-            .fetch_one(&state.pool)
-            .await
-            .expect("project org");
+    let org_id = signed_in_org(&app, &token).await;
     let item_id = create_id(
         &app,
         &token,
@@ -680,6 +750,10 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
         if *disposition == "pool" {
             credit_line["condition_grade"] = json!("fair");
             credit_line["data_wipe_ref"] = json!("wipe-record-77");
+        }
+        if *disposition == "ewaste" {
+            credit_line["data_bearing"] = json!(true);
+            credit_line["data_destruction_required"] = json!(true);
         }
         let credit_key = key();
         let body = json!({
@@ -790,7 +864,8 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
                 assert_eq!(intake.credit_note_line_id, Some(credit_line_id));
                 assert_eq!(intake.status, "open");
                 let ew_line = sqlx::query!(
-                    r#"SELECT line_kind, serial_id, weight_ng::text AS "weight_ng!", quantity
+                    r#"SELECT line_kind, serial_id, weight_ng::text AS "weight_ng!", quantity,
+                              data_bearing, destruction_status
                          FROM ewaste_intake_lines WHERE org_id = $1 AND id = $2"#,
                     org_id,
                     line_id_in,
@@ -801,10 +876,22 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
                 assert_eq!(ew_line.line_kind, "serial");
                 assert_eq!(ew_line.serial_id, Some(serial_id.parse::<Uuid>().unwrap()));
                 assert_eq!(ew_line.quantity, 1);
+                assert!(ew_line.data_bearing);
+                assert_eq!(ew_line.destruction_status, "pending");
                 assert_eq!(
                     ew_line.weight_ng, "2000000000000",
                     "the item's canonical 2 kg weight is used when no override is passed"
                 );
+                let intake_destruction: bool = sqlx::query_scalar!(
+                    r#"SELECT data_destruction_required FROM ewaste_intakes
+                        WHERE org_id = $1 AND id = $2"#,
+                    org_id,
+                    intake_id,
+                )
+                .fetch_one(&state.pool)
+                .await
+                .unwrap();
+                assert!(intake_destruction);
                 let ticket_id: Option<Uuid> = sqlx::query_scalar!(
                     r#"SELECT ticket_id FROM stock_movements WHERE org_id = $1 AND id = $2"#,
                     org_id,

@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT quantity, weight_ng::text AS \"weight_ng!\", data_bearing\n             FROM ewaste_intake_lines WHERE org_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "quantity",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "weight_ng!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "data_bearing",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "c0eff0ecbc93328be75da0e3b705265740cd67494d0e1c4ccf06dc55da4d2448"
+}

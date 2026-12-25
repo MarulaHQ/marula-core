@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT line_kind, serial_id, weight_ng::text AS \"weight_ng!\", quantity\n                         FROM ewaste_intake_lines WHERE org_id = $1 AND id = $2",
+  "query": "SELECT line_kind, serial_id, weight_ng::text AS \"weight_ng!\", quantity,\n                              data_bearing, destruction_status\n                         FROM ewaste_intake_lines WHERE org_id = $1 AND id = $2",
   "describe": {
     "columns": [
       {
@@ -22,6 +22,16 @@
         "ordinal": 3,
         "name": "quantity",
         "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "data_bearing",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "destruction_status",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -34,8 +44,10 @@
       false,
       true,
       null,
+      false,
+      false,
       false
     ]
   },
-  "hash": "812845bade920e2ffd9fb8ccf5fbf70ddb576784ca7d54c94a80e9e537762122"
+  "hash": "3d748ff65b7284c4321eee600e0d20f8d66367a8fee2ed07fbb5f632fed37a14"
 }

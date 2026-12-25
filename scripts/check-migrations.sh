@@ -88,13 +88,6 @@ for f in "$migrations_dir"/*.sql; do
     # admit mldsa65:<3904 hex> beside the existing 64-hex Ed25519 keys. Every
     # existing key stays admitted; no rows touched.
     '0268_plugin_signing_keys_mldsa.sql:DROP CONSTRAINT IF EXISTS plugin_signing_keys_public_key_check;'
-
-    # 0275: same drop-and-re-add when credit_note_lines.disposition gains
-    # `parts` and stock_movements.kind gains `credit_restock`. Every existing
-    # value stays admitted; the widened checks land NOT VALID and 0276
-    # validates them.
-    '0275_credit_line_dispositions.sql:DROP CONSTRAINT credit_note_lines_disposition;'
-    '0275_credit_line_dispositions.sql:DROP CONSTRAINT stock_movements_kind_check;'
   )
   filtered="$hits"
   for entry in "${migration_backfill_allowlist[@]}"; do
