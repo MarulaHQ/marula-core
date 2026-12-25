@@ -1307,6 +1307,7 @@ async function changeStatus(statusId: string): Promise<void> {
         >
           {activeTab === "activity" && (
             <WbTimeline
+              key={`activity-${ticket.id}`}
               ticketId={ticket.id}
               comments={model?.comments ?? []}
               attachments={model?.attachments ?? []}
@@ -1404,6 +1405,7 @@ async function changeStatus(statusId: string): Promise<void> {
           {activeTab === "time" && (
             <div>
               <WbTimeline
+                key={`time-${ticket.id}`}
                 ticketId={ticket.id}
                 comments={[]}
                 attachments={[]}

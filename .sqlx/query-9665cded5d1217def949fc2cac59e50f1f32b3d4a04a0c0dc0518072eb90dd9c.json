@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n             SELECT 1 FROM credit_line_dispositions\n              WHERE org_id = $1\n                AND ((source_kind = 'ticket_cost_line' AND source_id = $2)\n                  OR consumed_movement_id = $3))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9665cded5d1217def949fc2cac59e50f1f32b3d4a04a0c0dc0518072eb90dd9c"
+}

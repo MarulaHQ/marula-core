@@ -129,6 +129,13 @@ export function WbTimeline({
   const { timeZone } = useTimeFormat();
 
   useEffect(() => {
+    // A different ticket must not keep the prior ticket's movements or an
+    // open reversal target around while the new ledger loads.
+    setReverseTarget(null);
+    setMovements(null);
+  }, [ticketId]);
+
+  useEffect(() => {
     let cancelled = false;
     setLoadError(null);
     void (async () => {

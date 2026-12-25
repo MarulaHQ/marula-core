@@ -527,6 +527,37 @@ async fn physical_sale_stock_credit_restocks_at_location_and_cites_invoice() {
     .await
     .unwrap()
     .unwrap();
+    // An empty line list has no physical line to act on: the physical route
+    // refuses it before writing anything.
+    let (status, rejected_empty) = post(
+        &app,
+        &token,
+        "/api/v1/credit-notes/physical",
+        json!({
+            "client_id": client_id,
+            "total_minor": 50,
+            "currency": "USD",
+            "lines": [],
+            "idempotency_key": key(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 422,
+        "an empty physical credit is refused: {rejected_empty}"
+    );
+    let credits_after_empty: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) FROM credit_notes WHERE org_id = $1"#,
+        org_id,
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        credits_after_empty, credits_before,
+        "an empty physical credit persists nothing"
+    );
     let (status, missing_location) = post(
         &app,
         &token,
@@ -1081,8 +1112,11 @@ async fn serial_credit_dispositions_commission_hold_parts_and_ewaste() {
                 assert_eq!(disp.unit_state.as_deref(), Some("in_repair"));
                 assert_eq!(class_move.to_class, "internal_fleet");
                 assert_eq!(serial_row.custody_class, "internal_fleet");
-                assert_eq!(serial_row.status, "out");
-                assert_eq!(serial_row.location_id, None);
+                assert_eq!(
+                    serial_row.status, "in_stock",
+                    "the refurbished unit is on its origin shelf, held by repair state"
+                );
+                assert_eq!(serial_row.location_id, Some(location_uuid));
                 assert_eq!(disp.ewaste_intake_id, None);
             }
             "parts" => {

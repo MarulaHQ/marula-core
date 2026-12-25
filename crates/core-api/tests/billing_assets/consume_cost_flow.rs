@@ -2294,6 +2294,17 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     assert_eq!(status, 200, "reverse: {reversed}");
     assert_eq!(reversed["movement"]["project_id"], json!(project_id));
 
+    // Replaying the original consume after its reversal refreshes the view:
+    // the stored payload must not advertise the use as reversible again.
+    let (status, replayed_consumed) =
+        post(&app, &dispatcher, "/api/v1/stock/consume", consume_body).await;
+    assert_eq!(status, 200, "replayed consume: {replayed_consumed}");
+    assert_eq!(replayed_consumed["movement"]["can_reverse"], json!(false));
+    assert_eq!(
+        replayed_consumed["movement"]["reversed_by_movement_id"],
+        reversed["movement"]["id"]
+    );
+
     let draw_key = Uuid::now_v7().to_string();
     let draw_body = json!({
         "item_id": item_id,
@@ -2326,6 +2337,11 @@ async fn replayed_movement_and_reversal_mask_a_newly_restricted_project() {
     let (status, replayed_draw) = post(&app, &dispatcher, "/api/v1/stock/consume", draw_body).await;
     assert_eq!(status, 200, "replayed draw: {replayed_draw}");
     assert_eq!(replayed_draw["movement"]["project_id"], Value::Null);
+    assert_eq!(
+        replayed_draw["movement"]["can_reverse"],
+        json!(false),
+        "a hidden project is not offered for reversal on replay"
+    );
     assert_eq!(
         replayed_draw["mutation"]["after"]["project_id"],
         Value::Null

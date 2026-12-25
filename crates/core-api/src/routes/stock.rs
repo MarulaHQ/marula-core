@@ -1660,24 +1660,33 @@ pub(crate) async fn project_for_stock_draw(
     Ok(project)
 }
 
-/// Masks a replayed movement's project anchor when the caller can no longer
-/// see that project (permission or client restriction). The stored mutation
-/// snapshot is masked alongside the response movement; the write is not
-/// reapplied.
-async fn mask_replay_project_anchor(
+/// Refreshes a replayed movement response against current state: masks a
+/// project anchor the caller can no longer see (movement and stored mutation
+/// snapshot) and recomputes reversal/invoice/credit metadata. The write is not
+/// reapplied, so a replay after a reversal or credit never advertises a stale
+/// `can_reverse` or old disposition flags.
+async fn refresh_replay_movement(
     conn: &mut sqlx::PgConnection,
     principal: &core_domain::entities::Principal,
     org_id: Uuid,
     mut stored: Value,
 ) -> ApiResult<Value> {
-    let Some(project_id) = stored
-        .pointer("/movement/project_id")
+    let Some(movement_id) = stored
+        .pointer("/movement/id")
         .and_then(Value::as_str)
         .and_then(|raw| Uuid::parse_str(raw).ok())
     else {
         return Ok(stored);
     };
-    let can_view = check(
+    let project_id = stored
+        .pointer("/movement/project_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let ticket_id = stored
+        .pointer("/movement/ticket_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok());
+    let can_view_projects = check(
         &principal.permissions,
         Permission::Matrix {
             module: Module::Projects,
@@ -1685,32 +1694,88 @@ async fn mask_replay_project_anchor(
         },
     )
     .is_allowed();
-    let hidden = if !can_view {
-        true
+    let hidden_project = if let Some(project_id) = project_id {
+        if !can_view_projects {
+            true
+        } else {
+            let hidden = core_db::stock::hidden_projects_for_scope(
+                conn,
+                org_id,
+                core_db::purchasing::ClientScope {
+                    viewer_id: principal.user.id,
+                    sees_every_client: principal.is_owner_or_admin(),
+                },
+                &[project_id],
+            )
+            .await?;
+            hidden.contains(&project_id)
+        }
     } else {
-        let hidden = core_db::stock::hidden_projects_for_scope(
-            conn,
-            org_id,
-            core_db::purchasing::ClientScope {
-                viewer_id: principal.user.id,
-                sees_every_client: principal.is_owner_or_admin(),
-            },
-            &[project_id],
-        )
-        .await?;
-        hidden.contains(&project_id)
+        false
     };
-    if !hidden {
-        return Ok(stored);
-    }
+    let ticket_visible = if let Some(ticket_id) = ticket_id {
+        crate::routes::board_access::visible_ticket_ids(conn, principal, org_id, &[ticket_id])
+            .await?
+            .contains(&ticket_id)
+    } else {
+        true
+    };
+    let states = core_db::stock::movement_reversal_states(conn, org_id, &[movement_id]).await?;
+    let state = states.get(&movement_id);
+    let financial = check(&principal.permissions, Permission::ViewFinancials).is_allowed();
+    let can_attempt =
+        financial && check(&principal.permissions, commercial(Action::Edit)).is_allowed();
     if let Some(movement) = stored.get_mut("movement").and_then(Value::as_object_mut) {
-        movement.insert("project_id".into(), Value::Null);
+        if let Some(state) = state {
+            movement.insert(
+                "reverses_movement_id".into(),
+                state
+                    .reverses_movement_id
+                    .map(|id| serde_json::json!(id.to_string()))
+                    .unwrap_or(Value::Null),
+            );
+            movement.insert(
+                "reversed_by_movement_id".into(),
+                state
+                    .reversed_by_movement_id
+                    .map(|id| serde_json::json!(id.to_string()))
+                    .unwrap_or(Value::Null),
+            );
+            movement.insert(
+                "cost_line_invoiced".into(),
+                serde_json::json!(state.cost_line_invoiced),
+            );
+            movement.insert(
+                "cost_line_credited".into(),
+                serde_json::json!(state.cost_line_credited),
+            );
+        }
+        let kind = movement
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let can_reverse = kind == "consume"
+            && can_attempt
+            && state.is_some_and(|state| {
+                state.reversed_by_movement_id.is_none()
+                    && !state.cost_line_invoiced
+                    && !state.cost_line_credited
+                    && state.unit_reversible
+            })
+            && project_id.is_none_or(|_| can_view_projects && !hidden_project)
+            && ticket_visible;
+        movement.insert("can_reverse".into(), serde_json::json!(can_reverse));
     }
-    if let Some(mutation) = stored.get_mut("mutation").and_then(Value::as_object_mut) {
-        for key in ["before", "after"] {
-            if let Some(snapshot) = mutation.get_mut(key).and_then(Value::as_object_mut) {
-                if snapshot.contains_key("project_id") {
-                    snapshot.insert("project_id".into(), Value::Null);
+    if hidden_project {
+        if let Some(movement) = stored.get_mut("movement").and_then(Value::as_object_mut) {
+            movement.insert("project_id".into(), Value::Null);
+        }
+        if let Some(mutation) = stored.get_mut("mutation").and_then(Value::as_object_mut) {
+            for key in ["before", "after"] {
+                if let Some(snapshot) = mutation.get_mut(key).and_then(Value::as_object_mut) {
+                    if snapshot.contains_key("project_id") {
+                        snapshot.insert("project_id".into(), Value::Null);
+                    }
                 }
             }
         }
@@ -1797,7 +1862,7 @@ async fn ledger_apply(
         )
         .await?
         {
-            let stored = mask_replay_project_anchor(&mut ctx.tx, &authed.principal, org_id, stored).await?;
+            let stored = refresh_replay_movement(&mut ctx.tx, &authed.principal, org_id, stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 
@@ -3650,7 +3715,7 @@ async fn reverse_consume_inner(
         )
         .await?
         {
-            let stored = mask_replay_project_anchor(&mut ctx.tx, &authed.principal, org_id, stored).await?;
+            let stored = refresh_replay_movement(&mut ctx.tx, &authed.principal, org_id, stored).await?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
 

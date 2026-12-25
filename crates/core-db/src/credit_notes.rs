@@ -677,9 +677,12 @@ pub async fn apply_physical_disposition(
     let already_credited = sqlx::query_scalar!(
         r#"SELECT EXISTS(
              SELECT 1 FROM credit_line_dispositions
-              WHERE org_id = $1 AND source_kind = 'ticket_cost_line' AND source_id = $2)"#,
+              WHERE org_id = $1
+                AND ((source_kind = 'ticket_cost_line' AND source_id = $2)
+                  OR consumed_movement_id = $3))"#,
         org_id,
         input.source_id,
+        movement.id,
     )
     .fetch_one(&mut *conn)
     .await?
@@ -1011,7 +1014,10 @@ pub async fn apply_physical_disposition(
                     .await?;
                 }
             }
-            if serial_after {
+            if serial_after || state_label == "in_repair" {
+                // A refurbished unit goes back on its origin shelf and is held
+                // from issue by the paired asset's `in_repair` status (the same
+                // release path a loan return uses: clear the asset status).
                 sqlx::query!(
                     r#"UPDATE stock_serials
                           SET status = 'in_stock', location_id = $3, ticket_id = NULL,
