@@ -957,12 +957,16 @@ pub async fn run<L: DeliveryLedger, H: EntryHandler>(
         }
         match RedisEventStream::connect(&client, spec.group, name.clone()).await {
             Ok(mut stream) => {
-                backoff.reset();
                 if let Err(error) = stream.ensure_group().await {
                     tracing::error!(group = spec.group, %error, "group creation failed");
+                    // Do not reset the backoff until the group exists: a
+                    // read-only/full Redis rejects XGROUP on every attempt,
+                    // and resetting here turned that permanent condition into
+                    // a fixed-delay retry storm.
                     backoff.sleep().await;
                     continue;
                 }
+                backoff.reset();
                 Harness::new(spec, &name, ledger, handler)
                     .follow(&mut stream, shutdown)
                     .await;

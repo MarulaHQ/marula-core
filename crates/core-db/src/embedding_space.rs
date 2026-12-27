@@ -213,32 +213,37 @@ pub async fn record_switch(
 ///
 /// Returns how many runs this call created.
 pub async fn enqueue_missing_runs(pool: &PgPool, switch_id: Uuid, to_space: &str) -> DbResult<u64> {
-    let queued: i64 = sqlx::query_scalar(
-        r#"WITH created AS (
+    let queued: i64 = sqlx::query_scalar!(
+        r#"WITH behind AS (
+             -- One pass over search_index. The old correlated EXISTS rescanned
+             -- the org's whole index for each outer row (O(n^2)), which is the
+             -- wrong shape to run on every worker tick while a switch is open.
+             SELECT DISTINCT s.org_id
+               FROM search_index s
+               LEFT JOIN search_embeddings e
+                 ON e.org_id = s.org_id
+                AND e.entity_kind = s.entity_kind
+                AND e.entity_id = s.entity_id
+                AND e.space = $2
+              WHERE e.id IS NULL
+                 OR e.content_hash <> md5(s.title || E'\x1f' || s.body)
+           ),
+           behind_counts AS (
+             SELECT i.org_id, COUNT(*) AS total_rows
+               FROM search_index i
+               JOIN behind b ON b.org_id = i.org_id
+              GROUP BY i.org_id
+           ),
+           created AS (
              INSERT INTO embedding_reindex_runs
                (id, switch_id, org_id, from_space, to_space, status, total_rows)
-             SELECT gen_random_uuid(), $1, i.org_id,
+             SELECT gen_random_uuid(), $1, c.org_id,
                     (SELECT CASE WHEN COUNT(DISTINCT e.space) = 1
                                  THEN MIN(e.space) END
                        FROM search_embeddings e
-                      WHERE e.org_id = i.org_id AND e.space <> $2),
-                    $2, 'queued', COUNT(*)
-               FROM search_index i
-              WHERE EXISTS (
-                      SELECT 1
-                        FROM search_index s
-                        LEFT JOIN search_embeddings e
-                          ON e.org_id = s.org_id
-                         AND e.entity_kind = s.entity_kind
-                         AND e.entity_id = s.entity_id
-                         AND e.space = $2
-                       WHERE s.org_id = i.org_id
-                         AND (
-                               e.id IS NULL
-                            OR e.content_hash <> md5(s.title || E'\x1f' || s.body)
-                          )
-                    )
-              GROUP BY i.org_id
+                      WHERE e.org_id = c.org_id AND e.space <> $2),
+                    $2, 'queued', c.total_rows
+               FROM behind_counts c
              ON CONFLICT (switch_id, org_id) DO NOTHING
              RETURNING id, org_id, from_space, to_space, total_rows
            ),
@@ -259,10 +264,10 @@ pub async fn enqueue_missing_runs(pool: &PgPool, switch_id: Uuid, to_space: &str
                     now()
                FROM created
            )
-           SELECT count(*) FROM created"#,
+           SELECT count(*) AS "count!" FROM created"#,
+        switch_id,
+        to_space
     )
-    .bind(switch_id)
-    .bind(to_space)
     .fetch_one(pool)
     .await?;
     Ok(u64::try_from(queued).unwrap_or(0))

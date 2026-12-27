@@ -1,0 +1,7 @@
+---
+bump: patch
+---
+
+### Fixed
+
+- Starting the worker on a Helm install no longer drives Postgres out of memory: the worker now reaches core-api when only the main API URL is configured, paces a failed embedding re-index pass instead of retrying in a tight loop, backs off when Valkey rejects writes, and the chart mounts a writable data directory for Valkey.

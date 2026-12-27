@@ -1829,10 +1829,10 @@ fn params() -> Vec<Param> {
             Url,
             Some("http://127.0.0.1:8080"),
             false,
-            "core-api base URL for the machine effect calls.",
+            "core-api base URL for the machine effect calls; unset falls back to CORE_API_URL.",
         )
-        .consequence("The API base the machine effect calls use. It has to be reachable from the worker's network namespace, which localhost is not in compose.")
-        .rationale("127.0.0.1:8080 is the dev default because a worker on the same host is the common laptop case."),
+        .consequence("The API base the machine effect calls use. It has to be reachable from the worker's network namespace, which localhost is not in compose or a chart pod.")
+        .rationale("Unset falls back to CORE_API_URL before using 127.0.0.1:8080, the dev default because a worker on the same host is the common laptop case."),
         param(
             "WORKER_INTERNAL_URL",
             "topology",

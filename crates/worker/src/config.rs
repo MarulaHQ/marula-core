@@ -264,7 +264,8 @@ pub struct WorkerConfig {
     pub time: TimeLoopConfig,
     /// Scheduled report delivery loop (the private build tracker R4).
     pub delivery: DeliveryLoopConfig,
-    /// Base URL of core-api for machine effect calls (`INTERNAL_API_URL`).
+    /// Base URL of core-api for machine effect calls (`INTERNAL_API_URL`,
+    /// falling back to `CORE_API_URL` when it is unset or blank).
     pub internal_api_url: String,
     /// Bearer token for `/api/internal/*` (`MARULA_INTERNAL_TOKEN`).
     /// Unset ⇒ effect calls are skipped with a loud warning; the queue
@@ -559,6 +560,14 @@ impl WorkerConfig {
             )),
             _ => None,
         };
+        let core_api_url = env("CORE_API_URL")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let internal_api_url = env("INTERNAL_API_URL")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| core_api_url.clone())
+            .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
         Self {
             // Owner role on purpose: see module note above. A constrained
             // role here fails SILENTLY — RLS filters every row without
@@ -577,7 +586,8 @@ impl WorkerConfig {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100),
             email: EmailLoopConfig {
-                core_api_url: env("CORE_API_URL")
+                core_api_url: core_api_url
+                    .clone()
                     .unwrap_or_else(|| "http://localhost:8080".to_string()),
                 internal_token: env("EMAIL_INTERNAL_TOKEN"),
                 transport_kind: TransportKind::parse(
@@ -600,7 +610,8 @@ impl WorkerConfig {
                     .unwrap_or(2),
             },
             time: TimeLoopConfig {
-                core_api_url: env("CORE_API_URL")
+                core_api_url: core_api_url
+                    .clone()
                     .unwrap_or_else(|| "http://localhost:8080".to_string()),
                 internal_token: env("EMAIL_INTERNAL_TOKEN"),
                 poll_secs: env("TIME_AUDIT_POLL_SECS")
@@ -628,8 +639,7 @@ impl WorkerConfig {
                 lookup("MARULA_SECRET_KEY").as_deref(),
                 lookup("MARULA_SECRET_KEY_PREVIOUS").as_deref(),
             ),
-            internal_api_url: lookup("INTERNAL_API_URL")
-                .unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
+            internal_api_url,
             internal_token: lookup("MARULA_INTERNAL_TOKEN"),
             eval_interval_secs: lookup("EVAL_INTERVAL_SECS")
                 .and_then(|v| v.parse().ok())
@@ -759,6 +769,35 @@ mod tests {
         );
         // No SES variables ⇒ none mode, not a half-configured adapter.
         assert_eq!(cfg.email.transport_kind, TransportKind::None);
+    }
+
+    #[test]
+    fn internal_api_url_falls_back_to_core_api_url_and_explicit_value_wins() {
+        let mut vars: HashMap<&str, String> = HashMap::new();
+        vars.insert("CORE_API_URL", "http://core-api:8080".into());
+
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.email.core_api_url, "http://core-api:8080");
+        assert_eq!(cfg.time.core_api_url, "http://core-api:8080");
+        assert_eq!(
+            cfg.internal_api_url, "http://core-api:8080",
+            "an older chart with only CORE_API_URL must not point machine effects at loopback"
+        );
+
+        vars.insert("INTERNAL_API_URL", "http://internal:9000".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.internal_api_url, "http://internal:9000");
+
+        vars.insert("INTERNAL_API_URL", "  ".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.internal_api_url, "http://core-api:8080");
+
+        vars.insert("INTERNAL_API_URL", " http://internal:9001 ".into());
+        vars.insert("CORE_API_URL", "  ".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.internal_api_url, "http://internal:9001");
+        assert_eq!(cfg.email.core_api_url, "http://localhost:8080");
+        assert_eq!(cfg.time.core_api_url, "http://localhost:8080");
     }
 
     /// SES is the third transport choice, and the failure mode that matters

@@ -137,6 +137,13 @@ fn batches_per_pass(policy: &ReindexPolicy) -> i64 {
     (policy.batch / core_db::search::EMBEDDING_BATCH).max(1)
 }
 
+/// How long one pass waits before the next is attempted, including a pass
+/// whose HTTP call failed. Never shorter than the loop's retry delay: a
+/// failed call still used the database and must not be allowed to spin.
+fn pass_pause(policy: &ReindexPolicy) -> Duration {
+    policy.pace().max(EMBEDDING_REINDEX_RETRY)
+}
+
 /// One tick: queue what is missing, then work what is due.
 ///
 /// `now_hour` is the UTC hour, injected so a test can place the sweep inside or
@@ -174,6 +181,14 @@ pub async fn sweep_once(
     core_otel::metrics::embedding_reindex_runs_pending(
         u64::try_from(core_db::embedding_space::runs_pending(pool).await?).unwrap_or(u64::MAX),
     );
+
+    // Every attempt, including one whose HTTP call failed before doing any
+    // work, pays both the rate pace and the retry delay. The error branch
+    // below `continue`s, so relying only on the sleep at the bottom of the
+    // loop turned a refused core-api URL into a tight database retry storm —
+    // the worker spent its first minute hammering Postgres instead of pacing
+    // the sweep (issue #303).
+    let pause_after_pass = pass_pause(policy);
 
     for _ in 0..RUNS_PER_TICK {
         let Some(run) = core_db::embedding_space::next_run(pool).await? else {
@@ -213,6 +228,7 @@ pub async fn sweep_once(
                 tracing::warn!(org_id = %run.org_id, %error, "re-index pass failed; will retry");
                 report.runs += 1;
                 report.idle = false;
+                tokio::time::sleep(pause_after_pass).await;
                 continue;
             }
         };
@@ -265,7 +281,7 @@ pub async fn sweep_once(
         // The rate limit. Every pass pays it, including the last of a tick: the
         // next tick starts immediately, so the pause is what keeps the whole job
         // under `rows_per_min` rather than only the call itself.
-        tokio::time::sleep(policy.pace()).await;
+        tokio::time::sleep(pause_after_pass).await;
     }
     Ok(report)
 }
@@ -383,6 +399,23 @@ mod tests {
         assert!(policy.allows_hour(23));
         assert!(policy.allows_hour(5));
         assert!(!policy.allows_hour(12));
+    }
+
+    #[test]
+    fn a_pass_never_repeats_faster_than_the_retry_delay() {
+        let default = ReindexPolicy::default();
+        assert_eq!(pass_pause(&default), default.pace());
+
+        let burst = ReindexPolicy {
+            batch: 1,
+            rows_per_min: u32::MAX,
+            ..ReindexPolicy::default()
+        };
+        assert_eq!(
+            pass_pause(&burst),
+            EMBEDDING_REINDEX_RETRY,
+            "a zero/rounded-down pace must still bound a failing pass's retry loop"
+        );
     }
 
     /// A pass that reports a dark leg must leave the run alive, so the operator

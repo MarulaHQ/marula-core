@@ -94,7 +94,7 @@ why only four are required.
 | `CF_IP_RANGES` | string | none | Extra Cloudflare CIDRs. Extends the versioned baseline, never replaces it. |
 | `WORKER_ROLES` | string | `all` | Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated. |
 | `CORE_API_URL` | url | `http://localhost:8080` | core-api base URL for the email and missing-time loops. |
-| `INTERNAL_API_URL` | url | `http://127.0.0.1:8080` | core-api base URL for the machine effect calls. |
+| `INTERNAL_API_URL` | url | `http://127.0.0.1:8080` | core-api base URL for the machine effect calls; unset falls back to CORE_API_URL. |
 | `WORKER_INTERNAL_URL` | url | none | Worker health URL the self-host pane probes. Unset shows the pane as not configured. |
 | `MARULA_TLS_ISSUER` | string | none | Who owns the transport certificate issuer: local or external (aliases kms, acm, issuer). |
 | `MARULA_TLS_STATUS_DIR` | string | none | Directory mounted read-only with the host-written status.json certificate snapshot. |
