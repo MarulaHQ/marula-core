@@ -90,6 +90,8 @@ for rendered in "$WORK/off-default.yaml" "$WORK/off-hosted.yaml"; do
   assert_not_contains "$rendered" "rediss://"
   assert_contains "$rendered" "containerPort: 6379"
   assert_contains "$rendered" "redis://marula-redis:6379/0"
+  assert_contains "$rendered" "mountPath: /data"
+  assert_contains "$rendered" "name: INTERNAL_API_URL"
 done
 if grep -Fq "sslmode=verify-full" "$WORK/off-default.yaml"; then
   fail "TLS-off default render appended Postgres TLS parameters"
@@ -132,6 +134,7 @@ assert_contains "$WORK/redis.yaml" "valkey-cli\", \"--tls\", \"--cacert\", \"/et
 assert_contains "$WORK/redis.yaml" "command: [\"valkey-server\"]"
 assert_contains "$WORK/redis.yaml" "args: [\"/etc/marula/valkey-tls.conf\"]"
 assert_contains "$WORK/redis.yaml" "containerPort: 6380"
+assert_contains "$WORK/redis.yaml" "mountPath: /data"
 assert_contains "$WORK/redis.yaml" "install -m 0600 /tls-src/redis.key /etc/marula/tls/redis.key"
 assert_contains "$WORK/redis.yaml" "path: redis.key"
 assert_not_contains "$WORK/redis.yaml" "postgres.key"
@@ -178,6 +181,8 @@ for component in core-api worker; do
 done
 assert_contains "$WORK/core-api.yaml" "postgres://marula_app:\$(POSTGRES_APP_PASSWORD)@marula-postgres:5432/tenant_acme?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
 assert_contains "$WORK/worker.yaml" "postgres://tenant_acme:\$(POSTGRES_OWNER_PASSWORD)@marula-postgres:5432/tenant_acme?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
+assert_contains "$WORK/worker.yaml" "name: CORE_API_URL"
+assert_contains "$WORK/worker.yaml" "name: INTERNAL_API_URL"
 
 extract_doc "$WORK/on.yaml" Job marula-migrate "$WORK/migrate.yaml"
 assert_contains "$WORK/migrate.yaml" "marula.io/tls-revision: \"2\""

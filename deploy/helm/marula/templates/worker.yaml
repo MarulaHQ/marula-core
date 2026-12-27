@@ -77,6 +77,8 @@ spec:
               value: {{ .Values.worker.shutdownGraceSeconds | quote }}
             - name: CORE_API_URL
               value: http://{{ include "marula.fullname" . }}-core-api:{{ .Values.service.coreApi.port }}
+            - name: INTERNAL_API_URL
+              value: http://{{ include "marula.fullname" . }}-core-api:{{ .Values.service.coreApi.port }}
             - name: MARULA_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
