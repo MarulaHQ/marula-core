@@ -376,6 +376,18 @@
             }
           }
         },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "className": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string"
+            }
+          }
+        },
         "externalUrl": {
           "type": "string"
         }

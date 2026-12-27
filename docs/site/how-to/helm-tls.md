@@ -17,6 +17,11 @@ installer and compose stack: one internal root CA, one leaf per service, a
 TLS is off by default. An install that does not set `tls.enabled` renders the
 same plaintext Postgres, Valkey and URLs it rendered before.
 
+The switch covers the in-chart Postgres and Valkey links. The worker's HTTP
+machine seam (`CORE_API_URL` and `INTERNAL_API_URL`) remains plaintext inside
+the cluster; protect that hop with a service mesh or TLS-terminating proxy on
+networks that are not trusted.
+
 ## What the Secret must carry
 
 Create one Kubernetes Secret in the release namespace. The default key names

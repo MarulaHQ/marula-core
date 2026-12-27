@@ -168,6 +168,12 @@ redis:
   # Same per-service envelope as coreApi. Unset, the chart-wide `resources`
   # applies.
   resources: {}
+  # Valkey's /data claim. It holds event streams and consumer-group state
+  # across pod replacements and chart rollouts; 1Gi covers the bounded stream
+  # and pending-entry metadata.
+  storage:
+    className: ""
+    size: 1Gi
   # When deploy: false, set externalUrl (redis://host:6379/0).
   externalUrl: ""
 

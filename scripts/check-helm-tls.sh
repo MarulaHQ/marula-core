@@ -91,6 +91,8 @@ for rendered in "$WORK/off-default.yaml" "$WORK/off-hosted.yaml"; do
   assert_contains "$rendered" "containerPort: 6379"
   assert_contains "$rendered" "redis://marula-redis:6379/0"
   assert_contains "$rendered" "mountPath: /data"
+  assert_contains "$rendered" "name: marula-redis-data"
+  assert_contains "$rendered" "claimName: marula-redis-data"
   assert_contains "$rendered" "name: INTERNAL_API_URL"
 done
 if grep -Fq "sslmode=verify-full" "$WORK/off-default.yaml"; then
@@ -135,6 +137,8 @@ assert_contains "$WORK/redis.yaml" "command: [\"valkey-server\"]"
 assert_contains "$WORK/redis.yaml" "args: [\"/etc/marula/valkey-tls.conf\"]"
 assert_contains "$WORK/redis.yaml" "containerPort: 6380"
 assert_contains "$WORK/redis.yaml" "mountPath: /data"
+assert_contains "$WORK/redis.yaml" "claimName: marula-redis-data"
+assert_contains "$WORK/redis.yaml" "type: Recreate"
 assert_contains "$WORK/redis.yaml" "install -m 0600 /tls-src/redis.key /etc/marula/tls/redis.key"
 assert_contains "$WORK/redis.yaml" "path: redis.key"
 assert_not_contains "$WORK/redis.yaml" "postgres.key"

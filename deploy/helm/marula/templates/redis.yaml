@@ -24,6 +24,28 @@ data:
     tls-protocols "TLSv1.3"
 {{- end }}
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "marula.fullname" . }}-redis-data
+  labels:
+    {{- include "marula.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+  annotations:
+    # Valkey holds the event streams and consumer-group state the relay has
+    # already marked published. Keep the volume across uninstall like the
+    # Postgres claim, so an accidental remove does not discard undelivered
+    # events.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.redis.storage.className }}
+  storageClassName: {{ .Values.redis.storage.className | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.redis.storage.size }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,6 +55,11 @@ metadata:
     app.kubernetes.io/component: redis
 spec:
   replicas: 1
+  # The RWO claim must detach from the retired pod before the replacement
+  # mounts it. Recreate stops the old process first and keeps the streams and
+  # consumer groups from memory and disk for the new pod.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "marula.name" . }}
@@ -119,12 +146,13 @@ spec:
           {{- end }}
           resources: {{- toYaml (default .Values.resources .Values.redis.resources) | nindent 12 }}
       volumes:
-        # Valkey's default save path is /data; an in-memory or read-only root
-        # leaves bgsave unable to write and stop-writes-on-bgsave-error blocks
-        # every stream write with MISCONF. The image's Docker VOLUME does not
-        # exist under Kubernetes, so the chart has to provide the mount.
+        # Valkey's default save path is /data; a read-only root leaves bgsave
+        # unable to write and stop-writes-on-bgsave-error blocks every stream
+        # write with MISCONF. The claim, not an emptyDir, also keeps published
+        # stream entries and consumer groups across a pod replacement.
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: {{ include "marula.fullname" . }}-redis-data
         {{- if .Values.tls.enabled }}
         - name: tls
           emptyDir: {}
