@@ -36,7 +36,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 /// The consumer group this leg owns, and its page size.
-const CONSUMER_GROUP: &str = "search-indexer";
+pub(crate) const CONSUMER_GROUP: &str = "search-indexer";
 const COUNT: usize = 200;
 const SPEC: ConsumerSpec = ConsumerSpec::new(CONSUMER_GROUP, COUNT);
 

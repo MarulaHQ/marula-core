@@ -325,16 +325,50 @@ impl RedisEventStream {
     /// replays the stream's history. `BUSYGROUP` is not a failure: the group
     /// outlives every process, which is the point of it.
     async fn ensure_group(&mut self) -> Result<(), String> {
-        match self
-            .conn
-            .xgroup_create_mkstream::<&str, &str, &str, ()>(EVENT_STREAM, self.group, "$")
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(error) if error.to_string().contains("BUSYGROUP") => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
+        ensure_group_at_tail(&mut self.conn, self.group).await
     }
+}
+
+/// Creates one group at the current stream tail; `BUSYGROUP` means it already
+/// exists and is not a failure.
+async fn ensure_group_at_tail(
+    conn: &mut redis::aio::MultiplexedConnection,
+    group: &str,
+) -> Result<(), String> {
+    match conn
+        .xgroup_create_mkstream::<&str, &str, &str, ()>(EVENT_STREAM, group, "$")
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(error) if error.to_string().contains("BUSYGROUP") => Ok(()),
+        Err(error) => Err(format!("{group}: {error}")),
+    }
+}
+
+/// Creates every consumer group this worker owns at the current stream tail,
+/// before the outbox relay can publish its first entry.
+///
+/// A group created lazily from a consumer loop at `$` misses every entry that
+/// the relay wrote between the process starting and that loop reaching
+/// `XGROUP CREATE`. On a fresh or recreated Valkey stream those entries are
+/// still unpublished retries and are exactly the work that must not be lost,
+/// so the worker calls this once before spawning the relay. Existing groups
+/// are left untouched.
+pub async fn ensure_groups(redis_url: &str, groups: &[&str]) -> Result<(), String> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let client = core_events::client(redis_url)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut conn = client
+        .get_multiplexed_async_connection()
+        .await
+        .map_err(|error| error.to_string())?;
+    for group in groups {
+        ensure_group_at_tail(&mut conn, group).await?;
+    }
+    Ok(())
 }
 
 impl EventStream for RedisEventStream {

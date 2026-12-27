@@ -117,6 +117,30 @@ fn report_loop_exit(shutdown: &watch::Receiver<bool>, label: &str) {
     }
 }
 
+/// The consumer groups this process will own, in the same conditions the
+/// spawns below use. `ensure_groups` runs this list before the relay can
+/// publish a first entry, so no loop can create its group at `$` after those
+/// entries already passed the tail.
+fn consumer_groups_for(config: &config::WorkerConfig) -> Vec<&'static str> {
+    let mut groups = Vec::new();
+    if !config.roles.realtime() {
+        return groups;
+    }
+    groups.push(notifier::CONSUMER_GROUP);
+    if config.internal_token.is_some() {
+        groups.push(search_indexer::CONSUMER_GROUP);
+    }
+    groups.push(automations::CONSUMER_GROUP);
+    groups.push(csat::CONSUMER_GROUP);
+    groups.push(project_billing::CONSUMER_GROUP);
+    groups.push(webhook_out::CONSUMER_GROUP);
+    groups.push(workflow::CONSUMER_GROUP);
+    if config.decision_bot_user_id.is_some() {
+        groups.push(decision::CONSUMER_GROUP);
+    }
+    groups
+}
+
 pub async fn run(
     config: config::WorkerConfig,
     shutdown: watch::Receiver<bool>,
@@ -298,6 +322,22 @@ pub async fn run(
     }
 
     let relay_alive = Arc::new(AtomicBool::new(true));
+    // Create every stream group at the tail before the relay can publish the
+    // first entry. A loop that created its own group after a relay write would
+    // start at `$` and skip that entry permanently.
+    let consumer_groups = consumer_groups_for(&config);
+    if !consumer_groups.is_empty() {
+        match consumer::ensure_groups(&config.redis_url, &consumer_groups).await {
+            Ok(()) => tracing::info!(
+                groups = consumer_groups.len(),
+                "consumer groups ready before relay start"
+            ),
+            Err(error) => tracing::error!(
+                %error,
+                "consumer group pre-creation failed; each loop will retry its own group"
+            ),
+        }
+    }
     // One direct LISTEN connection for the realtime loops that use wakeups:
     // `marula_events` wakes the outbox relay and `marula_jobs` wakes the job
     // queue. A direct connection on purpose: a LISTEN is session state, and a
@@ -983,4 +1023,48 @@ pub async fn run(
         _ = &mut drain => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn config_with(vars: &[(&str, &str)]) -> config::WorkerConfig {
+        let vars: HashMap<&str, String> = vars
+            .iter()
+            .map(|(key, value)| (*key, (*value).to_string()))
+            .collect();
+        config::WorkerConfig::from_lookup(|key| vars.get(key).cloned())
+    }
+
+    #[test]
+    fn consumer_groups_match_the_realtime_spawns() {
+        assert!(
+            consumer_groups_for(&config_with(&[("WORKER_ROLES", "housekeeping")])).is_empty(),
+            "housekeeping runs no stream consumers"
+        );
+
+        let plain = consumer_groups_for(&config_with(&[]));
+        assert_eq!(plain.len(), 6);
+        assert!(plain.contains(&notifier::CONSUMER_GROUP));
+        assert!(!plain.contains(&search_indexer::CONSUMER_GROUP));
+        assert!(!plain.contains(&decision::CONSUMER_GROUP));
+        assert!(plain.contains(&automations::CONSUMER_GROUP));
+        assert!(plain.contains(&csat::CONSUMER_GROUP));
+        assert!(plain.contains(&project_billing::CONSUMER_GROUP));
+        assert!(plain.contains(&webhook_out::CONSUMER_GROUP));
+        assert!(plain.contains(&workflow::CONSUMER_GROUP));
+
+        let full = consumer_groups_for(&config_with(&[
+            ("MARULA_INTERNAL_TOKEN", "token"),
+            (
+                "MARULA_DECISION_BOT_USER_ID",
+                "6d657269-6469-616e-0000-000000000001",
+            ),
+        ]));
+        assert_eq!(full.len(), 8);
+        assert!(full.contains(&search_indexer::CONSUMER_GROUP));
+        assert!(full.contains(&decision::CONSUMER_GROUP));
+    }
 }

@@ -43,7 +43,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-const CONSUMER_GROUP: &str = "decision-triage";
+pub(crate) const CONSUMER_GROUP: &str = "decision-triage";
 const COUNT: usize = 50;
 const SPEC: ConsumerSpec = ConsumerSpec::new(CONSUMER_GROUP, COUNT);
 

@@ -25,7 +25,7 @@ use core_events::Envelope;
 use sqlx::PgPool;
 use tokio::sync::watch;
 
-const CONSUMER_GROUP: &str = "csat";
+pub(crate) const CONSUMER_GROUP: &str = "csat";
 const COUNT: usize = 50;
 const SPEC: ConsumerSpec = ConsumerSpec::new(CONSUMER_GROUP, COUNT);
 /// Deferred-survey sweep cadence: quiet windows end without an event.

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 /// The consumer group this leg owns, and its page size.
-const CONSUMER_GROUP: &str = "notifier";
+pub(crate) const CONSUMER_GROUP: &str = "notifier";
 /// A peer that accepts the connection and then never answers must not hold the
 /// notification loop: the caller retries on the ledger's backoff, so failing
 /// fast is the correct shape (Wave 62 lane `p62-loop-transport`).
