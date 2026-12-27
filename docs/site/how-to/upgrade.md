@@ -134,6 +134,18 @@ after that backup was taken. Then roll back to your backup and open an issue wit
 your customization manifest attached. The manifest is a canonical, versioned
 export of everything your org customized — it doubles as backup documentation.
 
+The event stream must match the restored database too. The Helm chart keeps
+Valkey's data on the `marula-redis-data` claim, so a post-backup event still in
+`marula:events` can be consumed after the restore and deliver a webhook for a
+change the database rollback removed. With the worker stopped, delete
+`marula:events` in Valkey (which also drops its consumer groups) before
+restoring and restarting the services; workers recreate their groups before
+the relay publishes again. The first upgrade from a chart without that claim
+starts an empty stream: unpublished outbox rows are republished, but events
+written only to the old pod's memory are not recoverable. Rolling back to a
+chart release that predates the claim leaves the claim unused; keep it and roll
+forward to resume Valkey writes.
+
 ## Transport TLS after an update
 
 An update reissues the internal transport TLS leaves when a leaf is inside the

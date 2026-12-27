@@ -205,10 +205,25 @@ Notes the runbook enforces:
    names `localhost` for the published port. Inside the Compose network the
    `garage` alias is also valid, and the restore drill runs in the same pass the
    backup does, so `wal-g backup-fetch` inherits the endpoint and CA there.
-5. Start the services. Do **not** re-run migrations between restore and
-   start unless the restored dump predates a schema change you have since
-   applied — migrations are forward-only and append-only, history is never
-   edited, so any deployed database replays them identically.
+5. Clear the in-chart Valkey event stream before starting the worker when you
+   restore Postgres to an older point. The Helm chart now keeps Valkey's data
+   on the `marula-redis-data` claim, so an event published after the backup
+   could otherwise be consumed against the restored database and deliver a
+   webhook for a change the restore rolled back. With the worker stopped:
+
+   ```sh
+   # Compose
+   docker compose exec redis redis-cli DEL marula:events
+   # Helm (add --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 when tls.enabled)
+   kubectl -n <namespace> exec deploy/marula-redis -- redis-cli DEL marula:events
+   ```
+
+   Deleting the stream key also drops its consumer groups; workers recreate
+   the required groups before the relay publishes again. Start the services.
+   Do **not** re-run migrations between restore and start unless the restored
+   dump predates a schema change you have since applied — migrations are
+   forward-only and append-only, history is never edited, so any deployed
+   database replays them identically.
 
 ## Verify a restore
 

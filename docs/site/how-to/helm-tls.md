@@ -17,10 +17,11 @@ installer and compose stack: one internal root CA, one leaf per service, a
 TLS is off by default. An install that does not set `tls.enabled` renders the
 same plaintext Postgres, Valkey and URLs it rendered before.
 
-The switch covers the in-chart Postgres and Valkey links. The worker's HTTP
-machine seam (`CORE_API_URL` and `INTERNAL_API_URL`) remains plaintext inside
-the cluster; protect that hop with a service mesh or TLS-terminating proxy on
-networks that are not trusted.
+The switch covers the in-chart Postgres and Valkey links. The worker's requests
+to core-api (`CORE_API_URL` and `INTERNAL_API_URL`) remain plaintext inside the
+cluster. On networks that are not trusted, protect that hop with a service mesh
+or TLS-terminating proxy and set the worker's `INTERNAL_API_URL` to its HTTPS
+endpoint.
 
 ## What the Secret must carry
 
