@@ -290,6 +290,38 @@ instances with identical configuration files can run different ceilings. It is
 the first number to compare when two machines on the same storage behave
 differently.
 
+## When Postgres restarts with exit 137
+
+Status 137 means the process died on SIGKILL. On Kubernetes and Docker this is
+often the container memory limit; confirm the reason before touching the data
+volume:
+
+```sh
+kubectl -n <namespace> describe pod <postgres pod>
+# Last State: Terminated / Reason: OOMKilled / Exit Code: 137
+docker inspect --format '{{.State.OOMKilled}} {{.State.ExitCode}}' <container>
+```
+
+`Reason: OOMKilled` (or `OOMKilled true` from Docker) means the kernel enforced
+the container's memory limit (`postgresql.resources.limits.memory` in Helm,
+`mem_limit` in compose). The pod or container policy restarts Postgres; do not
+delete its volume or restore a backup because of the exit alone. If the reason
+is not `OOMKilled`, read the pod events and previous container logs for the
+termination cause. To find the process that drove a memory limit, look at
+backend RSS alongside the active queries while the worker starts:
+
+```sh
+ps -eo pid,rss,args | grep '[p]ostgres'
+# inside the database:
+SELECT pid, state, wait_event_type, left(query, 120) FROM pg_stat_activity;
+```
+
+If Postgres memory climbs only while the worker runs, compare the worker's
+`CORE_API_URL` and `INTERNAL_API_URL` values with the core-api Service address
+and read the worker log for repeated `re-index pass failed` or `re-index pass
+made no progress` lines. An API URL that points at the worker pod's own
+loopback fails every call; without pacing that failure retries in a tight loop.
+
 ## Turning it off
 
 Remove the `-c` arguments from the server and the statistics stop being
