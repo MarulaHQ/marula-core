@@ -226,6 +226,10 @@ pub async fn sweep_once(
                 let mut conn = pool.acquire().await?;
                 core_db::embedding_space::note_error(&mut conn, run.id, &error.to_string()).await?;
                 tracing::warn!(org_id = %run.org_id, %error, "re-index pass failed; will retry");
+                // Return the connection to the pool before sleeping: the
+                // pause is seconds to tens of seconds, and holding the
+                // connection would starve the other loops.
+                drop(conn);
                 report.runs += 1;
                 report.idle = false;
                 tokio::time::sleep(pause_after_pass).await;
