@@ -308,10 +308,12 @@ it is still below its container limit. Check the node's kernel log (`dmesg` or
 `journalctl -k` for the memory cgroup path) before attributing the kill to
 `postgresql.resources.limits.memory` in Helm or `mem_limit` in compose. The pod
 or container policy restarts Postgres; do not delete its volume or restore a
-backup because of the exit alone. If the reason is not `OOMKilled`, read the pod
-events and previous container logs for the termination cause. To find the
-process that drove a memory limit, look at backend RSS alongside the active
-queries while the worker starts:
+backup because of the exit alone. Docker resets `State` on restart, so
+`docker inspect` can already describe the new run; read retained `oom` and `die`
+events with `docker events --since <time>` or the host kernel log instead. If
+the reason is not `OOMKilled`, read the pod events and previous container logs
+for the termination cause. To find the process that drove a memory limit, look
+at backend RSS alongside the active queries while the worker starts:
 
 ```sh
 ps -eo pid,rss,args | grep '[p]ostgres'
