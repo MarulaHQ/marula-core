@@ -222,7 +222,9 @@ Notes the runbook enforces:
    Use the worker's selective reconciliation. With the worker stopped:
 
    - Take the recovery point from `<dump>.created_at` for a nightly dump, or
-     the `recovery_target_time` of a PITR restore (UTC, RFC 3339).
+     the `recovery_target_time` of a PITR restore (UTC, RFC 3339). Keep the
+     Postgres and Valkey host clocks synchronized (NTP): the worker compares
+     the boundary with stream entry IDs, which Valkey stamps in its own clock.
    - Write it to the same Valkey instance under `marula:restore:cutoff`:
 
      ```sh
@@ -242,13 +244,40 @@ Notes the runbook enforces:
        valkey-cli -p 6379 SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
      ```
 
-   - Start the worker or the full stack. Before creating consumer groups or
-     starting the relay, the worker keeps every stream entry whose event exists
-     in the restored `outbox_events` or occurred at or before the recovery
-     point, deletes newer entries and clears their IDs from each group's
-     pending list, deletes the marker, and logs the counts. A failed
-     reconciliation leaves the marker in place and stops worker startup; fix
-     the connection or permissions and restart it.
+   - If you accept losing pre-backup pending deliveries, skip the marker and
+     clear the whole key instead. Keep every worker stopped while deleting;
+     never run this while a relay is active, because it can publish between
+     the delete and its consumers recreating their groups:
+
+     ```sh
+     # Compose, Valkey TLS on (default for new installs)
+     docker compose exec redis valkey-cli --tls \
+       --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       DEL marula:events
+     # Compose, Valkey TLS off
+     docker compose exec redis valkey-cli -p 6379 DEL marula:events
+     # Helm, TLS on
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       DEL marula:events
+     # Helm, TLS off
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli -p 6379 DEL marula:events
+     ```
+
+     Start the workers afterwards; startup creates the required consumer
+     groups before the relay publishes.
+   - Otherwise start the worker or the full stack. Before trimming the stream,
+     creating consumer groups, or starting the relay, the worker keeps entries
+     whose event exists in the restored `outbox_events`, entries whose stream
+     ID and event timestamp both fall at or before the recovery boundary, and
+     entries older than the outbox retention window whose outbox row may have
+     been pruned. It deletes the remaining post-boundary entries (including an
+     event from a transaction that started before the backup but committed
+     after its snapshot), clears their IDs from each group's pending list,
+     deletes the marker, and logs the counts. A failed reconciliation leaves
+     the marker in place and retries with backoff before startup; fix the
+     connection or permissions and restart if needed.
    - Verify that each expected group exists: `webhooks-out`, `notifier`,
      `automations`, `csat`, `project_billing`, `workflows`, `search-indexer`,
      and `decision-triage` when the decision bot is configured.
@@ -273,25 +302,7 @@ Notes the runbook enforces:
    cannot recover entries already trimmed from Valkey, and it does not rewind
    consumers that acknowledged work between the backup point and the restore.
    Check `outbox_events` rows published in that window against `jobs` and
-   `dead_events` and replay anything missing before resuming trading. If you
-   accept losing pre-backup pending deliveries, clearing the whole key is the
-   blunt fallback:
-
-   ```sh
-   # Compose, Valkey TLS on (default for new installs)
-   docker compose exec redis valkey-cli --tls \
-     --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
-     DEL marula:events
-   # Compose, Valkey TLS off
-   docker compose exec redis valkey-cli -p 6379 DEL marula:events
-   # Helm, TLS on
-   kubectl -n <namespace> exec deploy/<fullname>-redis -- \
-     valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
-     DEL marula:events
-   # Helm, TLS off
-   kubectl -n <namespace> exec deploy/<fullname>-redis -- \
-     valkey-cli -p 6379 DEL marula:events
-   ```
+   `dead_events` and replay anything missing before resuming trading.
 
    Do **not** re-run migrations between restore and start unless the restored
    dump predates a schema change you have since applied — migrations are
