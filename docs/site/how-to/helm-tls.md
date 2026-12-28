@@ -24,8 +24,9 @@ to core-api remain plaintext inside the cluster: the chart sets both
 to `http://<fullname>-core-api:<port>`. Core-api checks the tokens; that check
 does not protect them in transit. On a network that is not trusted, put both
 URLs behind a service mesh or a TLS-terminating proxy and override both through
-`worker.extraEnv`, which is appended after the chart defaults so a later entry
-with the same name wins:
+`worker.extraEnv`. When `extraEnv` names `CORE_API_URL` or `INTERNAL_API_URL`,
+the chart omits its own entry for that name, so the rendered pod carries one
+value per variable:
 
 ```yaml
 worker:

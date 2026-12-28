@@ -153,9 +153,15 @@ the claim; when you roll forward, the relay does not republish outbox rows that
 were already marked published (`published_at` is set), so pending deliveries
 from that interval are lost. Before rolling back, wait for the current release's
 consumers to drain (`XINFO GROUPS marula:events` shows no lag or pending work).
-Before rolling forward, compare `outbox_events` rows published during the
-rollback window with `jobs` and `dead_events` and replay or re-drive anything
-missing. Keep the claim untouched while the old chart runs.
+Do not treat a comparison of `outbox_events` with `jobs` and `dead_events` as
+proof that rollback-window events were fully consumed: those tables cover only
+job-backed work. Direct consumers such as the search indexer have no per-event
+completion record in Postgres, and notification mail and CSAT surveys have the
+same gap. Before rolling forward, either establish per-consumer completion
+from the old pod's stream before it is removed, or rebuild the search index and
+reconcile the direct consumers' side effects for the rollback window. Without
+that verification, treat those deliveries as lost. Keep the claim untouched
+while the old chart runs.
 
 ## Transport TLS after an update
 

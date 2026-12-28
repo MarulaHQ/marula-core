@@ -301,8 +301,13 @@ Notes the runbook enforces:
    Reconciliation preserves resident stream entries and group positions. It
    cannot recover entries already trimmed from Valkey, and it does not rewind
    consumers that acknowledged work between the backup point and the restore.
-   Check `outbox_events` rows published in that window against `jobs` and
-   `dead_events` and replay anything missing before resuming trading.
+   For events published in that window, `jobs` and `dead_events` show only
+   job-backed work. Direct consumers such as the search indexer have no
+   per-event completion row in Postgres, and notification mail and CSAT
+   surveys are direct consumers with the same gap. Rebuild the search index
+   and check those side effects before you reopen the service to users. If
+   per-consumer completion cannot be verified, replay the affected records
+   deliberately or accept the loss.
 
    Do **not** re-run migrations between restore and start unless the restored
    dump predates a schema change you have since applied — migrations are

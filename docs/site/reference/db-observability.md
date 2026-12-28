@@ -308,10 +308,12 @@ it is still below its container limit. Check the node's kernel log (`dmesg` or
 `journalctl -k` for the memory cgroup path) before attributing the kill to
 `postgresql.resources.limits.memory` in Helm or `mem_limit` in compose. The pod
 or container policy restarts Postgres; the Helm chart keeps the last termination
-reason visible and allows up to five minutes of WAL crash recovery before its
-liveness probe acts, while Compose delays health failures for 30 seconds after
-start. Do not delete the volume or restore a backup because of the exit alone.
-Docker resets `State` on restart, so
+reason visible, allows up to five minutes of WAL crash recovery before startup
+finishes, and lets liveness accept the recovery "rejecting connections" status
+so it does not interrupt recovery, while readiness waits for accepting
+connections. Compose delays health failures for 30 seconds after start. Do not
+delete the volume or restore a backup because of the exit alone. Docker resets
+`State` on restart, so
 `docker inspect` can already describe the new run; read retained `oom` and `die`
 events with `docker events --since <time>` or the host kernel log instead. If
 the reason is not `OOMKilled`, read the pod events and previous container logs
