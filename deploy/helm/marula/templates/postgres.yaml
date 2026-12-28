@@ -203,17 +203,23 @@ spec:
               mountPath: /etc/marula/tls
               readOnly: true
             {{- end }}
-          # Startup waits through WAL crash recovery after an external kill
-          # (up to 5 minutes) without liveness restarting it mid-recovery.
-          # Readiness requires connections to be accepted (exit 0); liveness
-          # also accepts exit 1 ("rejecting connections"), which is what a
-          # running server reports while recovering from a backend crash after
-          # startup has already succeeded, and fails only on no response.
+          # Readiness requires connections to be accepted (exit 0). Startup and
+          # liveness also accept exit 1 ("rejecting connections"), which is what
+          # a running server reports while recovering from a crash, so recovery
+          # is never interrupted by a restart. The probe reads the container's
+          # POSTGRES_USER / POSTGRES_DB environment instead of interpolating
+          # configurable names into shell source.
           # `kubectl describe pod` keeps the last OOMKilled / exit 137
           # termination reason visible to the operator.
           startupProbe:
             exec:
-              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+                  rc=$?
+                  [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 60
@@ -223,7 +229,7 @@ spec:
                 - /bin/sh
                 - -c
                 - |
-                  pg_isready -h 127.0.0.1 -p 5432 -U {{ .Values.postgresql.ownerUser | quote }} -d {{ .Values.postgresql.database | quote }}
+                  pg_isready -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
                   rc=$?
                   [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]
             periodSeconds: 10
