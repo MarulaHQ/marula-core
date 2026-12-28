@@ -475,9 +475,12 @@ run_once() {
     # stream entries newer than the restored database. The dump transaction's
     # snapshot can begin a moment after this reading, so the worker also keeps
     # any newer entry whose outbox row is present in the restored database.
-    _created_at=$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" \
+    _created_at=""
+    if ! _created_at=$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" \
       -tAc "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')" \
-      2>/dev/null || true)
+      2>/dev/null); then
+      _created_at=""
+    fi
     # Dump to a staging name and rename on success: a half-written archive must
     # never sit at the name the drill picks as "the newest backup".
     if pg_dump -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" \

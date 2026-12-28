@@ -1155,7 +1155,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_gates_return_immediately_for_an_empty_list_or_pending_shutdown() {
+    async fn startup_gates_return_immediately_for_an_empty_list_or_pending_shutdown(
+    ) -> Result<(), sqlx::Error> {
         let (_tx, shutdown) = watch::channel(false);
         assert!(wait_for_consumer_groups("redis://127.0.0.1:1", &[], shutdown).await);
 
@@ -1163,9 +1164,9 @@ mod tests {
         assert!(!wait_for_consumer_groups("redis://127.0.0.1:1", &["notifier"], shutdown).await);
 
         let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://lazy:lazy@127.0.0.1:1/lazy")
-            .expect("lazy pool");
+            .connect_lazy("postgres://lazy:lazy@127.0.0.1:1/lazy")?;
         let (_tx, shutdown) = watch::channel(true);
         assert!(!wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, shutdown).await);
+        Ok(())
     }
 }

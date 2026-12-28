@@ -358,14 +358,12 @@ mod tests {
         }
     }
 
-    fn point() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-12-27T03:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    fn point() -> Result<DateTime<Utc>, chrono::ParseError> {
+        Ok(DateTime::parse_from_rfc3339("2026-12-27T03:00:00Z")?.with_timezone(&Utc))
     }
 
     fn stream_id_ms(point: DateTime<Utc>) -> u64 {
-        u64::try_from(point.timestamp_millis()).unwrap()
+        u64::try_from(point.timestamp_millis()).unwrap_or_default()
     }
 
     fn observed(stream_id: &str, envelope: Option<&Envelope>) -> ObservedEntry {
@@ -403,8 +401,9 @@ mod tests {
     }
 
     #[test]
-    fn entries_before_the_recovery_point_and_unreadable_entries_are_kept() {
-        let point = point();
+    fn entries_before_the_recovery_point_and_unreadable_entries_are_kept(
+    ) -> Result<(), chrono::ParseError> {
+        let point = point()?;
         let cutoff_ms = stream_id_ms(point);
         let before = envelope(Uuid::now_v7(), point - chrono::Duration::seconds(1));
         let after = envelope(Uuid::now_v7(), point + chrono::Duration::seconds(1));
@@ -420,11 +419,13 @@ mod tests {
             candidates,
             vec![(format!("{}-0", cutoff_ms + 1_000), after.id)]
         );
+        Ok(())
     }
 
     #[test]
-    fn a_newer_entry_kept_by_the_restored_outbox_is_not_deleted() {
-        let point = point();
+    fn a_newer_entry_kept_by_the_restored_outbox_is_not_deleted() -> Result<(), chrono::ParseError>
+    {
+        let point = point()?;
         let cutoff_ms = stream_id_ms(point);
         let after = envelope(Uuid::now_v7(), point + chrono::Duration::seconds(1));
         let entry = observed(&format!("{}-0", cutoff_ms + 1_000), Some(&after));
@@ -432,11 +433,13 @@ mod tests {
         let outbox: HashSet<Uuid> = [after.id].into_iter().collect();
         assert_eq!(candidates.len(), 1);
         assert!(outbox.contains(&candidates[0].1));
+        Ok(())
     }
 
     #[test]
-    fn a_transaction_spanning_the_backup_snapshot_is_not_kept_by_occurred_at() {
-        let point = point();
+    fn a_transaction_spanning_the_backup_snapshot_is_not_kept_by_occurred_at(
+    ) -> Result<(), chrono::ParseError> {
+        let point = point()?;
         let cutoff_ms = stream_id_ms(point);
         // The transaction started before the snapshot, so occurred_at is
         // before the cutoff; it committed and was published afterward, so its
@@ -450,11 +453,12 @@ mod tests {
             vec![(format!("{}-0", cutoff_ms + 1_000), event.id)]
         );
         assert!(!HashSet::<Uuid>::new().contains(&candidates[0].1));
+        Ok(())
     }
 
     #[test]
-    fn an_older_pending_entry_with_a_pruned_outbox_row_is_kept() {
-        let point = point();
+    fn an_older_pending_entry_with_a_pruned_outbox_row_is_kept() -> Result<(), chrono::ParseError> {
+        let point = point()?;
         let cutoff_ms = stream_id_ms(point);
         let old = envelope(Uuid::now_v7(), point - chrono::Duration::days(10));
         let entry = observed(
@@ -465,5 +469,6 @@ mod tests {
         assert_eq!(kept, 1);
         assert_eq!(unreadable, 0);
         assert!(candidates.is_empty());
+        Ok(())
     }
 }
