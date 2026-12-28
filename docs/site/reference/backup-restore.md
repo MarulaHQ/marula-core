@@ -232,27 +232,41 @@ Notes the runbook enforces:
 
    - Take the recovery point from `<dump>.created_at` for a nightly dump, or
      the `recovery_target_time` of a PITR restore (UTC, RFC 3339). Keep the
-     Postgres and Valkey host clocks synchronized (NTP): the worker compares
-     the boundary with stream entry IDs, which Valkey stamps in its own clock.
-   - Write it to the same Valkey instance under `marula:restore:cutoff`:
+     Postgres and Valkey host clocks synchronized (NTP); the worker allows a
+     five-minute skew margin and sends entries within five minutes before the
+     boundary through the restored-outbox check.
+   - Sign the recovery point with the worker's restore key and write it to
+     the same Valkey instance under `marula:restore:cutoff`. Use
+     `MARULA_RESTORE_KEY` from the worker's environment or Secret, or
+     `MARULA_INTERNAL_TOKEN` when the dedicated key is unset:
 
      ```sh
+     CUTOFF='2026-12-27T03:00:00.000Z'
+     RESTORE_KEY=${MARULA_RESTORE_KEY:-$MARULA_INTERNAL_TOKEN}
+     SIG=$(printf 'v1:%s' "$CUTOFF" | openssl dgst -sha256 -hmac "$RESTORE_KEY" | sed 's/^.* //')
+     MARKER="v1:$CUTOFF:$SIG"
      # Compose, Valkey TLS on (default for new installs)
-     docker compose exec redis valkey-cli --tls \
+     docker compose exec redis sh -c 'valkey-cli --tls \
        --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
-       SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+       SET marula:restore:cutoff "$1"' _ "$MARKER"
      # Compose, Valkey TLS off
-     docker compose exec redis valkey-cli -p 6379 \
-       SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+     docker compose exec redis sh -c \
+       'valkey-cli -p 6379 SET marula:restore:cutoff "$1"' _ "$MARKER"
      # Helm, TLS on
-     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
-       valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
-       SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- sh -c \
+       'valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       SET marula:restore:cutoff "$1"' _ "$MARKER"
      # Helm, TLS off
-     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
-       valkey-cli -p 6379 SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- sh -c \
+       'valkey-cli -p 6379 SET marula:restore:cutoff "$1"' _ "$MARKER"
      ```
 
+     The worker ignores an unsigned or incorrectly signed value with an error
+     log so a Valkey writer cannot block startup. If startup logs that it
+     ignored the marker during a real restore, set the key on the worker,
+     rewrite the signed marker, and restart before allowing traffic. A
+     correctly signed marker with an unparseable timestamp stops worker
+     startup until you correct it or delete `marula:restore:cutoff`.
    - If you accept losing pre-backup pending deliveries, skip the marker and
      clear the whole key instead. Keep every worker stopped while deleting;
      never run this while a relay is active, because it can publish between
@@ -279,10 +293,11 @@ Notes the runbook enforces:
    - Otherwise start the worker or the full stack. Before trimming the stream,
      creating consumer groups, or starting the relay, the worker keeps entries
      whose event exists in the restored `outbox_events`, entries whose stream
-     ID is before the recovery boundary millisecond and whose event timestamp
+     ID is more than five minutes before the boundary and whose event timestamp
      is at or before the boundary, and entries older than the outbox retention
-     window whose outbox row may have been pruned. It deletes the remaining
-     post-boundary entries (including an event from a transaction that started
+     window whose outbox row may have been pruned. It sends entries within five
+     minutes before the boundary through the restored-outbox check, and deletes
+     the remaining entries (including an event from a transaction that started
      before the backup but committed after its snapshot), clears their IDs
      from each group's pending list, deletes the marker, and logs the counts.
      A failed reconciliation leaves the marker in place and retries with

@@ -137,8 +137,8 @@ export of everything your org customized — it doubles as backup documentation.
 The event stream must match the restored database too. The Helm chart keeps
 Valkey's data on the `marula-redis-data` claim, so a post-backup event still in
 `marula:events` can be consumed after the restore and deliver a webhook for a
-change the database rollback removed. Stop the worker, write the recovery
-point to `marula:restore:cutoff`, and restart as
+change the database rollback removed. Stop the worker, write the signed
+recovery point to `marula:restore:cutoff`, and restart as
 [backup and restore](../reference/backup-restore.md) describes; the worker
 removes entries newer than that point while keeping earlier pending entries and
 their groups. Deleting the whole stream instead drops pre-backup pending work
@@ -146,22 +146,33 @@ too.
 
 The first upgrade from a chart without that claim starts an empty stream.
 Unpublished outbox rows are republished, but events written only to the old
-pod's Valkey are not recoverable. Before that first upgrade, quiesce writes and
-stop the old relay before the cutover: stop core-api, wait until every outbox
-row is published (`SELECT count(*) FROM outbox_events WHERE published_at IS
-NULL` is `0`) and every consumer has caught up (`XINFO GROUPS marula:events`
-shows no lag or pending work), then stop the worker and apply the chart change.
-Keep services stopped until the new chart's Valkey pod is ready, then start
-core-api and the worker.
+pod's Valkey are not recoverable. Before that first upgrade, quiesce external
+writes while keeping core-api and its internal endpoints running: stop new user
+traffic at the ingress or load balancer, but leave the core-api Service
+reachable by the worker. Wait until every outbox row is published
+(`SELECT count(*) FROM outbox_events WHERE published_at IS NULL` returns `0`),
+every consumer has caught up (`XINFO GROUPS marula:events` shows no lag or
+pending work for each group), and no failed effect is unresolved
+(`SELECT consumer_group, count(*) FROM dead_events WHERE replayed_at IS NULL
+GROUP BY consumer_group` returns no rows). The search indexer and notification
+consumer call core-api's internal endpoints, so stopping core-api before this
+drain makes them retry and eventually dead-letter and acknowledge their entries;
+a writable Valkey can then report zero lag while the index update or mail
+enqueue never happened. Resolve failed rows through
+[Recover work that gave up](operator-dead-work.md), or reconcile the missed
+effect, before cutover. Only after the drain, stop the worker and core-api and
+apply the chart change. Keep both stopped until the new chart's Valkey pod is
+ready, then start core-api and the worker.
 
 Rolling back to a chart release that predates the claim runs that release's own
 Valkey and does not mount the retained claim. Events published while the old
 chart runs live only in its pod, not on the claim; when you roll forward, the
 relay does not republish outbox rows that were already marked published
 (`published_at` is set), so pending deliveries from that interval are lost.
-Before rolling back, quiesce writes and stop publication during the cutover:
-stop core-api, wait for the outbox to drain and consumers to catch up as above,
-then stop the worker and roll back. Do not treat a comparison of
+Before rolling back, quiesce external writes and stop publication during the
+cutover: keep core-api and its internal endpoints running, wait for the outbox
+to drain, consumers to catch up, and failed effects to be resolved as above,
+then stop the worker and core-api and roll back. Do not treat a comparison of
 `outbox_events` with `jobs` and `dead_events` as proof that rollback-window
 events were fully consumed: those tables cover only job-backed work. Direct
 consumers such as the search indexer have no per-event completion record in
