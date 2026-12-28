@@ -13,6 +13,12 @@ Every change lands as a reviewed pull request. Contributions follow
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-28
+
+### Security
+
+- The mobile build tooling now uses a patched certificate library, closing the certificate validation and denial-of-service issues reported in node-forge before 1.5.0.
+
 ## [0.8.1] - 2026-12-28
 
 ### Fixed
@@ -529,7 +535,8 @@ Stage 2, the daily driver: the open-core PSA an MSP runs on.
 - Dispatch with SLA awareness and scheduling.
 - The client portal with tickets, invoices, and the knowledge base.
 
-[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/MarulaHQ/marula-core/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/MarulaHQ/marula-core/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/MarulaHQ/marula-core/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/MarulaHQ/marula-core/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/MarulaHQ/marula-core/compare/v0.7.1...v0.7.2
