@@ -151,6 +151,14 @@ spec:
                 secretKeyRef:
                   name: {{ default (printf "%s-secrets" (include "marula.fullname" .)) .Values.existingSecret }}
                   key: MARULA_INTERNAL_TOKEN
+            # All-in-one hosts the worker too, so it receives the optional
+            # restore-marker key (the worker falls back to the internal token).
+            - name: MARULA_RESTORE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-secrets" (include "marula.fullname" .)) .Values.existingSecret }}
+                  key: MARULA_RESTORE_KEY
+                  optional: true
             - name: EMAIL_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:

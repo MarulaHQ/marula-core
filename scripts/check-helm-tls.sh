@@ -112,6 +112,7 @@ for rendered in "$WORK/off-default.yaml" "$WORK/off-hosted.yaml"; do
   assert_contains "$rendered" "claimName: marula-redis-data"
   assert_contains "$rendered" "accessModes: [\"ReadWriteOncePod\"]"
   assert_contains "$rendered" "name: INTERNAL_API_URL"
+  assert_contains "$rendered" "key: MARULA_RESTORE_KEY"
 done
 if grep -Fq "sslmode=verify-full" "$WORK/off-default.yaml"; then
   fail "TLS-off default render appended Postgres TLS parameters"

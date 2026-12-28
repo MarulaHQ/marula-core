@@ -1100,6 +1100,9 @@ services:
       # workflow-node calls). core-api refuses boot without it outside the dev
       # profile, so it is required here exactly like EMAIL_INTERNAL_TOKEN.
       MARULA_INTERNAL_TOKEN: "${MARULA_INTERNAL_TOKEN:?MARULA_INTERNAL_TOKEN is required - the worker seam bearer (openssl rand -hex 32)}"
+      # Optional dedicated HMAC key for signed restore markers. Empty falls
+      # back to MARULA_INTERNAL_TOKEN, which the worker already has.
+      MARULA_RESTORE_KEY: ${MARULA_RESTORE_KEY:-}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
@@ -1280,6 +1283,9 @@ services:
       # workflow-node calls). core-api refuses boot without it outside the dev
       # profile, so it is set here exactly like EMAIL_INTERNAL_TOKEN.
       MARULA_INTERNAL_TOKEN: "${MARULA_INTERNAL_TOKEN:?MARULA_INTERNAL_TOKEN is required - the worker seam bearer (openssl rand -hex 32)}"
+      # Optional dedicated HMAC key for signed restore markers. Empty falls
+      # back to MARULA_INTERNAL_TOKEN, which the worker already has.
+      MARULA_RESTORE_KEY: ${MARULA_RESTORE_KEY:-}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
