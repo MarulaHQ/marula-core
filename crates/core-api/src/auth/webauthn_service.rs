@@ -50,7 +50,6 @@ impl CeremonyContext {
                 exclude
                     .iter()
                     .filter_map(|s| data_encoding::BASE64URL_NOPAD.decode(s.as_bytes()).ok())
-                    .map(CredentialID::from)
                     .collect(),
             )
         };
