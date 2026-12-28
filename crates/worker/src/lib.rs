@@ -51,6 +51,7 @@ pub mod project_billing;
 pub mod queue_runner;
 pub mod reconcile;
 pub mod reconnect;
+pub mod restore_stream;
 pub mod retrieval_watch;
 pub mod rotation_sweep;
 pub mod run_retention_sweep;
@@ -322,21 +323,32 @@ pub async fn run(
     }
 
     let relay_alive = Arc::new(AtomicBool::new(true));
+    // A restored Postgres database is older than the retained Valkey stream.
+    // When the operator left a recovery-point marker, reconcile the stream
+    // before any group is created or the relay can publish.
+    restore_stream::reconcile_if_requested(&pool, &config.redis_url)
+        .await
+        .context("worker: reconciling the event stream with the restored database")?;
     // Create every stream group at the tail before the relay can publish the
     // first entry. A loop that created its own group after a relay write would
-    // start at `$` and skip that entry permanently.
+    // start at `$` and skip that entry permanently. A failure stops startup so
+    // the orchestrator restarts the worker rather than letting the relay run
+    // without the groups it expects.
     let consumer_groups = consumer_groups_for(&config);
     if !consumer_groups.is_empty() {
-        match consumer::ensure_groups(&config.redis_url, &consumer_groups).await {
-            Ok(()) => tracing::info!(
-                groups = consumer_groups.len(),
-                "consumer groups ready before relay start"
-            ),
-            Err(error) => tracing::error!(
-                %error,
-                "consumer group pre-creation failed; each loop will retry its own group"
-            ),
-        }
+        consumer::ensure_groups(&config.redis_url, &consumer_groups)
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "worker: creating {:?} consumer groups on {} before starting the relay failed: {error}",
+                    consumer_groups,
+                    core_events::EVENT_STREAM
+                )
+            })?;
+        tracing::info!(
+            groups = consumer_groups.len(),
+            "consumer groups ready before relay start"
+        );
     }
     // One direct LISTEN connection for the realtime loops that use wakeups:
     // `marula_events` wakes the outbox relay and `marula_jobs` wakes the job

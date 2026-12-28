@@ -353,7 +353,8 @@ async fn ensure_group_at_tail(
 /// `XGROUP CREATE`. On a fresh or recreated Valkey stream those entries are
 /// still unpublished retries and are exactly the work that must not be lost,
 /// so the worker calls this once before spawning the relay. Existing groups
-/// are left untouched.
+/// are left untouched. The caller treats an error as fatal: the relay must
+/// not publish entries before every group exists to receive them.
 pub async fn ensure_groups(redis_url: &str, groups: &[&str]) -> Result<(), String> {
     if groups.is_empty() {
         return Ok(());
