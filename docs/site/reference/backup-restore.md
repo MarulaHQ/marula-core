@@ -45,6 +45,10 @@ Notes the runbook enforces:
 - Dump with a client that matches the server's major version. The backup
   runner runs inside the postgres image on purpose; a diverged local
   `pg_dump` refuses the archive outright.
+- `backupd.sh` writes `<dump>.created_at` beside each nightly dump from the
+  database clock at dump start. Keep that sidecar with the archive; a restore
+  uses it to reconcile the retained Valkey stream. A PITR restore uses its
+  chosen recovery target time instead.
 - If you run `OBJECT_STORE=s3` with Garage, the backup runner does **not**
   cover it: it mounts `objectdata` and `/pgdumps` only, and Garage's
   `garagedata` and `garagemeta` volumes belong to the `garage` service alone.
@@ -205,21 +209,90 @@ Notes the runbook enforces:
    names `localhost` for the published port. Inside the Compose network the
    `garage` alias is also valid, and the restore drill runs in the same pass the
    backup does, so `wal-g backup-fetch` inherits the endpoint and CA there.
-5. Clear the in-chart Valkey event stream before starting the worker when you
-   restore Postgres to an older point. The Helm chart now keeps Valkey's data
-   on the `marula-redis-data` claim, so an event published after the backup
-   could otherwise be consumed against the restored database and deliver a
-   webhook for a change the restore rolled back. With the worker stopped:
+5. Reconcile the retained Valkey event stream with the restored database
+   before starting the worker. Postgres and Valkey are separate stores: the
+   Helm chart keeps Valkey on the `marula-redis-data` claim, so a database
+   restore does not roll back stream entries or consumer groups. Deleting
+   `marula:events` stops post-backup events from being consumed against
+   rolled-back data, but it also removes pre-backup entries consumers never
+   finished. The relay republishes only `outbox_events` rows with
+   `published_at IS NULL`, so restarting the relay or recreating the stream
+   does not restore a pending delivery for an already-published row.
+
+   Use the worker's selective reconciliation. With the worker stopped:
+
+   - Take the recovery point from `<dump>.created_at` for a nightly dump, or
+     the `recovery_target_time` of a PITR restore (UTC, RFC 3339).
+   - Write it to the same Valkey instance under `marula:restore:cutoff`:
+
+     ```sh
+     # Compose, Valkey TLS on (default for new installs)
+     docker compose exec redis valkey-cli --tls \
+       --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+     # Compose, Valkey TLS off
+     docker compose exec redis valkey-cli -p 6379 \
+       SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+     # Helm, TLS on
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+     # Helm, TLS off
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli -p 6379 SET marula:restore:cutoff '2026-12-27T03:00:00.000Z'
+     ```
+
+   - Start the worker or the full stack. Before creating consumer groups or
+     starting the relay, the worker keeps every stream entry whose event exists
+     in the restored `outbox_events` or occurred at or before the recovery
+     point, deletes newer entries and clears their IDs from each group's
+     pending list, deletes the marker, and logs the counts. A failed
+     reconciliation leaves the marker in place and stops worker startup; fix
+     the connection or permissions and restart it.
+   - Verify that each expected group exists: `webhooks-out`, `notifier`,
+     `automations`, `csat`, `project_billing`, `workflows`, `search-indexer`,
+     and `decision-triage` when the decision bot is configured.
+
+     ```sh
+     # Compose, Valkey TLS on
+     docker compose exec redis valkey-cli --tls \
+       --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       XINFO GROUPS marula:events
+     # Compose, Valkey TLS off
+     docker compose exec redis valkey-cli -p 6379 XINFO GROUPS marula:events
+     # Helm, TLS on
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+       XINFO GROUPS marula:events
+     # Helm, TLS off
+     kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+       valkey-cli -p 6379 XINFO GROUPS marula:events
+     ```
+
+   Reconciliation preserves resident stream entries and group positions. It
+   cannot recover entries already trimmed from Valkey, and it does not rewind
+   consumers that acknowledged work between the backup point and the restore.
+   Check `outbox_events` rows published in that window against `jobs` and
+   `dead_events` and replay anything missing before resuming trading. If you
+   accept losing pre-backup pending deliveries, clearing the whole key is the
+   blunt fallback:
 
    ```sh
-   # Compose
-   docker compose exec redis redis-cli DEL marula:events
-   # Helm (add --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 when tls.enabled)
-   kubectl -n <namespace> exec deploy/marula-redis -- redis-cli DEL marula:events
+   # Compose, Valkey TLS on (default for new installs)
+   docker compose exec redis valkey-cli --tls \
+     --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+     DEL marula:events
+   # Compose, Valkey TLS off
+   docker compose exec redis valkey-cli -p 6379 DEL marula:events
+   # Helm, TLS on
+   kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+     valkey-cli --tls --cacert /etc/marula/tls/ca.crt -h localhost -p 6380 \
+     DEL marula:events
+   # Helm, TLS off
+   kubectl -n <namespace> exec deploy/<fullname>-redis -- \
+     valkey-cli -p 6379 DEL marula:events
    ```
 
-   Deleting the stream key also drops its consumer groups; workers recreate
-   the required groups before the relay publishes again. Start the services.
    Do **not** re-run migrations between restore and start unless the restored
    dump predates a schema change you have since applied — migrations are
    forward-only and append-only, history is never edited, so any deployed

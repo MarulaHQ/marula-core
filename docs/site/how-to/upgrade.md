@@ -137,14 +137,25 @@ export of everything your org customized — it doubles as backup documentation.
 The event stream must match the restored database too. The Helm chart keeps
 Valkey's data on the `marula-redis-data` claim, so a post-backup event still in
 `marula:events` can be consumed after the restore and deliver a webhook for a
-change the database rollback removed. With the worker stopped, delete
-`marula:events` in Valkey (which also drops its consumer groups) before
-restoring and restarting the services; workers recreate their groups before
-the relay publishes again. The first upgrade from a chart without that claim
-starts an empty stream: unpublished outbox rows are republished, but events
-written only to the old pod's memory are not recoverable. Rolling back to a
-chart release that predates the claim leaves the claim unused; keep it and roll
-forward to resume Valkey writes.
+change the database rollback removed. Stop the worker, write the recovery
+point to `marula:restore:cutoff`, and restart as
+[backup and restore](../reference/backup-restore.md) describes; the worker
+removes entries newer than that point while keeping earlier pending entries and
+their groups. Deleting the whole stream instead drops pre-backup pending work
+too.
+
+The first upgrade from a chart without that claim starts an empty stream.
+Unpublished outbox rows are republished, but events written only to the old
+pod's Valkey are not recoverable. Rolling back to a chart release that predates
+the claim runs that release's own Valkey and does not mount the retained
+claim. Events published while the old chart runs live only in its pod, not on
+the claim; when you roll forward, the relay does not republish outbox rows that
+were already marked published (`published_at` is set), so pending deliveries
+from that interval are lost. Before rolling back, wait for the old chart's
+consumers to drain (`XINFO GROUPS marula:events` shows no lag or pending work).
+Before rolling forward, compare `outbox_events` rows published during the
+rollback window with `jobs` and `dead_events` and replay or re-drive anything
+missing. Keep the claim untouched while the old chart runs.
 
 ## Transport TLS after an update
 
