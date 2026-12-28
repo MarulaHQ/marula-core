@@ -481,7 +481,7 @@ services:
       # Written by `postgres-tls` with the mode and owner the server requires.
       - postgres-tls:/etc/marula/tls:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U marula -d marula"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U marula -d marula"]
       # Give crash recovery after an external kill (OOMKilled / exit 137) time
       # to finish before probes count failures; Docker keeps the previous
       # exit state readable with `docker inspect` / `docker events`.

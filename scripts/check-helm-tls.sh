@@ -25,6 +25,23 @@ assert_contains() {
   grep -Fq -- "$needle" "$file" || fail "expected '$needle' in $file"
 }
 
+# Assert a trimmed exact line inside one probe block, so a sibling probe's
+# value (startup failureThreshold 60 vs liveness 6) cannot satisfy the check.
+assert_probe_contains() {
+  local file="$1" probe="$2" needle="$3"
+  awk -v probe="$probe" -v needle="$needle" '
+    $0 ~ "^[[:space:]]*" probe ":[[:space:]]*$" { in_block = 1; next }
+    in_block && /^[[:space:]]*(startupProbe|livenessProbe|readinessProbe):[[:space:]]*$/ { exit }
+    in_block {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line == needle) found = 1
+    }
+    END { exit found ? 0 : 1 }
+  ' "$file" || fail "expected '$needle' inside $probe in $file"
+}
+
 assert_not_contains() {
   local file="$1" needle="$2"
   if grep -Fq -- "$needle" "$file"; then
@@ -117,9 +134,10 @@ assert_contains "$WORK/postgres.yaml" "ssl_groups=X25519MLKEM768:X25519:prime256
 assert_contains "$WORK/postgres.yaml" "hba_file=/etc/marula/tls/pg_hba.conf"
 assert_contains "$WORK/postgres.yaml" "restartPolicy: Always"
 assert_contains "$WORK/postgres.yaml" "startupProbe:"
-assert_contains "$WORK/postgres.yaml" "failureThreshold: 60"
+assert_probe_contains "$WORK/postgres.yaml" "startupProbe" "failureThreshold: 60"
 assert_contains "$WORK/postgres.yaml" "livenessProbe:"
-assert_contains "$WORK/postgres.yaml" "failureThreshold: 6"
+assert_probe_contains "$WORK/postgres.yaml" "livenessProbe" "failureThreshold: 6"
+assert_contains "$WORK/postgres.yaml" "\"-h\", \"127.0.0.1\", \"-p\", \"5432\""
 assert_contains "$WORK/postgres.yaml" "pg_uid=\"\$(id -u postgres)\""
 assert_contains "$WORK/postgres.yaml" "install -m 0600 -o \"\$pg_uid\" -g \"\$pg_gid\" /tls-src/postgres.key /etc/marula/tls/postgres.key"
 assert_contains "$WORK/postgres.yaml" "path: postgres.key"

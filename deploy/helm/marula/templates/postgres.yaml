@@ -211,21 +211,22 @@ spec:
           # exit 137 termination reason visible to the operator.
           startupProbe:
             exec:
-              command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 60
           livenessProbe:
             exec:
-              command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
             initialDelaySeconds: 5
             periodSeconds: 5
+            timeoutSeconds: 3
           resources: {{- toYaml (default .Values.resources .Values.postgresql.resources) | nindent 12 }}
       {{- if .Values.tls.enabled }}
       volumes:
