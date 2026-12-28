@@ -16,7 +16,7 @@ const AsyncStorage = {
   async removeItem(key: string): Promise<void> {
     map.delete(key);
   },
-  async multiRemove(keys: readonly string[]): Promise<void> {
+  async removeMany(keys: readonly string[]): Promise<void> {
     for (const key of keys) map.delete(key);
   },
   async getAllKeys(): Promise<string[]> {
