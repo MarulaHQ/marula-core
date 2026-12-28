@@ -151,7 +151,7 @@ the claim runs that release's own Valkey and does not mount the retained
 claim. Events published while the old chart runs live only in its pod, not on
 the claim; when you roll forward, the relay does not republish outbox rows that
 were already marked published (`published_at` is set), so pending deliveries
-from that interval are lost. Before rolling back, wait for the old chart's
+from that interval are lost. Before rolling back, wait for the current release's
 consumers to drain (`XINFO GROUPS marula:events` shows no lag or pending work).
 Before rolling forward, compare `outbox_events` rows published during the
 rollback window with `jobs` and `dead_events` and replay or re-drive anything
