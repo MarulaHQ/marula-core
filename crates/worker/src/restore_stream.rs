@@ -10,7 +10,14 @@
 //! `published_at IS NULL`, and recreating a group starts at the tail.
 //!
 //! The operator records the recovery point in Valkey (`marula:restore:cutoff`,
-//! RFC 3339 UTC) before starting the worker. The recorded instant is a
+//! RFC 3339 UTC) before starting the worker. The value is signed with
+//! HMAC-SHA256 (`v1:<timestamp>:<hex>`) so ordinary Valkey reachability — which
+//! in the shipped chart is the whole release namespace — cannot trigger or
+//! veto a restore. The worker verifies the signature with `MARULA_RESTORE_KEY`
+//! (falling back to `MARULA_INTERNAL_TOKEN`); an unsigned or incorrectly signed
+//! value is logged and ignored so a writer without the key cannot block
+//! Postgres-backed jobs, while a signed value with an invalid timestamp stops
+//! startup until an operator corrects or deletes it. The recorded instant is a
 //! publish-order boundary: the relay publishes an event only after its
 //! mutation transaction commits, so a stream entry whose stream ID predates
 //! the boundary cannot come from a transaction that committed after the backup
@@ -18,20 +25,24 @@
 //! publishes, the worker:
 //!
 //! * keeps entries whose event is present in the restored `outbox_events`;
-//! * keeps entries published before the boundary; and
+//! * keeps entries published more than the clock-skew margin before the
+//!   boundary whose event timestamp is at or before the boundary; and
 //! * keeps much older entries whose outbox row can legitimately have been
 //!   pruned by outbox retention, so a pre-recovery pending delivery is not lost
 //!   merely because retention removed its row;
 //! * removes the remaining entries and clears their IDs from every group's
 //!   pending list.
 //!
-//! This rejects an entry from a transaction that started before the backup but
-//! committed after its snapshot: `occurred_at` is transaction start time, but
-//! its publish stream ID is after the boundary. Existing groups and their
-//! delivery positions are preserved, so unfinished pre-recovery work stays
-//! available. A failed reconciliation leaves the marker in place and fails
-//! worker startup instead of letting the relay run against an unreconciled
-//! stream.
+//! The stream ID comes from Valkey's clock and the recovery point from
+//! Postgres's clock, so entries within [`RESTORE_CLOCK_SKEW_MARGIN_MS`] before
+//! the boundary still go through the restored-outbox check. This rejects an
+//! entry from a transaction that started before the backup but committed after
+//! its snapshot: `occurred_at` is transaction start time, but its publish
+//! stream ID is after the boundary. Existing groups and their delivery
+//! positions are preserved, so unfinished pre-recovery work stays available. A
+//! transient reconciliation failure leaves the marker in place and retries
+//! with backoff before startup instead of letting the relay run against an
+//! unreconciled stream.
 //!
 //! Non-purpose: no re-publication of outbox rows already marked published, no
 //! reconstruction of entries already trimmed out of Valkey, and no database
@@ -39,20 +50,33 @@
 
 use chrono::{DateTime, Utc};
 use core_events::{Envelope, EVENT_STREAM};
+use hmac::{Hmac, KeyInit, Mac};
 use redis::streams::{StreamInfoGroupsReply, StreamRangeReply};
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
-/// The Valkey key the operator sets to a recovery point (RFC 3339 UTC) before
-/// starting the worker after a Postgres restore.
+/// The Valkey key the operator sets to a signed recovery point (RFC 3339 UTC)
+/// before starting the worker after a Postgres restore.
 pub const RESTORE_CUTOFF_KEY: &str = "marula:restore:cutoff";
+
+/// Marker version prefix; the HMAC covers `v1:<timestamp>`.
+const RESTORE_MARKER_VERSION: &str = "v1";
 
 /// Temporary cursor so a restarted worker resumes scanning a large stream
 /// instead of replaying retained pages from the beginning.
 const RESTORE_PROGRESS_KEY: &str = "marula:restore:progress";
+
+/// Entries whose stream ID falls within this window before the recovery point
+/// still need the restored-outbox check, because Valkey and Postgres stamp
+/// different clocks. Entries more than five minutes before the boundary (with
+/// an event timestamp at or before it) are kept without the outbox query.
+pub const RESTORE_CLOCK_SKEW_MARGIN_MS: u64 = 5 * 60 * 1_000;
+
+type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RestoreProgress {
@@ -81,6 +105,74 @@ pub struct RestoreReport {
     pub pending_cleared: u64,
     /// Entries without a parseable envelope; kept untouched.
     pub unreadable: u64,
+}
+
+/// A restore marker whose owner proved possession of the key but whose
+/// timestamp cannot be parsed. Unlike an unsigned value (ignored), this is an
+/// operator error: startup stops until the marker is corrected or deleted.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreMarkerError {
+    #[error("signed {key} marker {value:?} has an invalid RFC 3339 UTC timestamp: {detail}")]
+    InvalidTimestamp {
+        key: &'static str,
+        value: String,
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MarkerOutcome {
+    Authorized(DateTime<Utc>),
+    Unauthorized(String),
+    InvalidSigned(String),
+}
+
+/// Signs a recovery-point timestamp the way the worker verifies it. Exposed
+/// for tests and text-based operator tooling.
+#[must_use]
+pub fn sign_marker(timestamp: &str, key: &str) -> String {
+    let mut mac =
+        HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
+    mac.update(format!("{RESTORE_MARKER_VERSION}:{timestamp}").as_bytes());
+    format!(
+        "{RESTORE_MARKER_VERSION}:{timestamp}:{}",
+        hex::encode(mac.finalize().into_bytes())
+    )
+}
+
+/// Verifies the marker signature before parsing the timestamp. A value that is
+/// malformed or incorrectly signed is reported as unauthorized (ignored so a
+/// Valkey writer cannot block startup); a correctly signed value with an
+/// invalid timestamp is reported as invalid and stops startup.
+fn parse_marker(raw: &str, key: Option<&str>) -> MarkerOutcome {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix(&format!("{RESTORE_MARKER_VERSION}:")) else {
+        return MarkerOutcome::Unauthorized("missing v1 signed-marker prefix".to_string());
+    };
+    let Some((timestamp, signature_hex)) = rest.rsplit_once(':') else {
+        return MarkerOutcome::Unauthorized("missing signature".to_string());
+    };
+    if timestamp.is_empty() || signature_hex.contains(':') {
+        return MarkerOutcome::Unauthorized("malformed signed-marker fields".to_string());
+    }
+    let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
+        return MarkerOutcome::Unauthorized(
+            "MARULA_RESTORE_KEY and MARULA_INTERNAL_TOKEN are not configured".to_string(),
+        );
+    };
+    let Ok(signature) = hex::decode(signature_hex) else {
+        return MarkerOutcome::Unauthorized("signature is not hex".to_string());
+    };
+    let mut mac =
+        HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
+    mac.update(format!("{RESTORE_MARKER_VERSION}:{timestamp}").as_bytes());
+    if mac.verify_slice(&signature).is_err() {
+        return MarkerOutcome::Unauthorized("signature does not match".to_string());
+    }
+    match DateTime::parse_from_rfc3339(timestamp) {
+        Ok(parsed) => MarkerOutcome::Authorized(parsed.with_timezone(&Utc)),
+        Err(error) => MarkerOutcome::InvalidSigned(error.to_string()),
+    }
 }
 
 /// One parsed stream entry, before consulting the restored outbox.
@@ -161,11 +253,13 @@ fn classify_entries(
             unreadable += 1;
             continue;
         };
-        // A stream ID in the same millisecond as the boundary could have been
-        // published just after it, so only strictly earlier milliseconds are
-        // proven to predate the boundary; same-millisecond entries go through
-        // the restored-outbox check.
-        let published_before_snapshot = stream_id_ms < cutoff_ms && occurred_at <= recovery_point;
+        // Stream IDs carry Valkey's clock and the recovery point carries the
+        // database's. Only entries more than the skew margin before the
+        // boundary are proven to predate it; entries within the margin (and
+        // same-millisecond entries) go through the restored-outbox check.
+        let before_skew_margin = cutoff_ms.saturating_sub(RESTORE_CLOCK_SKEW_MARGIN_MS);
+        let published_before_snapshot =
+            stream_id_ms < before_skew_margin && occurred_at <= recovery_point;
         let may_have_been_pruned = prune_boundary.is_some_and(|boundary| occurred_at <= boundary);
         if published_before_snapshot || may_have_been_pruned {
             kept += 1;
@@ -182,6 +276,7 @@ pub async fn reconcile_if_requested(
     pool: &PgPool,
     redis_url: &str,
     retention_days: u64,
+    restore_key: Option<&str>,
 ) -> anyhow::Result<Option<RestoreReport>> {
     let client = core_events::client(redis_url)
         .await
@@ -200,13 +295,29 @@ pub async fn reconcile_if_requested(
             clear_progress(&mut conn).await?;
             return Ok(last_report);
         };
-        let recovery_point = DateTime::parse_from_rfc3339(raw_marker.trim())
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "{RESTORE_CUTOFF_KEY} holds {raw_marker:?}, not an RFC 3339 UTC timestamp: {error}"
-                )
-            })?
-            .with_timezone(&Utc);
+        let recovery_point = match parse_marker(&raw_marker, restore_key) {
+            MarkerOutcome::Authorized(point) => point,
+            MarkerOutcome::Unauthorized(reason) => {
+                // Reachability to Valkey alone must not veto worker startup,
+                // and a foreign writer cannot forge a restore. Leave the key
+                // for the operator to inspect and continue.
+                tracing::error!(
+                    key = RESTORE_CUTOFF_KEY,
+                    %reason,
+                    "ignoring unauthorized restore marker; set MARULA_RESTORE_KEY (or \
+                     MARULA_INTERNAL_TOKEN) and rewrite the signed marker to reconcile a \
+                     restore, or delete the key if no restore is pending"
+                );
+                return Ok(last_report);
+            }
+            MarkerOutcome::InvalidSigned(detail) => {
+                return Err(anyhow::Error::new(RestoreMarkerError::InvalidTimestamp {
+                    key: RESTORE_CUTOFF_KEY,
+                    value: raw_marker,
+                    detail,
+                }));
+            }
+        };
         let start = read_progress(&mut conn, &raw_marker).await?;
         let report = reconcile(
             pool,
@@ -476,7 +587,10 @@ mod tests {
         let before = envelope(Uuid::now_v7(), point - chrono::Duration::seconds(1));
         let after = envelope(Uuid::now_v7(), point + chrono::Duration::seconds(1));
         let entries = vec![
-            observed(&format!("{}-0", cutoff_ms - 1_000), Some(&before)),
+            observed(
+                &format!("{}-0", cutoff_ms - RESTORE_CLOCK_SKEW_MARGIN_MS - 1_000),
+                Some(&before),
+            ),
             observed(&format!("{}-0", cutoff_ms + 1_000), Some(&after)),
             observed("not-an-id", None),
         ];
@@ -554,6 +668,60 @@ mod tests {
         assert_eq!(unreadable, 0);
         assert!(candidates.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn an_entry_inside_the_clock_skew_margin_is_checked_against_the_outbox(
+    ) -> Result<(), chrono::ParseError> {
+        let point = point()?;
+        let cutoff_ms = stream_id_ms(point);
+        let event = envelope(Uuid::now_v7(), point - chrono::Duration::seconds(1));
+        let entry = observed(
+            &format!("{}-0", cutoff_ms - RESTORE_CLOCK_SKEW_MARGIN_MS + 1_000),
+            Some(&event),
+        );
+        let (kept, _, candidates) = classify_entries(vec![entry], point, 7);
+        assert_eq!(kept, 0);
+        assert_eq!(candidates.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_signed_marker_verifies_and_a_wrong_key_or_unsigned_value_is_unauthorized() {
+        let marker = sign_marker("2026-12-27T03:00:00Z", "secret-key");
+        assert_eq!(
+            parse_marker(&marker, Some("secret-key")),
+            MarkerOutcome::Authorized(point().expect("valid point"))
+        );
+        assert_eq!(
+            parse_marker(&format!(" {marker} "), Some("secret-key")),
+            MarkerOutcome::Authorized(point().expect("valid point"))
+        );
+        assert!(matches!(
+            parse_marker(&marker, Some("other-key")),
+            MarkerOutcome::Unauthorized(_)
+        ));
+        assert!(matches!(
+            parse_marker(&marker, None),
+            MarkerOutcome::Unauthorized(_)
+        ));
+        assert!(matches!(
+            parse_marker("2026-12-27T03:00:00Z", Some("secret-key")),
+            MarkerOutcome::Unauthorized(_)
+        ));
+        assert!(matches!(
+            parse_marker("v1:2026-12-27T03:00:00Z:not-hex", Some("secret-key")),
+            MarkerOutcome::Unauthorized(_)
+        ));
+    }
+
+    #[test]
+    fn a_signed_marker_with_a_malformed_timestamp_is_an_operator_error() {
+        let marker = sign_marker("not-a-timestamp", "secret-key");
+        assert!(matches!(
+            parse_marker(&marker, Some("secret-key")),
+            MarkerOutcome::InvalidSigned(_)
+        ));
     }
 
     #[test]

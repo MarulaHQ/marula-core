@@ -253,6 +253,10 @@ pub struct WorkerConfig {
     pub statement_cache_capacity: u32,
     /// Redis URL the outbox relay publishes into.
     pub redis_url: String,
+    /// HMAC key for the signed restore marker `marula:restore:cutoff`
+    /// (`MARULA_RESTORE_KEY`, falling back to `MARULA_INTERNAL_TOKEN` so the
+    /// shipped deployments have a key without another mandatory secret).
+    pub restore_key: Option<String>,
     /// Health-endpoint listen address (`BIND_ADDR`, default
     /// `0.0.0.0:8082`; core-api owns 8080).
     pub bind_addr: String,
@@ -581,6 +585,14 @@ impl WorkerConfig {
                 "MARULA_DB_STATEMENT_CACHE",
             )),
             redis_url: env("REDIS_URL").unwrap_or_else(|| "redis://localhost:16379/0".to_string()),
+            restore_key: lookup("MARULA_RESTORE_KEY")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    lookup("MARULA_INTERNAL_TOKEN")
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                }),
             bind_addr: env("BIND_ADDR").unwrap_or_else(|| "0.0.0.0:8082".to_string()),
             relay_batch: env("RELAY_BATCH")
                 .and_then(|v| v.parse().ok())
@@ -1095,6 +1107,21 @@ mod tests {
         assert_eq!(cfg.queue_idle_ms, 2000);
         assert_eq!(cfg.email.poll_secs, 45);
         assert!(cfg.webhook_secret_key.is_some());
+        assert_eq!(cfg.restore_key.as_deref(), Some("tok"));
+    }
+
+    #[test]
+    fn restore_key_prefers_the_dedicated_var_over_the_internal_token() {
+        let mut vars: HashMap<&str, String> = HashMap::new();
+        vars.insert("MARULA_INTERNAL_TOKEN", "seam".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.restore_key.as_deref(), Some("seam"));
+        vars.insert("MARULA_RESTORE_KEY", "restore".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.restore_key.as_deref(), Some("restore"));
+        vars.insert("MARULA_RESTORE_KEY", "   ".into());
+        let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.restore_key.as_deref(), Some("seam"));
     }
 
     #[test]

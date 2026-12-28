@@ -165,27 +165,37 @@ async fn during_shutdown<T>(
 /// Retries `restore_stream::reconcile_if_requested` until it succeeds or
 /// shutdown fires. Keeping the retry here lets an embedded all-in-one worker
 /// recover after a transient Valkey/Postgres failure instead of exiting its
-/// task while core-api keeps serving without background work.
+/// task while core-api keeps serving without background work. A marker whose
+/// signature verified but whose timestamp is malformed is an operator error:
+/// return it immediately so startup stops with an explicit fix-or-delete path
+/// instead of retrying forever or silently skipping the restore.
 async fn wait_for_restore_reconcile(
     pool: &sqlx::PgPool,
     redis_url: &str,
     retention_days: u64,
+    restore_key: Option<&str>,
     mut shutdown: watch::Receiver<bool>,
-) -> bool {
+) -> anyhow::Result<bool> {
     let mut backoff = reconnect::Reconnect::relay();
     loop {
         if *shutdown.borrow() || shutdown.has_changed().is_err() {
-            return false;
+            return Ok(false);
         }
         let attempt = during_shutdown(
             &mut shutdown,
-            restore_stream::reconcile_if_requested(pool, redis_url, retention_days),
+            restore_stream::reconcile_if_requested(pool, redis_url, retention_days, restore_key),
         )
         .await;
         match attempt {
-            None => return false,
-            Some(Ok(_)) => return true,
+            None => return Ok(false),
+            Some(Ok(_)) => return Ok(true),
             Some(Err(error)) => {
+                if error
+                    .downcast_ref::<restore_stream::RestoreMarkerError>()
+                    .is_some()
+                {
+                    return Err(error);
+                }
                 tracing::error!(
                     %error,
                     "restore stream reconciliation failed; retrying before startup"
@@ -194,7 +204,7 @@ async fn wait_for_restore_reconcile(
                     .await
                     .is_none()
                 {
-                    return false;
+                    return Ok(false);
                 }
             }
         }
@@ -363,9 +373,10 @@ pub async fn run(
             &pool,
             &config.redis_url,
             config.outbox_retention.retention_days,
+            config.restore_key.as_deref(),
             shutdown.clone(),
         )
-        .await
+        .await?
         {
             return Ok(());
         }
@@ -1191,7 +1202,11 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://lazy:lazy@127.0.0.1:1/lazy")?;
         let (_tx, shutdown) = watch::channel(true);
-        assert!(!wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, shutdown).await);
+        assert!(
+            !wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, None, shutdown)
+                .await
+                .expect("shutdown before an attempt is not a marker error")
+        );
         Ok(())
     }
 
