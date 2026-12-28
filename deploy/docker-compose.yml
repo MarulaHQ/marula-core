@@ -482,9 +482,13 @@ services:
       - postgres-tls:/etc/marula/tls:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U marula -d marula"]
+      # Give crash recovery after an external kill (OOMKilled / exit 137) time
+      # to finish before probes count failures; Docker keeps the previous
+      # exit state readable with `docker inspect` / `docker events`.
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 30s
 
   # Writes Valkey's TLS material and the config it starts with.
   #

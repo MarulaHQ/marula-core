@@ -80,6 +80,11 @@ spec:
         marula.io/tls-revision: {{ .Values.tls.revision | quote }}
       {{- end }}
     spec:
+      # StatefulSet pods keep restartPolicy Always; an external kill (for
+      # example an OOM kill, exit 137) is recorded in the pod's
+      # lastState.terminated.reason as OOMKilled while the startup probe below
+      # gives crash recovery room before liveness can act.
+      restartPolicy: Always
       # Postgres exemption (see container comment below): the official
       # entrypoint must init as root, so no runAsUser/fsGroup here and
       # runAsNonRoot is intentionally NOT set for this pod.
@@ -198,6 +203,24 @@ spec:
               mountPath: /etc/marula/tls
               readOnly: true
             {{- end }}
+          # Startup waits through WAL crash recovery after an external kill
+          # (up to 5 minutes) without liveness restarting it mid-recovery.
+          # Readiness reports when the restored/recovering server accepts
+          # connections; liveness only catches a wedged server once startup
+          # has succeeded. `kubectl describe pod` keeps the last OOMKilled /
+          # exit 137 termination reason visible to the operator.
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", {{ .Values.postgresql.ownerUser | quote }}, "-d", {{ .Values.postgresql.database | quote }}]
