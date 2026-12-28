@@ -452,6 +452,24 @@ The row shape, those `detail` keys and the parent-writes rule are the minimum. W
 the rest: the query surface, the admin filters, and any export of plugin invocations. Those
 extend this row rather than inventing a second one.
 
+## Amendment 2026-12-28: the engine pin moves to wasmtime 52.0.1
+
+Decision 1 keeps engine bumps as amendments here rather than silent `cargo update`
+commits. The pin moves from 48.0.7 through 51.0.2 to **52.0.1**, and this amendment
+records the move; the Decision 1 text above stays as written, including its 48.0.7
+MSRV reasoning, which describes the pin at the time it was decided.
+
+wasmtime 52.0.1 pulls cranelift 0.139, whose crates declare `rust-version = 1.98.0`.
+The workspace still builds on `stable`, so CI never proved the release builder against
+that floor. `deploy/Dockerfile.rust` now pins `dhi.io/rust:1.98-dev` (digest verified
+from the registry), and the `image-build` job builds that stage whenever the builder
+pin, a manifest or the lockfile changes, so the next MSRV rise fails in the pull request
+instead of on a tag.
+
+The benchmark figures in Decisions 1 and 2 were measured on 43.0.2 and 48.0.7 and are
+not re-run for this bump. The ABI, the six host functions, the limits and the pool are
+unchanged.
+
 ## Consequences
 
 - `crates/plugin-host` grows the executor and keeps its authorization. The
