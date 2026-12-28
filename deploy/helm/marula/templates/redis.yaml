@@ -38,7 +38,11 @@ metadata:
     # events.
     helm.sh/resource-policy: keep
 spec:
-  accessModes: ["ReadWriteOnce"]
+  # RWO permits two pods on the same node to mount the claim, so a manual pod
+  # deletion could start the replacement while the terminating Valkey is still
+  # saving its final RDB. ReadWriteOncePod enforces one writer across the
+  # cluster; the cluster's CSI driver must support it.
+  accessModes: ["ReadWriteOncePod"]
   {{- if .Values.redis.storage.className }}
   storageClassName: {{ .Values.redis.storage.className | quote }}
   {{- end }}

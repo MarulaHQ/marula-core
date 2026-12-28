@@ -1,3 +1,10 @@
+{{- $extraEnv := .Values.worker.extraEnv | default list -}}
+{{- $extraEnvNames := dict -}}
+{{- range $item := $extraEnv -}}
+  {{- if and (kindIs "map" $item) (hasKey $item "name") -}}
+    {{- $_ := set $extraEnvNames (toString (index $item "name")) true -}}
+  {{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -75,10 +82,14 @@ spec:
             # what they are holding; the line it logs names what it cut.
             - name: MARULA_SHUTDOWN_GRACE_SECS
               value: {{ .Values.worker.shutdownGraceSeconds | quote }}
+            {{- if not (hasKey $extraEnvNames "CORE_API_URL") }}
             - name: CORE_API_URL
               value: http://{{ include "marula.fullname" . }}-core-api:{{ .Values.service.coreApi.port }}
+            {{- end }}
+            {{- if not (hasKey $extraEnvNames "INTERNAL_API_URL") }}
             - name: INTERNAL_API_URL
               value: http://{{ include "marula.fullname" . }}-core-api:{{ .Values.service.coreApi.port }}
+            {{- end }}
             - name: MARULA_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -105,7 +116,7 @@ spec:
             {{- end }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.otel.exporterOtlpEndpoint | quote }}
-            {{- with .Values.worker.extraEnv }}
+            {{- with $extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           ports:

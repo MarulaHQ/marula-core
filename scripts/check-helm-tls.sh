@@ -110,6 +110,7 @@ for rendered in "$WORK/off-default.yaml" "$WORK/off-hosted.yaml"; do
   assert_contains "$rendered" "mountPath: /data"
   assert_contains "$rendered" "name: marula-redis-data"
   assert_contains "$rendered" "claimName: marula-redis-data"
+  assert_contains "$rendered" "accessModes: [\"ReadWriteOncePod\"]"
   assert_contains "$rendered" "name: INTERNAL_API_URL"
 done
 if grep -Fq "sslmode=verify-full" "$WORK/off-default.yaml"; then
@@ -138,6 +139,7 @@ assert_probe_contains "$WORK/postgres.yaml" "startupProbe" "failureThreshold: 60
 assert_contains "$WORK/postgres.yaml" "livenessProbe:"
 assert_probe_contains "$WORK/postgres.yaml" "livenessProbe" "failureThreshold: 6"
 assert_contains "$WORK/postgres.yaml" "\"-h\", \"127.0.0.1\", \"-p\", \"5432\""
+assert_probe_contains "$WORK/postgres.yaml" "livenessProbe" "[ \"\$rc\" -eq 0 ] || [ \"\$rc\" -eq 1 ]"
 assert_contains "$WORK/postgres.yaml" "pg_uid=\"\$(id -u postgres)\""
 assert_contains "$WORK/postgres.yaml" "install -m 0600 -o \"\$pg_uid\" -g \"\$pg_gid\" /tls-src/postgres.key /etc/marula/tls/postgres.key"
 assert_contains "$WORK/postgres.yaml" "path: postgres.key"
@@ -210,6 +212,7 @@ assert_contains "$WORK/core-api.yaml" "postgres://marula_app:\$(POSTGRES_APP_PAS
 assert_contains "$WORK/worker.yaml" "postgres://tenant_acme:\$(POSTGRES_OWNER_PASSWORD)@marula-postgres:5432/tenant_acme?sslmode=verify-full&sslrootcert=/etc/marula/tls/ca.crt"
 assert_contains "$WORK/worker.yaml" "name: CORE_API_URL"
 assert_contains "$WORK/worker.yaml" "name: INTERNAL_API_URL"
+assert_contains "$WORK/worker.yaml" "failureThreshold: 150"
 
 extract_doc "$WORK/on.yaml" Job marula-migrate "$WORK/migrate.yaml"
 assert_contains "$WORK/migrate.yaml" "marula.io/tls-revision: \"2\""
@@ -254,6 +257,25 @@ assert_contains "$WORK/external.yaml" "name: tls-ca"
 assert_not_contains "$WORK/external.yaml" "kind: StatefulSet"
 assert_not_contains "$WORK/external.yaml" "name: marula-redis-tls"
 echo "   external URLs render unchanged with the CA still mounted"
+
+render_hosted "${TLS_ARGS[@]}" \
+  --set 'worker.extraEnv[0].name=INTERNAL_API_URL' \
+  --set-string 'worker.extraEnv[0].value=https://core-api.internal.example' \
+  --set 'worker.extraEnv[1].name=CORE_API_URL' \
+  --set-string 'worker.extraEnv[1].value=https://core-api.internal.example' >"$WORK/worker-env.yaml"
+extract_doc "$WORK/worker-env.yaml" Deployment marula-worker "$WORK/worker-env-worker.yaml"
+for variable in INTERNAL_API_URL CORE_API_URL; do
+  occurrences=$(awk -v name="$variable" '
+    $0 ~ "^[[:space:]]*- name: " name "[[:space:]]*$" { count++ }
+    END { print count + 0 }
+  ' "$WORK/worker-env-worker.yaml")
+  if [ "$occurrences" -ne 1 ]; then
+    fail "expected one $variable env entry, found $occurrences"
+  fi
+done
+assert_contains "$WORK/worker-env-worker.yaml" "value: https://core-api.internal.example"
+assert_not_contains "$WORK/worker-env-worker.yaml" "http://marula-core-api:"
+echo "   worker.extraEnv replaces, not duplicates, the two API URL defaults"
 
 echo "== 4. refusal gates"
 expect_refusal() {

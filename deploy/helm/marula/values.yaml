@@ -297,7 +297,10 @@ worker:
     startup:
       path: /livez
       periodSeconds: 2
-      failureThreshold: 30
+      # Five minutes: a restore-point stream reconciliation runs before the
+      # health listener binds (and saves progress page by page), so a probe
+      # restart must not cut a large reconciliation short.
+      failureThreshold: 150
     liveness:
       path: /healthz
       periodSeconds: 10
