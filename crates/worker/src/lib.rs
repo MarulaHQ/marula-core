@@ -142,6 +142,84 @@ fn consumer_groups_for(config: &config::WorkerConfig) -> Vec<&'static str> {
     groups
 }
 
+/// Retries `restore_stream::reconcile_if_requested` until it succeeds or
+/// shutdown fires. Keeping the retry here lets an embedded all-in-one worker
+/// recover after a transient Valkey/Postgres failure instead of exiting its
+/// task while core-api keeps serving without background work.
+async fn wait_for_restore_reconcile(
+    pool: &sqlx::PgPool,
+    redis_url: &str,
+    retention_days: u64,
+    mut shutdown: watch::Receiver<bool>,
+) -> bool {
+    let mut backoff = reconnect::Reconnect::relay();
+    loop {
+        if *shutdown.borrow() {
+            return false;
+        }
+        match restore_stream::reconcile_if_requested(pool, redis_url, retention_days).await {
+            Ok(_) => return true,
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "restore stream reconciliation failed; retrying before startup"
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff.next_delay()) => {}
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() || shutdown.has_changed().is_err() {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Retries consumer-group pre-creation until every group exists or shutdown
+/// fires. The relay must not publish before the groups exist, and bounded
+/// backoff lets both the standalone and all-in-one hosts recover when Valkey
+/// rejects `XGROUP` temporarily (for example while a replica is read-only).
+async fn wait_for_consumer_groups(
+    redis_url: &str,
+    groups: &[&'static str],
+    mut shutdown: watch::Receiver<bool>,
+) -> bool {
+    if groups.is_empty() {
+        return true;
+    }
+    let mut backoff = reconnect::Reconnect::relay();
+    loop {
+        if *shutdown.borrow() {
+            return false;
+        }
+        match consumer::ensure_groups(redis_url, groups).await {
+            Ok(()) => {
+                tracing::info!(
+                    groups = groups.len(),
+                    "consumer groups ready before relay start"
+                );
+                return true;
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "consumer group pre-creation failed; retrying before relay start"
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff.next_delay()) => {}
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() || shutdown.has_changed().is_err() {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub async fn run(
     config: config::WorkerConfig,
     shutdown: watch::Receiver<bool>,
@@ -253,6 +331,20 @@ pub async fn run(
             "event stream bound resolved"
         );
 
+        // Reconcile a restored database with the retained stream BEFORE
+        // trimming applies the stream bound: trimming first could discard
+        // valid pre-recovery entries that reconciliation must preserve.
+        if !wait_for_restore_reconcile(
+            &pool,
+            &config.redis_url,
+            config.outbox_retention.retention_days,
+            shutdown.clone(),
+        )
+        .await
+        {
+            return Ok(());
+        }
+
         // Clear any backlog a previous unbounded build left in the stream, in
         // bounded chunks, BEFORE the relay starts writing: the first XADD
         // would otherwise carry the whole trim itself and block Valkey for its
@@ -323,32 +415,14 @@ pub async fn run(
     }
 
     let relay_alive = Arc::new(AtomicBool::new(true));
-    // A restored Postgres database is older than the retained Valkey stream.
-    // When the operator left a recovery-point marker, reconcile the stream
-    // before any group is created or the relay can publish.
-    restore_stream::reconcile_if_requested(&pool, &config.redis_url)
-        .await
-        .context("worker: reconciling the event stream with the restored database")?;
     // Create every stream group at the tail before the relay can publish the
     // first entry. A loop that created its own group after a relay write would
-    // start at `$` and skip that entry permanently. A failure stops startup so
-    // the orchestrator restarts the worker rather than letting the relay run
-    // without the groups it expects.
+    // start at `$` and skip that entry permanently. Retrying with backoff keeps
+    // an all-in-one host's embedded worker alive through a transient Valkey
+    // outage instead of leaving the API serving without background work.
     let consumer_groups = consumer_groups_for(&config);
-    if !consumer_groups.is_empty() {
-        consumer::ensure_groups(&config.redis_url, &consumer_groups)
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "worker: creating {:?} consumer groups on {} before starting the relay failed: {error}",
-                    consumer_groups,
-                    core_events::EVENT_STREAM
-                )
-            })?;
-        tracing::info!(
-            groups = consumer_groups.len(),
-            "consumer groups ready before relay start"
-        );
+    if !wait_for_consumer_groups(&config.redis_url, &consumer_groups, shutdown.clone()).await {
+        return Ok(());
     }
     // One direct LISTEN connection for the realtime loops that use wakeups:
     // `marula_events` wakes the outbox relay and `marula_jobs` wakes the job
@@ -1078,5 +1152,20 @@ mod tests {
         assert_eq!(full.len(), 8);
         assert!(full.contains(&search_indexer::CONSUMER_GROUP));
         assert!(full.contains(&decision::CONSUMER_GROUP));
+    }
+
+    #[tokio::test]
+    async fn startup_gates_return_immediately_for_an_empty_list_or_pending_shutdown() {
+        let (_tx, shutdown) = watch::channel(false);
+        assert!(wait_for_consumer_groups("redis://127.0.0.1:1", &[], shutdown).await);
+
+        let (_tx, shutdown) = watch::channel(true);
+        assert!(!wait_for_consumer_groups("redis://127.0.0.1:1", &["notifier"], shutdown).await);
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://lazy:lazy@127.0.0.1:1/lazy")
+            .expect("lazy pool");
+        let (_tx, shutdown) = watch::channel(true);
+        assert!(!wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, shutdown).await);
     }
 }

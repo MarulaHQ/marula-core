@@ -485,6 +485,10 @@ run_once() {
       # `set -e` would abort the whole runner on a failed rename, and the loop
       # is what keeps the schedule; a failed layer is recorded instead.
       if mv "$_dump.partial" "$_dump"; then
+        # Replacing today's dump invalidates its previous recovery-point
+        # sidecar. Remove the old one before writing the new value so a failed
+        # clock read cannot leave last pass's timestamp beside this archive.
+        rm -f "$_dump.created_at" "$_dump.created_at.partial"
         if [ -n "$_created_at" ]; then
           if printf '%s\n' "$_created_at" > "$_dump.created_at.partial" \
             && mv "$_dump.created_at.partial" "$_dump.created_at"; then

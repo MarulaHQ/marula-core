@@ -10,14 +10,27 @@
 //! `published_at IS NULL`, and recreating a group starts at the tail.
 //!
 //! The operator records the recovery point in Valkey (`marula:restore:cutoff`,
-//! RFC 3339 UTC) before starting the worker. On its next start, before any
-//! consumer group is created or the relay publishes, the worker removes only
-//! entries newer than the recovery point, keeps entries whose event is in the
-//! restored outbox or occurred at or before the recovery point, and clears
-//! those removed entry IDs from every group's pending list. Existing groups
-//! and their delivery positions are preserved, so unfinished pre-recovery work
-//! stays available. A failed reconciliation leaves the marker in place and
-//! fails worker startup instead of letting the relay run against an unreconciled
+//! RFC 3339 UTC) before starting the worker. The recorded instant is a
+//! publish-order boundary: the relay publishes an event only after its
+//! mutation transaction commits, so a stream entry whose stream ID predates
+//! the boundary cannot come from a transaction that committed after the backup
+//! snapshot. On startup, before any consumer group is created or the relay
+//! publishes, the worker:
+//!
+//! * keeps entries whose event is present in the restored `outbox_events`;
+//! * keeps entries published before the boundary; and
+//! * keeps much older entries whose outbox row can legitimately have been
+//!   pruned by outbox retention, so a pre-recovery pending delivery is not lost
+//!   merely because retention removed its row;
+//! * removes the remaining entries and clears their IDs from every group's
+//!   pending list.
+//!
+//! This rejects an entry from a transaction that started before the backup but
+//! committed after its snapshot: `occurred_at` is transaction start time, but
+//! its publish stream ID is after the boundary. Existing groups and their
+//! delivery positions are preserved, so unfinished pre-recovery work stays
+//! available. A failed reconciliation leaves the marker in place and fails
+//! worker startup instead of letting the relay run against an unreconciled
 //! stream.
 //!
 //! Non-purpose: no re-publication of outbox rows already marked published, no
@@ -63,6 +76,7 @@ pub struct RestoreReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ObservedEntry {
     stream_id: String,
+    stream_id_ms: Option<u64>,
     event_id: Option<Uuid>,
     occurred_at: Option<DateTime<Utc>>,
 }
@@ -75,11 +89,13 @@ impl ObservedEntry {
         match parsed {
             Some(envelope) => Self {
                 stream_id: entry.id.clone(),
+                stream_id_ms: crate::stream_health::stream_id_ms(&entry.id),
                 event_id: Some(envelope.id),
                 occurred_at: Some(envelope.occurred_at),
             },
             None => Self {
                 stream_id: entry.id.clone(),
+                stream_id_ms: None,
                 event_id: None,
                 occurred_at: None,
             },
@@ -100,20 +116,38 @@ pub fn next_stream_id(id: &str) -> Option<String> {
     }
 }
 
-/// Splits read entries into kept entries, unreadable entries, and those newer
-/// than the recovery point that need an outbox-presence check.
+/// Splits read entries into kept entries, unreadable entries, and those that
+/// need an outbox-presence check in the restored database.
+///
+/// `retention_days` is the outbox retention window. A row published before the
+/// snapshot can have been pruned from the outbox before the backup only if it
+/// is older than that window; keeping such an entry protects an old pending
+/// delivery while still rejecting a transaction that started just before the
+/// snapshot and published just after it.
 fn classify_entries(
     entries: Vec<ObservedEntry>,
     recovery_point: DateTime<Utc>,
+    retention_days: u64,
 ) -> (u64, u64, Vec<(String, Uuid)>) {
     let mut kept = 0_u64;
     let mut unreadable = 0_u64;
     let mut candidates = Vec::new();
+    let cutoff_ms = u64::try_from(recovery_point.timestamp_millis()).unwrap_or(0);
+    let retention_days = i64::try_from(retention_days).unwrap_or(i64::MAX);
+    let prune_boundary = recovery_point - chrono::Duration::days(retention_days);
     for entry in entries {
-        match (entry.event_id, entry.occurred_at) {
-            (Some(_), Some(occurred_at)) if occurred_at <= recovery_point => kept += 1,
-            (Some(event_id), Some(_)) => candidates.push((entry.stream_id, event_id)),
-            _ => unreadable += 1,
+        let (Some(event_id), Some(occurred_at), Some(stream_id_ms)) =
+            (entry.event_id, entry.occurred_at, entry.stream_id_ms)
+        else {
+            unreadable += 1;
+            continue;
+        };
+        let published_before_snapshot = stream_id_ms <= cutoff_ms && occurred_at <= recovery_point;
+        let may_have_been_pruned = occurred_at <= prune_boundary;
+        if published_before_snapshot || may_have_been_pruned {
+            kept += 1;
+        } else {
+            candidates.push((entry.stream_id, event_id));
         }
     }
     (kept, unreadable, candidates)
@@ -124,6 +158,7 @@ fn classify_entries(
 pub async fn reconcile_if_requested(
     pool: &PgPool,
     redis_url: &str,
+    retention_days: u64,
 ) -> anyhow::Result<Option<RestoreReport>> {
     let client = core_events::client(redis_url)
         .await
@@ -139,8 +174,7 @@ pub async fn reconcile_if_requested(
     let Some(raw_marker) = marker else {
         return Ok(None);
     };
-    let raw_marker = raw_marker.trim().to_string();
-    let recovery_point = DateTime::parse_from_rfc3339(&raw_marker)
+    let recovery_point = DateTime::parse_from_rfc3339(raw_marker.trim())
         .map_err(|error| {
             anyhow::anyhow!(
                 "{RESTORE_CUTOFF_KEY} holds {raw_marker:?}, not an RFC 3339 UTC timestamp: {error}"
@@ -148,9 +182,10 @@ pub async fn reconcile_if_requested(
         })?
         .with_timezone(&Utc);
 
-    let report = reconcile(pool, &mut conn, recovery_point).await?;
-    // Compare-and-delete so a concurrent startup or operator update cannot lose
-    // a newer marker.
+    let report = reconcile(pool, &mut conn, recovery_point, retention_days).await?;
+    // Compare-and-delete using the exact stored string (including any
+    // surrounding whitespace) so a concurrent update or differently shaped
+    // marker cannot be mistaken for the one we just reconciled.
     let script = redis::Script::new(
         "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
     );
@@ -182,6 +217,7 @@ async fn reconcile(
     pool: &PgPool,
     conn: &mut redis::aio::MultiplexedConnection,
     recovery_point: DateTime<Utc>,
+    retention_days: u64,
 ) -> anyhow::Result<RestoreReport> {
     let mut report = RestoreReport::default();
     let mut entries = Vec::new();
@@ -214,22 +250,25 @@ async fn reconcile(
     }
     report.scanned = entries.len() as u64;
 
-    let (kept_before, unreadable, candidates) = classify_entries(entries, recovery_point);
+    let (kept_before, unreadable, candidates) =
+        classify_entries(entries, recovery_point, retention_days);
     report.kept = kept_before;
     report.unreadable = unreadable;
 
-    // Ask the restored database which newer entries still belong to its
-    // history (an event committed just before the backup snapshot but after
-    // the recorded clock reading, for instance).
+    // Ask the restored database which candidate entries still belong to its
+    // history (an event committed between the recorded clock reading and the
+    // backup snapshot, for instance).
     let mut outbox_ids: HashSet<Uuid> = HashSet::new();
     for chunk in candidates.chunks(BATCH) {
         let ids: Vec<Uuid> = chunk.iter().map(|(_, event_id)| *event_id).collect();
         let found: Vec<Uuid> =
-            sqlx::query_scalar("SELECT id FROM outbox_events WHERE id = ANY($1)")
-                .bind(&ids)
+            sqlx::query!("SELECT id FROM outbox_events WHERE id = ANY($1)", &ids)
                 .fetch_all(pool)
                 .await
-                .map_err(|error| anyhow::anyhow!("reading restored outbox_events: {error}"))?;
+                .map_err(|error| anyhow::anyhow!("reading restored outbox_events: {error}"))?
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
         outbox_ids.extend(found);
     }
 
@@ -319,15 +358,27 @@ mod tests {
         }
     }
 
-    fn observed(id: &str, envelope: Option<&Envelope>) -> ObservedEntry {
+    fn point() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-12-27T03:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn stream_id_ms(point: DateTime<Utc>) -> u64 {
+        u64::try_from(point.timestamp_millis()).unwrap()
+    }
+
+    fn observed(stream_id: &str, envelope: Option<&Envelope>) -> ObservedEntry {
         match envelope {
             Some(envelope) => ObservedEntry {
-                stream_id: id.into(),
+                stream_id: stream_id.into(),
+                stream_id_ms: crate::stream_health::stream_id_ms(stream_id),
                 event_id: Some(envelope.id),
                 occurred_at: Some(envelope.occurred_at),
             },
             None => ObservedEntry {
-                stream_id: id.into(),
+                stream_id: stream_id.into(),
+                stream_id_ms: crate::stream_health::stream_id_ms(stream_id),
                 event_id: None,
                 occurred_at: None,
             },
@@ -353,31 +404,66 @@ mod tests {
 
     #[test]
     fn entries_before_the_recovery_point_and_unreadable_entries_are_kept() {
-        let point = DateTime::parse_from_rfc3339("2026-12-27T03:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let point = point();
+        let cutoff_ms = stream_id_ms(point);
         let before = envelope(Uuid::now_v7(), point - chrono::Duration::seconds(1));
         let after = envelope(Uuid::now_v7(), point + chrono::Duration::seconds(1));
         let entries = vec![
-            observed("1-0", Some(&before)),
-            observed("2-0", Some(&after)),
-            observed("3-0", None),
+            observed(&format!("{}-0", cutoff_ms - 1_000), Some(&before)),
+            observed(&format!("{}-0", cutoff_ms + 1_000), Some(&after)),
+            observed("not-an-id", None),
         ];
-        let (kept, unreadable, candidates) = classify_entries(entries, point);
+        let (kept, unreadable, candidates) = classify_entries(entries, point, 7);
         assert_eq!(kept, 1);
         assert_eq!(unreadable, 1);
-        assert_eq!(candidates, vec![("2-0".to_string(), after.id)]);
+        assert_eq!(
+            candidates,
+            vec![(format!("{}-0", cutoff_ms + 1_000), after.id)]
+        );
     }
 
     #[test]
     fn a_newer_entry_kept_by_the_restored_outbox_is_not_deleted() {
-        let point = DateTime::parse_from_rfc3339("2026-12-27T03:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let point = point();
+        let cutoff_ms = stream_id_ms(point);
         let after = envelope(Uuid::now_v7(), point + chrono::Duration::seconds(1));
-        let (_, _, candidates) = classify_entries(vec![observed("2-0", Some(&after))], point);
+        let entry = observed(&format!("{}-0", cutoff_ms + 1_000), Some(&after));
+        let (_, _, candidates) = classify_entries(vec![entry], point, 7);
         let outbox: HashSet<Uuid> = [after.id].into_iter().collect();
         assert_eq!(candidates.len(), 1);
         assert!(outbox.contains(&candidates[0].1));
+    }
+
+    #[test]
+    fn a_transaction_spanning_the_backup_snapshot_is_not_kept_by_occurred_at() {
+        let point = point();
+        let cutoff_ms = stream_id_ms(point);
+        // The transaction started before the snapshot, so occurred_at is
+        // before the cutoff; it committed and was published afterward, so its
+        // stream id is after the cutoff and the restored outbox lacks its row.
+        let event = envelope(Uuid::now_v7(), point - chrono::Duration::seconds(1));
+        let entry = observed(&format!("{}-0", cutoff_ms + 1_000), Some(&event));
+        let (kept, _, candidates) = classify_entries(vec![entry], point, 7);
+        assert_eq!(kept, 0);
+        assert_eq!(
+            candidates,
+            vec![(format!("{}-0", cutoff_ms + 1_000), event.id)]
+        );
+        assert!(!HashSet::<Uuid>::new().contains(&candidates[0].1));
+    }
+
+    #[test]
+    fn an_older_pending_entry_with_a_pruned_outbox_row_is_kept() {
+        let point = point();
+        let cutoff_ms = stream_id_ms(point);
+        let old = envelope(Uuid::now_v7(), point - chrono::Duration::days(10));
+        let entry = observed(
+            &format!("{}-0", cutoff_ms - 10 * 24 * 60 * 60 * 1_000),
+            Some(&old),
+        );
+        let (kept, unreadable, candidates) = classify_entries(vec![entry], point, 7);
+        assert_eq!(kept, 1);
+        assert_eq!(unreadable, 0);
+        assert!(candidates.is_empty());
     }
 }
