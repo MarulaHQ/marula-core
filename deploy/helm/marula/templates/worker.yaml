@@ -95,8 +95,8 @@ spec:
                 secretKeyRef:
                   name: {{ default (printf "%s-secrets" (include "marula.fullname" .)) .Values.existingSecret }}
                   key: MARULA_INTERNAL_TOKEN
-            # Optional dedicated HMAC key for signed restore markers; the
-            # worker falls back to MARULA_INTERNAL_TOKEN when it is absent.
+            # Dedicated HMAC key for signed restore markers; unset means no
+            # restore marker is accepted (never the machine API token).
             - name: MARULA_RESTORE_KEY
               valueFrom:
                 secretKeyRef:

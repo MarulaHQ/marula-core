@@ -84,6 +84,7 @@ The loops fall into two groups that scale differently.
 |---|---|
 | `realtime` | the outbox relay and the stream/queue consumers: webhooks, automations, notifier, search, workflow, CSAT, project billing, decision triage, the job queue, and outbound email |
 | `housekeeping` | the sweeps: SLA, PM schedules, rotation, dedupe, missing-time nudges, scheduled reports, usage refresh, digest, the workflow-run retention pass, the event-outbox retention pass, the retention matrix (with its partition upkeep), the object integrity pass and the reconciliation loop |
+| `drain` | the realtime loops except the job queue: the relay, stream consumers, outbound email and internal endpoint calls. Used during an upgrade or rollback cutover so no producer emits work while consumers drain (`docs/site/how-to/upgrade.md`) and must be set alone |
 | `all` (default) | both groups in one process |
 
 Every replica can run `realtime`: the relay claims outbox rows inside one
@@ -95,7 +96,10 @@ included.
 
 `/healthz` reports the loops a process does not own as `disabled` and leaves
 them out of its health decision, so a realtime-only replica is healthy without
-its sweeps.
+its sweeps. A `drain` worker reports `queue` and the housekeeping loops as
+`disabled`, and its health JSON names `"roles":"drain"` so a cutover can confirm
+the producer-paused state before checking the outbox, consumer groups and
+failed effects.
 
 A one-box install that wants the sweeps off the worker entirely can run
 `WORKER_ROLES=realtime` and drive the cadence from outside the process. The

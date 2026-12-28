@@ -467,9 +467,8 @@ pub async fn run(
     let relay_wakeup = config
         .relay_wakeup
         .then(|| Arc::new(tokio::sync::Notify::new()));
-    let queue_wakeup = config
-        .queue_wakeup
-        .then(|| Arc::new(tokio::sync::Notify::new()));
+    let queue_wakeup =
+        (config.queue_wakeup && config.roles.queue()).then(|| Arc::new(tokio::sync::Notify::new()));
     if config.roles.realtime() && (relay_wakeup.is_some() || queue_wakeup.is_some()) {
         let mut channels: Vec<(&'static str, Arc<tokio::sync::Notify>)> = Vec::new();
         if let Some(wakeup) = &relay_wakeup {
@@ -641,7 +640,7 @@ pub async fn run(
     // core-api's internal machine surface (plus signed webhook delivery).
     let queue_alive = Arc::new(AtomicBool::new(true));
     let counters = Arc::new(queue_runner::QueueCounters::default());
-    if config.roles.realtime() {
+    if config.roles.queue() {
         let effect_api = effects::ReqwestEffectApi::new(
             config.internal_api_url.clone(),
             config.internal_token.clone(),
@@ -1169,6 +1168,11 @@ mod tests {
 
         let plain = consumer_groups_for(&config_with(&[]));
         assert_eq!(plain.len(), 6);
+        assert_eq!(
+            consumer_groups_for(&config_with(&[("WORKER_ROLES", "drain")])).len(),
+            6,
+            "drain mode still pre-creates every relay consumer group"
+        );
         assert!(plain.contains(&notifier::CONSUMER_GROUP));
         assert!(!plain.contains(&search_indexer::CONSUMER_GROUP));
         assert!(!plain.contains(&decision::CONSUMER_GROUP));

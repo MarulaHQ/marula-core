@@ -253,9 +253,10 @@ pub struct WorkerConfig {
     pub statement_cache_capacity: u32,
     /// Redis URL the outbox relay publishes into.
     pub redis_url: String,
-    /// HMAC key for the signed restore marker `marula:restore:cutoff`
-    /// (`MARULA_RESTORE_KEY`, falling back to `MARULA_INTERNAL_TOKEN` so the
-    /// shipped deployments have a key without another mandatory secret).
+    /// Dedicated HMAC key for the signed restore marker
+    /// `marula:restore:cutoff` (`MARULA_RESTORE_KEY`). Unset or blank means no
+    /// restore marker is authorized; the ordinary machine API token is never
+    /// accepted for destructive stream reconciliation.
     pub restore_key: Option<String>,
     /// Health-endpoint listen address (`BIND_ADDR`, default
     /// `0.0.0.0:8082`; core-api owns 8080).
@@ -404,6 +405,7 @@ pub struct WorkerConfig {
 pub struct WorkerRoles {
     realtime: bool,
     housekeeping: bool,
+    drain: bool,
 }
 
 impl WorkerRoles {
@@ -411,6 +413,7 @@ impl WorkerRoles {
         Self {
             realtime: true,
             housekeeping: true,
+            drain: false,
         }
     }
 
@@ -418,6 +421,7 @@ impl WorkerRoles {
         Self {
             realtime: true,
             housekeeping: false,
+            drain: false,
         }
     }
 
@@ -425,6 +429,18 @@ impl WorkerRoles {
         Self {
             realtime: false,
             housekeeping: true,
+            drain: false,
+        }
+    }
+
+    /// The relay, stream consumers and outbound email run; the job queue and
+    /// every housekeeping sweep stop spawning. Used during an upgrade or
+    /// rollback cutover so no producer adds work while consumers drain.
+    pub const fn drain_only() -> Self {
+        Self {
+            realtime: true,
+            housekeeping: false,
+            drain: true,
         }
     }
 
@@ -436,25 +452,36 @@ impl WorkerRoles {
         self.housekeeping
     }
 
+    /// Whether this process runs the job queue. Drain mode pauses it so timed
+    /// resumes and other queued producers cannot emit after the drain checks.
+    pub const fn queue(self) -> bool {
+        self.realtime && !self.drain
+    }
+
     /// The configured groups, for `/healthz` and the startup log.
     pub const fn label(self) -> &'static str {
-        match (self.realtime, self.housekeeping) {
-            (true, true) => "all",
-            (true, false) => "realtime",
-            (false, true) => "housekeeping",
-            (false, false) => "none",
+        match (self.realtime, self.housekeeping, self.drain) {
+            (true, true, false) => "all",
+            (true, false, false) => "realtime",
+            (false, true, false) => "housekeeping",
+            (true, false, true) => "drain",
+            _ => "none",
         }
     }
 
-    /// `all` (the default), `realtime`, `housekeeping`, or a comma-separated
-    /// combination. An empty value means `all`; an unknown token is an error
-    /// the caller reports and then falls back to `all` — a typo must never
-    /// silently stop delivery, and running everything is what the worker did
-    /// before the split existed.
+    /// `all` (the default), `realtime`, `housekeeping`, `drain`, or a
+    /// comma-separated combination of realtime and housekeeping. An empty
+    /// value means `all`; an unknown token is an error the caller reports and
+    /// then falls back to `all` — a typo must never silently stop delivery.
+    /// `drain` stands alone so a typo cannot accidentally pause the queue in
+    /// normal service.
     pub fn parse(value: &str) -> Result<Self, String> {
         let trimmed = value.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
             return Ok(Self::all());
+        }
+        if trimmed.eq_ignore_ascii_case("drain") {
+            return Ok(Self::drain_only());
         }
         let mut realtime = false;
         let mut housekeeping = false;
@@ -463,10 +490,13 @@ impl WorkerRoles {
                 "all" => return Ok(Self::all()),
                 "realtime" => realtime = true,
                 "housekeeping" => housekeeping = true,
+                "drain" => {
+                    return Err("WORKER_ROLES `drain` must be used alone".to_string())
+                }
                 other => {
                     return Err(format!(
                         "unknown WORKER_ROLES token `{other}` (expected `all`, `realtime`, \
-                         `housekeeping`, or a comma-separated list)"
+                         `housekeeping`, `drain`, or a comma-separated list of realtime and housekeeping)"
                     ))
                 }
             }
@@ -477,6 +507,7 @@ impl WorkerRoles {
         Ok(Self {
             realtime,
             housekeeping,
+            drain: false,
         })
     }
 }
@@ -585,14 +616,7 @@ impl WorkerConfig {
                 "MARULA_DB_STATEMENT_CACHE",
             )),
             redis_url: env("REDIS_URL").unwrap_or_else(|| "redis://localhost:16379/0".to_string()),
-            restore_key: lookup("MARULA_RESTORE_KEY")
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    lookup("MARULA_INTERNAL_TOKEN")
-                        .map(|value| value.trim().to_string())
-                        .filter(|value| !value.is_empty())
-                }),
+            restore_key: lookup("MARULA_RESTORE_KEY").filter(|value| !value.trim().is_empty()),
             bind_addr: env("BIND_ADDR").unwrap_or_else(|| "0.0.0.0:8082".to_string()),
             relay_batch: env("RELAY_BATCH")
                 .and_then(|v| v.parse().ok())
@@ -1107,21 +1131,24 @@ mod tests {
         assert_eq!(cfg.queue_idle_ms, 2000);
         assert_eq!(cfg.email.poll_secs, 45);
         assert!(cfg.webhook_secret_key.is_some());
-        assert_eq!(cfg.restore_key.as_deref(), Some("tok"));
+        assert_eq!(cfg.restore_key, None);
     }
 
     #[test]
-    fn restore_key_prefers_the_dedicated_var_over_the_internal_token() {
+    fn restore_key_requires_its_own_var_and_keeps_the_exact_bytes() {
         let mut vars: HashMap<&str, String> = HashMap::new();
         vars.insert("MARULA_INTERNAL_TOKEN", "seam".into());
         let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
-        assert_eq!(cfg.restore_key.as_deref(), Some("seam"));
-        vars.insert("MARULA_RESTORE_KEY", "restore".into());
+        assert_eq!(
+            cfg.restore_key, None,
+            "machine API token must not authorize restoration"
+        );
+        vars.insert("MARULA_RESTORE_KEY", " restore-key ".into());
         let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
-        assert_eq!(cfg.restore_key.as_deref(), Some("restore"));
+        assert_eq!(cfg.restore_key.as_deref(), Some(" restore-key "));
         vars.insert("MARULA_RESTORE_KEY", "   ".into());
         let cfg = WorkerConfig::from_lookup(|k| vars.get(k).cloned());
-        assert_eq!(cfg.restore_key.as_deref(), Some("seam"));
+        assert_eq!(cfg.restore_key, None);
     }
 
     #[test]
@@ -1259,8 +1286,22 @@ mod tests {
             WorkerRoles::parse(" housekeeping , realtime ").unwrap(),
             WorkerRoles::all()
         );
-        // An unknown token is refused, so the caller can warn instead of
-        // guessing which half the operator meant.
+        assert!(matches!(
+            WorkerRoles::parse("DRAIN"),
+            Ok(roles) if roles == WorkerRoles::drain_only()
+        ));
+        let drain = match WorkerRoles::parse("drain") {
+            Ok(roles) => roles,
+            Err(_) => WorkerRoles::all(),
+        };
+        assert_ne!(drain, WorkerRoles::all());
+        assert!(drain.realtime());
+        assert!(!drain.housekeeping());
+        assert!(!drain.queue());
+        assert_eq!(drain.label(), "drain");
+        // A mixed drain token and an unknown token are refused, so the caller
+        // can warn instead of guessing which half the operator meant.
+        assert!(WorkerRoles::parse("drain,housekeeping").is_err());
         assert!(WorkerRoles::parse("sweeps").is_err());
         assert!(WorkerRoles::parse("realtime,worker").is_err());
         // A lone comma names nothing runnable.

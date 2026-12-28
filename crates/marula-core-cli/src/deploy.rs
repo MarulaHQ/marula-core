@@ -1809,9 +1809,9 @@ fn params() -> Vec<Param> {
             String,
             Some("all"),
             false,
-            "Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated.",
+            "Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated; drain runs the relay and consumers without the queue or sweeps.",
         )
-        .consequence("Which loop groups this worker runs. Splitting them lets one process take the live path while another grinds through housekeeping.")
+        .consequence("Which loop groups this worker runs. Splitting them lets one process take the live path while another grinds through housekeeping, and drain pauses background producers for a cutover.")
         .rationale("all means one worker runs everything, which is the shipped compose shape and the simplest thing to watch."),
         param(
             "CORE_API_URL",

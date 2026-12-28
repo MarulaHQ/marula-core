@@ -92,7 +92,7 @@ why only four are required.
 | `TRUSTED_PROXIES` | string | none | Comma-separated proxy CIDRs. Replaces the loopback plus RFC1918 default set. |
 | `CF_CONNECTING_IP` | string | `auto` | Whether the client-IP resolver believes the CF-Connecting-IP header: auto, true or false. |
 | `CF_IP_RANGES` | string | none | Extra Cloudflare CIDRs. Extends the versioned baseline, never replaces it. |
-| `WORKER_ROLES` | string | `all` | Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated. |
+| `WORKER_ROLES` | string | `all` | Loop groups this worker runs: all, realtime, housekeeping, or both comma-separated; drain runs the relay and consumers without the queue or sweeps. |
 | `CORE_API_URL` | url | `http://localhost:8080` | core-api base URL for the email and missing-time loops. |
 | `INTERNAL_API_URL` | url | `http://127.0.0.1:8080` | core-api base URL for the machine effect calls; unset falls back to CORE_API_URL. |
 | `WORKER_INTERNAL_URL` | url | none | Worker health URL the self-host pane probes. Unset shows the pane as not configured. |

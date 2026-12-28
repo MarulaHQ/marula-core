@@ -235,15 +235,15 @@ Notes the runbook enforces:
      Postgres and Valkey host clocks synchronized (NTP); the worker allows a
      five-minute skew margin and sends entries within five minutes before the
      boundary through the restored-outbox check.
-   - Sign the recovery point with the worker's restore key and write it to
-     the same Valkey instance under `marula:restore:cutoff`. Use
-     `MARULA_RESTORE_KEY` from the worker's environment or Secret, or
-     `MARULA_INTERNAL_TOKEN` when the dedicated key is unset:
+   - Sign the recovery point with the dedicated `MARULA_RESTORE_KEY` set on
+     the worker (Helm `secrets.restoreKey` or the existing Secret key; Compose
+     environment) and write it to the same Valkey instance under
+     `marula:restore:cutoff`. The worker uses the exact bytes of that value as
+     the HMAC key, so sign with the same value it holds:
 
      ```sh
      CUTOFF='2026-12-27T03:00:00.000Z'
-     RESTORE_KEY=${MARULA_RESTORE_KEY:-$MARULA_INTERNAL_TOKEN}
-     SIG=$(printf 'v1:%s' "$CUTOFF" | openssl dgst -sha256 -hmac "$RESTORE_KEY" | sed 's/^.* //')
+     SIG=$(printf 'v1:%s' "$CUTOFF" | openssl dgst -sha256 -hmac "$MARULA_RESTORE_KEY" | sed 's/^.* //')
      MARKER="v1:$CUTOFF:$SIG"
      # Compose, Valkey TLS on (default for new installs)
      docker compose exec redis sh -c 'valkey-cli --tls \
@@ -261,12 +261,12 @@ Notes the runbook enforces:
        'valkey-cli -p 6379 SET marula:restore:cutoff "$1"' _ "$MARKER"
      ```
 
-     The worker ignores an unsigned or incorrectly signed value with an error
-     log so a Valkey writer cannot block startup. If startup logs that it
-     ignored the marker during a real restore, set the key on the worker,
-     rewrite the signed marker, and restart before allowing traffic. A
-     correctly signed marker with an unparseable timestamp stops worker
-     startup until you correct it or delete `marula:restore:cutoff`.
+     The worker ignores an unsigned, non-string or incorrectly signed value
+     with an error log so a Valkey writer cannot block startup. If startup logs
+     that it ignored the marker during a real restore, set `MARULA_RESTORE_KEY`
+     on the worker, rewrite the signed marker, and restart before allowing
+     traffic. A correctly signed marker with an unparseable timestamp stops
+     worker startup until you correct it or delete `marula:restore:cutoff`.
    - If you accept losing pre-backup pending deliveries, skip the marker and
      clear the whole key instead. Keep every worker stopped while deleting;
      never run this while a relay is active, because it can publish between

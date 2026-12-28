@@ -33,8 +33,8 @@ secrets:
   emailInboundHmacSecret: ""
   emailInternalToken: ""
   internalToken: ""
-  # Optional HMAC key for signed restore markers (`marula:restore:cutoff`).
-  # Empty falls back to MARULA_INTERNAL_TOKEN for the worker's verification.
+  # Dedicated HMAC key for signed restore markers (`marula:restore:cutoff`).
+  # Empty means no restore marker is accepted by the worker.
   restoreKey: ""
   # EdDSA (Ed25519) access-token signing (optional, Wave 34 lane 6): PEM
   # contents. Set BOTH to switch core-api to EdDSA signing. Leave empty for

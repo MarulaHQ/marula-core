@@ -13,10 +13,10 @@
 //! RFC 3339 UTC) before starting the worker. The value is signed with
 //! HMAC-SHA256 (`v1:<timestamp>:<hex>`) so ordinary Valkey reachability — which
 //! in the shipped chart is the whole release namespace — cannot trigger or
-//! veto a restore. The worker verifies the signature with `MARULA_RESTORE_KEY`
-//! (falling back to `MARULA_INTERNAL_TOKEN`); an unsigned or incorrectly signed
-//! value is logged and ignored so a writer without the key cannot block
-//! Postgres-backed jobs, while a signed value with an invalid timestamp stops
+//! veto a restore. The worker verifies the signature with the dedicated
+//! `MARULA_RESTORE_KEY`; an unsigned or incorrectly signed value is logged and
+//! ignored so a writer without the key cannot block Postgres-backed jobs, while
+//! a signed value with an invalid timestamp stops
 //! startup until an operator corrects or deletes it. The recorded instant is a
 //! publish-order boundary: the relay publishes an event only after its
 //! mutation transaction commits, so a stream entry whose stream ID predates
@@ -157,9 +157,7 @@ fn parse_marker(raw: &str, key: Option<&str>) -> MarkerOutcome {
         return MarkerOutcome::Unauthorized("malformed signed-marker fields".to_string());
     }
     let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
-        return MarkerOutcome::Unauthorized(
-            "MARULA_RESTORE_KEY and MARULA_INTERNAL_TOKEN are not configured".to_string(),
-        );
+        return MarkerOutcome::Unauthorized("MARULA_RESTORE_KEY is not configured".to_string());
     };
     let Ok(signature) = hex::decode(signature_hex) else {
         return MarkerOutcome::Unauthorized("signature is not hex".to_string());
@@ -289,13 +287,13 @@ pub async fn reconcile_if_requested(
         .map_err(|error| anyhow::anyhow!("redis connection: {error}"))?;
     let mut last_report = None;
     loop {
-        let marker: Option<String> = conn
-            .get(RESTORE_CUTOFF_KEY)
-            .await
-            .map_err(|error| anyhow::anyhow!("reading {RESTORE_CUTOFF_KEY}: {error}"))?;
-        let Some(raw_marker) = marker else {
-            clear_progress(&mut conn).await?;
-            return Ok(last_report);
+        let raw_marker = match read_marker(&mut conn).await? {
+            MarkerRead::Value(Some(marker)) => marker,
+            MarkerRead::Value(None) => {
+                clear_progress(&mut conn).await?;
+                return Ok(last_report);
+            }
+            MarkerRead::NotString => return Ok(last_report),
         };
         let recovery_point = match parse_marker(&raw_marker, restore_key) {
             MarkerOutcome::Authorized(point) => point,
@@ -306,9 +304,9 @@ pub async fn reconcile_if_requested(
                 tracing::error!(
                     key = RESTORE_CUTOFF_KEY,
                     %reason,
-                    "ignoring unauthorized restore marker; set MARULA_RESTORE_KEY (or \
-                     MARULA_INTERNAL_TOKEN) and rewrite the signed marker to reconcile a \
-                     restore, or delete the key if no restore is pending"
+                    "ignoring unauthorized restore marker; set MARULA_RESTORE_KEY and \
+                     rewrite the signed marker to reconcile a restore, or delete the \
+                     key if no restore is pending"
                 );
                 return Ok(last_report);
             }
@@ -336,17 +334,29 @@ pub async fn reconcile_if_requested(
         let script = redis::Script::new(
             "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
         );
-        let deleted: i64 = script
+        let deleted: i64 = match script
             .key(RESTORE_CUTOFF_KEY)
             .arg(&raw_marker)
             .invoke_async(&mut conn)
             .await
-            .map_err(|error| anyhow::anyhow!("clearing {RESTORE_CUTOFF_KEY}: {error}"))?;
+        {
+            Ok(deleted) => deleted,
+            Err(error) if is_wrong_type(&error) => {
+                tracing::error!(
+                    key = RESTORE_CUTOFF_KEY,
+                    "ignoring non-string restore marker (WRONGTYPE) during reconciliation"
+                );
+                return Ok(last_report);
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!("clearing {RESTORE_CUTOFF_KEY}: {error}"));
+            }
+        };
         if deleted == 0 {
-            let current: Option<String> = conn
-                .get(RESTORE_CUTOFF_KEY)
-                .await
-                .map_err(|error| anyhow::anyhow!("reading {RESTORE_CUTOFF_KEY}: {error}"))?;
+            let current = match read_marker(&mut conn).await? {
+                MarkerRead::Value(current) => current,
+                MarkerRead::NotString => return Ok(last_report),
+            };
             if current.is_some() {
                 tracing::warn!(
                     marker = %raw_marker,
@@ -367,6 +377,37 @@ pub async fn reconcile_if_requested(
             "restore stream reconciliation complete"
         );
         return Ok(Some(report));
+    }
+}
+
+enum MarkerRead {
+    Value(Option<String>),
+    /// The key holds a list, hash or other non-string type; it cannot be a
+    /// signed marker, so ignore it instead of retrying startup forever.
+    NotString,
+}
+
+fn is_wrong_type(error: &redis::RedisError) -> bool {
+    error.code() == Some("WRONGTYPE")
+        || error
+            .to_string()
+            .split_whitespace()
+            .next()
+            .is_some_and(|head| head == "WRONGTYPE")
+}
+
+async fn read_marker(conn: &mut redis::aio::MultiplexedConnection) -> anyhow::Result<MarkerRead> {
+    match conn.get::<_, Option<String>>(RESTORE_CUTOFF_KEY).await {
+        Ok(marker) => Ok(MarkerRead::Value(marker)),
+        Err(error) if is_wrong_type(&error) => {
+            tracing::error!(
+                key = RESTORE_CUTOFF_KEY,
+                "ignoring non-string restore marker (WRONGTYPE); delete \
+                 marula:restore:cutoff and write a signed marker if a restore is pending"
+            );
+            Ok(MarkerRead::NotString)
+        }
+        Err(error) => Err(anyhow::anyhow!("reading {RESTORE_CUTOFF_KEY}: {error}")),
     }
 }
 
@@ -718,6 +759,17 @@ mod tests {
             MarkerOutcome::Unauthorized(_)
         ));
         Ok(())
+    }
+
+    #[test]
+    fn wrong_type_errors_are_recognized_by_code_or_message() {
+        let error = redis::RedisError::from((
+            redis::ErrorKind::Extension,
+            "WRONGTYPE Operation against a key holding the wrong kind of value",
+        ));
+        assert!(is_wrong_type(&error));
+        let timeout = redis::RedisError::from((redis::ErrorKind::Io, "connection timed out"));
+        assert!(!is_wrong_type(&timeout));
     }
 
     #[test]
