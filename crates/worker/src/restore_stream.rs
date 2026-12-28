@@ -131,13 +131,14 @@ enum MarkerOutcome {
 /// for tests and text-based operator tooling.
 #[must_use]
 pub fn sign_marker(timestamp: &str, key: &str) -> String {
-    let mut mac =
-        HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
-    mac.update(format!("{RESTORE_MARKER_VERSION}:{timestamp}").as_bytes());
-    format!(
-        "{RESTORE_MARKER_VERSION}:{timestamp}:{}",
-        hex::encode(mac.finalize().into_bytes())
-    )
+    let signature = match HmacSha256::new_from_slice(key.as_bytes()) {
+        Ok(mut mac) => {
+            mac.update(format!("{RESTORE_MARKER_VERSION}:{timestamp}").as_bytes());
+            hex::encode(mac.finalize().into_bytes())
+        }
+        Err(_) => String::new(),
+    };
+    format!("{RESTORE_MARKER_VERSION}:{timestamp}:{signature}")
 }
 
 /// Verifies the marker signature before parsing the timestamp. A value that is
@@ -163,8 +164,9 @@ fn parse_marker(raw: &str, key: Option<&str>) -> MarkerOutcome {
     let Ok(signature) = hex::decode(signature_hex) else {
         return MarkerOutcome::Unauthorized("signature is not hex".to_string());
     };
-    let mut mac =
-        HmacSha256::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
+    let Ok(mut mac) = HmacSha256::new_from_slice(key.as_bytes()) else {
+        return MarkerOutcome::Unauthorized("restore key rejected by HMAC".to_string());
+    };
     mac.update(format!("{RESTORE_MARKER_VERSION}:{timestamp}").as_bytes());
     if mac.verify_slice(&signature).is_err() {
         return MarkerOutcome::Unauthorized("signature does not match".to_string());
@@ -687,15 +689,17 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_marker_verifies_and_a_wrong_key_or_unsigned_value_is_unauthorized() {
+    fn a_signed_marker_verifies_and_a_wrong_key_or_unsigned_value_is_unauthorized(
+    ) -> Result<(), chrono::ParseError> {
+        let point = point()?;
         let marker = sign_marker("2026-12-27T03:00:00Z", "secret-key");
         assert_eq!(
             parse_marker(&marker, Some("secret-key")),
-            MarkerOutcome::Authorized(point().expect("valid point"))
+            MarkerOutcome::Authorized(point)
         );
         assert_eq!(
             parse_marker(&format!(" {marker} "), Some("secret-key")),
-            MarkerOutcome::Authorized(point().expect("valid point"))
+            MarkerOutcome::Authorized(point)
         );
         assert!(matches!(
             parse_marker(&marker, Some("other-key")),
@@ -713,6 +717,7 @@ mod tests {
             parse_marker("v1:2026-12-27T03:00:00Z:not-hex", Some("secret-key")),
             MarkerOutcome::Unauthorized(_)
         ));
+        Ok(())
     }
 
     #[test]

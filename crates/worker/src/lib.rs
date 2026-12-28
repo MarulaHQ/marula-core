@@ -1202,10 +1202,11 @@ mod tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://lazy:lazy@127.0.0.1:1/lazy")?;
         let (_tx, shutdown) = watch::channel(true);
-        assert!(
-            !wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, None, shutdown)
+        assert_eq!(
+            wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, None, shutdown)
                 .await
-                .expect("shutdown before an attempt is not a marker error")
+                .ok(),
+            Some(false)
         );
         Ok(())
     }
