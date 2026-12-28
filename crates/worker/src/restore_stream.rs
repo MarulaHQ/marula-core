@@ -39,7 +39,7 @@
 
 use chrono::{DateTime, Utc};
 use core_events::{Envelope, EVENT_STREAM};
-use redis::streams::{StreamInfoGroupsReply, StreamPendingCountReply, StreamRangeReply};
+use redis::streams::{StreamInfoGroupsReply, StreamRangeReply};
 use redis::AsyncCommands;
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -133,8 +133,10 @@ fn classify_entries(
     let mut unreadable = 0_u64;
     let mut candidates = Vec::new();
     let cutoff_ms = u64::try_from(recovery_point.timestamp_millis()).unwrap_or(0);
-    let retention_days = i64::try_from(retention_days).unwrap_or(i64::MAX);
-    let prune_boundary = recovery_point - chrono::Duration::days(retention_days);
+    let prune_boundary = i64::try_from(retention_days)
+        .ok()
+        .and_then(chrono::Duration::try_days)
+        .and_then(|window| recovery_point.checked_sub_signed(window));
     for entry in entries {
         let (Some(event_id), Some(occurred_at), Some(stream_id_ms)) =
             (entry.event_id, entry.occurred_at, entry.stream_id_ms)
@@ -143,7 +145,7 @@ fn classify_entries(
             continue;
         };
         let published_before_snapshot = stream_id_ms <= cutoff_ms && occurred_at <= recovery_point;
-        let may_have_been_pruned = occurred_at <= prune_boundary;
+        let may_have_been_pruned = prune_boundary.is_some_and(|boundary| occurred_at <= boundary);
         if published_before_snapshot || may_have_been_pruned {
             kept += 1;
         } else {
@@ -220,8 +222,8 @@ async fn reconcile(
     retention_days: u64,
 ) -> anyhow::Result<RestoreReport> {
     let mut report = RestoreReport::default();
-    let mut entries = Vec::new();
     let mut start = "-".to_string();
+    let mut groups: Option<Vec<String>> = None;
     loop {
         let page: StreamRangeReply = redis::cmd("XRANGE")
             .arg(EVENT_STREAM)
@@ -236,108 +238,78 @@ async fn reconcile(
         if count == 0 {
             break;
         }
-        entries.extend(page.ids.iter().map(ObservedEntry::from_stream));
+        let entries: Vec<ObservedEntry> = page.ids.iter().map(ObservedEntry::from_stream).collect();
+        report.scanned += count as u64;
+
+        let (kept_before, unreadable, candidates) =
+            classify_entries(entries, recovery_point, retention_days);
+        report.kept += kept_before;
+        report.unreadable += unreadable;
+
+        // Ask the restored database which candidate entries still belong to its
+        // history (an event committed between the recorded clock reading and the
+        // backup snapshot, for instance).
+        let mut outbox_ids: HashSet<Uuid> = HashSet::new();
+        for chunk in candidates.chunks(BATCH) {
+            let ids: Vec<Uuid> = chunk.iter().map(|(_, event_id)| *event_id).collect();
+            let found: Vec<Uuid> =
+                sqlx::query!("SELECT id FROM outbox_events WHERE id = ANY($1)", &ids)
+                    .fetch_all(pool)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("reading restored outbox_events: {error}"))?
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect();
+            outbox_ids.extend(found);
+        }
+        let mut delete_ids = Vec::new();
+        for (stream_id, event_id) in candidates {
+            if outbox_ids.contains(&event_id) {
+                report.kept += 1;
+            } else {
+                delete_ids.push(stream_id);
+            }
+        }
+
+        // Delete and clear pending IDs page by page so a restart partway
+        // through a large reconciliation keeps the progress already made.
+        if !delete_ids.is_empty() {
+            if groups.is_none() {
+                let reply: StreamInfoGroupsReply = conn
+                    .xinfo_groups(EVENT_STREAM)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("XINFO GROUPS {EVENT_STREAM}: {error}"))?;
+                groups = Some(reply.groups.into_iter().map(|group| group.name).collect());
+            }
+            for group in groups.as_deref().unwrap_or_default() {
+                for chunk in delete_ids.chunks(BATCH) {
+                    let acked: usize = conn
+                        .xack(EVENT_STREAM, group, chunk)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("XACK {group}: {error}"))?;
+                    report.pending_cleared += acked as u64;
+                }
+            }
+            for chunk in delete_ids.chunks(BATCH) {
+                let removed: usize = conn
+                    .xdel(EVENT_STREAM, chunk)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("XDEL {EVENT_STREAM}: {error}"))?;
+                report.removed += removed as u64;
+            }
+        }
+
         if count < PAGE {
             break;
         }
-        let Some(last) = entries.last().map(|entry| entry.stream_id.clone()) else {
+        let Some(last) = page.ids.last() else {
             break;
         };
-        let Some(next) = next_stream_id(&last) else {
+        let Some(next) = next_stream_id(&last.id) else {
             break;
         };
         start = next;
     }
-    report.scanned = entries.len() as u64;
-
-    let (kept_before, unreadable, candidates) =
-        classify_entries(entries, recovery_point, retention_days);
-    report.kept = kept_before;
-    report.unreadable = unreadable;
-
-    // Ask the restored database which candidate entries still belong to its
-    // history (an event committed between the recorded clock reading and the
-    // backup snapshot, for instance).
-    let mut outbox_ids: HashSet<Uuid> = HashSet::new();
-    for chunk in candidates.chunks(BATCH) {
-        let ids: Vec<Uuid> = chunk.iter().map(|(_, event_id)| *event_id).collect();
-        let found: Vec<Uuid> =
-            sqlx::query!("SELECT id FROM outbox_events WHERE id = ANY($1)", &ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|error| anyhow::anyhow!("reading restored outbox_events: {error}"))?
-                .into_iter()
-                .map(|row| row.id)
-                .collect();
-        outbox_ids.extend(found);
-    }
-
-    let mut delete_ids = Vec::new();
-    for (stream_id, event_id) in candidates {
-        if outbox_ids.contains(&event_id) {
-            report.kept += 1;
-        } else {
-            delete_ids.push(stream_id);
-        }
-    }
-
-    // Clear pending entries for every group before deleting their stream
-    // entries, so a dead ID is not left in a PEL.
-    if !delete_ids.is_empty() {
-        let delete_set: HashSet<&str> = delete_ids.iter().map(String::as_str).collect();
-        let groups: StreamInfoGroupsReply = conn
-            .xinfo_groups(EVENT_STREAM)
-            .await
-            .map_err(|error| anyhow::anyhow!("XINFO GROUPS {EVENT_STREAM}: {error}"))?;
-        for group in groups.groups {
-            if group.pending == 0 {
-                continue;
-            }
-            let mut pending_start = "-".to_string();
-            loop {
-                let page: StreamPendingCountReply = conn
-                    .xpending_count(EVENT_STREAM, &group.name, &pending_start, "+", PAGE)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("XPENDING {}: {error}", group.name))?;
-                let count = page.ids.len();
-                if count == 0 {
-                    break;
-                }
-                let to_ack: Vec<String> = page
-                    .ids
-                    .iter()
-                    .filter(|pending| delete_set.contains(pending.id.as_str()))
-                    .map(|pending| pending.id.clone())
-                    .collect();
-                for chunk in to_ack.chunks(BATCH) {
-                    let acked: usize = conn
-                        .xack(EVENT_STREAM, &group.name, chunk)
-                        .await
-                        .map_err(|error| anyhow::anyhow!("XACK {}: {error}", group.name))?;
-                    report.pending_cleared += acked as u64;
-                }
-                if count < PAGE {
-                    break;
-                }
-                let Some(last) = page.ids.last() else {
-                    break;
-                };
-                let Some(next) = next_stream_id(&last.id) else {
-                    break;
-                };
-                pending_start = next;
-            }
-        }
-
-        for chunk in delete_ids.chunks(BATCH) {
-            let removed: usize = conn
-                .xdel(EVENT_STREAM, chunk)
-                .await
-                .map_err(|error| anyhow::anyhow!("XDEL {EVENT_STREAM}: {error}"))?;
-            report.removed += removed as u64;
-        }
-    }
-
     Ok(report)
 }
 
@@ -469,6 +441,18 @@ mod tests {
         assert_eq!(kept, 1);
         assert_eq!(unreadable, 0);
         assert!(candidates.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_unrepresentable_retention_window_does_not_panic() -> Result<(), chrono::ParseError> {
+        let point = point()?;
+        let cutoff_ms = stream_id_ms(point);
+        let old = envelope(Uuid::now_v7(), point - chrono::Duration::days(10));
+        let entry = observed(&format!("{}-0", cutoff_ms + 1_000), Some(&old));
+        let (kept, _, candidates) = classify_entries(vec![entry], point, u64::MAX);
+        assert_eq!(kept, 0);
+        assert_eq!(candidates.len(), 1);
         Ok(())
     }
 }

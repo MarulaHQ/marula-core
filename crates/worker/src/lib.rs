@@ -142,6 +142,26 @@ fn consumer_groups_for(config: &config::WorkerConfig) -> Vec<&'static str> {
     groups
 }
 
+/// Awaits one startup attempt while observing shutdown. `None` means shutdown
+/// was requested before or during the attempt, including when the attempt
+/// finished after the flag flipped.
+async fn during_shutdown<T>(
+    shutdown: &mut watch::Receiver<bool>,
+    attempt: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let attempt = std::pin::pin!(attempt);
+    tokio::select! {
+        _ = shutdown.changed() => None,
+        result = attempt => {
+            if *shutdown.borrow() || shutdown.has_changed().is_err() {
+                None
+            } else {
+                Some(result)
+            }
+        }
+    }
+}
+
 /// Retries `restore_stream::reconcile_if_requested` until it succeeds or
 /// shutdown fires. Keeping the retry here lets an embedded all-in-one worker
 /// recover after a transient Valkey/Postgres failure instead of exiting its
@@ -154,23 +174,27 @@ async fn wait_for_restore_reconcile(
 ) -> bool {
     let mut backoff = reconnect::Reconnect::relay();
     loop {
-        if *shutdown.borrow() {
+        if *shutdown.borrow() || shutdown.has_changed().is_err() {
             return false;
         }
-        match restore_stream::reconcile_if_requested(pool, redis_url, retention_days).await {
-            Ok(_) => return true,
-            Err(error) => {
+        let attempt = during_shutdown(
+            &mut shutdown,
+            restore_stream::reconcile_if_requested(pool, redis_url, retention_days),
+        )
+        .await;
+        match attempt {
+            None => return false,
+            Some(Ok(_)) => return true,
+            Some(Err(error)) => {
                 tracing::error!(
                     %error,
                     "restore stream reconciliation failed; retrying before startup"
                 );
-                tokio::select! {
-                    _ = tokio::time::sleep(backoff.next_delay()) => {}
-                    _ = shutdown.changed() => {
-                        if *shutdown.borrow() || shutdown.has_changed().is_err() {
-                            return false;
-                        }
-                    }
+                if during_shutdown(&mut shutdown, tokio::time::sleep(backoff.next_delay()))
+                    .await
+                    .is_none()
+                {
+                    return false;
                 }
             }
         }
@@ -191,29 +215,30 @@ async fn wait_for_consumer_groups(
     }
     let mut backoff = reconnect::Reconnect::relay();
     loop {
-        if *shutdown.borrow() {
+        if *shutdown.borrow() || shutdown.has_changed().is_err() {
             return false;
         }
-        match consumer::ensure_groups(redis_url, groups).await {
-            Ok(()) => {
+        let attempt =
+            during_shutdown(&mut shutdown, consumer::ensure_groups(redis_url, groups)).await;
+        match attempt {
+            None => return false,
+            Some(Ok(())) => {
                 tracing::info!(
                     groups = groups.len(),
                     "consumer groups ready before relay start"
                 );
                 return true;
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 tracing::error!(
                     %error,
                     "consumer group pre-creation failed; retrying before relay start"
                 );
-                tokio::select! {
-                    _ = tokio::time::sleep(backoff.next_delay()) => {}
-                    _ = shutdown.changed() => {
-                        if *shutdown.borrow() || shutdown.has_changed().is_err() {
-                            return false;
-                        }
-                    }
+                if during_shutdown(&mut shutdown, tokio::time::sleep(backoff.next_delay()))
+                    .await
+                    .is_none()
+                {
+                    return false;
                 }
             }
         }
@@ -1168,5 +1193,18 @@ mod tests {
         let (_tx, shutdown) = watch::channel(true);
         assert!(!wait_for_restore_reconcile(&pool, "redis://127.0.0.1:1", 7, shutdown).await);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_gate_observes_shutdown_during_an_unfinished_attempt() {
+        let (tx, mut shutdown) = watch::channel(false);
+        let gate = tokio::spawn(async move {
+            during_shutdown(&mut shutdown, std::future::pending::<()>())
+                .await
+                .is_some()
+        });
+        tokio::task::yield_now().await;
+        let _ = tx.send(true);
+        assert!(matches!(gate.await, Ok(false)));
     }
 }

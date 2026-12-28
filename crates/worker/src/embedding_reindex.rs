@@ -146,8 +146,10 @@ fn pass_pause(policy: &ReindexPolicy) -> Duration {
 
 /// One tick: queue what is missing, then work what is due.
 ///
-/// `now_hour` is the UTC hour, injected so a test can place the sweep inside or
-/// outside the window without waiting for the clock.
+/// `now_hour` is the UTC hour at tick entry, injected so a test can place the
+/// sweep inside or outside the window without waiting for the clock. Every
+/// later pass rechecks the window against the current UTC hour, so a pass
+/// after `pause_after_pass` cannot cross out of the configured window.
 pub async fn sweep_once(
     pool: &PgPool,
     policy: &ReindexPolicy,
@@ -190,7 +192,15 @@ pub async fn sweep_once(
     // the sweep (issue #303).
     let pause_after_pass = pass_pause(policy);
 
-    for _ in 0..RUNS_PER_TICK {
+    for pass_index in 0..RUNS_PER_TICK {
+        let hour = if pass_index == 0 {
+            now_hour
+        } else {
+            u8::try_from(chrono::Utc::now().hour()).unwrap_or(0)
+        };
+        if !policy.allows_hour(hour) {
+            break;
+        }
         let Some(run) = core_db::embedding_space::next_run(pool).await? else {
             break;
         };
@@ -402,6 +412,7 @@ mod tests {
         let policy = policy(&[("MARULA_EMBEDDING_REINDEX_WINDOW", "22-06")]);
         assert!(policy.allows_hour(23));
         assert!(policy.allows_hour(5));
+        assert!(!policy.allows_hour(6), "the close hour is excluded");
         assert!(!policy.allows_hour(12));
     }
 
