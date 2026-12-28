@@ -32,10 +32,19 @@ Three tiers — pick by how much you can lose. The compose `backup` profile
 | 2 | **WAL-G** (`deploy/backup/wal-g.env.example`) | **point-in-time recovery** — restore to any second, not any night; WAL shipped continuously to the same S3-compatible bucket | `archive_command` + retention discipline |
 
 ```sh
+STAMP=$(date -u +%F)
+docker compose -f deploy/docker-compose.yml exec postgres \
+  psql -U marula -d marula -tAc \
+  "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')" \
+  > "marula-$STAMP.created_at"
 docker compose -f deploy/docker-compose.yml exec postgres \
   pg_dump -U marula -d marula -Fc -f /tmp/marula.dump
-docker cp marula-postgres-1:/tmp/marula.dump marula-$(date +%F).dump
+docker cp marula-postgres-1:/tmp/marula.dump "marula-$STAMP.dump"
 ```
+
+Keep `marula-$STAMP.created_at` beside the dump: it records the database
+clock before the dump starts and is the recovery point for stream
+reconciliation.
 
 Notes the runbook enforces:
 
@@ -270,17 +279,19 @@ Notes the runbook enforces:
    - Otherwise start the worker or the full stack. Before trimming the stream,
      creating consumer groups, or starting the relay, the worker keeps entries
      whose event exists in the restored `outbox_events`, entries whose stream
-     ID and event timestamp both fall at or before the recovery boundary, and
-     entries older than the outbox retention window whose outbox row may have
-     been pruned. It deletes the remaining post-boundary entries (including an
-     event from a transaction that started before the backup but committed
-     after its snapshot), clears their IDs from each group's pending list,
-     deletes the marker, and logs the counts. A failed reconciliation leaves
-     the marker in place and retries with backoff before startup; fix the
-     connection or permissions and restart if needed.
+     ID is before the recovery boundary millisecond and whose event timestamp
+     is at or before the boundary, and entries older than the outbox retention
+     window whose outbox row may have been pruned. It deletes the remaining
+     post-boundary entries (including an event from a transaction that started
+     before the backup but committed after its snapshot), clears their IDs
+     from each group's pending list, deletes the marker, and logs the counts.
+     A failed reconciliation leaves the marker in place and retries with
+     backoff before startup; fix the connection or permissions and restart if
+     needed. Progress resumes from the saved cursor after a restart.
    - Verify that each expected group exists: `webhooks-out`, `notifier`,
-     `automations`, `csat`, `project_billing`, `workflows`, `search-indexer`,
-     and `decision-triage` when the decision bot is configured.
+     `automations`, `csat`, `project_billing`, `workflows`, `search-indexer`
+     when `MARULA_INTERNAL_TOKEN` is configured, and `decision-triage` when
+     the decision bot is configured.
 
      ```sh
      # Compose, Valkey TLS on

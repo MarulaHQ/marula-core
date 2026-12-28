@@ -146,22 +146,31 @@ too.
 
 The first upgrade from a chart without that claim starts an empty stream.
 Unpublished outbox rows are republished, but events written only to the old
-pod's Valkey are not recoverable. Rolling back to a chart release that predates
-the claim runs that release's own Valkey and does not mount the retained
-claim. Events published while the old chart runs live only in its pod, not on
-the claim; when you roll forward, the relay does not republish outbox rows that
-were already marked published (`published_at` is set), so pending deliveries
-from that interval are lost. Before rolling back, wait for the current release's
-consumers to drain (`XINFO GROUPS marula:events` shows no lag or pending work).
-Do not treat a comparison of `outbox_events` with `jobs` and `dead_events` as
-proof that rollback-window events were fully consumed: those tables cover only
-job-backed work. Direct consumers such as the search indexer have no per-event
-completion record in Postgres, and notification mail and CSAT surveys have the
-same gap. Before rolling forward, either establish per-consumer completion
-from the old pod's stream before it is removed, or rebuild the search index and
-reconcile the direct consumers' side effects for the rollback window. Without
-that verification, treat those deliveries as lost. Keep the claim untouched
-while the old chart runs.
+pod's Valkey are not recoverable. Before that first upgrade, quiesce writes and
+stop the old relay before the cutover: stop core-api, wait until every outbox
+row is published (`SELECT count(*) FROM outbox_events WHERE published_at IS
+NULL` is `0`) and every consumer has caught up (`XINFO GROUPS marula:events`
+shows no lag or pending work), then stop the worker and apply the chart change.
+Keep services stopped until the new chart's Valkey pod is ready, then start
+core-api and the worker.
+
+Rolling back to a chart release that predates the claim runs that release's own
+Valkey and does not mount the retained claim. Events published while the old
+chart runs live only in its pod, not on the claim; when you roll forward, the
+relay does not republish outbox rows that were already marked published
+(`published_at` is set), so pending deliveries from that interval are lost.
+Before rolling back, quiesce writes and stop publication during the cutover:
+stop core-api, wait for the outbox to drain and consumers to catch up as above,
+then stop the worker and roll back. Do not treat a comparison of
+`outbox_events` with `jobs` and `dead_events` as proof that rollback-window
+events were fully consumed: those tables cover only job-backed work. Direct
+consumers such as the search indexer have no per-event completion record in
+Postgres, and notification mail and CSAT surveys have the same gap. Before
+rolling forward, either establish per-consumer completion from the old pod's
+stream before it is removed, or rebuild the search index and reconcile the
+direct consumers' side effects for the rollback window. Without that
+verification, treat those deliveries as lost. Keep the claim untouched while
+the old chart runs.
 
 ## Transport TLS after an update
 
