@@ -41,13 +41,24 @@ use chrono::{DateTime, Utc};
 use core_events::{Envelope, EVENT_STREAM};
 use redis::streams::{StreamInfoGroupsReply, StreamRangeReply};
 use redis::AsyncCommands;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 /// The Valkey key the operator sets to a recovery point (RFC 3339 UTC) before
 /// starting the worker after a Postgres restore.
 pub const RESTORE_CUTOFF_KEY: &str = "marula:restore:cutoff";
+
+/// Temporary cursor so a restarted worker resumes scanning a large stream
+/// instead of replaying retained pages from the beginning.
+const RESTORE_PROGRESS_KEY: &str = "marula:restore:progress";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RestoreProgress {
+    marker: String,
+    cursor: String,
+}
 
 /// Stream entries read per `XRANGE` page.
 const PAGE: usize = 1_000;
@@ -78,6 +89,7 @@ struct ObservedEntry {
     stream_id: String,
     stream_id_ms: Option<u64>,
     event_id: Option<Uuid>,
+    org_id: Option<Uuid>,
     occurred_at: Option<DateTime<Utc>>,
 }
 
@@ -91,12 +103,14 @@ impl ObservedEntry {
                 stream_id: entry.id.clone(),
                 stream_id_ms: crate::stream_health::stream_id_ms(&entry.id),
                 event_id: Some(envelope.id),
+                org_id: Some(envelope.org_id),
                 occurred_at: Some(envelope.occurred_at),
             },
             None => Self {
                 stream_id: entry.id.clone(),
                 stream_id_ms: None,
                 event_id: None,
+                org_id: None,
                 occurred_at: None,
             },
         }
@@ -128,7 +142,7 @@ fn classify_entries(
     entries: Vec<ObservedEntry>,
     recovery_point: DateTime<Utc>,
     retention_days: u64,
-) -> (u64, u64, Vec<(String, Uuid)>) {
+) -> (u64, u64, Vec<(String, Uuid, Uuid)>) {
     let mut kept = 0_u64;
     let mut unreadable = 0_u64;
     let mut candidates = Vec::new();
@@ -138,18 +152,25 @@ fn classify_entries(
         .and_then(chrono::Duration::try_days)
         .and_then(|window| recovery_point.checked_sub_signed(window));
     for entry in entries {
-        let (Some(event_id), Some(occurred_at), Some(stream_id_ms)) =
-            (entry.event_id, entry.occurred_at, entry.stream_id_ms)
-        else {
+        let (Some(event_id), Some(org_id), Some(occurred_at), Some(stream_id_ms)) = (
+            entry.event_id,
+            entry.org_id,
+            entry.occurred_at,
+            entry.stream_id_ms,
+        ) else {
             unreadable += 1;
             continue;
         };
-        let published_before_snapshot = stream_id_ms <= cutoff_ms && occurred_at <= recovery_point;
+        // A stream ID in the same millisecond as the boundary could have been
+        // published just after it, so only strictly earlier milliseconds are
+        // proven to predate the boundary; same-millisecond entries go through
+        // the restored-outbox check.
+        let published_before_snapshot = stream_id_ms < cutoff_ms && occurred_at <= recovery_point;
         let may_have_been_pruned = prune_boundary.is_some_and(|boundary| occurred_at <= boundary);
         if published_before_snapshot || may_have_been_pruned {
             kept += 1;
         } else {
-            candidates.push((entry.stream_id, event_id));
+            candidates.push((entry.stream_id, event_id, org_id));
         }
     }
     (kept, unreadable, candidates)
@@ -169,50 +190,111 @@ pub async fn reconcile_if_requested(
         .get_multiplexed_async_connection()
         .await
         .map_err(|error| anyhow::anyhow!("redis connection: {error}"))?;
-    let marker: Option<String> = conn
-        .get(RESTORE_CUTOFF_KEY)
-        .await
-        .map_err(|error| anyhow::anyhow!("reading {RESTORE_CUTOFF_KEY}: {error}"))?;
-    let Some(raw_marker) = marker else {
-        return Ok(None);
-    };
-    let recovery_point = DateTime::parse_from_rfc3339(raw_marker.trim())
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "{RESTORE_CUTOFF_KEY} holds {raw_marker:?}, not an RFC 3339 UTC timestamp: {error}"
-            )
-        })?
-        .with_timezone(&Utc);
-
-    let report = reconcile(pool, &mut conn, recovery_point, retention_days).await?;
-    // Compare-and-delete using the exact stored string (including any
-    // surrounding whitespace) so a concurrent update or differently shaped
-    // marker cannot be mistaken for the one we just reconciled.
-    let script = redis::Script::new(
-        "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
-    );
-    let deleted: i64 = script
-        .key(RESTORE_CUTOFF_KEY)
-        .arg(&raw_marker)
-        .invoke_async(&mut conn)
-        .await
-        .map_err(|error| anyhow::anyhow!("clearing {RESTORE_CUTOFF_KEY}: {error}"))?;
-    if deleted == 0 {
-        tracing::warn!(
-            marker = %raw_marker,
-            "restore marker changed during reconciliation; left the new marker in place"
+    let mut last_report = None;
+    loop {
+        let marker: Option<String> = conn
+            .get(RESTORE_CUTOFF_KEY)
+            .await
+            .map_err(|error| anyhow::anyhow!("reading {RESTORE_CUTOFF_KEY}: {error}"))?;
+        let Some(raw_marker) = marker else {
+            clear_progress(&mut conn).await?;
+            return Ok(last_report);
+        };
+        let recovery_point = DateTime::parse_from_rfc3339(raw_marker.trim())
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "{RESTORE_CUTOFF_KEY} holds {raw_marker:?}, not an RFC 3339 UTC timestamp: {error}"
+                )
+            })?
+            .with_timezone(&Utc);
+        let start = read_progress(&mut conn, &raw_marker).await?;
+        let report = reconcile(
+            pool,
+            &mut conn,
+            recovery_point,
+            retention_days,
+            &raw_marker,
+            &start,
+        )
+        .await?;
+        // Compare-and-delete using the exact stored string (including any
+        // surrounding whitespace) so a concurrent update or differently shaped
+        // marker is never mistaken for the one we just reconciled.
+        let script = redis::Script::new(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
         );
+        let deleted: i64 = script
+            .key(RESTORE_CUTOFF_KEY)
+            .arg(&raw_marker)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|error| anyhow::anyhow!("clearing {RESTORE_CUTOFF_KEY}: {error}"))?;
+        if deleted == 0 {
+            let current: Option<String> = conn
+                .get(RESTORE_CUTOFF_KEY)
+                .await
+                .map_err(|error| anyhow::anyhow!("reading {RESTORE_CUTOFF_KEY}: {error}"))?;
+            if current.is_some() {
+                tracing::warn!(
+                    marker = %raw_marker,
+                    "restore marker changed during reconciliation; reconciling the replacement"
+                );
+                last_report = Some(report);
+                continue;
+            }
+        }
+        clear_progress(&mut conn).await?;
+        tracing::info!(
+            recovery_point = %recovery_point,
+            scanned = report.scanned,
+            kept = report.kept,
+            removed = report.removed,
+            pending_cleared = report.pending_cleared,
+            unreadable = report.unreadable,
+            "restore stream reconciliation complete"
+        );
+        return Ok(Some(report));
     }
-    tracing::info!(
-        recovery_point = %recovery_point,
-        scanned = report.scanned,
-        kept = report.kept,
-        removed = report.removed,
-        pending_cleared = report.pending_cleared,
-        unreadable = report.unreadable,
-        "restore stream reconciliation complete"
-    );
-    Ok(Some(report))
+}
+
+async fn read_progress(
+    conn: &mut redis::aio::MultiplexedConnection,
+    marker: &str,
+) -> anyhow::Result<String> {
+    let raw: Option<String> = conn
+        .get(RESTORE_PROGRESS_KEY)
+        .await
+        .map_err(|error| anyhow::anyhow!("reading {RESTORE_PROGRESS_KEY}: {error}"))?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str::<RestoreProgress>(&raw).ok())
+        .filter(|progress| progress.marker == marker)
+        .map(|progress| progress.cursor)
+        .unwrap_or_else(|| "-".to_string()))
+}
+
+async fn save_progress(
+    conn: &mut redis::aio::MultiplexedConnection,
+    marker: &str,
+    cursor: &str,
+) -> anyhow::Result<()> {
+    let raw = serde_json::to_string(&RestoreProgress {
+        marker: marker.to_string(),
+        cursor: cursor.to_string(),
+    })
+    .map_err(|error| anyhow::anyhow!("encoding restore progress: {error}"))?;
+    let _: () = conn
+        .set(RESTORE_PROGRESS_KEY, raw)
+        .await
+        .map_err(|error| anyhow::anyhow!("writing {RESTORE_PROGRESS_KEY}: {error}"))?;
+    Ok(())
+}
+
+async fn clear_progress(conn: &mut redis::aio::MultiplexedConnection) -> anyhow::Result<()> {
+    let _: i64 = conn
+        .del(RESTORE_PROGRESS_KEY)
+        .await
+        .map_err(|error| anyhow::anyhow!("clearing {RESTORE_PROGRESS_KEY}: {error}"))?;
+    Ok(())
 }
 
 async fn reconcile(
@@ -220,9 +302,11 @@ async fn reconcile(
     conn: &mut redis::aio::MultiplexedConnection,
     recovery_point: DateTime<Utc>,
     retention_days: u64,
+    marker: &str,
+    start: &str,
 ) -> anyhow::Result<RestoreReport> {
     let mut report = RestoreReport::default();
-    let mut start = "-".to_string();
+    let mut start = start.to_string();
     let mut groups: Option<Vec<String>> = None;
     loop {
         let page: StreamRangeReply = redis::cmd("XRANGE")
@@ -246,25 +330,34 @@ async fn reconcile(
         report.kept += kept_before;
         report.unreadable += unreadable;
 
-        // Ask the restored database which candidate entries still belong to its
-        // history (an event committed between the recorded clock reading and the
-        // backup snapshot, for instance).
-        let mut outbox_ids: HashSet<Uuid> = HashSet::new();
-        for chunk in candidates.chunks(BATCH) {
-            let ids: Vec<Uuid> = chunk.iter().map(|(_, event_id)| *event_id).collect();
-            let found: Vec<Uuid> =
-                sqlx::query!("SELECT id FROM outbox_events WHERE id = ANY($1)", &ids)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("reading restored outbox_events: {error}"))?
-                    .into_iter()
-                    .map(|row| row.id)
-                    .collect();
-            outbox_ids.extend(found);
+        // Ask the restored database which candidate entries still belong to
+        // their organization's history (an event committed between the
+        // recorded clock reading and the backup snapshot, for instance).
+        let mut by_org: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+        for (_, event_id, org_id) in &candidates {
+            by_org.entry(*org_id).or_default().push(*event_id);
+        }
+        let mut outbox_ids: HashSet<(Uuid, Uuid)> = HashSet::new();
+        for (org_id, event_ids) in by_org {
+            for chunk in event_ids.chunks(BATCH) {
+                let ids: Vec<Uuid> = chunk.to_vec();
+                let found: Vec<Uuid> = sqlx::query!(
+                    "SELECT id FROM outbox_events WHERE org_id = $1 AND id = ANY($2)",
+                    org_id,
+                    &ids
+                )
+                .fetch_all(pool)
+                .await
+                .map_err(|error| anyhow::anyhow!("reading restored outbox_events: {error}"))?
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+                outbox_ids.extend(found.into_iter().map(|id| (org_id, id)));
+            }
         }
         let mut delete_ids = Vec::new();
-        for (stream_id, event_id) in candidates {
-            if outbox_ids.contains(&event_id) {
+        for (stream_id, event_id, org_id) in candidates {
+            if outbox_ids.contains(&(org_id, event_id)) {
                 report.kept += 1;
             } else {
                 delete_ids.push(stream_id);
@@ -299,15 +392,16 @@ async fn reconcile(
             }
         }
 
-        if count < PAGE {
-            break;
-        }
         let Some(last) = page.ids.last() else {
             break;
         };
         let Some(next) = next_stream_id(&last.id) else {
             break;
         };
+        save_progress(conn, marker, &next).await?;
+        if count < PAGE {
+            break;
+        }
         start = next;
     }
     Ok(report)
@@ -344,12 +438,14 @@ mod tests {
                 stream_id: stream_id.into(),
                 stream_id_ms: crate::stream_health::stream_id_ms(stream_id),
                 event_id: Some(envelope.id),
+                org_id: Some(envelope.org_id),
                 occurred_at: Some(envelope.occurred_at),
             },
             None => ObservedEntry {
                 stream_id: stream_id.into(),
                 stream_id_ms: crate::stream_health::stream_id_ms(stream_id),
                 event_id: None,
+                org_id: None,
                 occurred_at: None,
             },
         }
@@ -389,7 +485,7 @@ mod tests {
         assert_eq!(unreadable, 1);
         assert_eq!(
             candidates,
-            vec![(format!("{}-0", cutoff_ms + 1_000), after.id)]
+            vec![(format!("{}-0", cutoff_ms + 1_000), after.id, after.org_id)]
         );
         Ok(())
     }
@@ -402,9 +498,25 @@ mod tests {
         let after = envelope(Uuid::now_v7(), point + chrono::Duration::seconds(1));
         let entry = observed(&format!("{}-0", cutoff_ms + 1_000), Some(&after));
         let (_, _, candidates) = classify_entries(vec![entry], point, 7);
-        let outbox: HashSet<Uuid> = [after.id].into_iter().collect();
+        let outbox: HashSet<(Uuid, Uuid)> = [(after.org_id, after.id)].into_iter().collect();
         assert_eq!(candidates.len(), 1);
-        assert!(outbox.contains(&candidates[0].1));
+        assert!(outbox.contains(&(candidates[0].2, candidates[0].1)));
+        Ok(())
+    }
+
+    #[test]
+    fn an_entry_in_the_cutoff_millisecond_goes_through_the_outbox_check(
+    ) -> Result<(), chrono::ParseError> {
+        let point = point()?;
+        let cutoff_ms = stream_id_ms(point);
+        let event = envelope(Uuid::now_v7(), point - chrono::Duration::seconds(1));
+        let entry = observed(&format!("{cutoff_ms}-0"), Some(&event));
+        let (kept, _, candidates) = classify_entries(vec![entry], point, 7);
+        assert_eq!(kept, 0);
+        assert_eq!(
+            candidates,
+            vec![(format!("{cutoff_ms}-0"), event.id, event.org_id)]
+        );
         Ok(())
     }
 
@@ -422,9 +534,9 @@ mod tests {
         assert_eq!(kept, 0);
         assert_eq!(
             candidates,
-            vec![(format!("{}-0", cutoff_ms + 1_000), event.id)]
+            vec![(format!("{}-0", cutoff_ms + 1_000), event.id, event.org_id)]
         );
-        assert!(!HashSet::<Uuid>::new().contains(&candidates[0].1));
+        assert!(!HashSet::<(Uuid, Uuid)>::new().contains(&(candidates[0].2, candidates[0].1)));
         Ok(())
     }
 
