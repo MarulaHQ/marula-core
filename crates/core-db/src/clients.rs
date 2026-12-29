@@ -2,14 +2,52 @@
 
 use crate::assets::ASSET_COLUMNS;
 use crate::{DbError, DbResult};
-use core_domain::entities::{Client, Contact, DeviceAsset, Site};
+use chrono::{NaiveDate, Utc};
+use core_domain::entities::{Client, ClientLifecycleState, Contact, DeviceAsset, Site};
 use sqlx::{Postgres, Row};
+use std::str::FromStr;
 use uuid::Uuid;
 
-/// Contact read columns — 0101 added the CI5 tiers + merge tombstone.
+/// Contact read columns — 0100 added the CI5 tiers + merge tombstone.
 pub const CONTACT_COLUMNS: &str = "id, org_id, client_id, site_id, name, email, phone, \
      title, is_primary, created_at, observed_fields, curated_fields, field_sources, \
      merged_into_id";
+
+struct ClientRow {
+    id: Uuid,
+    org_id: Uuid,
+    name: String,
+    restricted_to: serde_json::Value,
+    notes: Option<String>,
+    lifecycle_state: String,
+    lifecycle_started_on: NaiveDate,
+    lifecycle_ended_on: Option<NaiveDate>,
+    lifecycle_end_reason: Option<String>,
+    created_at: chrono::DateTime<Utc>,
+    updated_at: chrono::DateTime<Utc>,
+}
+
+fn client_row(row: ClientRow) -> DbResult<Client> {
+    let lifecycle_state = ClientLifecycleState::from_str(&row.lifecycle_state).map_err(|_| {
+        DbError::Corrupt(format!(
+            "unknown client lifecycle state: {}",
+            row.lifecycle_state
+        ))
+    })?;
+    Ok(Client {
+        id: row.id,
+        org_id: row.org_id,
+        name: row.name,
+        restricted_to: serde_json::from_value(row.restricted_to).unwrap_or_default(),
+        notes: row.notes,
+        lifecycle_state,
+        lifecycle_started_on: row.lifecycle_started_on,
+        lifecycle_ended_on: row.lifecycle_ended_on,
+        lifecycle_end_reason: row.lifecycle_end_reason,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    })
+}
 
 pub async fn create_client<'e, E>(
     executor: E,
@@ -21,59 +59,67 @@ pub async fn create_client<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let row = sqlx::query!(
-        r#"INSERT INTO clients (id, org_id, name, notes)
-           VALUES ($1, $2, $3, $4)
-           RETURNING id, org_id, name, restricted_to, notes, created_at, updated_at"#,
+    create_client_started(executor, org_id, id, name, notes, Utc::now().date_naive()).await
+}
+
+/// Creates a client with an explicit UTC lifecycle start date. Existing
+/// callers that have no start-date input use [`create_client`] and get the
+/// UTC creation date; the API passes the person's chosen (validated) date.
+pub async fn create_client_started<'e, E>(
+    executor: E,
+    org_id: Uuid,
+    id: Uuid,
+    name: &str,
+    notes: Option<&str>,
+    lifecycle_started_on: NaiveDate,
+) -> DbResult<Client>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let row = sqlx::query_as!(
+        ClientRow,
+        r#"INSERT INTO clients (id, org_id, name, notes, lifecycle_started_on)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, org_id, name, restricted_to, notes,
+                     lifecycle_state, lifecycle_started_on, lifecycle_ended_on,
+                     lifecycle_end_reason, created_at, updated_at"#,
         id,
         org_id,
         name,
-        notes
+        notes,
+        lifecycle_started_on
     )
     .fetch_one(executor)
     .await?;
-    Ok(Client {
-        id: row.id,
-        org_id: row.org_id,
-        name: row.name,
-        restricted_to: serde_json::from_value(row.restricted_to).unwrap_or_default(),
-        notes: row.notes,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-    })
+    client_row(row)
 }
 
 pub async fn list_clients<'e, E>(executor: E, org_id: Uuid) -> DbResult<Vec<Client>>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let rows = sqlx::query!(
-        r#"SELECT id, org_id, name, restricted_to, notes, created_at, updated_at
+    let rows = sqlx::query_as!(
+        ClientRow,
+        r#"SELECT id, org_id, name, restricted_to, notes,
+                  lifecycle_state, lifecycle_started_on, lifecycle_ended_on,
+                  lifecycle_end_reason, created_at, updated_at
            FROM clients WHERE org_id = $1 ORDER BY name"#,
         org_id
     )
     .fetch_all(executor)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| Client {
-            id: row.id,
-            org_id: row.org_id,
-            name: row.name,
-            restricted_to: serde_json::from_value(row.restricted_to).unwrap_or_default(),
-            notes: row.notes,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-        .collect())
+    rows.into_iter().map(client_row).collect()
 }
 
 pub async fn get_client<'e, E>(executor: E, org_id: Uuid, id: Uuid) -> DbResult<Client>
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let row = sqlx::query!(
-        r#"SELECT id, org_id, name, restricted_to, notes, created_at, updated_at
+    let row = sqlx::query_as!(
+        ClientRow,
+        r#"SELECT id, org_id, name, restricted_to, notes,
+                  lifecycle_state, lifecycle_started_on, lifecycle_ended_on,
+                  lifecycle_end_reason, created_at, updated_at
            FROM clients WHERE org_id = $1 AND id = $2"#,
         org_id,
         id
@@ -81,15 +127,28 @@ where
     .fetch_optional(executor)
     .await?
     .ok_or(DbError::NotFound)?;
-    Ok(Client {
-        id: row.id,
-        org_id: row.org_id,
-        name: row.name,
-        restricted_to: serde_json::from_value(row.restricted_to).unwrap_or_default(),
-        notes: row.notes,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-    })
+    client_row(row)
+}
+
+/// Row-locking read used by lifecycle transitions so two concurrent requests
+/// cannot both pass the state check and append contradictory events.
+pub async fn get_client_locked<'e, E>(executor: E, org_id: Uuid, id: Uuid) -> DbResult<Client>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let row = sqlx::query_as!(
+        ClientRow,
+        r#"SELECT id, org_id, name, restricted_to, notes,
+                  lifecycle_state, lifecycle_started_on, lifecycle_ended_on,
+                  lifecycle_end_reason, created_at, updated_at
+           FROM clients WHERE org_id = $1 AND id = $2 FOR UPDATE"#,
+        org_id,
+        id
+    )
+    .fetch_optional(executor)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    client_row(row)
 }
 
 /// The shared site projection (0228 adds `archived_at`). Kept as a const so
@@ -416,10 +475,13 @@ pub async fn update_client<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let row = sqlx::query!(
+    let row = sqlx::query_as!(
+        ClientRow,
         r#"UPDATE clients SET name = $3, notes = $4, updated_at = now()
            WHERE org_id = $1 AND id = $2
-           RETURNING id, org_id, name, restricted_to, notes, created_at, updated_at"#,
+           RETURNING id, org_id, name, restricted_to, notes,
+                     lifecycle_state, lifecycle_started_on, lifecycle_ended_on,
+                     lifecycle_end_reason, created_at, updated_at"#,
         org_id,
         id,
         name,
@@ -428,15 +490,7 @@ where
     .fetch_optional(executor)
     .await?
     .ok_or(DbError::NotFound)?;
-    Ok(Client {
-        id: row.id,
-        org_id: row.org_id,
-        name: row.name,
-        restricted_to: serde_json::from_value(row.restricted_to).unwrap_or_default(),
-        notes: row.notes,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-    })
+    client_row(row)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -560,26 +614,18 @@ where
     let Some(bind) = split_uuids(ids) else {
         return Ok(Vec::new());
     };
-    let rows = sqlx::query!(
-        r#"SELECT id, org_id, name, restricted_to, notes, created_at, updated_at
+    let rows = sqlx::query_as!(
+        ClientRow,
+        r#"SELECT id, org_id, name, restricted_to, notes,
+                  lifecycle_state, lifecycle_started_on, lifecycle_ended_on,
+                  lifecycle_end_reason, created_at, updated_at
            FROM clients WHERE org_id = $1 AND id = ANY($2)"#,
         org_id,
         &bind
     )
     .fetch_all(executor)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| Client {
-            id: row.id,
-            org_id: row.org_id,
-            name: row.name,
-            restricted_to: serde_json::from_value(row.restricted_to).unwrap_or_default(),
-            notes: row.notes,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-        .collect())
+    rows.into_iter().map(client_row).collect()
 }
 
 pub async fn get_sites_by_ids<'e, E>(executor: E, org_id: Uuid, ids: &[Uuid]) -> DbResult<Vec<Site>>

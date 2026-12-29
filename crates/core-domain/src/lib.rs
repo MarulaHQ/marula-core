@@ -36,6 +36,7 @@ pub mod rag;
 pub mod reply_snippets;
 pub mod retrieval;
 pub mod retry;
+pub mod revenue;
 pub mod routing;
 pub mod scheduling;
 pub mod search;

@@ -34,6 +34,8 @@ Every dashboard widget is backed by a report query over Marula's versioned opera
 - **Filters** and **date window**
 - **Chart type**
 
+Before reading churn or recurring-revenue numbers, read [Client lifecycle and recurring revenue](../explanation/client-lifecycle-and-mrr.md): it defines which contracts count as MRR, how amounts are normalised and rounded, how FX snapshots are handled, and what the pre-upgrade coverage start means for the analytics views (`ops.v1_client_lifecycle`, `ops.v1_contract_revenue_movements`, `ops.v1_contract_revenue_coverage`).
+
 ## 3. Build and save custom reports
 
 Open **Reports → Builder**. Choose your data view, grouping, measure, filter clauses, and chart style.

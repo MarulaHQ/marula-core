@@ -12,8 +12,12 @@ use axum::{
     http::Extensions,
     Json,
 };
-use chrono::{DateTime, Utc};
-use core_domain::events::types;
+use chrono::{DateTime, NaiveDate, Utc};
+use core_domain::entities::{
+    validate_lifecycle_start, validate_lifecycle_transition, Actor, AuditEvent,
+    ClientLifecycleEvent, ClientLifecycleState,
+};
+use core_domain::events::{types, ClientLifecycleChanged};
 use core_domain::policy::{Module, Permission};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,6 +38,28 @@ fn client_edit_permission() -> Permission {
     }
 }
 
+/// Lifecycle changes are edits to an existing client, gated by
+/// `clients:edit` so a read-only viewer cannot record a churn.
+fn client_lifecycle_permission() -> Permission {
+    Permission::Matrix {
+        module: Module::Clients,
+        action: core_domain::policy::Action::Edit,
+    }
+}
+
+fn ensure_client_visible(
+    client: &core_domain::entities::Client,
+    principal: &core_domain::entities::Principal,
+) -> ApiResult<()> {
+    if !client.restricted_to.is_empty()
+        && !client.restricted_to.contains(&principal.user.id)
+        && !principal.is_owner_or_admin()
+    {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
 /// The per-client visibility rule in ONE place: an empty `restricted_to` list
 /// means everyone in the org may see the client, a non-empty list admits only
 /// the named users, and Owner/Admin bypass it. No RLS policy covers this — the
@@ -46,12 +72,7 @@ pub(crate) async fn require_client_visible(
     principal: &core_domain::entities::Principal,
 ) -> ApiResult<core_domain::entities::Client> {
     let client = core_db::clients::get_client(&mut *conn, org_id, client_id).await?;
-    if !client.restricted_to.is_empty()
-        && !client.restricted_to.contains(&principal.user.id)
-        && !principal.is_owner_or_admin()
-    {
-        return Err(ApiError::NotFound);
-    }
+    ensure_client_visible(&client, principal)?;
     Ok(client)
 }
 
@@ -64,10 +85,41 @@ pub struct CreateClientRequest {
     )]
     pub name: String,
     pub notes: Option<String>,
+    /// Optional lifecycle start date (UTC, not in the future). Defaults to the
+    /// UTC creation date; the initial `active` history event records it.
+    pub lifecycle_started_on: Option<NaiveDate>,
     /// Instant-first autosave parameters (IF1): idempotency key. Absent in
     /// legacy clients — purely additive. (Creates carry no version.)
     #[serde(flatten, default)]
     pub instant: instant::MutationParams,
+}
+
+/// POST /api/v1/clients/{id}/lifecycle — record an explicit churn or
+/// reactivation. The actor is always the authenticated user.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ClientLifecycleRequest {
+    pub state: ClientLifecycleState,
+    /// UTC date the state takes effect. Cannot precede the client start date
+    /// or the latest recorded lifecycle change, and cannot be in the future
+    /// (UTC today is the latest date).
+    pub effective_on: NaiveDate,
+    /// Required when churning; optional when reactivating.
+    pub reason: Option<String>,
+    #[serde(flatten, default)]
+    pub instant: instant::MutationParams,
+}
+
+/// GET /api/v1/clients/{id}/lifecycle — current lifecycle fields plus the
+/// append-only event history.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ClientLifecycleHistory {
+    #[schema(value_type = uuid::Uuid)]
+    pub client_id: Uuid,
+    pub state: ClientLifecycleState,
+    pub started_on: NaiveDate,
+    pub ended_on: Option<NaiveDate>,
+    pub end_reason: Option<String>,
+    pub events: Vec<ClientLifecycleEvent>,
 }
 
 /// Instant-first mutation response (IF2): client fields at the top level
@@ -188,6 +240,9 @@ pub async fn create(
     }
     let org_id = authed.principal.user.org_id;
     let user_id = authed.principal.user.id;
+    let today = Utc::now().date_naive();
+    let lifecycle_started_on = req.lifecycle_started_on.unwrap_or(today);
+    validate_lifecycle_start(lifecycle_started_on, today)?;
     let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
     let key = req.instant.idempotency_key.clone();
 
@@ -205,14 +260,31 @@ pub async fn create(
         {
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
-        let client = core_db::clients::create_client(
+        let created = core_db::clients::create_client_started(
             &mut *ctx.tx,
             org_id,
             Uuid::now_v7(),
             req.name.trim(),
             req.notes.as_deref(),
+            lifecycle_started_on,
         )
         .await?;
+        // The opening event is the history's first fact; the trigger on
+        // client_lifecycle_events keeps the client row in step with it.
+        core_db::client_lifecycle::insert_event(
+            &mut *ctx.tx,
+            org_id,
+            created.id,
+            Uuid::now_v7(),
+            ClientLifecycleState::Active,
+            created.lifecycle_started_on,
+            None,
+            Some(user_id),
+            "live",
+            created.created_at,
+        )
+        .await?;
+        let client = core_db::clients::get_client(&mut *ctx.tx, org_id, created.id).await?;
         let write_seq = instant::entity_seq(
             &mut ctx,
             instant::SeqSpec {
@@ -252,6 +324,196 @@ pub async fn create(
         Ok((
             ctx,
             MutationOutcome::Applied(ClientMutationResponse { client, mutation }),
+        ))
+    })
+    .await?;
+
+    Ok(Json(outcome.into_response()?))
+}
+
+/// GET /api/clients/{id}/lifecycle — current lifecycle fields and the full
+/// append-only history, newest last.
+#[utoipa::path(operation_id = "clients_lifecycle_get", get, path = "/api/v1/clients/{id}/lifecycle", tag = "clients", security(("bearer" = [])),
+    params(("id" = Uuid, Path)),
+    responses((status = 200, body = ClientLifecycleHistory),
+              (status = 404, description = "the client does not exist or is not visible in this scope")))]
+pub async fn get_lifecycle(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ClientLifecycleHistory>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(&authed.principal, client_view_permission())?;
+    let mut tx = state.pool.begin().await.map_err(ApiError::from)?;
+    core_db::set_org_and_user(
+        &mut tx,
+        authed.principal.user.org_id,
+        authed.principal.user.id,
+    )
+    .await
+    .map_err(ApiError::from)?;
+    let client =
+        require_client_visible(&mut tx, authed.principal.user.org_id, id, &authed.principal)
+            .await?;
+    let events =
+        core_db::client_lifecycle::list_events(&mut *tx, authed.principal.user.org_id, id).await?;
+    tx.commit().await.map_err(ApiError::from)?;
+    Ok(Json(ClientLifecycleHistory {
+        client_id: client.id,
+        state: client.lifecycle_state,
+        started_on: client.lifecycle_started_on,
+        ended_on: client.lifecycle_ended_on,
+        end_reason: client.lifecycle_end_reason,
+        events,
+    }))
+}
+
+/// POST /api/clients/{id}/lifecycle — explicitly churn or reactivate a
+/// client. Writes the append-only lifecycle event (the trigger syncs the
+/// client row), an audit row and the domain event in the same transaction.
+#[utoipa::path(operation_id = "clients_lifecycle_change", post, path = "/api/v1/clients/{id}/lifecycle", tag = "clients", security(("bearer" = [])),
+    params(("id" = Uuid, Path)),
+    request_body = ClientLifecycleRequest,
+    responses((status = 200, body = ClientMutationResponse),
+              (status = 404, description = "the client does not exist or is not visible in this scope"),
+              (status = 409, description = "idempotency key reused or version conflict"),
+              (status = 422, description = "invalid lifecycle transition or effective date")))]
+pub async fn change_lifecycle(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ClientLifecycleRequest>,
+) -> ApiResult<Json<ClientMutationResponse>> {
+    let authed = authed::<crate::auth::AuthedUser>(&extensions)?;
+    require_permission(&authed.principal, client_lifecycle_permission())?;
+    let org_id = authed.principal.user.org_id;
+    let user_id = authed.principal.user.id;
+    let today = Utc::now().date_naive();
+    let fingerprint = serde_json::to_value(&req).unwrap_or(Value::Null);
+    let key = req.instant.idempotency_key.clone();
+
+    let outcome = org_tx::with_org_tx(&state, org_id, user_id, |mut ctx| async move {
+        if let InstantClaim::Replay(stored) = instant::claim(
+            &mut ctx,
+            instant::ClaimSpec {
+                entity: "client",
+                entity_id: Some(id),
+                key: key.as_deref(),
+                fingerprint: &fingerprint,
+            },
+        )
+        .await?
+        {
+            return Ok((ctx, MutationOutcome::Replayed(stored)));
+        }
+        let before = core_db::clients::get_client_locked(&mut *ctx.tx, org_id, id)
+            .await
+            .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+        ensure_client_visible(&before, &authed.principal)?;
+        let latest_effective_on =
+            core_db::client_lifecycle::latest_effective_on(&mut *ctx.tx, org_id, id)
+                .await?
+                .unwrap_or(before.lifecycle_started_on);
+        let reason = validate_lifecycle_transition(
+            before.lifecycle_state,
+            before.lifecycle_started_on,
+            before.lifecycle_ended_on,
+            latest_effective_on,
+            req.state,
+            req.effective_on,
+            req.reason.as_deref(),
+            today,
+        )?;
+        let write_seq = instant::entity_seq(
+            &mut ctx,
+            instant::SeqSpec {
+                entity: "client",
+                entity_id: id,
+                version: req.instant.version,
+            },
+        )
+        .await?;
+        let event_id = Uuid::now_v7();
+        let occurred_at = Utc::now();
+        core_db::client_lifecycle::insert_event(
+            &mut *ctx.tx,
+            org_id,
+            id,
+            event_id,
+            req.state,
+            req.effective_on,
+            reason.as_deref(),
+            Some(user_id),
+            "live",
+            occurred_at,
+        )
+        .await?;
+        let after = core_db::clients::get_client(&mut *ctx.tx, org_id, id).await?;
+        let (event_type, action) = match req.state {
+            ClientLifecycleState::Churned => (types::CLIENT_CHURNED, "client.churned"),
+            ClientLifecycleState::Active => (types::CLIENT_REACTIVATED, "client.reactivated"),
+        };
+        core_db::audit::insert(
+            &mut *ctx.tx,
+            &AuditEvent {
+                id: Uuid::now_v7(),
+                org_id,
+                actor: Actor::Human(user_id),
+                action: action.to_string(),
+                entity_type: Some("client".into()),
+                entity_id: Some(id.to_string()),
+                detail: serde_json::json!({
+                    "client_id": id,
+                    "state": req.state.as_str(),
+                    "previous_state": before.lifecycle_state.as_str(),
+                    "effective_on": req.effective_on,
+                    "reason": reason,
+                }),
+                ip: None,
+                occurred_at,
+            },
+        )
+        .await?;
+        ctx.emit(
+            event_type,
+            "client",
+            Some(id.to_string().as_str()),
+            &serde_json::to_value(ClientLifecycleChanged {
+                client_id: id,
+                lifecycle_event_id: event_id,
+                state: req.state,
+                effective_on: req.effective_on,
+                reason: reason.clone(),
+                actor_user_id: Some(user_id),
+            })
+            .unwrap_or_else(|_| serde_json::json!({})),
+        )
+        .await?;
+        let mutation = instant::record(
+            &mut ctx,
+            instant::RecordSpec {
+                entity: "client",
+                entity_id: id,
+                op: match req.state {
+                    ClientLifecycleState::Churned => "churn",
+                    ClientLifecycleState::Active => "reactivate",
+                },
+                seq: write_seq,
+                before: Some(serde_json::to_value(&before).unwrap_or(Value::Null)),
+                after: serde_json::to_value(&after).unwrap_or(Value::Null),
+                updated_at: after.updated_at,
+                key: key.as_deref(),
+                payload: &after,
+                provenance: Default::default(),
+            },
+        )
+        .await?;
+        Ok((
+            ctx,
+            MutationOutcome::Applied(ClientMutationResponse {
+                client: after,
+                mutation,
+            }),
         ))
     })
     .await?;

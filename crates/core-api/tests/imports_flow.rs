@@ -348,6 +348,16 @@ async fn update_policy_idempotent_repush_and_skip_then_update_matrix() {
         2,
         "one created event per inserted row"
     );
+    let lifecycle_events: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM client_lifecycle_events WHERE org_id = $1")
+            .bind(org.org_id)
+            .fetch_one(&state.pool)
+            .await
+            .expect("lifecycle event count");
+    assert_eq!(
+        lifecycle_events, 2,
+        "imported clients also open their lifecycle history"
+    );
 
     // RE-PUSH identical content: skip ×2, zero new events, zero new rows.
     let again = json_rows(json!([

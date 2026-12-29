@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clients SET name = $3, notes = $4, updated_at = now()\n           WHERE org_id = $1 AND id = $2\n           RETURNING id, org_id, name, restricted_to, notes,\n                     lifecycle_state, lifecycle_started_on, lifecycle_ended_on,\n                     lifecycle_end_reason, created_at, updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "restricted_to",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "notes",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "lifecycle_state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "lifecycle_started_on",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "lifecycle_ended_on",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 8,
+        "name": "lifecycle_end_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "fc9d26ae915558d8a1a9e3d652671b883c3243cb1568e04bc0ab56cbf6694f8f"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO contract_revenue_coverage (org_id, coverage_starts_on, origin)\n           VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 'backfill')\n           ON CONFLICT (org_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e53092af5cc45e6370acff4247a1230a46aa7fb07726738aa7764e0c54ef9547"
+}

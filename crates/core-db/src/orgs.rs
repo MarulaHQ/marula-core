@@ -114,6 +114,23 @@ pub async fn update_profile(
     })
 }
 
+/// Counts recurring-revenue versions for one org. A revenue version stores a
+/// frozen `base_currency` and base amount, so changing the org's base currency
+/// while any version exists would leave old facts denominated in a base the
+/// org no longer reports in. The guard refuses it like an existing snapshot.
+pub async fn count_revenue_versions<'e, E>(executor: E, org_id: Uuid) -> DbResult<i64>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let n: Option<i64> = sqlx::query_scalar!(
+        r#"SELECT (SELECT count(*) FROM contract_revenue_versions WHERE org_id = $1)"#,
+        org_id
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(n.unwrap_or(0))
+}
+
 /// Counts conversion snapshots across the five lock moments (ADR 0002)
 /// for one org. Used by the base-currency guard and the lane's tests.
 pub async fn count_fx_snapshots<'e, E>(executor: E, org_id: Uuid) -> DbResult<i64>
@@ -177,6 +194,13 @@ pub async fn change_base_currency(
     org_id: Uuid,
     base_currency: &str,
 ) -> DbResult<Org> {
+    let revenue_versions = count_revenue_versions(&mut *conn, org_id).await?;
+    if revenue_versions > 0 {
+        return Err(DbError::Conflict(format!(
+            "org has {revenue_versions} recurring-revenue version(s) locked to the current base currency; \
+             changing the base currency requires the documented full re-snapshot path"
+        )));
+    }
     let snapshots = count_fx_snapshots(&mut *conn, org_id).await?;
     if snapshots > 0 {
         return Err(DbError::Conflict(format!(

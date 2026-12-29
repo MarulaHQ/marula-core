@@ -5,7 +5,7 @@
 use crate::entities::{ChecklistItem, TicketComment, TimeEntry};
 use crate::ids::*;
 use crate::status::{NoteKind, Priority, TicketStatusCategory};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -69,6 +69,10 @@ pub mod types {
     pub const REPLY_SNIPPET_REMOVED: &str = "reply_snippet.removed";
     pub const CLIENT_CREATED: &str = "client.created";
     pub const CLIENT_UPDATED: &str = "client.updated";
+    /// A person explicitly marked a client churned (effective date + reason).
+    pub const CLIENT_CHURNED: &str = "client.churned";
+    /// A person explicitly reactivated a churned client.
+    pub const CLIENT_REACTIVATED: &str = "client.reactivated";
     /// A client workflow override was set or explicitly disabled (Wave 12
     /// lane 5). `state: "set"|"disabled"` distinguishes an override value
     /// from an explicit deny; absent rows inherit the org default and emit
@@ -502,6 +506,9 @@ pub mod types {
     pub const CONTRACT_CREATED: &str = "contract.created";
     pub const CONTRACT_UPDATED: &str = "contract.updated";
     pub const CONTRACT_REMOVED: &str = "contract.removed";
+    /// A recurring-revenue contract version was appended with its movement
+    /// classification. MRR-neutral edits append no version and emit nothing.
+    pub const CONTRACT_REVENUE_CHANGED: &str = "contract.revenue_changed";
     /// Native invoicing v1 (the private build tracker Phase 3, Wave 9): invoice runs,
     /// invoice lifecycle, payments through the `PaymentProvider` seam,
     /// and dunning-state transitions (states as data, forward-only).
@@ -869,6 +876,18 @@ pub struct TicketCommentAdded {
 pub struct ClientCreated {
     pub client_id: ClientId,
     pub name: String,
+}
+
+/// A client lifecycle event was recorded (payload for `client.churned` and
+/// `client.reactivated`). `state` is the target lifecycle state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientLifecycleChanged {
+    pub client_id: ClientId,
+    pub lifecycle_event_id: Uuid,
+    pub state: crate::entities::ClientLifecycleState,
+    pub effective_on: NaiveDate,
+    pub reason: Option<String>,
+    pub actor_user_id: Option<UserId>,
 }
 
 /// A staff user was invited into an org (payload for `user.invited`).
@@ -2343,6 +2362,14 @@ pub struct ContractCreated {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContractUpdated {
     pub contract: crate::entities::Contract,
+}
+
+/// contract.revenue_changed — a recurring-revenue contract version was
+/// appended. Carries the immutable fact and its movement classification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContractRevenueChanged {
+    pub version: crate::entities::ContractRevenueVersion,
 }
 
 /// contract.removed — the agreement (with its rate card and fee schedule)

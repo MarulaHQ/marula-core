@@ -29,6 +29,10 @@ const CLIENT = {
   org_id: ORG,
   name: "Acme Corporation",
   restricted_to: [],
+  lifecycle_state: "active",
+  lifecycle_started_on: "2021-03-14",
+  lifecycle_ended_on: null,
+  lifecycle_end_reason: null,
   created_at: "2021-03-14T09:00:00Z",
   updated_at: "2026-09-30T09:00:00Z",
 };
@@ -157,6 +161,28 @@ function setupApi(): MockApi {
   const mock = new MockApi();
   mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
   mock.on("GET", `/api/v1/clients/${CLIENT_ID}`, () => ({ json: CLIENT }));
+  mock.on("GET", `/api/v1/clients/${CLIENT_ID}/lifecycle`, () => ({
+    json: {
+      client_id: CLIENT_ID,
+      state: "active",
+      started_on: "2021-03-14",
+      ended_on: null,
+      end_reason: null,
+      events: [
+        {
+          id: "00000000-0000-4000-8000-0000000000e1",
+          org_id: ORG,
+          client_id: CLIENT_ID,
+          state: "active",
+          effective_on: "2021-03-14",
+          reason: null,
+          actor_user_id: ME_FIXTURE.user_id,
+          origin: "live",
+          created_at: "2021-03-14T09:00:00Z",
+        },
+      ],
+    },
+  }));
   mock.on("GET", `/api/v1/clients/${CLIENT_ID}/sites`, () => ({ json: SITES }));
   mock.on("GET", `/api/v1/clients/${CLIENT_ID}/contacts`, () => ({ json: CONTACTS }));
   mock.on("GET", `/api/v1/clients/${CLIENT_ID}/assets`, () => ({ json: ASSETS }));
@@ -287,6 +313,16 @@ describe("ClientDetailPage", () => {
     const mock = new MockApi();
     mock.on("GET", "/api/v1/me", () => ({ json: ME_FIXTURE }));
     mock.on("GET", `/api/v1/clients/${CLIENT_ID}`, () => ({ json: CLIENT }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/lifecycle`, () => ({
+      json: {
+        client_id: CLIENT_ID,
+        state: "active",
+        started_on: "2021-03-14",
+        ended_on: null,
+        end_reason: null,
+        events: [],
+      },
+    }));
     mock.on("GET", `/api/v1/clients/${CLIENT_ID}/sites`, () => ({ json: SITES }));
     mock.on("GET", `/api/v1/clients/${CLIENT_ID}/contacts`, () => ({ json: CONTACTS }));
     mock.on("GET", `/api/v1/clients/${CLIENT_ID}/assets`, () => ({ json: ASSETS }));
@@ -311,6 +347,295 @@ describe("ClientDetailPage", () => {
     expect(
       within(screen.getByTestId("summary-card-billing")).getAllByText(denied).length,
     ).toBeGreaterThan(0);
+    cleanup();
+  });
+
+  it("shows lifecycle history and records an explicit churn with a reason", async () => {
+    const mock = new MockApi();
+    let state: "active" | "churned" = "active";
+    const me = {
+      ...ME_FIXTURE,
+      permissions: [...ME_FIXTURE.permissions, "clients:edit"],
+    };
+    mock.on("GET", "/api/v1/me", () => ({ json: me }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}`, () => ({
+      json:
+        state === "active"
+          ? CLIENT
+          : {
+              ...CLIENT,
+              lifecycle_state: "churned",
+              lifecycle_ended_on: "2026-10-01",
+              lifecycle_end_reason: "Moved in-house",
+              updated_at: "2026-10-02T10:00:00Z",
+            },
+    }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/lifecycle`, () => ({
+      json: {
+        client_id: CLIENT_ID,
+        state,
+        started_on: "2021-03-14",
+        ended_on: state === "churned" ? "2026-10-01" : null,
+        end_reason: state === "churned" ? "Moved in-house" : null,
+        events:
+          state === "active"
+            ? [
+                {
+                  id: "00000000-0000-4000-8000-0000000000e1",
+                  org_id: ORG,
+                  client_id: CLIENT_ID,
+                  state: "active",
+                  effective_on: "2021-03-14",
+                  reason: null,
+                  actor_user_id: ME_FIXTURE.user_id,
+                  origin: "live",
+                  created_at: "2021-03-14T09:00:00Z",
+                },
+              ]
+            : [
+                {
+                  id: "00000000-0000-4000-8000-0000000000e1",
+                  org_id: ORG,
+                  client_id: CLIENT_ID,
+                  state: "active",
+                  effective_on: "2021-03-14",
+                  reason: null,
+                  actor_user_id: ME_FIXTURE.user_id,
+                  origin: "live",
+                  created_at: "2021-03-14T09:00:00Z",
+                },
+                {
+                  id: "00000000-0000-4000-8000-0000000000e2",
+                  org_id: ORG,
+                  client_id: CLIENT_ID,
+                  state: "churned",
+                  effective_on: "2026-10-01",
+                  reason: "Moved in-house",
+                  actor_user_id: ME_FIXTURE.user_id,
+                  origin: "live",
+                  created_at: "2026-10-02T10:00:00Z",
+                },
+              ],
+      },
+    }));
+    mock.on("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`, (ctx) => {
+      const body = ctx.body as { state: string; effective_on: string; reason?: string | null };
+      expect(body.state).toBe("churned");
+      expect(body.effective_on).toBe("2026-10-01");
+      expect(body.reason).toBe("Moved in-house");
+      state = "churned";
+      return {
+        json: {
+          ...CLIENT,
+          lifecycle_state: "churned",
+          lifecycle_ended_on: "2026-10-01",
+          lifecycle_end_reason: "Moved in-house",
+          mutation: { entity: "client", entity_id: CLIENT_ID, op: "churn", seq: 2, version: 2 },
+        },
+      };
+    });
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/sites`, () => ({ json: SITES }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/contacts`, () => ({ json: CONTACTS }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/assets`, () => ({ json: ASSETS }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/portal-users`, () => ({ json: [] }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/completeness`, () => ({
+      json: { score: 80, basis: "contacts, sites and documents on record", gaps: [] },
+    }));
+    mock.on("GET", "/api/v1/documents", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/documents/layouts", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/tickets", () => ({ json: TICKETS }));
+    mock.on("GET", "/api/v1/contracts", () => ({ json: [CONTRACT] }));
+    mock.on("GET", "/api/v1/invoices", () => ({ json: INVOICES }));
+    mock.install();
+    mount();
+    await loaded();
+
+    const badge = await screen.findByTestId("client-lifecycle-badge");
+    expect(badge).toHaveTextContent("Active");
+    expect(await screen.findByTestId("client-lifecycle-history")).toHaveTextContent(
+      "Recorded by you",
+    );
+
+    fireEvent.click(screen.getByTestId("client-mark-churned"));
+    const dialog = await screen.findByRole("dialog");
+    // A future effective date is refused client-side: the state must be current.
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    fireEvent.change(within(dialog).getByLabelText(/Effective date/i), {
+      target: { value: tomorrow },
+    });
+    fireEvent.click(screen.getByTestId("client-lifecycle-submit"));
+    expect(await within(dialog).findByText(/today or an earlier date/i)).toBeInTheDocument();
+    expect(mock.callsTo("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`)).toHaveLength(0);
+    // A churn without a reason is refused on the field, not sent.
+    fireEvent.change(within(dialog).getByLabelText(/Effective date/i), {
+      target: { value: "2026-10-01" },
+    });
+    fireEvent.click(screen.getByTestId("client-lifecycle-submit"));
+    expect(await within(dialog).findByText(/Add a reason/i)).toBeInTheDocument();
+    expect(mock.callsTo("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`)).toHaveLength(0);
+
+    fireEvent.change(within(dialog).getByLabelText(/^Reason$/i), {
+      target: { value: "Moved in-house" },
+    });
+    fireEvent.click(screen.getByTestId("client-lifecycle-submit"));
+    await waitFor(() => {
+      expect(screen.getByTestId("client-lifecycle-badge")).toHaveTextContent("Churned");
+    });
+    expect(screen.getByTestId("client-lifecycle-history")).toHaveTextContent("Moved in-house");
+    expect(screen.getByTestId("client-reactivate")).toBeInTheDocument();
+    expect(mock.callsTo("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`)).toHaveLength(1);
+    cleanup();
+  });
+
+  it("hides lifecycle actions without clients:edit permission", async () => {
+    setupApi();
+    mount();
+    await loaded();
+    expect(screen.getByTestId("client-lifecycle-badge")).toHaveTextContent("Active");
+    expect(screen.queryByTestId("client-mark-churned")).toBeNull();
+    cleanup();
+  });
+
+  it("keeps the lifecycle dialog open and preserves input when the server rejects it", async () => {
+    const mock = new MockApi();
+    const me = { ...ME_FIXTURE, permissions: [...ME_FIXTURE.permissions, "clients:edit"] };
+    mock.on("GET", "/api/v1/me", () => ({ json: me }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}`, () => ({ json: CLIENT }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/lifecycle`, () => ({
+      json: {
+        client_id: CLIENT_ID,
+        state: "active",
+        started_on: "2021-03-14",
+        ended_on: null,
+        end_reason: null,
+        events: [],
+      },
+    }));
+    mock.on("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`, () => ({
+      status: 422,
+      json: { error: { reason: "validation_failed", message: "effective date is not valid" } },
+    }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/sites`, () => ({ json: SITES }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/contacts`, () => ({ json: CONTACTS }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/assets`, () => ({ json: ASSETS }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/portal-users`, () => ({ json: [] }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/completeness`, () => ({ json: { score: 80, basis: "", gaps: [] } }));
+    mock.on("GET", "/api/v1/documents", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/documents/layouts", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/tickets", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/contracts", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/invoices", () => ({ json: [] }));
+    mock.install();
+    mount();
+    await loaded();
+    // The empty history renders honestly rather than as a spinner.
+    expect(await screen.findByText(/No lifecycle events recorded yet/i)).toBeInTheDocument();
+    // No active contracts on file prompts a manual lifecycle decision.
+    expect(screen.getByTestId("client-no-active-contracts")).toHaveTextContent(/never churns a client/i);
+
+    fireEvent.click(screen.getByTestId("client-mark-churned"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/Effective date/i), {
+      target: { value: "2026-10-01" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/^Reason$/i), {
+      target: { value: "Moved in-house" },
+    });
+    fireEvent.click(screen.getByTestId("client-lifecycle-submit"));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/valid/i);
+    expect(within(dialog).getByLabelText(/^Reason$/i)).toHaveValue("Moved in-house");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(mock.callsTo("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`)).toHaveLength(1);
+    cleanup();
+  });
+
+  it("reactivates a churned client and posts the explicit active event", async () => {
+    const mock = new MockApi();
+    let state: "active" | "churned" = "churned";
+    const me = { ...ME_FIXTURE, permissions: [...ME_FIXTURE.permissions, "clients:edit"] };
+    const churnedClient = {
+      ...CLIENT,
+      lifecycle_state: "churned",
+      lifecycle_ended_on: "2026-10-01",
+      lifecycle_end_reason: "Moved in-house",
+    };
+    mock.on("GET", "/api/v1/me", () => ({ json: me }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}`, () => ({
+      json: state === "churned" ? churnedClient : CLIENT,
+    }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/lifecycle`, () => ({
+      json: {
+        client_id: CLIENT_ID,
+        state,
+        started_on: "2021-03-14",
+        ended_on: state === "churned" ? "2026-10-01" : null,
+        end_reason: state === "churned" ? "Moved in-house" : null,
+        events: [
+          {
+            id: "00000000-0000-4000-8000-0000000000e1",
+            org_id: ORG,
+            client_id: CLIENT_ID,
+            state: "active",
+            effective_on: "2021-03-14",
+            reason: null,
+            actor_user_id: ME_FIXTURE.user_id,
+            origin: "live",
+            created_at: "2021-03-14T09:00:00Z",
+          },
+          {
+            id: "00000000-0000-4000-8000-0000000000e2",
+            org_id: ORG,
+            client_id: CLIENT_ID,
+            state: "churned",
+            effective_on: "2026-10-01",
+            reason: "Moved in-house",
+            actor_user_id: ME_FIXTURE.user_id,
+            origin: "live",
+            created_at: "2026-10-02T10:00:00Z",
+          },
+        ],
+      },
+    }));
+    mock.on("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`, (ctx) => {
+      const body = ctx.body as { state: string; effective_on: string; reason?: string | null };
+      expect(body.state).toBe("active");
+      expect(body.reason).toBe("Back after a pilot");
+      state = "active";
+      return {
+        json: {
+          ...CLIENT,
+          lifecycle_state: "active",
+          lifecycle_ended_on: null,
+          lifecycle_end_reason: null,
+          mutation: { entity: "client", entity_id: CLIENT_ID, op: "reactivate", seq: 3, version: 3 },
+        },
+      };
+    });
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/sites`, () => ({ json: SITES }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/contacts`, () => ({ json: CONTACTS }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/assets`, () => ({ json: ASSETS }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/portal-users`, () => ({ json: [] }));
+    mock.on("GET", `/api/v1/clients/${CLIENT_ID}/completeness`, () => ({ json: { score: 80, basis: "", gaps: [] } }));
+    mock.on("GET", "/api/v1/documents", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/documents/layouts", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/tickets", () => ({ json: [] }));
+    mock.on("GET", "/api/v1/contracts", () => ({ json: [CONTRACT] }));
+    mock.on("GET", "/api/v1/invoices", () => ({ json: [] }));
+    mock.install();
+    mount();
+    await loaded();
+    expect(await screen.findByTestId("client-lifecycle-badge")).toHaveTextContent("Churned");
+    fireEvent.click(await screen.findByTestId("client-reactivate"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getAllByText("Reactivate client").length).toBeGreaterThan(0);
+    fireEvent.change(within(dialog).getByLabelText(/Note \(optional\)/i), {
+      target: { value: "Back after a pilot" },
+    });
+    fireEvent.click(screen.getByTestId("client-lifecycle-submit"));
+    await waitFor(() => {
+      expect(screen.getByTestId("client-lifecycle-badge")).toHaveTextContent("Active");
+    });
+    expect(mock.callsTo("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`)).toHaveLength(1);
     cleanup();
   });
 });

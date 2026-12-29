@@ -45,6 +45,7 @@ import {
   DialogContent,
   DialogTrigger,
   EmptyState,
+  FieldError,
   FieldHint,
   Input,
   Label,
@@ -56,17 +57,21 @@ import {
   Spinner,
   Table,
   Td,
+  Textarea,
   Th,
   Tr,
 } from "@marula-core/ui";
-import { Icon } from "@marula-core/ui/kit";
+import { Callout, Icon } from "@marula-core/ui/kit";
 import type { components } from "@marula-core/sdk";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, useAuth, useRequireAuth } from "../../../lib/api";
+import { rejectionText } from "../../../lib/error-copy";
+import { runEnvelopeMutation } from "../../../lib/envelope-write";
 import { scoreTone } from "../../../lib/docs-completeness";
 import { money } from "../../../lib/format";
+import { LocalTime } from "../../../components/local-time";
 import {
   formatPackDate,
   formatPackMonth,
@@ -107,6 +112,11 @@ type ActivityEntry = { at: string; text: string; href: string };
 type ClientCompletenessView = components["schemas"]["ClientCompletenessView"];
 type Contract = components["schemas"]["Contract"];
 type Invoice = components["schemas"]["Invoice"];
+type ClientLifecycleEvent = components["schemas"]["ClientLifecycleEvent"];
+type ClientLifecycleHistory = components["schemas"]["ClientLifecycleHistory"];
+type ClientLifecycleRequest = components["schemas"]["ClientLifecycleRequest"];
+type ClientLifecycleState = components["schemas"]["ClientLifecycleState"];
+type ClientMutationResponse = components["schemas"]["ClientMutationResponse"];
 
 type Tab = "overview" | "contacts" | "sites" | "contracts" | "tickets" | "assets" | "documents";
 
@@ -196,6 +206,9 @@ export default function ClientDetailPage() {
   const [contactActivityFailed, setContactActivityFailed] = useState(false);
   /** The newest activity read, keyed to the client it was made for. */
   const activityRequest = useRef({ clientId, seq: 0 });
+  /** Lifecycle history read guard: an older client's response must not write
+   * into the current record, nor may a pre-submit read overwrite a new event. */
+  const lifecycleRequest = useRef({ clientId, seq: 0 });
   const [portalUsers, setPortalUsers] = useState<PortalUser[] | null>(null);
   const [portalDenied, setPortalDenied] = useState(false);
   const [assets, setAssets] = useState<DeviceAsset[] | null>(null);
@@ -210,6 +223,7 @@ export default function ClientDetailPage() {
   const [completeness, setCompleteness] = useState<ClientCompletenessView | null>(null);
   const [completenessUnavailable, setCompletenessUnavailable] = useState(false);
   const [contracts, setContracts] = useState<Contract[]>([]);
+  const [contractsLoaded, setContractsLoaded] = useState(false);
   // The client's REAL invoices, read from the billing read model the same
   // way the /billing surface reads them. The billing figures on this record
   // are only ever figures the API returned — an invoice number invented for
@@ -219,6 +233,18 @@ export default function ClientDetailPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // --- client lifecycle (issue #527) --------------------------------------
+  const [lifecycle, setLifecycle] = useState<ClientLifecycleHistory | null>(null);
+  const [lifecycleLoadFailed, setLifecycleLoadFailed] = useState(false);
+  const [lifecycleOpen, setLifecycleOpen] = useState(false);
+  const [lifecycleTarget, setLifecycleTarget] = useState<ClientLifecycleState>("churned");
+  const [lifecycleEffectiveOn, setLifecycleEffectiveOn] = useState("");
+  const [lifecycleReason, setLifecycleReason] = useState("");
+  const [lifecycleDateError, setLifecycleDateError] = useState<string | null>(null);
+  const [lifecycleReasonError, setLifecycleReasonError] = useState<string | null>(null);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const [lifecycleSaving, setLifecycleSaving] = useState(false);
   // Which site the Sites tab's table is scoped to. The site choice is a
   // filter, not a tab: picking a site shows that site's devices, the way
   // the pack draws it.
@@ -246,9 +272,93 @@ export default function ClientDetailPage() {
   const [puRole, setPuRole] = useState<PortalRole>("contact");
 
   const isAdmin = (me?.permissions ?? []).includes("special:manage_users") ?? false;
+  const canEditLifecycle = (me?.permissions ?? []).includes("clients:edit");
   // The signed-in user's own initials for the owner monogram. "You" collapsed
   // to a bare "Y", which reads as a rendering fault rather than a person.
   const ownerName = me?.display_name ?? me?.email ?? "";
+
+  const lifecycleMinDate =
+    lifecycle?.events[lifecycle.events.length - 1]?.effective_on ??
+    lifecycle?.ended_on ??
+    client?.lifecycle_ended_on ??
+    lifecycle?.started_on ??
+    client?.lifecycle_started_on ??
+    "";
+  const lifecycleToday = new Date().toISOString().slice(0, 10);
+
+  const openLifecycleDialog = (target: ClientLifecycleState) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const min = lifecycleMinDate !== "" ? lifecycleMinDate : today;
+    setLifecycleTarget(target);
+    setLifecycleEffectiveOn(today < min ? min : today);
+    setLifecycleReason("");
+    setLifecycleDateError(null);
+    setLifecycleReasonError(null);
+    setLifecycleError(null);
+    setLifecycleOpen(true);
+  };
+
+  const submitLifecycle = async () => {
+    if (client === null) return;
+    const reason = lifecycleReason.trim();
+    let invalid = false;
+    if (lifecycleEffectiveOn === "") {
+      setLifecycleDateError("Choose an effective date.");
+      invalid = true;
+    } else if (lifecycleMinDate !== "" && lifecycleEffectiveOn < lifecycleMinDate) {
+      setLifecycleDateError(
+        `Choose ${formatPackDate(lifecycleMinDate) ?? lifecycleMinDate} or later.`,
+      );
+      invalid = true;
+    } else if (lifecycleEffectiveOn > lifecycleToday) {
+      setLifecycleDateError("Choose today or an earlier date.");
+      invalid = true;
+    } else {
+      setLifecycleDateError(null);
+    }
+    if (lifecycleTarget === "churned" && reason === "") {
+      setLifecycleReasonError("Add a reason so the record and reports explain the churn.");
+      invalid = true;
+    } else if (reason.length > 400) {
+      setLifecycleReasonError("Keep the reason to 400 characters or fewer.");
+      invalid = true;
+    } else {
+      setLifecycleReasonError(null);
+    }
+    if (invalid) return;
+    setLifecycleSaving(true);
+    setLifecycleError(null);
+    const result = await runEnvelopeMutation<ClientLifecycleRequest, ClientMutationResponse>({
+      describe: lifecycleTarget === "churned" ? "Mark client churned" : "Reactivate client",
+      entityId: clientId,
+      optimistic: () => {},
+      revert: () => {},
+      buildBody: (base) => ({
+        ...base,
+        state: lifecycleTarget,
+        effective_on: lifecycleEffectiveOn,
+        reason: reason === "" ? null : reason,
+      }),
+      request: (apiClient, body) =>
+        apiClient.POST("/api/v1/clients/{id}/lifecycle", {
+          params: { path: { id: clientId } },
+          body,
+        }),
+      onApplied: (response) => {
+        setClient(response);
+      },
+    });
+    setLifecycleSaving(false);
+    if (!result.ok) {
+      setLifecycleError(
+        rejectionText(result, "The lifecycle change was rejected. Nothing was saved."),
+      );
+      return;
+    }
+    setLifecycleOpen(false);
+    void refreshLifecycle();
+    void refreshContracts();
+  };
 
   const refreshClient = useCallback(async () => {
     const { data, error } = await api.api.GET("/api/v1/clients/{id}", {
@@ -260,6 +370,24 @@ export default function ClientDetailPage() {
     }
     setClient(data);
     setLoadError(null);
+  }, [clientId]);
+
+  const refreshLifecycle = useCallback(async () => {
+    const request = ++lifecycleRequest.current.seq;
+    lifecycleRequest.current.clientId = clientId;
+    const { data, error } = await api.api.GET("/api/v1/clients/{id}/lifecycle", {
+      params: { path: { id: clientId } },
+    });
+    if (request !== lifecycleRequest.current.seq || lifecycleRequest.current.clientId !== clientId) {
+      return;
+    }
+    if (error !== undefined || data === undefined) {
+      setLifecycle(null);
+      setLifecycleLoadFailed(true);
+      return;
+    }
+    setLifecycle(data);
+    setLifecycleLoadFailed(false);
   }, [clientId]);
 
   const refreshContactActivity = useCallback(async () => {
@@ -332,6 +460,7 @@ export default function ClientDetailPage() {
     const res = await api.api.GET("/api/v1/contracts");
     if (res.error === undefined && Array.isArray(res.data)) {
       setContracts(res.data.filter((c) => c.client_id === clientId));
+      setContractsLoaded(true);
     }
     // The real invoice ledger for this client, scoped by the endpoint's own
     // client_id filter. A 403 (no financial read) leaves the ledger honestly
@@ -349,8 +478,11 @@ export default function ClientDetailPage() {
   }, [clientId]);
 
   useEffect(() => {
-    if (auth.status === "authed" && clientId !== "") void refreshClient();
-  }, [auth.status, clientId, refreshClient]);
+    if (auth.status === "authed" && clientId !== "") {
+      void refreshClient();
+      void refreshLifecycle();
+    }
+  }, [auth.status, clientId, refreshClient, refreshLifecycle]);
 
   useEffect(() => {
     if (auth.status === "authed" && clientId !== "") void loadCompleteness();
@@ -613,13 +745,17 @@ export default function ClientDetailPage() {
             <RecordSection label="Client">
               <p className="text-[16px] font-semibold">{client.name}</p>
               <div className="flex flex-wrap items-center gap-1.5">
+                <Badge
+                  tone={client.lifecycle_state === "active" ? "success" : "neutral"}
+                  data-testid="client-lifecycle-badge"
+                >
+                  {client.lifecycle_state === "active" ? "Active" : "Churned"}
+                </Badge>
                 {restricted ? (
                   <Badge tone="warning" title={isAdmin ? `Visible to ${client.restricted_to.length} listed users + admins` : "Restricted client"}>
                     Restricted
                   </Badge>
-                ) : (
-                  <Badge tone="success">Active</Badge>
-                )}
+                ) : null}
                 {/* The plan line reflects the CONTRACT, not the client's free-text notes.
                     Keying it off `notes` printed "No plan yet" directly above a
                     CONTRACT section naming the live plan, which is a
@@ -638,6 +774,61 @@ export default function ClientDetailPage() {
                   Visible to {client.restricted_to.length} listed {client.restricted_to.length === 1 ? "user" : "users"}
                   {isAdmin ? " and admins" : ""}.
                 </p>
+              ) : null}
+            </RecordSection>
+
+            <RecordSection label="Lifecycle">
+              <RecordRow label="Started">
+                {formatPackDate(client.lifecycle_started_on) ?? "—"}
+              </RecordRow>
+              {client.lifecycle_state === "churned" ? (
+                <>
+                  <RecordRow label="Ended">
+                    {formatPackDate(client.lifecycle_ended_on) ?? "—"}
+                  </RecordRow>
+                  {client.lifecycle_end_reason != null ? (
+                    <p
+                      className="rounded-ctl px-2.5 py-2 text-[12px] leading-[1.45]"
+                      style={{ background: "var(--m-surface-2)", color: "var(--m-text-secondary)" }}
+                    >
+                      {client.lifecycle_end_reason}
+                    </p>
+                  ) : null}
+                </>
+              ) : null}
+              {contractsLoaded &&
+              client.lifecycle_state === "active" &&
+              contracts.filter((c) => c.status === "active").length === 0 ? (
+                <Callout data-testid="client-no-active-contracts">
+                  No active contracts on file. Ending a contract never churns a client — mark
+                  churn here when the relationship actually ends.
+                </Callout>
+              ) : null}
+              {canEditLifecycle && lifecycle !== null ? (
+                client.lifecycle_state === "active" ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="client-mark-churned"
+                    onClick={() => openLifecycleDialog("churned")}
+                  >
+                    Mark churned…
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="client-reactivate"
+                    onClick={() => openLifecycleDialog("active")}
+                  >
+                    Reactivate client…
+                  </Button>
+                )
+              ) : canEditLifecycle && lifecycleLoadFailed ? (
+                <span className="text-[12px]" style={{ color: "var(--m-text-muted)" }}>
+                  Lifecycle history is unavailable right now. Reload before changing the
+                  lifecycle.
+                </span>
               ) : null}
             </RecordSection>
 
@@ -799,19 +990,19 @@ export default function ClientDetailPage() {
                 {client.name}
               </h1>
               <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <Badge tone={client.lifecycle_state === "active" ? "success" : "neutral"}>
+                  {client.lifecycle_state === "active" ? "Active" : "Churned"}
+                </Badge>
                 {hasContract ? (
-                  <>
-                    <Badge tone="success">Active</Badge>
-                    <Badge tone="neutral">{liveContract?.name}</Badge>
-                  </>
+                  <Badge tone="neutral">{liveContract?.name}</Badge>
                 ) : (
-                  <Badge tone="neutral">New</Badge>
+                  <span style={{ color: "var(--m-text-muted)" }}>No contract yet</span>
                 )}
                 <span style={{ color: "var(--m-text-muted)" }}>
                   {deviceCount} endpoints
                 </span>
                 <span style={{ color: "var(--m-text-muted)" }}>
-                  Client since {formatPackMonth(client.created_at)}
+                  Client since {formatPackMonth(client.lifecycle_started_on)}
                 </span>
               </div>
             </div>
@@ -1009,6 +1200,14 @@ export default function ClientDetailPage() {
               )}
             </SummaryCard>
 
+            <SummaryCard title="Lifecycle history">
+              <LifecycleHistoryCard
+                lifecycle={lifecycle}
+                loadFailed={lifecycleLoadFailed}
+                viewerId={me?.user_id ?? null}
+              />
+            </SummaryCard>
+
             <SummaryCard
               title="Portal"
               trailing={
@@ -1069,6 +1268,127 @@ export default function ClientDetailPage() {
           </>
         }
       />
+
+      {/* ---- lifecycle change dialog: the only panel on the record --------------
+          A churn or reactivation is an explicit, dated human act. The dialog
+          says what it changes (and what it leaves alone: contacts, sites,
+          contracts), requires a reason for churn, and never closes on failure. */}
+      <Dialog
+        open={lifecycleOpen}
+        onOpenChange={(open) => {
+          if (lifecycleSaving) return;
+          setLifecycleOpen(open);
+          if (!open) {
+            setLifecycleError(null);
+            setLifecycleDateError(null);
+            setLifecycleReasonError(null);
+          }
+        }}
+      >
+        <DialogContent
+          title={lifecycleTarget === "churned" ? "Mark client churned" : "Reactivate client"}
+          description={
+            lifecycleTarget === "churned"
+              ? "Record when this relationship ended. Churning does not delete the client, its contacts, sites, or contracts."
+              : "Append an active event to this client's lifecycle. Contracts and history are unchanged."
+          }
+        >
+          <div className="grid gap-3 p-4">
+            <Callout>
+              {lifecycleTarget === "churned"
+                ? "The end date and reason become part of the client's lifecycle history and the reporting facts. Only a person records this — ending a contract never does."
+                : "Reactivation starts a new active period from the effective date. Past churn remains in the history."}
+            </Callout>
+            <div>
+              <Label htmlFor="lifecycle-effective-on">Effective date (UTC)</Label>
+              <Input
+                id="lifecycle-effective-on"
+                type="date"
+                value={lifecycleEffectiveOn}
+                min={lifecycleMinDate || undefined}
+                max={lifecycleToday}
+                aria-invalid={lifecycleDateError !== null}
+                aria-describedby={
+                  lifecycleDateError !== null
+                    ? "lifecycle-effective-on-error"
+                    : "lifecycle-effective-on-hint"
+                }
+                onChange={(e) => {
+                  setLifecycleEffectiveOn(e.target.value);
+                  setLifecycleDateError(null);
+                }}
+              />
+              {lifecycleDateError !== null ? (
+                <FieldError id="lifecycle-effective-on-error">{lifecycleDateError}</FieldError>
+              ) : (
+                <FieldHint id="lifecycle-effective-on-hint">
+                  A UTC calendar date. On or after{" "}
+                  {formatPackDate(lifecycleMinDate) ?? (lifecycleMinDate || "the client start")},
+                  and no later than today.
+                </FieldHint>
+              )}
+            </div>
+            <div>
+              <Label htmlFor="lifecycle-reason">
+                {lifecycleTarget === "churned" ? "Reason" : "Note (optional)"}
+              </Label>
+              <Textarea
+                id="lifecycle-reason"
+                rows={3}
+                maxLength={400}
+                value={lifecycleReason}
+                aria-invalid={lifecycleReasonError !== null}
+                aria-describedby={
+                  lifecycleReasonError !== null
+                    ? "lifecycle-reason-error"
+                    : "lifecycle-reason-hint"
+                }
+                onChange={(e) => {
+                  setLifecycleReason(e.target.value);
+                  setLifecycleReasonError(null);
+                }}
+                placeholder={
+                  lifecycleTarget === "churned"
+                    ? "e.g. Moved in-house after the contract ended"
+                    : "e.g. Signed a new agreement"
+                }
+              />
+              {lifecycleReasonError !== null ? (
+                <FieldError id="lifecycle-reason-error">{lifecycleReasonError}</FieldError>
+              ) : (
+                <FieldHint id="lifecycle-reason-hint">
+                  {lifecycleTarget === "churned"
+                    ? "Required. Shown on the client record and in lifecycle reports."
+                    : "Optional. Stored in this history event only."}
+                </FieldHint>
+              )}
+            </div>
+            {lifecycleError !== null ? (
+              <p role="alert" className="text-[13px]" style={{ color: "var(--m-status-danger-fg)" }}>
+                {lifecycleError}
+              </p>
+            ) : null}
+            <DialogActions>
+              <Button
+                variant="ghost"
+                disabled={lifecycleSaving}
+                onClick={() => setLifecycleOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                data-testid="client-lifecycle-submit"
+                disabled={lifecycleSaving}
+                onClick={() => void submitLifecycle()}
+              >
+                {lifecycleSaving ? <Spinner /> : null}
+                {lifecycleTarget === "churned" ? "Mark churned" : "Reactivate client"}
+              </Button>
+            </DialogActions>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* ---- the one create dialog, shared by the contacts and sites tabs ---- */}
       <Dialog
@@ -2285,6 +2605,81 @@ function CompletenessCard({
         </>
       )}
     </SummaryCard>
+  );
+}
+
+function LifecycleHistoryCard({
+  lifecycle,
+  loadFailed,
+  viewerId,
+}: {
+  lifecycle: ClientLifecycleHistory | null;
+  loadFailed: boolean;
+  viewerId: string | null;
+}) {
+  if (loadFailed) {
+    return (
+      <span className="text-[13px]" style={{ color: "var(--m-text-muted)" }}>
+        Lifecycle history is not available right now.
+      </span>
+    );
+  }
+  if (lifecycle === null) {
+    return (
+      <span className="text-[13px]" style={{ color: "var(--m-text-muted)" }}>
+        Loading lifecycle history…
+      </span>
+    );
+  }
+  if (lifecycle.events.length === 0) {
+    return (
+      <span className="text-[13px]" style={{ color: "var(--m-text-muted)" }}>
+        No lifecycle events recorded yet.
+      </span>
+    );
+  }
+  return (
+    <ol className="flex flex-col" aria-label="Client lifecycle events" data-testid="client-lifecycle-history">
+      {[...lifecycle.events].reverse().map((event: ClientLifecycleEvent, index: number) => (
+        <li
+          key={event.id}
+          className={`flex gap-2.5 py-2.5 first:pt-0 last:pb-0 ${index === 0 ? "" : "border-t"}`}
+          style={{ borderColor: "var(--m-border)" }}
+        >
+          <span
+            aria-hidden="true"
+            className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+            style={{
+              background:
+                event.state === "active" ? "var(--m-status-success-fg)" : "var(--m-text-muted)",
+            }}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone={event.state === "active" ? "success" : "neutral"}>
+                {event.state === "active" ? "Active" : "Churned"}
+              </Badge>
+              <span className="text-[12px]" style={{ color: "var(--m-text-muted)" }}>
+                effective {formatPackDate(event.effective_on) ?? event.effective_on}
+              </span>
+            </div>
+            {event.reason != null && event.reason !== "" ? (
+              <p className="mt-1 text-[13px] leading-[1.4]">{event.reason}</p>
+            ) : null}
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--m-text-muted)" }}>
+              {event.origin === "backfill"
+                ? "Backfilled from client creation"
+                : event.actor_user_id != null && event.actor_user_id === viewerId
+                  ? "Recorded by you"
+                  : event.actor_user_id != null
+                    ? "Recorded by a teammate"
+                    : "Recorded"}{" "}
+              · <LocalTime value={event.created_at} kind="datetime" />
+            </p>
+          </div>
+        </li>
+      ))}
+    </ol>
   );
 }
 

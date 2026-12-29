@@ -25,6 +25,7 @@
 
 mod common;
 
+mod analytics_history_flow;
 mod authz_matrix;
 mod change_order_cas_flow;
 mod conditional_read_flow;
