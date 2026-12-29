@@ -35,7 +35,7 @@ This release finishes the installer and update lifecycle, extends verified trans
 - **Unit-aware weights.** Stock items, purchase orders, receipts and e-waste records accept weights in grams, kilograms or pounds. The organisation unit is set in Settings → General, an order can override it, and every weight is stored exactly so switching the unit never changes a recorded value. Weight-based landed-cost layers split on exact nanograms, so a charge lands the same in any display unit. Each allocation records the unit of its basis, and a reversal copies the original basis instead of recomputing it.
 - **Reversing stock uses.** Recorded stock uses can be reversed from the stock ledger, stock board, ticket parts timeline and project money tab, with a recorded reason. An invoiced use points to a credit note instead.
 - **Physical credit notes.** When a credit-note line carries a physical disposition, the endpoint now acts on the returned unit or lot: it restocks sale stock at a chosen location, commissions the rental pool, holds for refurbishment, records a parts use or opens an e-waste intake. Each stock use can be credited once. A unit returned to sale stock can be consumed again and corrected against its new charge. The compatibility credit-note endpoint keeps recording financial lines only.
-- **Ticket summary projection.** The ticket list accepts `fields=summary` for lean rows with embedded client and assignee names, and the web ledger uses it, loading faster and omitting the message body and custom-field values unless `include=fields` asks for them. The full default row is deprecated and will change to the summary projection no earlier than version 2.0.
+- **Ticket summary projection.** The ticket list accepts `fields=summary` for lean rows with embedded client and assignee names, and the web ledger uses it, loading faster and omitting the message body and custom-field values unless `include=fields` asks for them.
 - **Faster workspace loads.** The workspace shell loads in one snapshot that reports an ETag, so a later refresh in the same session can revalidate with a 304 instead of downloading the shell state again. Ticket lists read all visible SLA countdowns in one batched request, and the client directory in the workspace snapshot is paginated and bounded while custom fields stay with the page read.
 
 ### Changed
@@ -44,6 +44,10 @@ This release finishes the installer and update lifecycle, extends verified trans
 - **Lighter lists and dashboards.** The ticket list reports 1,000+ instead of counting every matching ticket when a queue is larger than 1,000, so large lists load faster. Dashboards load their widgets in one request instead of one per card, and directory lists such as clients, users, boards, tags and stock items are reused when you move between pages instead of fetched again.
 - **Database and worker efficiency.** Single-node installs keep a bounded prepared-statement cache by default, while pooled deployments keep it off. A read-only reporting replica can now take report load off the primary. The worker job queue wakes on a database notification instead of polling every 500 ms, with a five-second backstop when the listener is unavailable.
 - **Edge connections.** The edge proxies API traffic to core-api over HTTP/2 so several dashboard tabs share upstream connections, and SSE streams stay incremental.
+
+### Deprecated
+
+- **Ticket-list default row.** The full default row is deprecated and will change to the summary projection no earlier than version 2.0.
 
 ### Fixed
 
