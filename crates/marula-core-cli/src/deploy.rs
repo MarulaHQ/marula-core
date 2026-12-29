@@ -1218,6 +1218,16 @@ fn params() -> Vec<Param> {
         )
         .consequence("The bearer the worker presents on the /api/internal surface. It has to match on both sides. A mismatch turns every worker call into a 401 that reads as a broken automation.")
         .rationale("No default at all, because a published bearer token is a published machine surface."),
+        param(
+            "MARULA_RESTORE_KEY",
+            "secrets",
+            Secret,
+            None,
+            false,
+            "Dedicated HMAC key for signed restore markers (marula:restore:cutoff). Unset accepts no restore marker.",
+        )
+        .consequence("Signs the stream recovery point for a Postgres restore. Without it the worker ignores restore markers, so a restore cannot remove post-backup stream entries.")
+        .rationale("Unset by default. Restore reconciliation is destructive, so it takes a dedicated credential instead of an existing machine bearer."),
         requires(
             "EMAIL_INTERNAL_TOKEN",
             "secrets",
@@ -3807,7 +3817,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["schema_version"], 3);
         let params = v["params"].as_array().expect("params array");
-        assert_eq!(params.len(), 190);
+        assert_eq!(params.len(), 191);
         for param in params {
             let name = param["name"].as_str().unwrap_or_default();
             let consequence = param["consequence"].as_str().unwrap_or_default();

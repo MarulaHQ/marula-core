@@ -452,6 +452,11 @@ impl WorkerRoles {
         self.housekeeping
     }
 
+    /// Whether this process is in cutover drain mode.
+    pub const fn drain(self) -> bool {
+        self.drain
+    }
+
     /// Whether this process runs the job queue. Drain mode pauses it so timed
     /// resumes and other queued producers cannot emit after the drain checks.
     pub const fn queue(self) -> bool {
@@ -1297,8 +1302,10 @@ mod tests {
         assert_ne!(drain, WorkerRoles::all());
         assert!(drain.realtime());
         assert!(!drain.housekeeping());
+        assert!(drain.drain());
         assert!(!drain.queue());
         assert_eq!(drain.label(), "drain");
+        assert!(!WorkerRoles::all().drain());
         // A mixed drain token and an unknown token are refused, so the caller
         // can warn instead of guessing which half the operator meant.
         assert!(WorkerRoles::parse("drain,housekeeping").is_err());

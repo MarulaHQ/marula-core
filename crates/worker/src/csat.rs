@@ -34,6 +34,10 @@ const SPEC: ConsumerSpec = ConsumerSpec::new(CONSUMER_GROUP, COUNT);
 pub struct CsatLoopConfig {
     pub core_api_url: String,
     pub internal_token: Option<String>,
+    /// Whether the idle hook sweeps deferred surveys. Off in drain mode so a
+    /// quiet window ending during cutover cannot enqueue new mail or emit
+    /// `csat.survey_sent` after the drain checks; stream events still settle.
+    pub deferred_sweep: bool,
 }
 
 /// Runs the CSAT consumer until shutdown. The harness owns the group, the
@@ -81,6 +85,9 @@ impl EntryHandler for CsatHandler {
     }
 
     async fn idle(&self) {
+        if !self.config.deferred_sweep {
+            return;
+        }
         if let Err(error) = sweep_due(&self.pool, &self.config).await {
             tracing::error!(%error, "csat deferred sweep failed");
         }

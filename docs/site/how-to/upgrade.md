@@ -151,15 +151,23 @@ writes while keeping core-api and its internal endpoints running: stop new user
 traffic at the ingress or load balancer, but leave the core-api Service
 reachable by the worker.
 
-Pause background producers before the final drain. Set `WORKER_ROLES=drain`
-on the worker and roll it: through `worker.extraEnv` in Helm, or the Compose
-environment (`docker compose up -d worker`). Drain mode keeps the outbox
-relay, stream consumers, outbound email and internal endpoint calls, and does
-not start the job queue or the housekeeping sweeps, so timed workflow wakes,
-queued effects and scheduled sweeps cannot emit new work after the drain
-checks. Wait for the rollout to finish and confirm `/healthz` reports
-`"roles":"drain"` with the relay and consumer loops alive; the previous
-worker's graceful shutdown finishes its own in-flight loops.
+Pause background producers before the final drain. Drain mode needs a worker
+image that understands `WORKER_ROLES=drain`; an older parser rejects the value
+and falls back to `all`. Deploy the target release's worker image
+(`ghcr.io/marulahq/marula-worker:<version>@sha256:<digest>` from the release
+document) while keeping the old Valkey pod and storage: in Helm, point
+`images.worker.tag` and `images.worker.digest` at that release on the current
+chart and roll only the worker Deployment; in Compose, recreate only the
+`worker` service with that image and leave `redis` running. Then set
+`WORKER_ROLES=drain` on the worker and roll it: through `worker.extraEnv` in
+Helm, or the Compose environment (`docker compose up -d worker`). Drain mode
+keeps the outbox relay, stream consumers, outbound email and internal endpoint
+calls, and does not start the job queue, the CSAT deferred survey sweep or the
+housekeeping sweeps, so timed workflow wakes, queued effects and scheduled
+sweeps cannot emit new work after the drain checks. Wait for the rollout to
+finish and confirm `/healthz` reports `"roles":"drain"` with the relay and
+consumer loops alive; the previous worker's graceful shutdown finishes its own
+in-flight loops.
 
 Then wait until all three checks hold on two runs at least 30 seconds apart
 while drain mode is active:

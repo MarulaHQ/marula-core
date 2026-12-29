@@ -729,6 +729,7 @@ pub async fn run(
         let csat_config = csat::CsatLoopConfig {
             core_api_url: config.internal_api_url.clone(),
             internal_token: config.internal_token.clone(),
+            deferred_sweep: !config.roles.drain(),
         };
         let shutdown = shutdown.clone();
         let seen = shutdown.clone();
