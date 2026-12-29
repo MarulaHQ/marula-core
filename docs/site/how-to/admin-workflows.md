@@ -67,7 +67,7 @@ AI steps can fail deterministically. Set `onError: route` on an AI node and conn
 ## What you learned
 
 - Workflows act on eight subject kinds and carry typed inputs validated before a run.
-- Schedules are typed cadences with audited writes, a 60-second worker sweep, idempotent slot claims and skipped missed slots.
+- Schedules are typed cadences with audited writes, a worker sweep, idempotent slot claims and skipped missed slots.
 - `human.task` is work with evidence and works in parallel and foreach flows; `flow.awaitApproval` remains the approval decision.
 - Simulation previews every step and effect without touching records, tasks, notifications or models.
 - Deterministic workflows run without AI; AI-augmented workflows opt in node by node and obey the organization's AI admission rules and caps, with audit records.

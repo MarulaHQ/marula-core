@@ -69,7 +69,7 @@ Wave 43 track 1 supplies the trigger half: lane 1 makes external systems emit re
 
 Lane 12 (`p43-signature-pad`) and lane 19 (`p43-sign-off-actions`) are the first multi-step consumer of this foundation: a signature is captured, filed against the time entry, and the ticket closed, with the customer optionally notified. That flow is the honest test of whether three steps and a branch are enough, or whether the node vocabulary was designed too thin.
 
-## Amendment — workflow engine expansion (2026-12-29, issue #525)
+## Amendment — workflow engine expansion (2026-12-29)
 
 The foundation above still stands: one versioned document, a closed registry, org-scoped execution and a step ledger. This amendment records the capabilities added so the standard MSP playbooks can be ordinary workflows rather than a second engine.
 

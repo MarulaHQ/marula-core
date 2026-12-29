@@ -2,7 +2,7 @@
 
 **Status:** Proposed for user review · 2026-10-01
 **Decision of record:** [ADR 0016](../adr/0016-workflow-builder-foundation.md)
-**Built by:** Wave 43 lane 13 `p43-node-registry` · **Expanded:** 2026-12-29 (issue #525)
+**Built by:** Wave 43 lane 13 `p43-node-registry` · **Expanded:** 2026-12-29
 
 This is the scope of what a Marula workflow can do. Its purpose is to make the
 surface auditable: a power user should be able to read this page and know
@@ -32,7 +32,7 @@ otherwise hand-roll the same thing. Everything else is Tier B. This document
 records the rejected candidates and the reason, so the next lane does not
 re-litigate them.
 
-## Subjects, inputs, schedules and simulation (issue #525)
+## Subjects, inputs, schedules and simulation
 
 The engine now covers the eight closed subject kinds in
 `crates/core-domain/src/workflow_subjects.rs`: `ticket`, `board`, `client`, `asset`,
@@ -250,8 +250,8 @@ defaulting the whole registry.
 
 ### Surface visibility
 
-**Ten decision surfaces exist today. Four are internal-only** and gated as
-`internal` in `decision_edge.rs:341`:
+**Twelve decision surfaces exist today: six user-facing and six internal-only**
+(gated as `internal` in `decision_edge.rs:341`):
 
 - `decision_search_rerank` · `decision_llm_verify` · `decision_tool_routing` ·
   `decision_loop_termination`
@@ -259,11 +259,11 @@ defaulting the whole registry.
 **A workflow must not be able to reach an internal surface.** Encode that as a
 registry property so it cannot be forgotten at runtime.
 
-The six proposed as user-facing for `decision.ask`: `decision_triage` (ticket),
-`decision_alert_triage`, `decision_dispatch`, `decision_billing_audit`,
-`decision_contract_scope`, `decision_record_dedupe`. **The last four are a
-proposal and need the user's ruling** — only the first two are obviously
-user-facing.
+The six user-facing surfaces offered to `decision.ask`:
+`decision_ticket_triage`, `decision_alert_triage`, `decision_dispatch`,
+`decision_billing_audit`, `decision_contract_scope`, `decision_record_dedupe`.
+The runtime seam checks this list again so a hand-edited document cannot name
+an internal surface.
 
 ### The relationship to the existing AI condition
 
