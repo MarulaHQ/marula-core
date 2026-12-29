@@ -208,6 +208,8 @@ export default function ClientDetailPage() {
   // A failed activity read is "unknown", never "Never": the column must not
   // tell staff nobody has ever contacted someone because a request failed.
   const [contactActivityFailed, setContactActivityFailed] = useState(false);
+  /** The newest client read, keyed to the client it was made for. */
+  const clientRequest = useRef({ clientId, seq: 0 });
   /** The newest activity read, keyed to the client it was made for. */
   const activityRequest = useRef({ clientId, seq: 0 });
   /** Lifecycle history read guard: an older client's response must not write
@@ -368,9 +370,14 @@ export default function ClientDetailPage() {
   };
 
   const refreshClient = useCallback(async () => {
+    const request = ++clientRequest.current.seq;
+    clientRequest.current.clientId = clientId;
     const { data, error } = await api.api.GET("/api/v1/clients/{id}", {
       params: { path: { id: clientId } },
     });
+    if (request !== clientRequest.current.seq || clientRequest.current.clientId !== clientId) {
+      return;
+    }
     if (error !== undefined || data === undefined) {
       setLoadError("Failed to load this client. It may not exist or you may not have access.");
       return;
@@ -491,9 +498,12 @@ export default function ClientDetailPage() {
     }
   }, [auth.status, clientId, refreshClient, refreshLifecycle]);
 
-  // Navigating to another client resets lifecycle-local UI so an in-flight
-  // mutation for the previous client cannot land in the new client's page.
+  // Navigating to another client clears the displayed record and
+  // lifecycle-local UI so no action can submit with the previous client's
+  // state and an in-flight mutation cannot land in the new client's page.
   useEffect(() => {
+    setClient(null);
+    setLoadError(null);
     setLifecycle(null);
     setLifecycleLoadFailed(false);
     setLifecycleOpen(false);

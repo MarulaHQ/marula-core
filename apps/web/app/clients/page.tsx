@@ -209,7 +209,7 @@ export default function ClientsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [notes, setNotes] = useState("");
-  const [startedOn, setStartedOn] = useState(() => new Date().toISOString().slice(0, 10));
+  const [startedOn, setStartedOn] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const todayUtc = new Date().toISOString().slice(0, 10);
@@ -517,7 +517,7 @@ export default function ClientsPage() {
     setCreateOpen(false);
     setName("");
     setNotes("");
-    setStartedOn(new Date().toISOString().slice(0, 10));
+    setStartedOn("");
     void refresh();
   };
 
@@ -571,6 +571,7 @@ export default function ClientsPage() {
             open={createOpen}
             onOpenChange={(open) => {
               setCreateOpen(open);
+              if (open) setStartedOn("");
               if (!open) setCreateError(null);
             }}
           >
@@ -615,7 +616,7 @@ export default function ClientsPage() {
                   <Input
                     id="client-started-on"
                     type="date"
-                    value={startedOn}
+                    value={startedOn === "" ? todayUtc : startedOn}
                     max={todayUtc}
                     onChange={(e) => setStartedOn(e.target.value)}
                   />

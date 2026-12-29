@@ -86,14 +86,10 @@ pub(crate) async fn append_contract_revenue_version(
         None => classify_movement(None, &snapshot, had_included_before),
     };
 
-    // A live version takes effect from the UTC date it is recorded, or from
-    // the contract's start date when that lies further ahead. Backdated edits
-    // never rewrite the past; the failure path records new facts forward.
-    let version_effective_on = if contract.effective_from > today_utc {
-        contract.effective_from
-    } else {
-        today_utc
-    };
+    // A live version takes effect from the UTC date it is recorded, so later
+    // versions never carry an earlier effective date. The contract's own term
+    // window is stored separately on the version for as-of eligibility.
+    let version_effective_on = today_utc;
 
     let (base_currency, locked) = crate::routes::fx::lock_snapshot_allow_unconverted(
         &mut ctx.tx,

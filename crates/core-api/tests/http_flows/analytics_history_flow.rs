@@ -124,6 +124,11 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         .to_string();
     let org_id = me_org_id(&app, &owner).await;
     let started = day(-120);
+    let contract_start = day(-30);
+    let future_start = day(1);
+    let churn_on = day(-10);
+    let before_reactivate_on = day(-11);
+    let later_on = day(-5);
 
     let client = create_client(&app, &owner, "Lifecycle Client", &started).await;
     let client_id = client["id"].as_str().expect("client id").to_string();
@@ -160,7 +165,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         Some(&owner),
         Some(json!({
             "name": "Future Client",
-            "lifecycle_started_on": day(1),
+            "lifecycle_started_on": future_start,
             "idempotency_key": Uuid::now_v7().to_string(),
         })),
     )
@@ -182,9 +187,9 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
             "contract_type": "recurring",
             "status": "active",
             "currency": "USD",
-            "effective_from": day(-30),
+            "effective_from": contract_start,
             "billing_frequency": "monthly",
-            "billing_anchor": day(-30),
+            "billing_anchor": contract_start,
             "amount_minor": 100000,
         }),
     )
@@ -281,7 +286,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
     // Validation: reason required, dates bounded, transitions meaningful.
     for (body, label) in [
         (
-            json!({"state":"churned","effective_on":day(-10),"idempotency_key":Uuid::now_v7().to_string()}),
+            json!({"state":"churned","effective_on":churn_on,"idempotency_key":Uuid::now_v7().to_string()}),
             "churn without reason",
         ),
         (
@@ -293,7 +298,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
             "churn dated in the future",
         ),
         (
-            json!({"state":"active","effective_on":day(-10),"idempotency_key":Uuid::now_v7().to_string()}),
+            json!({"state":"active","effective_on":churn_on,"idempotency_key":Uuid::now_v7().to_string()}),
             "reactivate an active client",
         ),
     ] {
@@ -312,7 +317,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
     let churn_key = Uuid::now_v7().to_string();
     let churn_body = json!({
         "state": "churned",
-        "effective_on": day(-10),
+        "effective_on": churn_on,
         "reason": "Moved in-house",
         "idempotency_key": churn_key,
     });
@@ -327,7 +332,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
     assert_eq!(churned.status(), 200, "churn succeeds");
     let churned = body_json(churned).await;
     assert_eq!(churned["lifecycle_state"], json!("churned"));
-    assert_eq!(churned["lifecycle_ended_on"], json!(day(-10)));
+    assert_eq!(churned["lifecycle_ended_on"], json!(churn_on));
     assert_eq!(churned["lifecycle_end_reason"], json!("Moved in-house"));
     let replay = send(
         &app,
@@ -374,7 +379,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         Some(&owner),
         Some(json!({
             "state": "churned",
-            "effective_on": day(-5),
+            "effective_on": later_on,
             "reason": "Again",
             "idempotency_key": Uuid::now_v7().to_string(),
         })),
@@ -389,7 +394,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         Some(&owner),
         Some(json!({
             "state": "active",
-            "effective_on": day(-11),
+            "effective_on": before_reactivate_on,
             "idempotency_key": Uuid::now_v7().to_string(),
         })),
     )
@@ -407,7 +412,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         Some(&owner),
         Some(json!({
             "state": "active",
-            "effective_on": day(-5),
+            "effective_on": later_on,
             "reason": "Signed a new agreement",
             "idempotency_key": Uuid::now_v7().to_string(),
         })),

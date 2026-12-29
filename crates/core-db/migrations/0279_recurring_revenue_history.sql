@@ -70,6 +70,7 @@ CREATE TABLE contract_revenue_versions (
       AND fx_rate_used IS NULL
       AND fx_rate_date IS NULL
       AND fx_source IS NULL
+      AND base_monthly_amount_minor IS NOT NULL
       AND base_monthly_amount_minor = monthly_amount_minor)
     OR
     (currency <> base_currency

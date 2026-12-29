@@ -356,10 +356,14 @@ async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let update_event = sqlx::raw_sql("UPDATE client_lifecycle_events SET state = 'churned'")
+    let update_event = sqlx::raw_sql("UPDATE client_lifecycle_events SET reason = 'changed'")
         .execute(&mut *tx)
         .await;
-    assert!(update_event.is_err(), "lifecycle history refuses UPDATE");
+    let event_err = update_event.expect_err("lifecycle history refuses UPDATE");
+    assert!(
+        event_err.to_string().contains("append-only"),
+        "the refusal must come from the append-only guard: {event_err}"
+    );
     sqlx::raw_sql("ROLLBACK TO SAVEPOINT lifecycle_guard")
         .execute(&mut *tx)
         .await
@@ -369,11 +373,14 @@ async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let update_version =
-        sqlx::raw_sql("UPDATE contract_revenue_versions SET monthly_amount_minor = 1")
-            .execute(&mut *tx)
-            .await;
-    assert!(update_version.is_err(), "revenue facts refuse UPDATE");
+    let update_version = sqlx::raw_sql("UPDATE contract_revenue_versions SET movement = 'new'")
+        .execute(&mut *tx)
+        .await;
+    let version_err = update_version.expect_err("revenue facts refuse UPDATE");
+    assert!(
+        version_err.to_string().contains("append-only"),
+        "the refusal must come from the append-only guard: {version_err}"
+    );
     sqlx::raw_sql("ROLLBACK TO SAVEPOINT revenue_guard")
         .execute(&mut *tx)
         .await

@@ -204,6 +204,9 @@ pub async fn lock_base_currency_scope(conn: &mut PgConnection, org_id: Uuid) -> 
 /// into a non-base currency they never agreed to. Only a truly
 /// money-empty org (or one that has completed the documented governed
 /// re-snapshot) may change its base.
+///
+/// Callers run this inside a transaction: the org row lock taken before the
+/// checks is released at commit, serializing with live revenue writes.
 pub async fn change_base_currency(
     conn: &mut PgConnection,
     org_id: Uuid,

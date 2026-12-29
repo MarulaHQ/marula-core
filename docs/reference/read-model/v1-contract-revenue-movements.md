@@ -20,7 +20,7 @@ ordered chain.
 | 6 | `origin` | text | no | `live` or `backfill` |
 | 7 | `is_opening` | boolean | no | true for a backfill baseline |
 | 8 | `movement` | text | no | classification against the previous version |
-| 9 | `version_effective_on` | date | no | UTC date this version applies from |
+| 9 | `version_effective_on` | date | no | UTC date this version was recorded and applies from |
 | 10 | `contract_type` | text | no | contract type at this version |
 | 11 | `contract_status` | text | no | contract status at this version |
 | 12 | `included` | boolean | no | included in MRR |

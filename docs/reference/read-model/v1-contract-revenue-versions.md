@@ -30,7 +30,7 @@ leaves MRR gets a closing version carrying its new non-MRR type.
 | 17 | `unit_quantity` | bigint | yes | per-unit contract's observed quantity (active devices or org users) |
 | 18 | `contract_effective_from` | date | no | contract term start |
 | 19 | `contract_effective_until` | date | yes | contract term end, NULL = open-ended |
-| 20 | `version_effective_on` | date | no | UTC date this version applies from (cutover for backfill) |
+| 20 | `version_effective_on` | date | no | UTC date this version was recorded and applies from (cutover for backfill) |
 | 21 | `base_currency` | text | no | org base currency when recorded |
 | 22 | `base_monthly_amount_minor` | bigint | yes | base-currency monthly amount via locked FX snapshot, NULL = unconverted |
 | 23 | `fx_rate_used` | numeric(24,12) | yes | fact→base rate locked for this version |
@@ -61,18 +61,23 @@ leaves MRR gets a closing version carrying its new non-MRR type.
 
 ## As-of selection
 
-`version_effective_on` is not guaranteed to rise with `version_no`: a later
-edit recorded today can carry an earlier effective date than an earlier
-version created with a future contract start. For the fact in force on an
-as-of date, keep rows with `version_effective_on <= $2` and pick the highest
-`version_no` per contract. Do not rank by effective date alone.
+Live versions are recorded on the UTC date of the write, so a later version
+never carries an earlier effective date; several edits on one day share a date
+and are ordered by `version_no`. The contract's own term is separate: a
+version is in force on an as-of date only when `version_effective_on <= $2`
+and the carried contract window covers that date. Pick the highest
+`version_no` per contract among those rows.
 
 ```sql
 SELECT DISTINCT ON (contract_id)
-       contract_id, version_no, version_effective_on, included,
-       mrr_amount_minor, base_mrr_amount_minor, fx_status
+       contract_id, version_no, version_effective_on, contract_effective_from,
+       contract_effective_until, included, mrr_amount_minor,
+       base_mrr_amount_minor, fx_status
 FROM ops.v1_contract_revenue_versions
-WHERE org_id = $1 AND version_effective_on <= $2
+WHERE org_id = $1
+  AND version_effective_on <= $2
+  AND contract_effective_from <= $2
+  AND (contract_effective_until IS NULL OR contract_effective_until >= $2)
 ORDER BY contract_id, version_no DESC;
 ```
 
