@@ -9,12 +9,13 @@
 #     --rpm-packages dist/packages/rpm --out-rpm dist/rpm \
 #     --public-key dist/fixture/public.asc
 #
-# RPM v6 signatures and Sequoia's PQC support need RPM 6 and `sq` built with
-# OpenSSL, so the repository builders run inside a pinned Fedora 45 container.
+# The post-quantum signatures use Sequoia's `sq` with its OpenSSL crypto
+# backend, so the repository builders run inside a pinned Fedora 45 container.
 # The private keys and optional passphrase are mounted read-only from a
-# short-lived 0700 directory outside the checkout and removed on exit.
-# Set SIGN_CONTAINER_PLATFORM (for example linux/amd64 on an arm64 host) to
-# override Docker's default platform.
+# short-lived 0700 directory outside the checkout and removed on exit. Paths
+# must be inside the repository checkout; they are mapped to /work in the
+# container. Set SIGN_CONTAINER_PLATFORM (for example linux/amd64 on an arm64
+# host) to override Docker's default platform.
 set -euo pipefail
 
 say() { printf '==> %s\n' "$*"; }
@@ -52,14 +53,61 @@ done
 [ -n "$OUT_RPM" ] || die "--out-rpm is required"
 [ -n "$PUBLIC_KEY" ] || die "--public-key is required"
 [ -n "${GPG_PRIVATE_KEY:-}" ] || die "GPG_PRIVATE_KEY is required"
-[ -f "$GPG_ANCHOR" ] || die "committed GPG anchor is missing: $GPG_ANCHOR"
 command -v docker >/dev/null 2>&1 || die "docker is required"
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
+cd "$ROOT"
+
+container_path() {
+  local kind=$1 path=$2 abs
+  case "$path" in
+    /*) abs=$path ;;
+    *) abs="$ROOT/$path" ;;
+  esac
+  case "$abs" in
+    "$ROOT"/*) printf '/work/%s\n' "${abs#"$ROOT"/}" ;;
+    *) die "$kind must be inside the repository checkout: $path" ;;
+  esac
+}
+
+existing_path() {
+  local kind=$1 path=$2 abs
+  path=${path%/}
+  case "$path" in
+    /*) abs=$path ;;
+    *) abs="$ROOT/$path" ;;
+  esac
+  [ -e "$abs" ] || die "$kind is missing: $path"
+  abs="$(cd "$(dirname "$abs")" && pwd -P)/$(basename "$abs")"
+  container_path "$kind" "$abs"
+}
+
+output_path() {
+  local kind=$1 path=$2 abs
+  path=${path%/}
+  case "$path" in
+    /*) abs=$path ;;
+    *) abs="$ROOT/$path" ;;
+  esac
+  mkdir -p "$abs" || die "could not create $kind: $path"
+  abs=$(cd "$abs" && pwd -P)
+  container_path "$kind" "$abs"
+}
+
 [ -d "$APT_PACKAGES" ] || die "apt packages directory is missing: $APT_PACKAGES"
 [ -d "$RPM_PACKAGES" ] || die "rpm packages directory is missing: $RPM_PACKAGES"
+APT_PACKAGES=$(existing_path --apt-packages "$APT_PACKAGES")
+RPM_PACKAGES=$(existing_path --rpm-packages "$RPM_PACKAGES")
+OUT_APT=$(output_path --out-apt "$OUT_APT")
+OUT_RPM=$(output_path --out-rpm "$OUT_RPM")
+PUBLIC_KEY=$(existing_path --public-key "$PUBLIC_KEY")
+GPG_ANCHOR=$(existing_path --gpg-anchor "$GPG_ANCHOR")
 
 PQ_ENABLED=0
+PQ_CERT_HOST=""
 if [ -n "${PQ_PRIVATE_KEY:-}" ]; then
-  [ -f "$PQ_CERT" ] || die "post-quantum certificate is missing: $PQ_CERT"
+  PQ_CERT=$(existing_path --pq-cert "$PQ_CERT")
+  PQ_CERT_HOST="$ROOT/${PQ_CERT#/work/}"
   PQ_ENABLED=1
 else
   echo "::warning::MARULA_PACKAGE_PQ_PRIVATE_KEY is not set, so the apt and dnf repositories are signed only with the classical GPG key."
@@ -74,7 +122,8 @@ umask 077
 printf '%s\n' "$GPG_PRIVATE_KEY" > "$SIGN_DIR/gpg-private.asc"
 if [ "$PQ_ENABLED" = 1 ]; then
   printf '%s\n' "$PQ_PRIVATE_KEY" > "$SIGN_DIR/pq-private.pgp"
-  cp "$PQ_CERT" "$SIGN_DIR/pq-cert.asc"
+  cp "$PQ_CERT_HOST" "$SIGN_DIR/pq-cert.asc"
+  chmod 0644 "$SIGN_DIR/pq-cert.asc"
 fi
 if [ -n "${GPG_PASSPHRASE:-}" ]; then
   printf '%s' "$GPG_PASSPHRASE" > "$SIGN_DIR/gpg-passphrase"
@@ -113,7 +162,7 @@ bash scripts/release/repo-rpm.sh "${rpm_args[@]}"
 EOS
 
 DOCKER_ARGS=(run --rm
-  -v "$PWD:/work" -w /work
+  -v "$ROOT:/work" -w /work
   -v "$SIGN_DIR:/signing:ro"
   -e APT_PACKAGES="$APT_PACKAGES"
   -e RPM_PACKAGES="$RPM_PACKAGES"

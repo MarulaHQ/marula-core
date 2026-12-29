@@ -9,12 +9,12 @@
 # detached signature repomd.xml.asc. Packages are signed before createrepo_c
 # indexes them; signing is not optional.
 #
-# When --pq-key-file and --pq-cert are given, each newly added RPM also gets an
-# RPMv6 hybrid OpenPGP signature (RFC 9980) beside its classic v4 GnuPG
+# When --pq-key-file and --pq-cert are given, each newly added RPM gets a
+# detached ML-DSA-87+Ed448 signature (RFC 9980) beside its classic v4 GnuPG
 # signature, and repomd.xml, the recovery manifest and the recovery generations
-# get detached post-quantum signatures (`*.pq.asc`). This path needs RPM 6's
-# `rpmsign --addsign --rpmv6` and Sequoia's `sq`; the classic signatures remain
-# for clients that cannot read OpenPGP v6.
+# get detached post-quantum signatures (`*.pq.asc`) from Sequoia's `sq`. The
+# RPM itself stays RPMv4-signed only: RPM 6 clients that trust only the classic
+# keyring would reject a package carrying an RPMv6 signature.
 set -euo pipefail
 
 say() { printf '==> %s\n' "$*"; }
@@ -47,25 +47,12 @@ done
 [ -d "$PACKAGES" ] || die "packages directory is missing: $PACKAGES"
 [ -n "$OUT" ] || die "--out is required"
 [ -n "$GPG_KEY" ] || die "--gpg-key is required; an unsigned dnf repository is not a release artifact"
-PQ_FPR=""
-PQ_SIGN_CMD=""
 if [ -n "$PQ_KEY_FILE" ] || [ -n "$PQ_CERT" ]; then
   [ -n "$PQ_KEY_FILE" ] && [ -n "$PQ_CERT" ] ||
     die "--pq-key-file and --pq-cert must be supplied together"
   [ -f "$PQ_KEY_FILE" ] || die "post-quantum key file is missing: $PQ_KEY_FILE"
   [ -f "$PQ_CERT" ] || die "post-quantum certificate is missing: $PQ_CERT"
   command -v sq >/dev/null 2>&1 || die "sq is required for post-quantum RPM signatures"
-  command -v rpmsign >/dev/null 2>&1 || die "rpmsign is required for post-quantum RPM signatures"
-  RPMSIGN_HELP=$(rpmsign --help 2>&1 || true)
-  case "$RPMSIGN_HELP" in
-    *--rpmv6*) ;;
-    *) die "RPM 6 or later with rpmsign --rpmv6 is required for post-quantum RPM signatures" ;;
-  esac
-  PQ_FPR=$(sq inspect "$PQ_KEY_FILE" 2>/dev/null |
-    awk -F': ' '/^[[:space:]]*Fingerprint:/ && !seen {print $2; seen=1}' | tr -d '[:space:]')
-  [ -n "$PQ_FPR" ] || die "could not read a fingerprint from $PQ_KEY_FILE"
-  SQ_BIN=$(command -v sq)
-  PQ_SIGN_CMD="__sq_sign_cmd() $SQ_BIN sign --key-store none --cert-store none --signer-file %{shescape:$PQ_KEY_FILE} --binary --signature-file %{shescape:%{2}} -- %{shescape:%{1}}"
 fi
 for tool in rpm createrepo_c gpg sha256sum; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
@@ -77,9 +64,13 @@ GPG_BIN=$(command -v gpg2 || command -v gpg)
 RPM_SIGN_ARGS=(--batch --yes --pinentry-mode loopback)
 GPG_PASSFILE=""
 MANIFEST_FILE=""
+STAGED=""
+STAGED_PQ=""
 cleanup() {
   [ -z "$GPG_PASSFILE" ] || rm -f "$GPG_PASSFILE"
   [ -z "$MANIFEST_FILE" ] || rm -f "$MANIFEST_FILE"
+  [ -z "$STAGED" ] || rm -f "$STAGED"
+  [ -z "$STAGED_PQ" ] || rm -f "$STAGED_PQ"
 }
 trap cleanup EXIT
 if [ -n "${GPG_PASSPHRASE:-}" ]; then
@@ -92,7 +83,7 @@ RPM_SIGN_EXTRA="${RPM_SIGN_ARGS[*]}"
 
 pq_sign_detached() {
   local input=$1 output=$2
-  sq sign --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
+  sq sign --overwrite --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
     --signature-file "$output" "$input" >/dev/null
   sq verify --key-store none --cert-store none \
     --signature-file "$output" --signer-file "$PQ_CERT" "$input" >/dev/null 2>&1 ||
@@ -114,19 +105,23 @@ for package in "$PACKAGES"/*.rpm; do
     count=$((count + 1))
     continue
   fi
-  cp -f "$package" "$target"
+  staged="$OUT/$arch/.$(basename "$target").partial.$$"
+  staged_pq="$staged.pq.asc"
+  STAGED="$staged"
+  STAGED_PQ="$staged_pq"
+  cp -f "$package" "$staged"
   rpm --addsign \
     --define "__gpg $GPG_BIN" \
     --define "_gpg_name $GPG_KEY" \
     --define "_gpg_sign_cmd_extra_args $RPM_SIGN_EXTRA" \
-    "$target" >/dev/null
+    "$staged" >/dev/null
   if [ -n "$PQ_KEY_FILE" ]; then
-    rpmsign --addsign --rpmv6 \
-      --define "_openpgp_sign sq" \
-      --define "_openpgp_sign_id $PQ_FPR" \
-      --define "$PQ_SIGN_CMD" \
-      "$target" >/dev/null
+    pq_sign_detached "$staged" "$staged_pq"
+    mv -f "$staged_pq" "$target.pq.asc"
+    STAGED_PQ=""
   fi
+  mv -f "$staged" "$target"
+  STAGED=""
   count=$((count + 1))
 done
 [ "$count" -gt 0 ] || die "no .rpm files in $PACKAGES"
@@ -176,11 +171,15 @@ gpg "${RPM_SIGN_ARGS[@]}" --local-user "$GPG_KEY" \
 if [ -n "$PQ_KEY_FILE" ]; then
   pq_sign_detached "$OUT/recovery/current.asc" "$OUT/recovery/current.pq.asc"
   cp "$PQ_CERT" "$OUT/marula-archive-keyring-pq.asc"
+  chmod 0644 "$OUT/marula-archive-keyring-pq.asc"
+else
+  find "$OUT" -type f -name '*.pq.asc' -delete
 fi
 
 if [ -n "$PUBLIC_KEY" ]; then
   [ -f "$PUBLIC_KEY" ] || die "public key file is missing: $PUBLIC_KEY"
   cp "$PUBLIC_KEY" "$OUT/marula-archive-keyring.asc"
+  chmod 0644 "$OUT/marula-archive-keyring.asc"
 fi
 
 if [ -n "$PQ_KEY_FILE" ]; then

@@ -40,7 +40,7 @@ refuses to continue when its fingerprint differs from this file.
 subkey `B5E54EDDA0F883CDA74F494D2438ABCBA0A4EF9E0D6A8E08AA94A251DBE4FB04`,
 created with Sequoia PGP on the same date and valid until 2029-12-28. The
 private half lives as the `MARULA_PACKAGE_PQ_PRIVATE_KEY` Actions secret. It
-signs the RPMv6 hybrid signatures and the detached apt and dnf metadata
+signs the detached apt and dnf metadata signatures and the detached per-RPM
 signatures defined in RFC 9980.
 
 Keep both private keys in the secret store. Do not put either key in the

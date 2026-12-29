@@ -65,15 +65,25 @@ docker run --rm -v "$ROOT/$WORK/keys:/keys" fedora:45 bash -c '
   chmod 644 /keys/*
 '
 
-say "running sign-repositories.sh with ephemeral anchors"
+host_abs() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$ROOT/$1" ;;
+  esac
+}
+DEB_HOST=$(host_abs "$DEB_PACKAGES")
+RPM_HOST=$(host_abs "$RPM_PACKAGES")
+WORK_ABS="$ROOT/$WORK"
+
+say "running sign-repositories.sh with ephemeral anchors and absolute host paths"
 GPG_PRIVATE_KEY="$(cat "$WORK/keys/gpg-private.asc")" \
 PQ_PRIVATE_KEY="$(cat "$WORK/keys/pq-private.pgp")" \
   bash scripts/release/sign-repositories.sh \
-    --apt-packages "$DEB_PACKAGES" --rpm-packages "$RPM_PACKAGES" \
-    --out-apt "$WORK/out/apt" --out-rpm "$WORK/out/rpm" \
-    --public-key "$WORK/keys/gpg-public.asc" \
-    --gpg-anchor "$WORK/keys/gpg-public.asc" \
-    --pq-cert "$WORK/keys/pq-cert.asc"
+    --apt-packages "$DEB_HOST" --rpm-packages "$RPM_HOST" \
+    --out-apt "$WORK_ABS/out/apt" --out-rpm "$WORK_ABS/out/rpm" \
+    --public-key "$WORK_ABS/keys/gpg-public.asc" \
+    --gpg-anchor "$WORK_ABS/keys/gpg-public.asc" \
+    --pq-cert "$WORK_ABS/keys/pq-cert.asc"
 
 for path in \
   "$WORK/out/apt/dists/stable/Release.pq.asc" \
@@ -82,9 +92,12 @@ for path in \
   "$WORK/out/rpm/recovery/current.pq.asc" \
   "$WORK/out/rpm/marula-archive-keyring-pq.asc"; do
   [ -f "$path" ] || die "expected output missing: $path"
+  [ -r "$path" ] || die "output is not readable by the host uploader: $path"
 done
 find "$WORK/out/rpm" -path '*/repodata/repomd.xml.pq.asc' -print -quit | grep -q . ||
   die "expected a repomd.xml.pq.asc under the RPM repository"
+find "$WORK/out/rpm" -name '*.rpm.pq.asc' -print -quit | grep -q . ||
+  die "expected a detached per-RPM post-quantum signature"
 
 say "confirming a mismatched classical anchor is refused"
 if GPG_PRIVATE_KEY="$(cat "$WORK/keys/gpg-private.asc")" \

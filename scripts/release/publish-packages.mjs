@@ -455,6 +455,7 @@ export function classifyUpload(rel) {
   const base = clean.split("/").pop();
   if (/\.(deb|rpm)$/.test(clean) || clean.startsWith("pool/")) return 0;
   if (/marula-archive-keyring[^/]*\.(asc|gpg)$/.test(clean)) return 1;
+  if (/\.rpm\.pq\.asc$/.test(clean)) return 2;
   if (clean.includes("/by-hash/")) return 2;
   if (clean.startsWith("recovery/current.")) return 3;
   if (clean.startsWith("recovery/")) return 2;
@@ -503,6 +504,25 @@ function walk(dir) {
   return found;
 }
 
+export function obsoletePqSidecars(rels) {
+  const present = new Set(rels.map((rel) => rel.split(sep).join("/")));
+  const candidates = new Set();
+  for (const rel of present) {
+    if (/^dists\/[^/]+\/Release$/.test(rel)) {
+      candidates.add(`${rel}.pq.asc`);
+      candidates.add(rel.replace(/\/Release$/, "/InRelease.pq.asc"));
+    }
+    if (/^dists\/[^/]+\/InRelease$/.test(rel)) {
+      candidates.add(`${rel}.pq.asc`);
+    }
+    if (/^[^/]+\/repodata\/repomd\.xml$/.test(rel)) {
+      candidates.add(`${rel}.pq.asc`);
+    }
+    if (rel === "recovery/current.asc") candidates.add("recovery/current.pq.asc");
+  }
+  return [...candidates].filter((rel) => !present.has(rel)).sort();
+}
+
 function uploadRepository(args) {
   const dir = resolve(requireValue(args, "dir"));
   const bucket = requireValue(args, "bucket");
@@ -512,10 +532,15 @@ function uploadRepository(args) {
     .map((rel) => ({ rel: rel.split(sep).join("/"), order: classifyUpload(rel.split(sep).join("/")) }))
     .sort((a, b) => a.order - b.order || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   if (files.length === 0) fail(`${dir} holds no repository files`);
+  const obsolete = obsoletePqSidecars(files.map((file) => file.rel));
   if (args["dry-run"]) {
     for (const file of files) {
       const key = prefix ? `${prefix}/${file.rel}` : file.rel;
       console.log(`would upload ${key} (${contentType(file.rel)}; ${cacheControl(file.rel)})`);
+    }
+    for (const rel of obsolete) {
+      const key = prefix ? `${prefix}/${rel}` : rel;
+      console.log(`would delete ${key} (obsolete post-quantum sidecar)`);
     }
     return;
   }
@@ -540,6 +565,14 @@ function uploadRepository(args) {
       { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
     );
     console.log(`uploaded ${bucket}/${key}`);
+  }
+  for (const rel of obsolete) {
+    const key = prefix ? `${prefix}/${rel}` : rel;
+    execFileSync("wrangler", ["r2", "object", "delete", `${bucket}/${key}`, "--remote"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+    console.log(`deleted obsolete ${bucket}/${key}`);
   }
 }
 
@@ -607,6 +640,36 @@ function selfTest() {
   }
   if (classifyUpload("dists/stable/marula-archive-keyring-pq.asc") !== classifyUpload("dists/stable/marula-archive-keyring.asc")) {
     fail("self-test: both archive keyrings must upload before repository indexes");
+  }
+  const pqPresent = [
+    "dists/stable/Release",
+    "dists/stable/InRelease",
+    "dists/stable/Release.pq.asc",
+    "dists/stable/InRelease.pq.asc",
+    "x86_64/repodata/repomd.xml",
+    "x86_64/repodata/repomd.xml.pq.asc",
+    "recovery/current.asc",
+    "recovery/current.pq.asc",
+  ];
+  if (obsoletePqSidecars(pqPresent).length !== 0) {
+    fail("self-test: live post-quantum sidecars were treated as obsolete");
+  }
+  const stalled = obsoletePqSidecars([
+    "dists/stable/Release",
+    "dists/stable/InRelease",
+    "x86_64/repodata/repomd.xml",
+    "recovery/current.asc",
+  ]);
+  for (const rel of [
+    "dists/stable/Release.pq.asc",
+    "dists/stable/InRelease.pq.asc",
+    "x86_64/repodata/repomd.xml.pq.asc",
+    "recovery/current.pq.asc",
+  ]) {
+    if (!stalled.includes(rel)) fail(`self-test: obsolete PQ sidecar was not selected: ${rel}`);
+  }
+  if (classifyUpload("x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc") <= classifyUpload("x86_64/marula-1.0.0-1.x86_64.rpm")) {
+    fail("self-test: a per-RPM PQ signature must upload after its package");
   }
   console.log("self-test: ok");
 }

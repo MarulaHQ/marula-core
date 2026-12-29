@@ -167,24 +167,29 @@ gpg "${GPG_ARGS[@]}" --local-user "$GPG_KEY" \
   --detach-sign --armor --output "$OUT/dists/$DISTRIBUTION/Release.gpg" "$release"
 
 if [ -n "$PQ_KEY_FILE" ]; then
-  sq sign --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
+  sq sign --overwrite --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
     --signature-file "$release.pq.asc" "$release" >/dev/null
   sq verify --key-store none --cert-store none \
     --signature-file "$release.pq.asc" --signer-file "$PQ_CERT" "$release" >/dev/null 2>&1 ||
     die "post-quantum verification failed for $release"
   inrelease="$OUT/dists/$DISTRIBUTION/InRelease"
-  sq sign --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
+  sq sign --overwrite --key-store none --cert-store none --signer-file "$PQ_KEY_FILE" \
     --signature-file "$inrelease.pq.asc" "$inrelease" >/dev/null
   sq verify --key-store none --cert-store none \
     --signature-file "$inrelease.pq.asc" --signer-file "$PQ_CERT" "$inrelease" >/dev/null 2>&1 ||
     die "post-quantum verification failed for $inrelease"
   cp "$PQ_CERT" "$OUT/marula-archive-keyring-pq.asc"
+  chmod 0644 "$OUT/marula-archive-keyring-pq.asc"
+else
+  rm -f "$release.pq.asc" "$OUT/dists/$DISTRIBUTION/InRelease.pq.asc"
 fi
 
 if [ -n "$PUBLIC_KEY" ]; then
   [ -f "$PUBLIC_KEY" ] || die "public key file is missing: $PUBLIC_KEY"
   cp "$PUBLIC_KEY" "$OUT/marula-archive-keyring.asc"
+  chmod 0644 "$OUT/marula-archive-keyring.asc"
   gpg --dearmor <"$PUBLIC_KEY" >"$OUT/marula-archive-keyring.gpg"
+  chmod 0644 "$OUT/marula-archive-keyring.gpg"
 fi
 
 if [ -n "$PQ_KEY_FILE" ]; then

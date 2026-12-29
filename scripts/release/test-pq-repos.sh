@@ -88,8 +88,33 @@ verify_pq "$rpm_dir/repodata/repomd.xml.pq.asc" "$rpm_dir/repodata/repomd.xml"
 
 package=$(find "$rpm_dir" -maxdepth 1 -name '*.rpm' | head -1)
 [ -n "$package" ] || die "no RPM was signed"
-rpmkeys --dbpath "$WORK/rpmdb" --import "$WORK/classical.asc" "$WORK/pq-cert.pgp" >/dev/null
-rpmkeys --dbpath "$WORK/rpmdb" -Kv "$package" > "$WORK/rpm-verify.txt"
-grep -q 'ML-DSA-87+Ed448.*: OK' "$WORK/rpm-verify.txt" ||
-  die "RPMv6 hybrid signature did not verify: $(cat "$WORK/rpm-verify.txt")"
+verify_pq "$package.pq.asc" "$package"
+rpmkeys --dbpath "$WORK/rpmdb-classical" --import "$WORK/classical.asc" >/dev/null
+rpmkeys --dbpath "$WORK/rpmdb-classical" -Kv "$package" > "$WORK/rpm-verify.txt"
+grep -q 'V4 .*: OK' "$WORK/rpm-verify.txt" ||
+  die "RPM 6 using only the classical keyring could not verify the package: $(cat "$WORK/rpm-verify.txt")"
+if grep -q 'V6 ' "$WORK/rpm-verify.txt"; then
+  die "RPM unexpectedly carries an RPMv6 signature, which breaks classical-only RPM 6 clients"
+fi
+
+# Layered rebuilds into the same output tree must replace existing PQ sidecars.
+bash "$ROOT/scripts/release/repo-apt.sh" --packages "$WORK/deb-packages" --out "$OUT/apt" \
+  --gpg-key "$KEY" --public-key "$WORK/classical.asc" \
+  --pq-key-file "$WORK/pq-private.pgp" --pq-cert "$WORK/pq-cert.pgp" >/dev/null
+bash "$ROOT/scripts/release/repo-rpm.sh" --packages "$WORK/rpm-packages" --out "$OUT/rpm" \
+  --gpg-key "$KEY" --public-key "$WORK/classical.asc" \
+  --pq-key-file "$WORK/pq-private.pgp" --pq-cert "$WORK/pq-cert.pgp" >/dev/null
+verify_pq "$OUT/apt/dists/stable/Release.pq.asc" "$OUT/apt/dists/stable/Release"
+verify_pq "$OUT/apt/dists/stable/InRelease.pq.asc" "$OUT/apt/dists/stable/InRelease"
+verify_pq "$rpm_dir/repodata/repomd.xml.pq.asc" "$rpm_dir/repodata/repomd.xml"
+verify_pq "$OUT/rpm/recovery/current.pq.asc" "$OUT/rpm/recovery/current.asc"
+
+# A classical-only rebuild into the same tree must remove every stale PQ sidecar.
+bash "$ROOT/scripts/release/repo-apt.sh" --packages "$WORK/deb-packages" --out "$OUT/apt" \
+  --gpg-key "$KEY" --public-key "$WORK/classical.asc" >/dev/null
+bash "$ROOT/scripts/release/repo-rpm.sh" --packages "$WORK/rpm-packages" --out "$OUT/rpm" \
+  --gpg-key "$KEY" --public-key "$WORK/classical.asc" >/dev/null
+if find "$OUT/apt" "$OUT/rpm" -type f -name '*.pq.asc' -print -quit | grep -q .; then
+  die "stale post-quantum sidecars remained after a classical-only rebuild"
+fi
 say "post-quantum repository signing passed"
