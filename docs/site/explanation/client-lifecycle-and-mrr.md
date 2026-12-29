@@ -131,6 +131,13 @@ term is carried separately as `contract_effective_from` and
 `contract_effective_until`, so reports can tell when a contract was in force
 independently of when Marula recorded the change.
 
+A later version can carry an earlier effective date than a version recorded
+before it, for example when a future-dated contract start is changed back to
+today. For an as-of date, filter `version_effective_on <= as_of` and pick the
+highest `version_no` per contract; do not assume effective dates increase with
+version numbers. Movement deltas follow `version_no`. A first live version is
+measured against zero, while a backfilled opening version has no delta.
+
 ## Multi-currency and FX
 
 Each version keeps the contract currency and amounts, plus the organization's

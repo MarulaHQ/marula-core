@@ -404,6 +404,12 @@ pub async fn change_lifecycle(
         )
         .await?
         {
+            // A replay must not reveal a client the caller can no longer see:
+            // check current visibility before returning the stored payload.
+            let current = core_db::clients::get_client(&mut *ctx.tx, org_id, id)
+                .await
+                .map_err(|e| instant::mutation_scope_err(ApiError::from(e)))?;
+            ensure_client_visible(&current, &authed.principal)?;
             return Ok((ctx, MutationOutcome::Replayed(stored)));
         }
         let before = core_db::clients::get_client_locked(&mut *ctx.tx, org_id, id)

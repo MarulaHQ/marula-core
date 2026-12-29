@@ -190,6 +190,10 @@ export default function ClientDetailPage() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const clientId = typeof params?.id === "string" ? params.id : "";
+  // Completion callbacks captured for one client must not write into another
+  // client's page after the dynamic route swaps the id.
+  const clientIdRef = useRef(clientId);
+  clientIdRef.current = clientId;
 
   const [client, setClient] = useState<Client | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -234,7 +238,7 @@ export default function ClientDetailPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // --- client lifecycle (issue #527) --------------------------------------
+  // --- client lifecycle (issue 527) ---------------------------------------
   const [lifecycle, setLifecycle] = useState<ClientLifecycleHistory | null>(null);
   const [lifecycleLoadFailed, setLifecycleLoadFailed] = useState(false);
   const [lifecycleOpen, setLifecycleOpen] = useState(false);
@@ -300,6 +304,7 @@ export default function ClientDetailPage() {
 
   const submitLifecycle = async () => {
     if (client === null) return;
+    const submitClientId = clientId;
     const reason = lifecycleReason.trim();
     let invalid = false;
     if (lifecycleEffectiveOn === "") {
@@ -319,7 +324,7 @@ export default function ClientDetailPage() {
     if (lifecycleTarget === "churned" && reason === "") {
       setLifecycleReasonError("Add a reason so the record and reports explain the churn.");
       invalid = true;
-    } else if (reason.length > 400) {
+    } else if ([...reason].length > 400) {
       setLifecycleReasonError("Keep the reason to 400 characters or fewer.");
       invalid = true;
     } else {
@@ -345,9 +350,11 @@ export default function ClientDetailPage() {
           body,
         }),
       onApplied: (response) => {
+        if (clientIdRef.current !== submitClientId) return;
         setClient(response);
       },
     });
+    if (clientIdRef.current !== submitClientId) return;
     setLifecycleSaving(false);
     if (!result.ok) {
       setLifecycleError(
@@ -483,6 +490,18 @@ export default function ClientDetailPage() {
       void refreshLifecycle();
     }
   }, [auth.status, clientId, refreshClient, refreshLifecycle]);
+
+  // Navigating to another client resets lifecycle-local UI so an in-flight
+  // mutation for the previous client cannot land in the new client's page.
+  useEffect(() => {
+    setLifecycle(null);
+    setLifecycleLoadFailed(false);
+    setLifecycleOpen(false);
+    setLifecycleSaving(false);
+    setLifecycleError(null);
+    setLifecycleDateError(null);
+    setLifecycleReasonError(null);
+  }, [clientId]);
 
   useEffect(() => {
     if (auth.status === "authed" && clientId !== "") void loadCompleteness();
@@ -1335,7 +1354,6 @@ export default function ClientDetailPage() {
               <Textarea
                 id="lifecycle-reason"
                 rows={3}
-                maxLength={400}
                 value={lifecycleReason}
                 aria-invalid={lifecycleReasonError !== null}
                 aria-describedby={

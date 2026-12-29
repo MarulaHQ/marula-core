@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM contract_revenue_versions WHERE origin = 'backfill' AND movement = 'other' AND version_no = 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "cb9a4f11e74eca06088b63deb03a2371e499d6037e8d49d4a36d91cc52281562"
+}

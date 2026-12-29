@@ -179,6 +179,21 @@ where
     Ok(n.unwrap_or(0))
 }
 
+/// Serializes a base-currency change with recurring-revenue writes. Both paths
+/// take this row lock before reading `orgs.base_currency` or checking revenue
+/// history, so a first revenue version cannot be recorded against the old base
+/// while a currency change is committing.
+pub async fn lock_base_currency_scope(conn: &mut PgConnection, org_id: Uuid) -> DbResult<()> {
+    sqlx::query!(
+        r#"SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE"#,
+        org_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    Ok(())
+}
+
 /// Changes the org base currency (ADR 0002, FX1). Governed: the write is
 /// REFUSED while any conversion snapshot exists — snapshots are locked to
 /// the base they were taken against, so a base change requires a full
@@ -194,6 +209,7 @@ pub async fn change_base_currency(
     org_id: Uuid,
     base_currency: &str,
 ) -> DbResult<Org> {
+    lock_base_currency_scope(&mut *conn, org_id).await?;
     let revenue_versions = count_revenue_versions(&mut *conn, org_id).await?;
     if revenue_versions > 0 {
         return Err(DbError::Conflict(format!(

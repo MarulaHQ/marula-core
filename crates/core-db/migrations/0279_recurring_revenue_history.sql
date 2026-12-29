@@ -103,6 +103,7 @@ BEGIN
      AND (
        NOT EXISTS (SELECT 1 FROM orgs o WHERE o.id = OLD.org_id)
        OR NOT EXISTS (SELECT 1 FROM contracts c WHERE c.id = OLD.contract_id)
+       OR NOT EXISTS (SELECT 1 FROM clients cl WHERE cl.id = OLD.client_id)
      ) THEN
     RETURN OLD;
   END IF;
@@ -273,9 +274,10 @@ FROM contract_revenue_versions v;
 -- Each version with its previous version on the same contract (ordered by
 -- version_no, which handles several edits on one day) and the delta against
 -- it. Opening backfill versions carry NULL deltas: they are the baseline, not
--- a fabricated movement. A delta in the original currency is provided only
--- when both versions share a currency; the base delta is NULL when either
--- included side is unconverted.
+-- a fabricated movement. A first live version is measured against zero, so
+-- its delta is its current included MRR. A delta in the original currency is
+-- provided only when both versions share a currency; the base delta is NULL
+-- when either included side is unconverted.
 CREATE VIEW ops.v1_contract_revenue_movements WITH (security_invoker = true) AS
 WITH ordered AS (
   SELECT v.*,
@@ -329,13 +331,20 @@ SELECT o.id AS version_id,
        o.previous_mrr_amount_minor,
        o.previous_base_mrr_amount_minor,
        CASE
-         WHEN o.origin = 'backfill' OR o.previous_version_id IS NULL THEN NULL
+         WHEN o.origin = 'backfill' THEN NULL
+         WHEN o.previous_version_id IS NULL THEN
+           CASE WHEN o.included THEN o.monthly_amount_minor ELSE 0 END
          WHEN o.previous_currency <> o.currency THEN NULL
          ELSE CASE WHEN o.included THEN o.monthly_amount_minor ELSE 0 END
               - COALESCE(o.previous_mrr_amount_minor, 0)
        END AS delta_mrr_amount_minor,
        CASE
-         WHEN o.origin = 'backfill' OR o.previous_version_id IS NULL THEN NULL
+         WHEN o.origin = 'backfill' THEN NULL
+         WHEN o.previous_version_id IS NULL THEN
+           CASE
+             WHEN NOT o.included THEN 0
+             ELSE o.base_monthly_amount_minor
+           END
          WHEN o.previous_base_currency <> o.base_currency THEN NULL
          WHEN (CASE WHEN o.included THEN o.base_monthly_amount_minor ELSE 0 END) IS NULL
            OR o.previous_base_mrr_amount_minor IS NULL THEN NULL

@@ -59,6 +59,23 @@ leaves MRR gets a closing version carrying its new non-MRR type.
 - Coverage start per org is in
   [`ops.v1_contract_revenue_coverage`](v1-contract-revenue-coverage.md).
 
+## As-of selection
+
+`version_effective_on` is not guaranteed to rise with `version_no`: a later
+edit recorded today can carry an earlier effective date than an earlier
+version created with a future contract start. For the fact in force on an
+as-of date, keep rows with `version_effective_on <= $2` and pick the highest
+`version_no` per contract. Do not rank by effective date alone.
+
+```sql
+SELECT DISTINCT ON (contract_id)
+       contract_id, version_no, version_effective_on, included,
+       mrr_amount_minor, base_mrr_amount_minor, fx_status
+FROM ops.v1_contract_revenue_versions
+WHERE org_id = $1 AND version_effective_on <= $2
+ORDER BY contract_id, version_no DESC;
+```
+
 ## Example
 
 ```sql

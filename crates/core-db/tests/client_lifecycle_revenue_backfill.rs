@@ -104,13 +104,6 @@ async fn seed_old_shape(tx: &mut Transaction<'_, Postgres>) -> (Uuid, Uuid) {
     (org, client)
 }
 
-async fn count(pool: &mut Transaction<'_, Postgres>, sql: &str) -> i64 {
-    sqlx::query_scalar::<_, i64>(sql)
-        .fetch_one(&mut **pool)
-        .await
-        .expect("count query")
-}
-
 #[tokio::test]
 async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
     let db = test_db().await;
@@ -128,208 +121,235 @@ async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
         .expect("0279 applies on the old shape");
 
     // --- client lifecycle backfill: active, UTC start date, no invented end --
-    let (state, started, ended, reason): (
-        String,
-        chrono::NaiveDate,
-        Option<chrono::NaiveDate>,
-        Option<String>,
-    ) = sqlx::query_as(
+    let row = sqlx::query!(
         "SELECT lifecycle_state, lifecycle_started_on, lifecycle_ended_on, lifecycle_end_reason \
          FROM clients WHERE id = $1",
+        client
     )
-    .bind(client)
     .fetch_one(&mut *tx)
     .await
     .expect("client lifecycle row");
-    assert_eq!(state, "active");
+    assert_eq!(row.lifecycle_state, "active");
     assert_eq!(
-        started,
+        row.lifecycle_started_on,
         chrono::NaiveDate::from_ymd_opt(2024, 3, 10).unwrap(),
         "start date is the UTC date of created_at (23:30 UTC stays on the 10th)"
     );
     assert_eq!(
-        ended, None,
+        row.lifecycle_ended_on, None,
         "no pre-upgrade client gets an invented end date"
     );
-    assert_eq!(reason, None);
-    let updated_unchanged: bool = sqlx::query_scalar(
+    assert_eq!(row.lifecycle_end_reason, None);
+    let updated_unchanged = sqlx::query_scalar!(
         "SELECT updated_at = '2024-03-10 23:30:00+00'::timestamptz FROM clients WHERE id = $1",
+        client
     )
-    .bind(client)
     .fetch_one(&mut *tx)
     .await
     .expect("client updated_at preserved");
-    assert!(updated_unchanged, "backfill does not rewrite updated_at");
+    assert_eq!(
+        updated_unchanged,
+        Some(true),
+        "backfill does not rewrite updated_at"
+    );
 
-    let (event_state, event_effective, event_origin, actor): (
-        String,
-        chrono::NaiveDate,
-        String,
-        Option<Uuid>,
-    ) = sqlx::query_as(
+    let event = sqlx::query!(
         "SELECT state, effective_on, origin, actor_user_id \
          FROM client_lifecycle_events WHERE client_id = $1",
+        client
     )
-    .bind(client)
     .fetch_one(&mut *tx)
     .await
     .expect("one opening lifecycle event");
-    assert_eq!(event_state, "active");
-    assert_eq!(event_effective, started);
-    assert_eq!(event_origin, "backfill");
-    assert_eq!(actor, None, "the old schema had no actor to attribute");
+    assert_eq!(event.state, "active");
+    assert_eq!(event.effective_on, row.lifecycle_started_on);
+    assert_eq!(event.origin, "backfill");
+    assert_eq!(
+        event.actor_user_id, None,
+        "the old schema had no actor to attribute"
+    );
 
     // --- revenue versions: one opening row per recurring/retainer/per-unit ---
-    let versions = count(&mut tx, "SELECT count(*) FROM contract_revenue_versions").await;
-    assert_eq!(versions, 6, "6 MRR contracts; T&M gets no row");
-    let cutover: chrono::NaiveDate = sqlx::query_scalar("SELECT (now() AT TIME ZONE 'UTC')::date")
+    let versions_n: i64 =
+        sqlx::query_scalar!("SELECT count(*) AS \"n!\" FROM contract_revenue_versions")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("count versions");
+    assert_eq!(versions_n, 6, "6 MRR contracts; T&M gets no row");
+    let cutover: chrono::NaiveDate = sqlx::query_scalar!("SELECT (now() AT TIME ZONE 'UTC')::date")
         .fetch_one(&mut *tx)
         .await
-        .expect("cutover date");
+        .expect("cutover date")
+        .expect("cutover date is non-null");
+    let opening_n: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM contract_revenue_versions WHERE origin = 'backfill' \
+         AND movement = 'other' AND version_no = 1"
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count opening versions");
+    assert_eq!(opening_n, 6);
+    let wrong_date_n: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM contract_revenue_versions \
+         WHERE version_effective_on <> (SELECT coverage_starts_on FROM contract_revenue_coverage WHERE org_id = \
+           (SELECT org_id FROM contract_revenue_versions LIMIT 1))"
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count mismatched opening dates");
     assert_eq!(
-        count(
-            &mut tx,
-            "SELECT count(*) FROM contract_revenue_versions WHERE origin = 'backfill' \
-             AND movement = 'other' AND version_no = 1",
-        )
-        .await,
-        6
-    );
-    assert_eq!(
-        count(
-            &mut tx,
-            "SELECT count(*) FROM contract_revenue_versions \
-             WHERE version_effective_on <> (SELECT coverage_starts_on FROM contract_revenue_coverage WHERE org_id = \
-               (SELECT org_id FROM contract_revenue_versions LIMIT 1))",
-        )
-        .await,
-        0,
+        wrong_date_n, 0,
         "every opening fact uses the documented cutover date"
     );
-    let c1: (i64, i64, bool, i64, bool, Option<i64>, String) = sqlx::query_as(
-        "SELECT period_amount_minor, monthly_amount_minor, included, base_monthly_amount_minor, \
-                fx_rate_used IS NOT NULL, fx_rate_used::bigint, currency \
-         FROM contract_revenue_versions WHERE contract_id = $1",
+    let c1 = sqlx::query!(
+        r#"SELECT period_amount_minor, monthly_amount_minor, included,
+                  base_monthly_amount_minor,
+                  fx_rate_used IS NOT NULL AS "has_rate!",
+                  fx_rate_used::bigint AS "rate_used_bigint",
+                  currency
+           FROM contract_revenue_versions WHERE contract_id = $1"#,
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0021)
     )
-    .bind(cid(0x5270_0000_0000_0000_0000_0000_0000_0021))
     .fetch_one(&mut *tx)
     .await
     .expect("monthly recurring fact");
     assert_eq!(
-        (c1.0, c1.1, c1.2, c1.3, c1.4),
-        (100_000, 100_000, true, 100_000, false)
+        (
+            c1.period_amount_minor,
+            c1.monthly_amount_minor,
+            c1.included,
+            c1.base_monthly_amount_minor,
+            c1.has_rate
+        ),
+        (100_000, 100_000, true, Some(100_000), false)
     );
 
-    let c2: (i64, i64) = sqlx::query_as(
+    let c2 = sqlx::query!(
         "SELECT period_amount_minor, monthly_amount_minor FROM contract_revenue_versions \
          WHERE contract_id = $1",
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0022)
     )
-    .bind(cid(0x5270_0000_0000_0000_0000_0000_0000_0022))
     .fetch_one(&mut *tx)
     .await
     .expect("quarterly retainer fact");
-    assert_eq!(c2, (30_000, 10_000));
+    assert_eq!(
+        (c2.period_amount_minor, c2.monthly_amount_minor),
+        (30_000, 10_000)
+    );
 
-    let c3: (i64, i64, Option<i64>, Option<i64>) = sqlx::query_as(
+    let c3 = sqlx::query!(
         "SELECT period_amount_minor, monthly_amount_minor, unit_price_minor, unit_quantity \
          FROM contract_revenue_versions WHERE contract_id = $1",
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0023)
     )
-    .bind(cid(0x5270_0000_0000_0000_0000_0000_0000_0023))
     .fetch_one(&mut *tx)
     .await
     .expect("per-unit fact");
-    assert_eq!(c3, (15_000, 15_000, Some(5_000), Some(3)));
+    assert_eq!(
+        (
+            c3.period_amount_minor,
+            c3.monthly_amount_minor,
+            c3.unit_price_minor,
+            c3.unit_quantity
+        ),
+        (15_000, 15_000, Some(5_000), Some(3))
+    );
 
-    let c4_included: bool =
-        sqlx::query_scalar("SELECT included FROM contract_revenue_versions WHERE contract_id = $1")
-            .bind(cid(0x5270_0000_0000_0000_0000_0000_0000_0024))
-            .fetch_one(&mut *tx)
-            .await
-            .expect("draft fact");
+    let c4_included = sqlx::query_scalar!(
+        "SELECT included FROM contract_revenue_versions WHERE contract_id = $1",
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0024)
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("draft fact");
     assert!(
         !c4_included,
         "a draft contract is a fact but not included in MRR"
     );
 
-    let c5: (Option<i64>, bool, bool) = sqlx::query_as(
-        "SELECT base_monthly_amount_minor, fx_rate_used IS NOT NULL, fx_rate_date IS NOT NULL \
-         FROM contract_revenue_versions WHERE contract_id = $1",
+    let c5 = sqlx::query!(
+        r#"SELECT base_monthly_amount_minor,
+                  fx_rate_used IS NOT NULL AS "has_rate!",
+                  fx_rate_date IS NOT NULL AS "has_rate_date!"
+           FROM contract_revenue_versions WHERE contract_id = $1"#,
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0025)
     )
-    .bind(cid(0x5270_0000_0000_0000_0000_0000_0000_0025))
     .fetch_one(&mut *tx)
     .await
     .expect("foreign fact is unconverted, not guessed");
-    assert_eq!(c5, (None, false, false));
+    assert_eq!(
+        (c5.base_monthly_amount_minor, c5.has_rate, c5.has_rate_date),
+        (None, false, false)
+    );
 
-    let c6_rows = count(
-        &mut tx,
-        "SELECT count(*) FROM contract_revenue_versions \
-         WHERE contract_id = '52700000-0000-0000-0000-000000000026'",
+    let c6_rows: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM contract_revenue_versions WHERE contract_id = $1",
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0026)
     )
-    .await;
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count T&M versions");
     assert_eq!(c6_rows, 0, "T&M is not MRR");
 
-    let c7_annual: (i64, bool) = sqlx::query_as(
+    let c7 = sqlx::query!(
         "SELECT monthly_amount_minor, included FROM contract_revenue_versions \
          WHERE contract_id = $1",
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0027)
     )
-    .bind(cid(0x5270_0000_0000_0000_0000_0000_0000_0027))
     .fetch_one(&mut *tx)
     .await
     .expect("annual cancelled fact");
-    assert_eq!(c7_annual, (10_000, false));
+    assert_eq!((c7.monthly_amount_minor, c7.included), (10_000, false));
 
     // --- coverage + ops read shapes -------------------------------------------
-    let coverage: (chrono::NaiveDate, String) = sqlx::query_as(
+    let coverage = sqlx::query!(
         "SELECT coverage_starts_on, origin FROM contract_revenue_coverage WHERE org_id = $1",
+        org
     )
-    .bind(org)
     .fetch_one(&mut *tx)
     .await
     .expect("org coverage row");
-    assert_eq!(coverage, (cutover, "backfill".into()));
+    assert_eq!(
+        (coverage.coverage_starts_on, coverage.origin.as_str()),
+        (cutover, "backfill")
+    );
 
-    assert_eq!(
-        count(
-            &mut tx,
-            "SELECT count(*) FROM ops.v1_client_lifecycle WHERE client_id = \
-               '52700000-0000-0000-0000-000000000002'",
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            &mut tx,
-            "SELECT count(*) FROM ops.v1_client_lifecycle_events"
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            &mut tx,
-            "SELECT count(*) FROM ops.v1_contract_revenue_versions"
-        )
-        .await,
-        6
-    );
-    let opening_movements = count(
-        &mut tx,
-        "SELECT count(*) FROM ops.v1_contract_revenue_movements \
-         WHERE is_opening AND delta_mrr_amount_minor IS NULL \
-           AND delta_base_mrr_amount_minor IS NULL",
+    let lifecycle_rows: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM ops.v1_client_lifecycle WHERE client_id = $1",
+        cid(0x5270_0000_0000_0000_0000_0000_0000_0002)
     )
-    .await;
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count lifecycle view");
+    assert_eq!(lifecycle_rows, 1);
+    let event_rows: i64 =
+        sqlx::query_scalar!("SELECT count(*) AS \"n!\" FROM ops.v1_client_lifecycle_events")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("count lifecycle events view");
+    assert_eq!(event_rows, 1);
+    let version_rows: i64 =
+        sqlx::query_scalar!("SELECT count(*) AS \"n!\" FROM ops.v1_contract_revenue_versions")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("count revenue versions view");
+    assert_eq!(version_rows, 6);
+    let opening_movements: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM ops.v1_contract_revenue_movements \
+         WHERE is_opening AND delta_mrr_amount_minor IS NULL \
+           AND delta_base_mrr_amount_minor IS NULL"
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count opening movements");
     assert_eq!(opening_movements, 6, "opening baseline is not a movement");
-    assert_eq!(
-        count(
-            &mut tx,
-            "SELECT count(*) FROM ops.v1_contract_revenue_versions WHERE fx_status = 'unconverted'",
-        )
-        .await,
-        1
-    );
+    let unconverted_rows: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM ops.v1_contract_revenue_versions WHERE fx_status = 'unconverted'"
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("count unconverted rows");
+    assert_eq!(unconverted_rows, 1);
 
     // --- append-only guards (savepoints keep the transaction usable) ----------
     sqlx::raw_sql("SAVEPOINT lifecycle_guard")
@@ -436,11 +456,13 @@ async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
         "contract_revenue_versions",
         "contract_revenue_coverage",
     ] {
+        // Runtime SQL: closed set of three known table-name fragments.
         let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
             .fetch_one(&mut *app_tx)
             .await
             .expect("scoped count");
         assert!(count >= 1, "org A sees its {table} rows");
+        // Runtime SQL: closed set of three known table-name fragments.
         let foreign: i64 =
             sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE org_id = $1"))
                 .bind(org_b)
@@ -456,8 +478,9 @@ async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
         "v1_contract_revenue_movements",
         "v1_contract_revenue_coverage",
     ] {
+        // Runtime SQL: closed set of five known ops view-name fragments.
         let foreign: i64 = sqlx::query_scalar(&format!(
-            "SELECT count(*) FROM ops.{view} WHERE org_id = $1"
+            "SELECT count(*) AS \"n!\" FROM ops.{view} WHERE org_id = $1"
         ))
         .bind(org_b)
         .fetch_one(&mut *app_tx)
@@ -467,29 +490,43 @@ async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
     }
     // A version recorded against a second base currency has no comparable base
     // delta: subtracting EUR from USD would be a silent mixed-currency total.
-    let base_change: (Option<String>, String, Option<i64>) = sqlx::query_as(
-        "SELECT previous_base_currency, base_currency, delta_base_mrr_amount_minor \
-         FROM ops.v1_contract_revenue_movements \
-         WHERE contract_id = $1 AND version_no = 2",
+    let base_change = sqlx::query!(
+        r#"SELECT previous_base_currency,
+                  base_currency AS "base_currency!",
+                  delta_base_mrr_amount_minor
+           FROM ops.v1_contract_revenue_movements
+           WHERE org_id = $1 AND contract_id = $2 AND version_no = 2"#,
+        org_a,
+        contract_a
     )
-    .bind(contract_a)
     .fetch_one(&mut *app_tx)
     .await
     .expect("rebased movement row");
-    assert_eq!(base_change.0.as_deref(), Some("USD"));
-    assert_eq!(base_change.1, "EUR");
-    assert_eq!(base_change.2, None, "base delta must not mix bases");
+    assert_eq!(base_change.previous_base_currency.as_deref(), Some("USD"));
+    assert_eq!(base_change.base_currency, "EUR");
+    assert_eq!(
+        base_change.delta_base_mrr_amount_minor, None,
+        "base delta must not mix bases"
+    );
 
     // A write claiming another org is refused by the WITH CHECK policy. The
     // deliberate failure aborts this transaction; roll back after checking.
-    let cross = sqlx::query(
+    let cross = sqlx::query!(
         "INSERT INTO contract_revenue_coverage (org_id, coverage_starts_on, origin) \
          VALUES ($1, '2024-01-01', 'live')",
+        org_b
     )
-    .bind(org_b)
     .execute(&mut *app_tx)
     .await;
-    assert!(cross.is_err(), "cross-org insert must be refused by RLS");
+    let rls_err = cross.expect_err("cross-org insert must be refused by RLS");
+    assert_eq!(
+        rls_err
+            .as_database_error()
+            .and_then(|e| e.code())
+            .as_deref(),
+        Some("42501"),
+        "the refusal must be the RLS policy check: {rls_err}"
+    );
     app_tx.rollback().await.expect("rollback app tx");
 
     // Unscoped app connections default-deny every new table and view.
@@ -505,6 +542,7 @@ async fn migrations_backfill_existing_shape_and_expose_honest_facts() {
         "ops.v1_contract_revenue_movements",
         "ops.v1_contract_revenue_coverage",
     ] {
+        // Runtime SQL: closed set of eight known table/view-name fragments.
         let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {relation}"))
             .fetch_one(&mut *fresh_tx)
             .await

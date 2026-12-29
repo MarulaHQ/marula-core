@@ -37,7 +37,7 @@ The workspace slug is not editable here: it is chosen once on the registration f
 Two safeguards to keep in mind:
 
 - Every change takes effect immediately and writes an entry to the audit log.
-- Once your organization has recorded foreign-exchange conversion snapshots on invoices or stock receipts, Marula blocks changing the **base currency** so historical financial totals stay accurate. Set your base currency first (see [Manage FX rates](admin-fx-rates.md)).
+- Once your organization has recorded foreign-exchange conversion snapshots on invoices or stock receipts, or has recurring-revenue history, Marula blocks changing the **base currency** so historical financial totals stay accurate. Set your base currency first (see [Manage FX rates](admin-fx-rates.md)).
 
 Further down **Settings → General**, set your **end-of-day hour** (which controls when end-of-day missing-time reminders trigger), **default timezone**, and **first day of the week**.
 

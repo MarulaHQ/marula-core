@@ -41,7 +41,7 @@ Each financial category (such as issued invoices, credit notes, purchase orders,
 
 ## 3. Rules around changing your base currency
 
-- **Base currency locks once snapshots exist:** **Settings → General** refuses changes to your organization's base currency while FX conversion snapshots exist, preventing historical reports from mixing two different base currencies.
+- **Base currency locks once snapshots exist:** **Settings → General** refuses changes to your organization's base currency while FX conversion snapshots or recurring-revenue versions exist, preventing historical reports from mixing two different base currencies.
 - **Historical snapshots never shift:** Recording a new exchange rate today affects new runs and current As-Of lookups without altering any issued invoice from last month.
 
 ## What you learned

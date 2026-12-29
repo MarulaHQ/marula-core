@@ -114,15 +114,6 @@ async fn patch_contract(app: &Router, token: &str, id: &str, body: Value) -> Val
     body_json(response).await
 }
 
-async fn count(pool: &sqlx::PgPool, sql: &str, bind: &str) -> i64 {
-    let id = Uuid::parse_str(bind).expect("uuid bind");
-    sqlx::query_scalar::<_, i64>(sql)
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .expect("count")
-}
-
 #[tokio::test]
 async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions() {
     let (state, app) = test_state().await;
@@ -160,6 +151,25 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
     assert_eq!(events[0]["state"], json!("active"));
     assert_eq!(events[0]["origin"], json!("live"));
     assert!(events[0]["actor_user_id"].is_string());
+
+    // A client start date cannot be in the future either.
+    let future_client = send(
+        &app,
+        Method::POST,
+        "/api/v1/clients",
+        Some(&owner),
+        Some(json!({
+            "name": "Future Client",
+            "lifecycle_started_on": day(1),
+            "idempotency_key": Uuid::now_v7().to_string(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        future_client.status(),
+        422,
+        "a future lifecycle start date is refused"
+    );
 
     // An active contract whose status ends does not churn the client.
     let contract = create_contract(
@@ -213,12 +223,15 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
     // A restricted client's lifecycle history is absent to an unnamed viewer
     // (404, not 403: a refusal must not confirm the record exists).
     let owner_user_id = me_user_id(&app, &owner).await;
-    sqlx::query("UPDATE clients SET restricted_to = $1 WHERE id = $2")
-        .bind(json!([owner_user_id]))
-        .bind(Uuid::parse_str(&client_id).unwrap())
-        .execute(&state.pool)
-        .await
-        .expect("restrict client");
+    sqlx::query!(
+        "UPDATE clients SET restricted_to = $1 WHERE org_id = $2 AND id = $3",
+        json!([owner_user_id]),
+        org_id,
+        Uuid::parse_str(&client_id).unwrap()
+    )
+    .execute(&state.pool)
+    .await
+    .expect("restrict client");
     let hidden = send(
         &app,
         Method::GET,
@@ -277,7 +290,7 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         ),
         (
             json!({"state":"churned","effective_on":day(120),"reason":"too far","idempotency_key":Uuid::now_v7().to_string()}),
-            "churn beyond the 90-day horizon",
+            "churn dated in the future",
         ),
         (
             json!({"state":"active","effective_on":day(-10),"idempotency_key":Uuid::now_v7().to_string()}),
@@ -326,36 +339,32 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
     .await;
     assert_eq!(replay.status(), 200, "idempotent replay");
     assert_eq!(body_json(replay).await["lifecycle_state"], json!("churned"));
-    assert_eq!(
-        count(
-            &state.pool,
-            "SELECT count(*) FROM client_lifecycle_events WHERE client_id = $1 AND state = 'churned'",
-            &client_id,
-        )
-        .await,
-        1,
-        "replay wrote no second event"
-    );
-    assert_eq!(
-        count(
-            &state.pool,
-            "SELECT count(*) FROM audit_events WHERE org_id = $1 AND action = 'client.churned'",
-            &org_id.to_string(),
-        )
-        .await,
-        1,
-        "audit row in the same transaction"
-    );
-    assert_eq!(
-        count(
-            &state.pool,
-            "SELECT count(*) FROM outbox_events WHERE org_id = $1 AND event_type = 'client.churned'",
-            &org_id.to_string(),
-        )
-        .await,
-        1,
-        "outbox event in the same transaction"
-    );
+    let churn_events: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM client_lifecycle_events \
+         WHERE org_id = $1 AND client_id = $2 AND state = 'churned'",
+        org_id,
+        Uuid::parse_str(&client_id).unwrap()
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("churn events");
+    assert_eq!(churn_events, 1, "replay wrote no second event");
+    let churn_audit: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM audit_events WHERE org_id = $1 AND action = 'client.churned'",
+        org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("churn audit");
+    assert_eq!(churn_audit, 1, "audit row in the same transaction");
+    let churn_outbox: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM outbox_events WHERE org_id = $1 AND event_type = 'client.churned'",
+        org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("churn outbox");
+    assert_eq!(churn_outbox, 1, "outbox event in the same transaction");
 
     // Can't churn twice; reactivation clears the current end fields.
     let twice = send(
@@ -428,36 +437,43 @@ async fn client_lifecycle_api_backfills_history_validates_and_gates_permissions(
         .map(|e| e["state"].as_str().expect("state"))
         .collect();
     assert_eq!(states, vec!["active", "churned", "active"]);
-    assert_eq!(
-        count(
-            &state.pool,
-            "SELECT count(*) FROM audit_events WHERE org_id = $1 AND action = 'client.reactivated'",
-            &org_id.to_string(),
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        count(
-            &state.pool,
-            "SELECT count(*) FROM outbox_events WHERE org_id = $1 AND event_type = 'client.reactivated'",
-            &org_id.to_string(),
-        )
-        .await,
-        1
-    );
+    let reactivated_audit: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM audit_events WHERE org_id = $1 AND action = 'client.reactivated'",
+        org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("reactivated audit");
+    assert_eq!(reactivated_audit, 1);
+    let reactivated_outbox: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM outbox_events WHERE org_id = $1 AND event_type = 'client.reactivated'",
+        org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("reactivated outbox");
+    assert_eq!(reactivated_outbox, 1);
 }
 
-async fn versions(pool: &sqlx::PgPool, contract_id: &str) -> Vec<(i32, String, bool, i64)> {
+async fn versions(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    contract_id: &str,
+) -> Vec<(i32, String, bool, i64)> {
     let contract_id = Uuid::parse_str(contract_id).expect("contract uuid");
-    sqlx::query_as::<_, (i32, String, bool, i64)>(
+    sqlx::query!(
         "SELECT version_no, movement, included, monthly_amount_minor \
-         FROM contract_revenue_versions WHERE contract_id = $1 ORDER BY version_no",
+         FROM contract_revenue_versions \
+         WHERE org_id = $1 AND contract_id = $2 ORDER BY version_no",
+        org_id,
+        contract_id
     )
-    .bind(contract_id)
     .fetch_all(pool)
     .await
     .expect("versions")
+    .into_iter()
+    .map(|r| (r.version_no, r.movement, r.included, r.monthly_amount_minor))
+    .collect()
 }
 
 #[tokio::test]
@@ -494,7 +510,7 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     .await;
     let contract_id = contract["id"].as_str().expect("contract id").to_string();
     assert_eq!(
-        versions(&state.pool, &contract_id).await,
+        versions(&state.pool, org_id, &contract_id).await,
         vec![(1, "new".into(), true, 100_000)]
     );
 
@@ -506,7 +522,7 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     )
     .await;
     assert_eq!(
-        versions(&state.pool, &contract_id).await.len(),
+        versions(&state.pool, org_id, &contract_id).await.len(),
         1,
         "MRR-neutral edits append no version"
     );
@@ -520,7 +536,7 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     .await;
     patch_contract(&app, &owner, &contract_id, json!({ "amount_minor": 90000 })).await;
     assert_eq!(
-        versions(&state.pool, &contract_id).await,
+        versions(&state.pool, org_id, &contract_id).await,
         vec![
             (1, "new".into(), true, 100_000),
             (2, "expansion".into(), true, 120_000),
@@ -529,18 +545,34 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     );
 
     // Movement view carries deltas and opening is excluded from movements.
-    let deltas: Vec<(i32, Option<i64>, Option<i64>, bool)> = sqlx::query_as(
-        "SELECT version_no, delta_mrr_amount_minor, delta_base_mrr_amount_minor, is_opening \
-         FROM ops.v1_contract_revenue_movements WHERE contract_id = $1 ORDER BY version_no",
+    let deltas: Vec<(i32, Option<i64>, Option<i64>, bool)> = sqlx::query!(
+        r#"SELECT version_no AS "version_no!",
+                  delta_mrr_amount_minor,
+                  delta_base_mrr_amount_minor,
+                  is_opening AS "is_opening!"
+           FROM ops.v1_contract_revenue_movements
+           WHERE org_id = $1 AND contract_id = $2
+           ORDER BY version_no"#,
+        org_id,
+        Uuid::parse_str(&contract_id).unwrap()
     )
-    .bind(Uuid::parse_str(&contract_id).unwrap())
     .fetch_all(&state.pool)
     .await
-    .expect("movements");
+    .expect("movements")
+    .into_iter()
+    .map(|r| {
+        (
+            r.version_no,
+            r.delta_mrr_amount_minor,
+            r.delta_base_mrr_amount_minor,
+            r.is_opening,
+        )
+    })
+    .collect();
     assert_eq!(
         deltas,
         vec![
-            (1, None, None, false),
+            (1, Some(100_000), Some(100_000), false),
             (2, Some(20_000), Some(20_000), false),
             (3, Some(-30_000), Some(-30_000), false),
         ]
@@ -562,7 +594,7 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     )
     .await;
     assert_eq!(
-        versions(&state.pool, &contract_id).await,
+        versions(&state.pool, org_id, &contract_id).await,
         vec![
             (1, "new".into(), true, 100_000),
             (2, "expansion".into(), true, 120_000),
@@ -570,14 +602,20 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
             (4, "other".into(), true, 90_000),
         ]
     );
-    let attribution: Vec<(i32, String)> = sqlx::query_as(
-        "SELECT version_no, client_id::text FROM contract_revenue_versions \
-         WHERE contract_id = $1 ORDER BY version_no",
+    let attribution: Vec<(i32, String)> = sqlx::query!(
+        r#"SELECT version_no, client_id::text AS "client_id!"
+           FROM contract_revenue_versions
+           WHERE org_id = $1 AND contract_id = $2
+           ORDER BY version_no"#,
+        org_id,
+        Uuid::parse_str(&contract_id).unwrap()
     )
-    .bind(Uuid::parse_str(&contract_id).unwrap())
     .fetch_all(&state.pool)
     .await
-    .expect("attribution");
+    .expect("attribution")
+    .into_iter()
+    .map(|r| (r.version_no, r.client_id))
+    .collect();
     assert_eq!(attribution[0].1, client_id);
     assert_eq!(attribution[3].1, second_client_id);
 
@@ -602,7 +640,7 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     .await;
     let draft_id = draft["id"].as_str().expect("draft id").to_string();
     assert_eq!(
-        versions(&state.pool, &draft_id).await,
+        versions(&state.pool, org_id, &draft_id).await,
         vec![(1, "other".into(), false, 50_000)],
         "a draft is a fact but not included in MRR"
     );
@@ -611,7 +649,7 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     patch_contract(&app, &owner, &draft_id, json!({ "status": "active" })).await;
     patch_contract(&app, &owner, &draft_id, json!({ "status": "cancelled" })).await;
     assert_eq!(
-        versions(&state.pool, &draft_id).await,
+        versions(&state.pool, org_id, &draft_id).await,
         vec![
             (1, "other".into(), false, 50_000),
             (2, "new".into(), true, 50_000),
@@ -642,15 +680,20 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     )
     .await;
     let retainer_id = retainer["id"].as_str().expect("retainer id");
-    let row: (i64, i64) = sqlx::query_as(
+    let row = sqlx::query!(
         "SELECT period_amount_minor, monthly_amount_minor \
-         FROM contract_revenue_versions WHERE contract_id = $1",
+         FROM contract_revenue_versions WHERE org_id = $1 AND contract_id = $2",
+        org_id,
+        Uuid::parse_str(retainer_id).unwrap()
     )
-    .bind(Uuid::parse_str(retainer_id).unwrap())
     .fetch_one(&state.pool)
     .await
     .expect("retainer version");
-    assert_eq!(row, (30_000, 10_000), "30,000 quarterly = 10,000 monthly");
+    assert_eq!(
+        (row.period_amount_minor, row.monthly_amount_minor),
+        (30_000, 10_000),
+        "30,000 quarterly = 10,000 monthly"
+    );
 
     // Per-unit recurring counts active devices and multiplies by unit price.
     for tag in ["U-1", "U-2"] {
@@ -683,16 +726,21 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     )
     .await;
     let per_unit_id = per_unit["id"].as_str().expect("per-unit id");
-    let per_unit_row: (i64, i64, Option<i64>) = sqlx::query_as(
+    let per_unit_row = sqlx::query!(
         "SELECT period_amount_minor, monthly_amount_minor, unit_quantity \
-         FROM contract_revenue_versions WHERE contract_id = $1",
+         FROM contract_revenue_versions WHERE org_id = $1 AND contract_id = $2",
+        org_id,
+        Uuid::parse_str(per_unit_id).unwrap()
     )
-    .bind(Uuid::parse_str(per_unit_id).unwrap())
     .fetch_one(&state.pool)
     .await
     .expect("per-unit version");
     assert_eq!(
-        per_unit_row,
+        (
+            per_unit_row.period_amount_minor,
+            per_unit_row.monthly_amount_minor,
+            per_unit_row.unit_quantity
+        ),
         (10_000, 10_000, Some(2)),
         "2 active devices × 5,000"
     );
@@ -714,15 +762,16 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     )
     .await;
     let tm_id = tm["id"].as_str().expect("tm id");
-    assert_eq!(
-        count(
-            &state.pool,
-            "SELECT count(*) FROM contract_revenue_versions WHERE contract_id = $1",
-            tm_id
-        )
-        .await,
-        0
-    );
+    let tm_versions: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM contract_revenue_versions \
+         WHERE org_id = $1 AND contract_id = $2",
+        org_id,
+        Uuid::parse_str(tm_id).expect("tm uuid")
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("tm versions");
+    assert_eq!(tm_versions, 0);
 
     // FX: foreign fact without a rate is unconverted; adding the rate later
     // does not re-convert the old fact; the next version locks the snapshot.
@@ -744,15 +793,26 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
     )
     .await;
     let eur_id = eur["id"].as_str().expect("eur id").to_string();
-    let first_fx: (Option<i64>, String, Option<String>) = sqlx::query_as(
-        "SELECT base_monthly_amount_minor, fx_status, fx_rate_used::text FROM ops.v1_contract_revenue_versions \
-         WHERE contract_id = $1 AND version_no = 1",
+    let first_fx = sqlx::query!(
+        r#"SELECT base_monthly_amount_minor,
+                  fx_status AS "fx_status!",
+                  fx_rate_used::text AS "fx_rate_used"
+           FROM ops.v1_contract_revenue_versions
+           WHERE org_id = $1 AND contract_id = $2 AND version_no = 1"#,
+        org_id,
+        Uuid::parse_str(&eur_id).unwrap()
     )
-    .bind(Uuid::parse_str(&eur_id).unwrap())
     .fetch_one(&state.pool)
     .await
     .expect("unconverted fx row");
-    assert_eq!(first_fx, (None, "unconverted".into(), None));
+    assert_eq!(
+        (
+            first_fx.base_monthly_amount_minor,
+            first_fx.fx_status,
+            first_fx.fx_rate_used
+        ),
+        (None, "unconverted".into(), None)
+    );
 
     let rate = send(
         &app,
@@ -772,64 +832,83 @@ async fn recurring_revenue_versions_append_only_on_mrr_facts_and_classify_moveme
 
     patch_contract(&app, &owner, &eur_id, json!({ "notes": "no MRR change" })).await;
     assert_eq!(
-        versions(&state.pool, &eur_id).await.len(),
+        versions(&state.pool, org_id, &eur_id).await.len(),
         1,
         "notes edit did not re-convert or append"
     );
     patch_contract(&app, &owner, &eur_id, json!({ "amount_minor": 22000 })).await;
-    let second_fx: (i64, Option<i64>, String, Option<String>, String) = sqlx::query_as(
-        "SELECT monthly_amount_minor, base_monthly_amount_minor, fx_status, fx_rate_used::text, fx_source \
-         FROM ops.v1_contract_revenue_versions WHERE contract_id = $1 AND version_no = 2",
+    let second_fx = sqlx::query!(
+        r#"SELECT monthly_amount_minor AS "monthly_amount_minor!",
+                  base_monthly_amount_minor,
+                  fx_status AS "fx_status!",
+                  fx_rate_used::text AS "fx_rate_used",
+                  fx_source
+           FROM ops.v1_contract_revenue_versions
+           WHERE org_id = $1 AND contract_id = $2 AND version_no = 2"#,
+        org_id,
+        Uuid::parse_str(&eur_id).unwrap()
     )
-    .bind(Uuid::parse_str(&eur_id).unwrap())
     .fetch_one(&state.pool)
     .await
     .expect("converted fx row");
-    assert_eq!(second_fx.0, 22_000);
+    assert_eq!(second_fx.monthly_amount_minor, 22_000);
     assert_eq!(
-        second_fx.1,
+        second_fx.base_monthly_amount_minor,
         Some(20_000),
         "22,000 EUR at 1 USD = 1.10 EUR = 20,000 USD"
     );
-    assert_eq!(second_fx.2, "converted");
-    assert_eq!(second_fx.3.as_deref(), Some("0.909090909091"));
-    assert_eq!(second_fx.4, "manual");
+    assert_eq!(second_fx.fx_status, "converted");
+    assert_eq!(second_fx.fx_rate_used.as_deref(), Some("0.909090909091"));
+    assert_eq!(second_fx.fx_source.as_deref(), Some("manual"));
     // The first fact stays unconverted: no re-conversion on read.
-    let first_after: (Option<i64>, String) = sqlx::query_as(
-        "SELECT base_monthly_amount_minor, fx_status FROM ops.v1_contract_revenue_versions \
-         WHERE contract_id = $1 AND version_no = 1",
+    let first_after = sqlx::query!(
+        r#"SELECT base_monthly_amount_minor, fx_status AS "fx_status!"
+           FROM ops.v1_contract_revenue_versions
+           WHERE org_id = $1 AND contract_id = $2 AND version_no = 1"#,
+        org_id,
+        Uuid::parse_str(&eur_id).unwrap()
     )
-    .bind(Uuid::parse_str(&eur_id).unwrap())
     .fetch_one(&state.pool)
     .await
     .expect("old fx row");
-    assert_eq!(first_after, (None, "unconverted".into()));
+    assert_eq!(
+        (first_after.base_monthly_amount_minor, first_after.fx_status),
+        (None, "unconverted".into())
+    );
 
     // Coverage is recorded for the new org once it has revenue history.
-    let coverage: (String, String) = sqlx::query_as(
-        "SELECT coverage_starts_on::text, origin FROM ops.v1_contract_revenue_coverage WHERE org_id = $1",
+    let coverage = sqlx::query!(
+        r#"SELECT coverage_starts_on::text AS "coverage_starts_on!",
+                  origin AS "origin!"
+           FROM ops.v1_contract_revenue_coverage WHERE org_id = $1"#,
+        org_id
     )
-    .bind(org_id)
     .fetch_one(&state.pool)
     .await
     .expect("coverage row");
-    assert_eq!(coverage, (today.clone(), "live".into()));
+    assert_eq!(
+        (coverage.coverage_starts_on, coverage.origin),
+        (today.clone(), "live".into())
+    );
 
     // Outbox carries one revenue_changed event per appended version.
-    let version_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM contract_revenue_versions WHERE org_id = $1")
-            .bind(org_id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("version count");
+    let version_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM contract_revenue_versions WHERE org_id = $1",
+        org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("version count");
+    let revenue_outbox: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM outbox_events \
+         WHERE org_id = $1 AND event_type = 'contract.revenue_changed'",
+        org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("revenue outbox");
     assert_eq!(
-        count(
-            &state.pool,
-            "SELECT count(*) FROM outbox_events WHERE org_id = $1 AND event_type = 'contract.revenue_changed'",
-            &org_id.to_string(),
-        )
-        .await,
-        version_count,
+        revenue_outbox, version_count,
         "each version rides the outbox"
     );
 }

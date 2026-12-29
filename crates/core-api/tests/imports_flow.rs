@@ -348,15 +348,29 @@ async fn update_policy_idempotent_repush_and_skip_then_update_matrix() {
         2,
         "one created event per inserted row"
     );
-    let lifecycle_events: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM client_lifecycle_events WHERE org_id = $1")
-            .bind(org.org_id)
-            .fetch_one(&state.pool)
-            .await
-            .expect("lifecycle event count");
+    let lifecycle_events: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM client_lifecycle_events WHERE org_id = $1",
+        org.org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("lifecycle event count");
     assert_eq!(
         lifecycle_events, 2,
         "imported clients also open their lifecycle history"
+    );
+    let imported_openings: i64 = sqlx::query_scalar!(
+        "SELECT count(*) AS \"n!\" FROM client_lifecycle_events \
+         WHERE org_id = $1 AND state = 'active' AND origin = 'live' \
+           AND actor_user_id IS NOT NULL AND effective_on = (now() AT TIME ZONE 'UTC')::date",
+        org.org_id
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("imported opening shape");
+    assert_eq!(
+        imported_openings, 2,
+        "imported clients get live, actor-attributed active openings dated today UTC"
     );
 
     // RE-PUSH identical content: skip ×2, zero new events, zero new rows.

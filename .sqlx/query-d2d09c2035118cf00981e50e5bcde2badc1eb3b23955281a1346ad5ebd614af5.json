@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM ops.v1_contract_revenue_movements WHERE is_opening AND delta_mrr_amount_minor IS NULL AND delta_base_mrr_amount_minor IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d2d09c2035118cf00981e50e5bcde2badc1eb3b23955281a1346ad5ebd614af5"
+}

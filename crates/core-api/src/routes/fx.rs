@@ -65,6 +65,11 @@ pub(crate) async fn lock_snapshot_allow_unconverted(
     as_of: NaiveDate,
 ) -> ApiResult<(String, Option<LockedSnapshot>)> {
     core_db::set_org(tx, org_id).await.map_err(ApiError::from)?;
+    // Serialize with change_base_currency before reading the org base so a
+    // first revenue version cannot freeze the old base during a currency flip.
+    core_db::orgs::lock_base_currency_scope(tx, org_id)
+        .await
+        .map_err(ApiError::from)?;
     let base = core_db::fx::base_currency(&mut **tx, org_id)
         .await
         .map_err(ApiError::from)?;

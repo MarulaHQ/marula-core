@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version_no AS \"version_no!\",\n                  delta_mrr_amount_minor,\n                  delta_base_mrr_amount_minor,\n                  is_opening AS \"is_opening!\"\n           FROM ops.v1_contract_revenue_movements\n           WHERE org_id = $1 AND contract_id = $2\n           ORDER BY version_no",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version_no!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "delta_mrr_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "delta_base_mrr_amount_minor",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_opening!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "e3b4c2f69a63add277c2fa2ce44d583e95b4be184424f0086e79c92772bff818"
+}

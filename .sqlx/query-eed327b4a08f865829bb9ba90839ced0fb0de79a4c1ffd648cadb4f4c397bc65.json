@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version_no, client_id::text AS \"client_id!\"\n           FROM contract_revenue_versions\n           WHERE org_id = $1 AND contract_id = $2\n           ORDER BY version_no",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version_no",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "client_id!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "eed327b4a08f865829bb9ba90839ced0fb0de79a4c1ffd648cadb4f4c397bc65"
+}

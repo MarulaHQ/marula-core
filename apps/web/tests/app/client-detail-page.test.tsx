@@ -481,7 +481,9 @@ describe("ClientDetailPage", () => {
     await waitFor(() => {
       expect(screen.getByTestId("client-lifecycle-badge")).toHaveTextContent("Churned");
     });
-    expect(screen.getByTestId("client-lifecycle-history")).toHaveTextContent("Moved in-house");
+    await waitFor(() => {
+      expect(screen.getByTestId("client-lifecycle-history")).toHaveTextContent("Moved in-house");
+    });
     expect(screen.getByTestId("client-reactivate")).toBeInTheDocument();
     expect(mock.callsTo("POST", `/api/v1/clients/${CLIENT_ID}/lifecycle`)).toHaveLength(1);
     cleanup();
@@ -491,8 +493,10 @@ describe("ClientDetailPage", () => {
     setupApi();
     mount();
     await loaded();
+    expect(await screen.findByTestId("client-lifecycle-history")).toBeInTheDocument();
     expect(screen.getByTestId("client-lifecycle-badge")).toHaveTextContent("Active");
     expect(screen.queryByTestId("client-mark-churned")).toBeNull();
+    expect(screen.queryByTestId("client-reactivate")).toBeNull();
     cleanup();
   });
 
