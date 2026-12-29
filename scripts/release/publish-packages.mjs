@@ -436,6 +436,14 @@ async function fetchRepository(args) {
               fail(`${arch} primary metadata names ${entry.href} without a sha256 checksum`);
             }
             await download(reader, `${arch}/${entry.href}`, join(out, arch, entry.href), entry.sha256);
+            // Preserve a published detached PQ signature so a later PQ-enabled
+            // release keeps it; a classical-only rebuild removes it locally.
+            const sidecar = await reader.get(`${arch}/${entry.href}.pq.asc`);
+            if (sidecar !== null) {
+              const sidecarDest = join(out, arch, `${entry.href}.pq.asc`);
+              mkdirSync(dirname(sidecarDest), { recursive: true });
+              writeFileSync(sidecarDest, sidecar);
+            }
             packages += 1;
           }
         }
@@ -504,7 +512,7 @@ function walk(dir) {
   return found;
 }
 
-export function obsoletePqSidecars(rels) {
+export function obsoletePqSidecars(rels, { classicalOnly = false } = {}) {
   const present = new Set(rels.map((rel) => rel.split(sep).join("/")));
   const candidates = new Set();
   for (const rel of present) {
@@ -518,7 +526,9 @@ export function obsoletePqSidecars(rels) {
     if (/^[^/]+\/repodata\/repomd\.xml$/.test(rel)) {
       candidates.add(`${rel}.pq.asc`);
     }
-    if (/\.rpm$/.test(rel)) candidates.add(`${rel}.pq.asc`);
+    // Per-RPM sidecars are fetched alongside their packages when published;
+    // only the explicit classical-only fallback removes them.
+    if (classicalOnly && /\.rpm$/.test(rel)) candidates.add(`${rel}.pq.asc`);
     if (rel === "recovery/current.asc") candidates.add("recovery/current.pq.asc");
   }
   return [...candidates].filter((rel) => !present.has(rel)).sort();
@@ -533,7 +543,9 @@ function uploadRepository(args) {
     .map((rel) => ({ rel: rel.split(sep).join("/"), order: classifyUpload(rel.split(sep).join("/")) }))
     .sort((a, b) => a.order - b.order || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   if (files.length === 0) fail(`${dir} holds no repository files`);
-  const obsolete = obsoletePqSidecars(files.map((file) => file.rel));
+  const obsolete = obsoletePqSidecars(files.map((file) => file.rel), {
+    classicalOnly: Boolean(args["classical-only"]),
+  });
   if (args["dry-run"]) {
     for (const file of files) {
       const key = prefix ? `${prefix}/${file.rel}` : file.rel;
@@ -666,10 +678,19 @@ function selfTest() {
     "dists/stable/Release.pq.asc",
     "dists/stable/InRelease.pq.asc",
     "x86_64/repodata/repomd.xml.pq.asc",
-    "x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc",
     "recovery/current.pq.asc",
   ]) {
     if (!stalled.includes(rel)) fail(`self-test: obsolete PQ sidecar was not selected: ${rel}`);
+  }
+  if (stalled.includes("x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc")) {
+    fail("self-test: per-RPM PQ sidecars must be preserved outside classical-only mode");
+  }
+  const stalledClassical = obsoletePqSidecars(
+    ["x86_64/marula-1.0.0-1.x86_64.rpm"],
+    { classicalOnly: true },
+  );
+  if (!stalledClassical.includes("x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc")) {
+    fail("self-test: classical-only upload must select obsolete per-RPM PQ sidecars");
   }
   if (classifyUpload("x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc") <= classifyUpload("x86_64/marula-1.0.0-1.x86_64.rpm")) {
     fail("self-test: a per-RPM PQ signature must upload after its package");
@@ -679,7 +700,7 @@ function selfTest() {
 
 const USAGE = `Usage
   node scripts/release/publish-packages.mjs fetch --kind apt|rpm --base-url URL --public-key FILE --out DIR [--allow-empty] [--r2-bucket NAME]
-  node scripts/release/publish-packages.mjs upload --bucket NAME --dir DIR [--prefix P] [--dry-run]
+  node scripts/release/publish-packages.mjs upload --bucket NAME --dir DIR [--prefix P] [--classical-only] [--dry-run]
   node scripts/release/publish-packages.mjs --self-test`;
 
 async function main() {
@@ -701,7 +722,13 @@ async function main() {
     );
   } else if (command === "upload") {
     uploadRepository(
-      parseArgs(rest, { bucket: "value", dir: "value", prefix: "value", "dry-run": "boolean" }),
+      parseArgs(rest, {
+        bucket: "value",
+        dir: "value",
+        prefix: "value",
+        "classical-only": "boolean",
+        "dry-run": "boolean",
+      }),
     );
   } else {
     console.error(USAGE);

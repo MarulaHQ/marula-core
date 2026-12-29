@@ -471,7 +471,10 @@ merges only the publishing product's packages while preserving the other
 product's packages. A first publication is accepted only when the bucket has no
 signed root or keyring metadata. Existing package filenames stay in place:
 identical or rebuilt same-name packages reuse the published bytes so immutable
-cache entries do not change under clients. The apt repository sets
+cache entries do not change under clients. Fetching an existing dnf repository
+also brings each RPM's `.rpm.pq.asc` sidecar with its package, so a
+post-quantum publish keeps earlier signatures; only the explicit classical-only
+upload deletes those sidecars. The apt repository sets
 `Acquire-By-Hash` and uploads `InRelease` last. Dnf stores each complete signed
 generation under an immutable `recovery/<digest>/<arch>/` path and uploads a
 clearsigned `recovery/current.asc` manifest selecting both architectures

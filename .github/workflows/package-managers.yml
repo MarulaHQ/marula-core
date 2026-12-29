@@ -34,6 +34,7 @@ on:
       - "scripts/release/test-linux-packages.sh"
       - "scripts/release/test-package-anchors.sh"
       - "scripts/release/test-pq-repos.sh"
+      - "scripts/release/test-publish-packages.mjs"
       - "scripts/release/test-sign-repositories.sh"
       - "release-keys/package-*.asc"
       - ".github/workflows/package-managers.yml"
@@ -65,6 +66,12 @@ jobs:
           set -euo pipefail
           bash -n scripts/release/*.sh
           shellcheck -S warning scripts/release/*.sh
+      - name: Install gnupg for the publisher fetch test
+        run: |
+          if ! command -v gpg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends gnupg
+          fi
       - name: Generator and publisher self-tests
         run: |
           set -euo pipefail
@@ -72,6 +79,8 @@ jobs:
           node scripts/release/packages.mjs --self-test
           node --check scripts/release/publish-packages.mjs
           node scripts/release/publish-packages.mjs --self-test
+          node --check scripts/release/test-publish-packages.mjs
+          node scripts/release/test-publish-packages.mjs
           node --check scripts/release/publish-queue.mjs
           node scripts/release/publish-queue.mjs --self-test
       - name: Upload dry run keeps indexes last
@@ -90,6 +99,25 @@ jobs:
           case "$last" in *"InRelease"*) ;; *) echo "::error::InRelease must upload last"; exit 1 ;; esac
           printf '%s\n' "$plan" | grep -q '^would delete dists/stable/InRelease.pq.asc ' ||
             { echo "::error::obsolete PQ sidecars must be deleted on classical-only uploads"; exit 1; }
+          mkdir -p dist/tree/x86_64/repodata
+          printf 'rpm\n' > dist/tree/x86_64/marula-1.0.0-1.x86_64.rpm
+          printf 'sig\n' > dist/tree/x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc
+          plan_pq=$(node scripts/release/publish-packages.mjs upload --bucket marula-test --dir dist/tree --dry-run)
+          printf '%s\n' "$plan_pq" | grep -q '^would upload x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc ' ||
+            { echo "::error::existing per-RPM PQ sidecars must be preserved on PQ-enabled uploads"; exit 1; }
+          if printf '%s\n' "$plan_pq" | grep -q '^would delete x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc '; then
+            echo "::error::PQ-enabled upload must not delete existing per-RPM sidecars"
+            exit 1
+          fi
+          rm dist/tree/x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc
+          plan_missing=$(node scripts/release/publish-packages.mjs upload --bucket marula-test --dir dist/tree --dry-run)
+          if printf '%s\n' "$plan_missing" | grep -q '^would delete x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc '; then
+            echo "::error::PQ-enabled upload must not delete per-RPM sidecars absent from the local tree"
+            exit 1
+          fi
+          plan_classical=$(node scripts/release/publish-packages.mjs upload --bucket marula-test --dir dist/tree --dry-run --classical-only)
+          printf '%s\n' "$plan_classical" | grep -q '^would delete x86_64/marula-1.0.0-1.x86_64.rpm.pq.asc ' ||
+            { echo "::error::classical-only upload must delete obsolete per-RPM sidecars"; exit 1; }
 
   homebrew:
     name: Homebrew — ${{ matrix.os }} ${{ matrix.arch }}
@@ -769,8 +797,13 @@ jobs:
             --rpm-packages dist/packages/rpm --out-rpm dist/rpm \
             --public-key dist/fixture/public.asc
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
-            node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
-            node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
+            if [ -n "${PQ_PRIVATE_KEY:-}" ]; then
+              node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
+              node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
+            else
+              node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt --classical-only
+              node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm --classical-only
+            fi
           else
             echo "::warning::CLOUDFLARE_API_TOKEN is not set, so apt.getmarula.com and rpm.getmarula.com were not updated. The signed repositories are in the workflow artifact."
           fi
@@ -1151,8 +1184,13 @@ jobs:
             --rpm-packages dist/packages/rpm --out-rpm dist/rpm \
             --public-key dist/fixture/public.asc
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
-            node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
-            node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
+            if [ -n "${PQ_PRIVATE_KEY:-}" ]; then
+              node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt
+              node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm
+            else
+              node scripts/release/publish-packages.mjs upload --bucket marula-apt --dir dist/apt --classical-only
+              node scripts/release/publish-packages.mjs upload --bucket marula-rpm --dir dist/rpm --classical-only
+            fi
           else
             echo "::warning::CLOUDFLARE_API_TOKEN is not set, so the desktop packages stayed in the workflow artifact."
           fi
