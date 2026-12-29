@@ -114,19 +114,19 @@ for package in "$PACKAGES"/*.rpm; do
     count=$((count + 1))
     continue
   fi
+  cp -f "$package" "$target"
   rpm --addsign \
     --define "__gpg $GPG_BIN" \
     --define "_gpg_name $GPG_KEY" \
     --define "_gpg_sign_cmd_extra_args $RPM_SIGN_EXTRA" \
-    "$package" >/dev/null
+    "$target" >/dev/null
   if [ -n "$PQ_KEY_FILE" ]; then
     rpmsign --addsign --rpmv6 \
       --define "_openpgp_sign sq" \
       --define "_openpgp_sign_id $PQ_FPR" \
       --define "$PQ_SIGN_CMD" \
-      "$package" >/dev/null
+      "$target" >/dev/null
   fi
-  cp -f "$package" "$target"
   count=$((count + 1))
 done
 [ "$count" -gt 0 ] || die "no .rpm files in $PACKAGES"
