@@ -1789,7 +1789,10 @@ mod tests {
     #[test]
     fn a_version_mismatch_points_at_update() {
         let dir = scratch("version");
-        let record = record(&dir);
+        let mut record = record(&dir);
+        // Never use the workspace version here: this test needs an older
+        // installed version even when the package version matches the fixture.
+        record.version = "0.0.0".to_string();
         let target = target(&dir);
 
         let plan = plan(
